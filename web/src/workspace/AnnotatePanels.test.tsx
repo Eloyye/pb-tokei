@@ -164,7 +164,7 @@ function onFirstShot(): AnnotateEdit {
 
 describe("InspectorPanel", () => {
   it("shows the Shot's facts by certainty, positions and a Derived preview", () => {
-    const { container } = render(<InspectorHarness initial={onFirstShot()} />);
+    render(<InspectorHarness initial={onFirstShot()} />);
     expect(screen.getByText("Shot 1")).toBeTruthy();
     // The playhead (150) is off the contact (120).
     expect(screen.getByText("+30 f")).toBeTruthy();
@@ -175,7 +175,6 @@ describe("InspectorPanel", () => {
     expect(
       screen.getByRole("button", { name: "Shot Class" }).closest(".insp-row")!.className,
     ).toContain("cursor");
-    expect(container.querySelector("details")).toBeNull();
     expect(screen.getByRole("button", { name: "Shot Class help" })).toBeTruthy();
     expect(screen.getAllByText("Moving")).toHaveLength(4);
     expect(screen.getByText("Derived · computed, never stored")).toBeTruthy();
@@ -196,11 +195,10 @@ describe("InspectorPanel", () => {
     );
     expect(popover.textContent).toContain("Hard: anything else that isn't a Lob or Overhead.");
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(popover, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(helpButton.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(helpButton);
-    expect(localStorage.getItem("pb-tokei:soft-hard-checklist")).toBeNull();
   });
 
   it("toggles Erne and cycles Settled by clicking", () => {

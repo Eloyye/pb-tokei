@@ -57,10 +57,6 @@ export function HelpTip({ label, title, children }: HelpTipProps) {
 
   useEffect(() => {
     if (!open) return;
-    const closeAndFocus = () => {
-      setOpen(false);
-      triggerRef.current?.focus({ preventScroll: true });
-    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
@@ -73,21 +69,24 @@ export function HelpTip({ label, title, children }: HelpTipProps) {
       }
       event.preventDefault();
       event.stopPropagation();
-      closeAndFocus();
+      setOpen(false);
+      triggerRef.current?.focus({ preventScroll: true });
     };
     const onOutside = (event: Event) => {
       if (!(event.target instanceof Node)) return;
       if (popoverRef.current?.contains(event.target)) return;
       if (triggerRef.current?.contains(event.target)) return;
-      closeAndFocus();
+      setOpen(false);
     };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerdown", onOutside, true);
     window.addEventListener("click", onOutside, true);
+    window.addEventListener("focusin", onOutside, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onOutside, true);
       window.removeEventListener("click", onOutside, true);
+      window.removeEventListener("focusin", onOutside, true);
     };
   }, [open]);
 
@@ -110,22 +109,24 @@ export function HelpTip({ label, title, children }: HelpTipProps) {
       </button>
       {open &&
         createPortal(
-          <dialog
-            ref={popoverRef}
-            open
-            id={popoverId}
-            className="help-tip-popover"
-            aria-labelledby={title ? titleId : undefined}
-            aria-label={title ? undefined : label}
-            tabIndex={-1}
-          >
-            {title && (
-              <div id={titleId} className="help-tip-title">
-                {title}
-              </div>
-            )}
-            <div className="help-tip-body">{children}</div>
-          </dialog>,
+          <div role="presentation" onClick={(event) => event.stopPropagation()}>
+            <dialog
+              ref={popoverRef}
+              open
+              id={popoverId}
+              className="help-tip-popover"
+              aria-labelledby={title ? titleId : undefined}
+              aria-label={title ? undefined : label}
+              tabIndex={-1}
+            >
+              {title && (
+                <div id={titleId} className="help-tip-title">
+                  {title}
+                </div>
+              )}
+              <div className="help-tip-body">{children}</div>
+            </dialog>
+          </div>,
           document.body,
         )}
     </>
