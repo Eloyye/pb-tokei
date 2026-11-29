@@ -219,7 +219,8 @@ it("shows gender symbols with accessible labels and tooltips in the Players card
     expect(badge.textContent).toBe(symbol);
     expect(badge.getAttribute("title")).toBe(label);
   }
-  expect(within(matchRow("Anna Bright")).queryByRole("img", { name: "Female" })).toBeNull();
+  const matchList = within(screen.getByRole("region", { name: /^Matches/ }));
+  expect(matchList.queryAllByText(/^[♂♀?]$/)).toHaveLength(0);
 });
 
 it("defaults to the latest unfinished work and links to the first unfinished Rally in order", async () => {
