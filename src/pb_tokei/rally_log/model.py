@@ -980,7 +980,9 @@ class MatchSummary:
     done_rallies: int = 0
     total_rallies: int = 0
     in_progress_rallies: int = 0
-    has_calibration: bool = False
+    # The Match's Play Segments and Calibrations, from which Calibrate progress is worked out.
+    play_segments: tuple[PlaySegment, ...] = ()
+    calibrations: tuple[Calibration, ...] = ()
     reviewed: bool = False
     last_worked_at: datetime.datetime | None = None
 

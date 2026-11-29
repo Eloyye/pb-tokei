@@ -44,6 +44,7 @@ import {
   deselectSelection,
   insertUnseenRally,
   markRallyDone,
+  markRallyInProgress,
   markRallyEnd,
   markRallyStart,
   moveContact,
@@ -820,6 +821,8 @@ export function Workspace({
         if (result && result.selection.rally !== activeSelection.rally) goToRally(result.selection);
         return;
       }
+      case "undone":
+        return edit(markRallyInProgress);
       case "nextGame":
         return annotateEdit(startNextGame);
       case "addShot":
@@ -1634,55 +1637,60 @@ export function Workspace({
             controls.preview(target);
             setEdgeDragHint(reason);
           }}
-          rallyLog={
-            showRuleChecks
-              ? {
-                  games,
-                  selection: current,
-                  roster,
-                  issues: ruleIssues,
-                  onSelectRally: (gi, ri, mode) => {
-                    if (mode === "edge-drag") {
-                      setRallySelection(selectRally(games, gi, ri));
-                      setInspectorTab("rally");
-                      setForm(null);
-                    } else {
-                      selectOrToggleRally(gi, ri);
-                    }
-                  },
-                  onMoveRallyEdge: (gi, ri, edge, to) =>
-                    recording.editGames((list) =>
-                      setRallyEdge(
-                        {
-                          games: list,
-                          selection: { game: gi, rally: ri, entry: null },
-                          roster,
-                          frame,
-                        },
-                        edge,
-                        to,
-                      ),
-                    ),
-                  onSelectEntry: (gi, ri, ei) => {
-                    const next = toggleShot(current, gi, ri, ei);
-                    if (next.entry === null) {
-                      applyDeselect(next);
-                    } else {
-                      setInspectorTab("shot");
-                      goToEntry(next);
-                    }
-                  },
-                  onMoveContact: (gi, ri, ei, to) =>
-                    annotateEdit((c) => moveContact(c, ei, to), {
-                      selection: { game: gi, rally: ri, entry: ei },
-                    }),
-                  onSelectIssue: jumpToIssue,
-                  onFitRally: () => {
-                    if (!fitRally()) fitVideo();
-                  },
-                }
-              : undefined
-          }
+          rallyLog={{
+            games,
+            selection: current,
+            roster,
+            onSelectRally: (gi, ri, mode) => {
+              if (calibrating) {
+                setRallySelection({ game: gi, rally: ri, entry: null });
+                const start = games[gi]?.rallies[ri]?.start_frame;
+                if (start != null) controls.seek(start);
+              } else if (mode === "edge-drag") {
+                setRallySelection(selectRally(games, gi, ri));
+                setInspectorTab("rally");
+                setForm(null);
+              } else {
+                selectOrToggleRally(gi, ri);
+              }
+            },
+            onSelectEntry: (gi, ri, ei) => {
+              if (calibrating) {
+                goToEntry({ game: gi, rally: ri, entry: ei });
+                return;
+              }
+              const next = toggleShot(current, gi, ri, ei);
+              if (next.entry === null) {
+                applyDeselect(next);
+              } else {
+                setInspectorTab("shot");
+                goToEntry(next);
+              }
+            },
+            ...(showRuleChecks && { issues: ruleIssues, onSelectIssue: jumpToIssue }),
+            ...(!calibrating && {
+              onMoveRallyEdge: (gi, ri, edge, to) =>
+                recording.editGames((list) =>
+                  setRallyEdge(
+                    {
+                      games: list,
+                      selection: { game: gi, rally: ri, entry: null },
+                      roster,
+                      frame,
+                    },
+                    edge,
+                    to,
+                  ),
+                ),
+              onMoveContact: (gi, ri, ei, to) =>
+                annotateEdit((c) => moveContact(c, ei, to), {
+                  selection: { game: gi, rally: ri, entry: ei },
+                }),
+              onFitRally: () => {
+                if (!fitRally()) fitVideo();
+              },
+            }),
+          }}
         />
       </div>
       <StatusBar

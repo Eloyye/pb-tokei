@@ -77,12 +77,12 @@ export function contextMenuItems(
   };
   const annotate = (
     label: string,
-    shortcut: string,
+    shortcut: string | undefined,
     action: AnnotateAction,
     reason?: string,
   ): MenuItem => ({
     label,
-    shortcut,
+    ...(shortcut === undefined ? {} : { shortcut }),
     command: { kind: "annotate", action },
     disabledReason: annotateOnly ?? reason,
   });
@@ -120,7 +120,10 @@ export function contextMenuItems(
         ),
         annotate("Insert Unseen Rally after", "Shift+U", { type: "unseenRally" }),
         annotate("Delete Rally", "Shift+Backspace", { type: "deleteRally" }),
-        annotate("Mark Done", "Enter", { type: "done" }),
+        // No shortcut for un-Done: Enter stays one-way (#133).
+        rally?.status === "done"
+          ? annotate("Mark In progress", undefined, { type: "undone" })
+          : annotate("Mark Done", "Enter", { type: "done" }),
         fitRally,
         annotate("Rally details", "Shift+S", { type: "rallyForm" }),
       ];

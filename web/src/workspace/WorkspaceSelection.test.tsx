@@ -92,7 +92,9 @@ const MATCH: MatchDetail = {
   done_rallies: 0,
   total_rallies: 1,
   games: [],
-  has_calibration: true,
+  total_segments: 1,
+  mapped_segments: 1,
+  tracked_segments: 1,
   in_progress_rallies: 1,
   last_worked_at: null,
   reviewed: false,
@@ -1259,6 +1261,79 @@ describe("Workspace context menus", () => {
       expect(video.currentTime).toBe(playhead);
     },
   );
+
+  it("un-Dones a Done Rally from its context menu, keeps it selected, and undoes with ⌘Z", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.status = "done";
+    games[0]!.rallies.push(newRally(2));
+    renderAnnotateWorkspace(games);
+    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const menu = openContextMenu(clip, "Rally actions");
+    expectMenuItems(
+      menu,
+      rallyActions.map((item) => (item[0] === "Mark Done" ? ["Mark In progress"] : item)),
+    );
+    fireEvent.click(menu.getByRole("menuitem", { name: "Mark In progress" }));
+    expect(screen.getByText("G1 R1 In progress")).toBeTruthy();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const saved = apiMocks.replaceGames.mock.lastCall![1];
+    expect(saved[0]!.rallies[0]!.status).toBe("in_progress");
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+
+    expectMenuItems(openContextMenu(clip, "Rally actions"), rallyActions);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
+  });
+
+  it("un-Dones the right-clicked Done Rally row, not the selected Rally", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.status = "done";
+    games[0]!.rallies.push(newRally(2));
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    const r2 = await list.findByRole("button", { name: /R2/ });
+    fireEvent.click(r2);
+    expect(r2.getAttribute("aria-pressed")).toBe("true");
+
+    const menu = openContextMenu(list.getByRole("button", { name: /R1/ }), "Rally actions");
+    fireEvent.click(menu.getByRole("menuitem", { name: "Mark In progress" }));
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const saved = apiMocks.replaceGames.mock.lastCall![1];
+    expect(saved[0]!.rallies[0]!.status).toBe("in_progress");
+    expect(saved[0]!.rallies[1]).toEqual(games[0]!.rallies[1]);
+  });
+
+  it("un-Dones a Done Rally by clicking its Inspector Status row; Enter only marks Done", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.status = "done";
+    games[0]!.rallies.push(newRally(2));
+    renderAnnotateWorkspace(games);
+    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    fireEvent.click(clip);
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+
+    // Enter on a Done Rally leaves it Done and moves on.
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.status).toBe("done");
+    expect(clip.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(clip);
+    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.status).toBe("in_progress");
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("● In progress")).toBeTruthy();
+
+    // Clicking Status on a Rally that is not Done only moves the field cursor: no edit, no message.
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
+    await act(async () => {});
+    expect(screen.getByText("● In progress")).toBeTruthy();
+    expect(screen.queryByText(/is not Done/)).toBeNull();
+    expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2);
+  });
 
   it("deletes the right-clicked Shot with the same save, status and undo as Backspace", async () => {
     const games = sampleGames();

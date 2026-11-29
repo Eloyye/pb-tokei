@@ -72,7 +72,7 @@ Home opens with the Continue Match selected. This is the unfinished Match with t
 
 The left panel groups Matches by Tournament and shows each Tournament's date range. Tournaments are ordered by their newest visible Match, and Matches within each Tournament are newest first with undated Matches last. Each row shows the Match Stage, Teams, and Rallies Done out of the total. A blue dot marks the Continue Match. The filter matches Player, Team, Tournament, and Franchise names. Stage counts reflect the name filter.
 
-The selected Match's detail pane shows the Tournament, Teams, Stage, Annotation Mode, and video status. Click the Match date to edit it inline. A valid date saves immediately and clearing the date leaves it as it was. The side column shows Players and handedness, the Pipeline, operator time by workspace, and the Operator Time Ratio. Divide operator minutes by full broadcast minutes. Assisted Annotation has a 0.25 budget under ADR 0004. Gold Annotation has no time budget. The ratio uses the saved broadcast length when footage is offline.
+The selected Match's detail pane shows the Tournament, Teams, Stage, Annotation Mode, and video status. Click the Match date to edit it inline. A valid date saves immediately and clearing the date leaves it as it was. The side column shows Players and handedness, the Pipeline, operator time by workspace, and the Operator Time Ratio. Divide operator minutes by full broadcast minutes. Assisted Annotation has a 0.25 budget under ADR 0004. Gold Annotation has no time budget. The ratio uses the saved broadcast length when footage is offline. The Pipeline's Calibrate step counts the Play Segments that are mapped (a Calibration with a working fit covers the whole segment) and tracked (Player Tracking's Layer 1 cache exists), e.g. `14/14 mapped · 10/14 tracked`, and is done only when the Match has Play Segments and every one is both.
 
 | Match Stage | Condition | Primary action |
 |---|---|---|
@@ -82,7 +82,7 @@ The selected Match's detail pane shows the Tournament, Teams, Stage, Annotation 
 | Review | Assisted Match with all Rallies Done and Review outstanding | **Review** |
 | Done | All steps are complete | **Report** |
 
-For an Assisted Match, **Mark Match reviewed** in the Review status bar confirms the saved Rallies once the video is playable, a Calibration is saved, and every Rally is Done. Editing the Games, changing Match Players, or replacing the full Match record clears the confirmation. Inline date edits preserve it. Gold Matches skip Review.
+For an Assisted Match, **Mark Match reviewed** in the Review status bar confirms the saved Rallies once the video is playable, Calibrate is done (every Play Segment is mapped and tracked), and every Rally is Done. Editing the Games, changing Match Players, or replacing the full Match record clears the confirmation. Inline date edits preserve it. Gold Matches skip Review.
 
 The resume point is the first unfinished Rally in Game and Rally number order, including an empty Rally before an In progress Rally. It appears next to the primary action and in blue in the Games strip. Opening Annotate from Home selects that Rally and seeks to its start frame when one exists. The clickable preview shows that frame from the converted video. For an Unseen Rally or a Match without a resume point, it shows the first frame. If footage is unavailable, the preview shows a court diagram, the next action or live progress, and the terminal command when video is missing.
 
@@ -213,12 +213,14 @@ Rallies are grouped by Game. Each row shows:
 
 The panel header shows Done out of total, with **+ Unseen** (`Shift+U`) and **+ Game** (`Shift+Enter`). Clicking a row, or `PgUp`/`PgDn`, moves to that Rally, selects its first Shot and fits the timeline to it. Clicking the selected Rally's row again deselects the Rally and any Shot. Clicking a Game's header makes it the active Game; an empty Game can be deleted from its header.
 
-Right-click a row to select its Rally and open the same menu as a Rally clip without moving the playhead. The menu includes Rally start and end, Split Rally at playhead, Insert Unseen Rally after, Delete Rally, Mark Done, Fit Rally, and Rally details. Hover a disabled action to see why it is unavailable.
+Right-click a row to select its Rally and open the same menu as a Rally clip without moving the playhead. The menu includes Rally start and end, Split Rally at playhead, Insert Unseen Rally after, Delete Rally, Mark Done (Mark In progress on a Done Rally), Fit Rally, and Rally details. Hover a disabled action to see why it is unavailable.
 
 Status rules (stored on `rallies.status`, ADR 0013):
 
 - A Rally becomes In progress on its first edit.
 - `Enter` marks it Done and moves to the next Rally. On the last Rally it stays selected, and since it is Done, `Space` plays on past its end to find the next Rally.
+- `Enter` on a Rally that is already Done leaves it Done and moves on.
+- To un-Done a Rally, click the Inspector's **Status** row or choose **Mark In progress** from its context menu. It goes back to In progress (never Empty), stays selected, and `⌘Z` undoes it. There is no key for this, so pressing `Enter` through Done Rallies never un-Dones them.
 - Done never locks editing.
 
 Lifecycle:

@@ -153,6 +153,38 @@ class CameraMotionService:
     def cache(self) -> CameraMotionCache:
         return self._cache
 
+    def mapped_segments(
+        self,
+        video_path: Path | None,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+    ) -> int:
+        """How many Play Segments a Calibration with a working fit covers over their whole length.
+
+        This is the Calibrate workspace's mapped property, worked out cheaply for Home: Landmarks
+        clicked off a Calibration's reference frame count only once their registration is cached,
+        and nothing is registered or tracked here.
+        """
+        reg_map = self._cache.landmark_frame_to_ref(
+            video_path, segments, calibrations, cached_only=True
+        )
+        fits: dict[tuple[CameraView, int], bool] = {}
+
+        def fits_court(cal: Calibration) -> bool:
+            key = (cal.camera_view, cal.effective_from_frame)
+            if key not in fits:
+                fits[key] = assess(cal, frame_to_ref=reg_map.get(key)).homography is not None
+            return fits[key]
+
+        mapped = 0
+        for segment in segments:
+            spans = calibration_spans([segment], calibrations)
+            covered = sum(span.frame_count for span in spans)
+            length = segment.end_frame - segment.start_frame + 1
+            if covered == length and all(fits_court(s.calibration) for s in spans):
+                mapped += 1
+        return mapped
+
     def status(
         self,
         match_id: MatchId,

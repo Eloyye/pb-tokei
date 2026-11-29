@@ -414,6 +414,7 @@ function Pipeline({ item: { match, stage } }: { item: HomeMatch }) {
           <li key={step.stage} className="home-pipeline-step" data-state={step.state}>
             <span className="home-step-mark" aria-hidden="true" />
             {step.label}
+            {"detail" in step && <span className="home-step-detail mono">{step.detail}</span>}
             <span className="home-step-state">{STEP_STATE_LABELS[step.state]}</span>
           </li>
         ))}
