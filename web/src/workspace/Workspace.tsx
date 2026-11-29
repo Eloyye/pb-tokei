@@ -40,6 +40,7 @@ import {
   cycleCertainty,
   deleteEntry,
   deleteGame,
+  mergeIntoPreviousGame,
   deleteRally,
   deselectSelection,
   insertUnseenRally,
@@ -71,6 +72,7 @@ import {
   setShotClass,
   splitRally,
   splitRallyReason,
+  setGameEdge,
   startNextGame,
   swapHitterToPartner,
   swapShotTeammates,
@@ -246,6 +248,7 @@ export function Workspace({
   const videoRef = useRef<HTMLVideoElement>(null);
   const [state, controls] = usePlayer(videoRef);
   const { frame, previewFrame, totalFrames, playing, speed } = state;
+  const lastFrame = totalFrames > 0 ? totalFrames - 1 : null;
   const { step, togglePlay, setSpeed } = controls;
   const [gotoOpen, setGotoOpen] = useState(false);
   const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
@@ -519,6 +522,7 @@ export function Workspace({
         selection: clampSelection(list, at.selection ?? rallySelection),
         roster,
         frame: at.frame ?? frame,
+        lastFrame,
       }),
     );
     if (result) setRallySelection(result.selection);
@@ -824,7 +828,11 @@ export function Workspace({
       case "undone":
         return edit(markRallyInProgress);
       case "nextGame":
-        return annotateEdit(startNextGame);
+        return edit(startNextGame);
+      case "mergeGame":
+        return edit((c) => mergeIntoPreviousGame(c, action.game));
+      case "deleteGame":
+        return edit((c) => deleteGame(c, action.game));
       case "addShot":
         return addShotAt(at);
       case "shotClass":
@@ -947,6 +955,9 @@ export function Workspace({
       case "gap":
         selection = { game: target.game, rally: target.rally, entry: target.entry };
         setInspectorTab("shot");
+        break;
+      case "game":
+        selection = { game: target.game, rally: null, entry: null };
         break;
     }
     if (selection) setRallySelection(selection);
@@ -1667,20 +1678,17 @@ export function Workspace({
               }
             },
             ...(showRuleChecks && { issues: ruleIssues, onSelectIssue: jumpToIssue }),
+            onSelectGame: (gi) => setRallySelection({ game: gi, rally: null, entry: null }),
             ...(!calibrating && {
+              // The selection follows the Rally if it moves to another Game (ADR 0017).
               onMoveRallyEdge: (gi, ri, edge, to) =>
-                recording.editGames((list) =>
-                  setRallyEdge(
-                    {
-                      games: list,
-                      selection: { game: gi, rally: ri, entry: null },
-                      roster,
-                      frame,
-                    },
-                    edge,
-                    to,
-                  ),
-                ),
+                annotateEdit((c) => setRallyEdge(c, edge, to), {
+                  selection:
+                    current.game === gi && current.rally === ri
+                      ? current
+                      : { game: gi, rally: ri, entry: null },
+                }),
+              onMoveGameEdge: (gi, edge, to) => annotateEdit((c) => setGameEdge(c, gi, edge, to)),
               onMoveContact: (gi, ri, ei, to) =>
                 annotateEdit((c) => moveContact(c, ei, to), {
                   selection: { game: gi, rally: ri, entry: ei },
@@ -1723,6 +1731,7 @@ export function Workspace({
             workspace,
             hasVideo: totalFrames > 0,
             frame,
+            lastFrame,
             games,
             rally: currentRally,
             entry: selectedEntry(games, current),

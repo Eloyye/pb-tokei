@@ -1429,7 +1429,7 @@ class RallyLog:
         self._insert_games(m, match.games)
 
     def _insert_games(self, m: MatchId, games: Sequence[Game]) -> None:
-        self._many("games", [[m, g.number] for g in games])
+        self._many("games", [[m, g.number, g.start_frame, g.end_frame] for g in games])
         rallies, shots, positions, gaps = [], [], [], []
         for game in games:
             for rally in game.rallies:
@@ -1495,10 +1495,19 @@ class RallyLog:
             )
 
         games: defaultdict[MatchId, list[Game]] = defaultdict(list)
-        for mid, number in self._all(
-            f"SELECT * FROM games WHERE {where} ORDER BY match_id, number", param
+        for mid, number, start_frame, end_frame in self._all(
+            "SELECT match_id, number, start_frame, end_frame "
+            f"FROM games WHERE {where} ORDER BY match_id, number",
+            param,
         ):
-            games[mid].append(Game(number, tuple(rallies[mid, number])))
+            games[mid].append(
+                Game(
+                    number,
+                    tuple(rallies[mid, number]),
+                    start_frame=start_frame,
+                    end_frame=end_frame,
+                )
+            )
         return {mid: tuple(match_games) for mid, match_games in games.items()}
 
     # --- Plumbing -------------------------------------------------------------------------

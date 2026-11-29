@@ -14,7 +14,7 @@ _Avoid_: Event
 A contest between two Teams, made of one or more Games.
 
 **Game**:
-One scored game within a Match, played with side-out scoring.
+One scored game within a Match, played with side-out scoring. A Game spans a stretch of the video, and each Rally belongs to the Game whose span holds it.
 
 **Franchise**:
 An MLP club of four or more Players that fields different Teams in different Matches.

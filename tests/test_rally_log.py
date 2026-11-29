@@ -1097,6 +1097,148 @@ def test_open_ended_and_unseen_rallies_are_valid(log: RallyLog) -> None:
     assert log.get_games(match.id) == games
 
 
+def test_game_bounds_round_trip(log: RallyLog) -> None:
+    match = small_match()
+    log.save_match(match)
+    games = (
+        Game(1, (Rally(1, start_frame=10, end_frame=40),), start_frame=0, end_frame=99),
+        # A gap between Games is allowed, and a Game may still have no bounds.
+        Game(2, (Rally(1, start_frame=200, end_frame=260),), start_frame=150, end_frame=300),
+        Game(3),
+    )
+    log.replace_games(match.id, games)
+    assert log.get_games(match.id) == games
+    assert log.load_match(match.id).games == games
+
+
+@pytest.mark.parametrize(
+    ("games", "message"),
+    [
+        ((Game(1, start_frame=0),), "both a start and an end"),
+        ((Game(1, end_frame=10),), "both a start and an end"),
+        ((Game(1, start_frame=-1, end_frame=10),), "before frame 0"),
+        ((Game(1, start_frame=20, end_frame=10),), "before it starts"),
+        ((Game(1, start_frame=0, end_frame=2**31),), "too large"),
+        (
+            (Game(1, start_frame=0, end_frame=100), Game(2, start_frame=100, end_frame=200)),
+            "overlaps",
+        ),
+        # Bounded Games follow Game number order, skipping Games with no bounds.
+        (
+            (
+                Game(1, start_frame=500, end_frame=600),
+                Game(2),
+                Game(3, start_frame=0, end_frame=100),
+            ),
+            "Game 3 .* comes before Game 1",
+        ),
+    ],
+)
+def test_replacing_games_checks_game_bounds(
+    log: RallyLog, games: tuple[Game, ...], message: str
+) -> None:
+    match = small_match()
+    log.save_match(match)
+    with pytest.raises(ValueError, match=message):
+        log.replace_games(match.id, games)
+    assert log.get_games(match.id) == match.games
+
+
+def test_a_rally_outside_its_game_is_stored_for_the_issues_lane_to_flag(log: RallyLog) -> None:
+    match = small_match()
+    log.save_match(match)
+    games = (Game(1, (Rally(1, start_frame=80, end_frame=120),), start_frame=0, end_frame=99),)
+    log.replace_games(match.id, games)
+    assert log.get_games(match.id) == games
+
+
+def test_the_games_table_refuses_inconsistent_bounds(tmp_path: Path) -> None:
+    path = tmp_path / "bounds.duckdb"
+    match = small_match()
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+    with duckdb.connect(str(path)) as conn:
+        for start, end in ((0, None), (None, 5), (-1, 5), (9, 5)):
+            with pytest.raises(duckdb.ConstraintException):
+                conn.execute(
+                    "UPDATE games SET start_frame = ?, end_frame = ? WHERE match_id = ?",
+                    [start, end, match.id],
+                )
+
+
+def test_opening_an_older_database_gives_games_bounds_from_their_framed_rallies(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "legacy_games.duckdb"
+    match = replace(
+        small_match(),
+        games=(
+            # First to last framed Rally; an open-ended Rally counts by its start.
+            Game(
+                1,
+                (
+                    Rally(1),
+                    Rally(2, start_frame=100, end_frame=180),
+                    Rally(3, start_frame=300),
+                    Rally(4),
+                ),
+            ),
+            # No framed Rallies: no bounds.
+            Game(2, (Rally(1),)),
+            Game(
+                3,
+                (
+                    Rally(1, start_frame=500, end_frame=560),
+                    Rally(2, start_frame=600, end_frame=640),
+                ),
+            ),
+            # Would overlap Game 3: no bounds, so the Issues lane flags its Rallies instead.
+            Game(4, (Rally(1, start_frame=550, end_frame=700),)),
+            Game(5),
+        ),
+    )
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("CREATE TABLE legacy AS SELECT match_id, number FROM games")
+        conn.execute("DROP TABLE games")
+        conn.execute("ALTER TABLE legacy RENAME TO games")
+
+    with RallyLog.open(path) as log:
+        games = log.get_games(match.id)
+    assert [(g.number, g.start_frame, g.end_frame) for g in games] == [
+        (1, 100, 300),
+        (2, None, None),
+        (3, 500, 640),
+        (4, None, None),
+        (5, None, None),
+    ]
+    assert [g.rallies for g in games] == [g.rallies for g in match.games]
+
+    # Opening again leaves the migrated table alone, with a new Rally Log's columns and checks.
+    with RallyLog.open(path) as log:
+        assert log.get_games(match.id) == games
+
+    def game_table(db_path: Path) -> tuple[list[tuple[str, str]], list[str]]:
+        with duckdb.connect(str(db_path)) as conn:
+            columns = conn.execute(
+                "SELECT column_name, data_type FROM duckdb_columns() "
+                "WHERE table_name = 'games' ORDER BY column_index"
+            ).fetchall()
+            checks = conn.execute(
+                "SELECT expression FROM duckdb_constraints() "
+                "WHERE table_name = 'games' AND constraint_type = 'CHECK' ORDER BY expression"
+            ).fetchall()
+        return columns, [c for (c,) in checks]
+
+    fresh = tmp_path / "fresh.duckdb"
+    RallyLog.open(fresh).close()
+    assert game_table(path) == game_table(fresh)
+
+
 def test_replacing_games_checks_every_team_and_player_is_in_the_match(log: RallyLog) -> None:
     match = small_match()
     log.save_match(match)

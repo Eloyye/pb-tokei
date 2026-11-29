@@ -1493,7 +1493,7 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "scoreboard_winner_id": unknown(),
         "entries": [],
     }
-    return {"number": 1, "rallies": [framed, unseen]}
+    return {"number": 1, "start_frame": 100, "end_frame": 160, "rallies": [framed, unseen]}
 
 
 def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
@@ -1504,7 +1504,10 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
         json=[{"start_frame": 0, "end_frame": 500, "camera_view": "main"}],
     )
 
-    games = [a_game(db, match_id), {"number": 2, "rallies": []}]
+    games = [
+        a_game(db, match_id),
+        {"number": 2, "start_frame": None, "end_frame": None, "rallies": []},
+    ]
     response = client.put(f"/api/matches/{match_id}/games", json=games[::-1])
 
     assert response.status_code == 200
@@ -1724,8 +1727,18 @@ def test_invalid_games_are_refused(client: TestClient, db: Path) -> None:
     backwards = json.loads(json.dumps(game))
     backwards["rallies"][0]["end_frame"] = 50
     assert client.put(url, json=[backwards]).status_code == 422
-    duplicate = {"number": 1, "rallies": [rally, rally]}
+    duplicate = {**game, "rallies": [rally, rally]}
     assert client.put(url, json=[duplicate]).status_code == 422
+
+    # Game bounds: one-sided, backwards, and overlapping (ADR 0017).
+    one_sided = {**game, "end_frame": None}
+    assert client.put(url, json=[one_sided]).status_code == 422
+    backwards_game = {**game, "start_frame": 160, "end_frame": 100}
+    assert client.put(url, json=[backwards_game]).status_code == 422
+    overlapping = {"number": 2, "start_frame": 150, "end_frame": 300, "rallies": []}
+    response = client.put(url, json=[game, overlapping])
+    assert response.status_code == 422
+    assert "overlaps" in response.json()["detail"]
 
     assert client.get(url).json() == []
 
@@ -1748,6 +1761,20 @@ def test_game_frames_outside_the_video_are_refused(
 
     assert response.status_code == 422
     assert "outside the video" in response.json()["detail"]
+
+
+def test_game_bounds_outside_the_video_are_refused(
+    client: TestClient, db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    match_id = add_match(db)
+    set_video(db, match_id, footage(tmp_path, converted=True))
+    monkeypatch.setattr("pb_tokei.annotate.app.video_frame_count", lambda _path: 161)
+    game = {**a_game(db, match_id), "end_frame": 161}
+
+    response = client.put(f"/api/matches/{match_id}/games", json=[game])
+
+    assert response.status_code == 422
+    assert "Game 1 end frame 161 is outside the video" in response.json()["detail"]
 
 
 def test_game_frames_up_to_the_last_one_are_accepted(

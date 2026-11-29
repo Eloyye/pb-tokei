@@ -47,8 +47,9 @@ function rally(number: number, fields: Partial<Rally> = {}): Rally {
   return numberShots(base);
 }
 
+/** A Game spanning every frame, so these tests see no Game-bounds issues. */
 function game(rallies: Rally[], number = 1): Game {
-  return { number, rallies };
+  return { number, start_frame: 0, end_frame: 2 ** 31 - 1, rallies };
 }
 
 describe("ruleChecks: Shot-level checks", () => {

@@ -1224,12 +1224,20 @@ export interface components {
        */
       tournament_id: string;
     };
-    /** GameIO */
+    /**
+     * GameIO
+     * @description A Game: its span on the video (both frames inclusive, or both null with no bounds yet)
+     *     and its Rallies (ADR 0017).
+     */
     GameIO: {
+      /** End Frame */
+      end_frame: number | null;
       /** Number */
       number: number;
       /** Rallies */
       rallies: components["schemas"]["RallyIO"][];
+      /** Start Frame */
+      start_frame: number | null;
     };
     /**
      * GameProgress

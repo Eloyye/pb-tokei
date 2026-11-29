@@ -94,7 +94,7 @@ const GROUPS: [string, [string[], string][]][] = [
       [["⇧U"], "Insert an Unseen Rally after this one"],
       [["⇧⌫"], "Delete the selected Rally"],
       [["Enter"], "Mark the Rally Done and go to the next"],
-      [["⇧Enter"], "Start the next Game"],
+      [["⇧Enter"], "Start the next Game at the playhead (not inside a Rally)"],
       [["PgUp", "PgDn"], "Previous / next Rally"],
       [["F8", "⇧F8"], "Next / previous rule issue"],
       [["Space"], "Play; pauses at the Rally's end (again replays it until Done)"],
