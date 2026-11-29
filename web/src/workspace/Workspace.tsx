@@ -246,9 +246,14 @@ export function Workspace({
   resume?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [state, controls] = usePlayer(videoRef);
+  const [state, controls] = usePlayer(videoRef, match.video_frames);
   const { frame, previewFrame, totalFrames, playing, speed } = state;
-  const lastFrame = totalFrames > 0 ? totalFrames - 1 : null;
+  const lastFrame =
+    totalFrames > 0
+      ? totalFrames - 1
+      : match.video_frames !== null && match.video_frames > 0
+        ? match.video_frames - 1
+        : null;
   const { step, togglePlay, setSpeed } = controls;
   const [gotoOpen, setGotoOpen] = useState(false);
   const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
@@ -1692,7 +1697,7 @@ export function Workspace({
               }
             },
             ...(showRuleChecks && { issues: ruleIssues, onSelectIssue: jumpToIssue }),
-            onSelectGame: (gi) => setRallySelection({ game: gi, rally: null, entry: null }),
+            onSelectGame: (gi) => changeRallySelection({ game: gi, rally: null, entry: null }),
             ...(!calibrating && {
               // The selection follows the Rally if it moves to another Game (ADR 0017).
               onMoveRallyEdge: (gi, ri, edge, to) =>

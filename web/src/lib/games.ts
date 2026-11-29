@@ -57,11 +57,25 @@ export function gameHoldingRally(games: readonly Game[], rally: Rally): number {
 }
 
 /** The index of the bounded Game nearest `index` in `direction`, or -1. */
-function boundedNeighbour(games: readonly Game[], index: number, direction: 1 | -1): number {
+export function boundedNeighbour(games: readonly Game[], index: number, direction: 1 | -1): number {
   for (let i = index + direction; i >= 0 && i < games.length; i += direction) {
     if (boundsOf(games[i]!)) return i;
   }
   return -1;
+}
+
+/**
+ * Extends a bounded Game's end to cover `frame` when no later bounded Game is in the way
+ * (for example, continuing to annotate a migrated Match past its last migrated Rally).
+ */
+export function extendGameEnd(games: Game[], gameIndex: number, frame: number): Game[] {
+  const game = games[gameIndex];
+  if (!game || game.end_frame === null || frame <= game.end_frame) return games;
+  const next = boundedNeighbour(games, gameIndex, 1);
+  if (next >= 0 && games[next]!.start_frame! <= frame) return games;
+  const updated = [...games];
+  updated[gameIndex] = { ...game, end_frame: frame };
+  return updated;
 }
 
 /** A framed Rally and the Unseen Rallies that move with it. */
@@ -248,7 +262,7 @@ function firstFramedStart(game: Game): number | null {
   return game.rallies.find(isFramed)?.start_frame ?? null;
 }
 
-function lastFramedEnd(games: readonly Game[]): number | null {
+export function lastFramedEnd(games: readonly Game[]): number | null {
   let last: number | null = null;
   for (const game of games) {
     for (const rally of game.rallies) {
@@ -276,7 +290,8 @@ export function planNextGame(
   const cut = rallyCutAt(games, frame);
   if (games.length === 0) {
     if (cut) return { ok: false, reason: cutReason(cut, frame), number: 1 };
-    const bounds = lastFrame === null ? null : { start_frame: frame, end_frame: lastFrame };
+    const bounds =
+      lastFrame === null ? null : { start_frame: frame, end_frame: Math.max(frame, lastFrame) };
     return { ok: true, ended: null, games: [newGame(1, bounds)], created: 0 };
   }
 
@@ -297,26 +312,39 @@ export function planNextGame(
   const game = games[current]!;
   const number = game.number + 1;
   if (cut) return { ok: false, reason: cutReason(cut, frame), number };
-  const start = starts[current] ?? 0;
+  const previous = games[boundedNeighbour(games, current, -1)];
+  const minStart = previous ? previous.end_frame! + 1 : 0;
+  const rawStart = starts[current] ?? 0;
+  const start = Math.max(rawStart, minStart);
   if (frame <= start) {
     return {
       ok: false,
       reason:
-        frame === start
-          ? `Game ${game.number} already starts at frame ${frame}`
-          : `Move the playhead past Game ${game.number}'s start (frame ${start})`,
+        previous && rawStart < minStart
+          ? `No room for Game ${game.number} after Game ${previous.number} (ends at frame ${previous.end_frame}): move the playhead past frame ${minStart}`
+          : frame === start
+            ? `Game ${game.number} already starts at frame ${frame}`
+            : `Move the playhead past Game ${game.number}'s start (frame ${start})`,
       number,
     };
   }
 
-  const nextStart = starts.slice(current + 1).find((s) => s !== null) ?? null;
+  let nextStart: number | null = null;
+  for (let i = current + 1; i < starts.length; i++) {
+    const candidate = starts[i];
+    if (candidate != null && (nextStart === null || candidate < nextStart)) {
+      nextStart = candidate;
+    }
+  }
   const end = game.end_frame;
   const newEnd =
     end !== null && end >= frame
       ? end
       : nextStart !== null
         ? nextStart - 1
-        : (lastFrame ?? Math.max(frame, lastFramedEnd(games) ?? frame));
+        : lastFrame !== null
+          ? Math.max(frame, lastFrame)
+          : Math.max(frame, lastFramedEnd(games) ?? frame);
   const ended: Game = {
     ...game,
     start_frame: start,

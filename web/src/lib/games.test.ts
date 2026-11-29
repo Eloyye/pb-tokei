@@ -158,6 +158,82 @@ describe("nesting Rallies into Games (ADR 0017)", () => {
     expect(ended.games[1]!.rallies[0]!.end_frame).toBe(1300);
     expect(ended.selection).toEqual({ game: 1, rally: 0, entry: null });
   });
+
+  it("extends a migrated Game's end on Shift+I and Shift+O unless a later Game is in the way", () => {
+    // Migrated Match: each Game ends on its last framed Rally (open Rally 2 ends at its start).
+    const migrated = [
+      newGame(1, { start_frame: 100, end_frame: 300 }, [framed(1, 100, 180), framed(2, 300, null)]),
+    ];
+    // Closing the migrated open-ended Rally extends Game 1 so it doesn't straddle.
+    const closed = markRallyEnd(ctx(migrated, { game: 0, rally: 1, entry: null }, 420));
+    expect(closed.games[0]!.end_frame).toBe(420);
+    expect(checkMatch(closed.games, ROSTER).filter((i) => i.field === "frames")).toEqual([]);
+
+    // Starting and ending another Rally past the migrated end extends Game 1 cleanly.
+    const started = markRallyStart(ctx(closed.games, closed.selection, 550));
+    expect(started.games[0]!.end_frame).toBe(550);
+    const finished = markRallyEnd(ctx(started.games, started.selection, 680));
+    expect(finished.games[0]!.end_frame).toBe(680);
+    expect(checkMatch(finished.games, ROSTER).filter((i) => i.field === "frames")).toEqual([]);
+
+    // In a multi-Game migrated Match, Shift+I past Game 2 extends Game 2 even with Game 1 active.
+    const twoGames = [
+      newGame(1, { start_frame: 100, end_frame: 300 }, [framed(1, 100, 180), framed(2, 300, null)]),
+      newGame(2, { start_frame: 500, end_frame: 640 }, [framed(1, 500, 640)]),
+    ];
+    const afterGame2 = markRallyStart(ctx(twoGames, NO_SELECTION, 720));
+    expect(afterGame2.games[1]!.end_frame).toBe(720);
+    expect(starts(afterGame2.games[1]!)).toEqual([500, 720]);
+    expect(afterGame2.selection).toEqual({ game: 1, rally: 1, entry: null });
+    expect(checkMatch(afterGame2.games, ROSTER).filter((i) => i.field === "frames")).toEqual([]);
+
+    // Closing Game 1's open Rally into Game 2 must not extend Game 1 across Game 2.
+    const blocked = markRallyEnd(ctx(twoGames, { game: 0, rally: 1, entry: null }, 520));
+    // Blocked because G2 R1 starts at 500.
+    expect(blocked.games).toBe(twoGames);
+    const intoGame2 = [
+      newGame(1, { start_frame: 100, end_frame: 300 }, [framed(1, 300, null)]),
+      newGame(2, { start_frame: 500, end_frame: 640 }, [framed(1, 560, 640)]),
+    ];
+    const straddling = markRallyEnd(ctx(intoGame2, { game: 0, rally: 0, entry: null }, 520));
+    expect(straddling.games[0]!.end_frame).toBe(300);
+    expect(checkMatch(straddling.games, ROSTER).map((i) => i.code)).toContain(
+      "rally_straddles_game",
+    );
+  });
+
+  it("checks every Game's Rallies for overlap on Shift+I and Shift+O", () => {
+    const games = [
+      newGame(1, { start_frame: 0, end_frame: 999 }, [
+        framed(1, 100, 200),
+        framed(2, 990, 1010), // straddles into Game 2
+      ]),
+      newGame(2, { start_frame: 1000, end_frame: 2999 }, [framed(1, 1200, 1300)]),
+    ];
+
+    // Shift+I at frame 1005 picks Game 2 by span, yet must see G1 R2 and refuse to overlap it.
+    const insideOther = markRallyStart(ctx(games, NO_SELECTION, 1005));
+    expect(insideOther.games).toBe(games);
+    expect(insideOther.selection).toEqual({ game: 0, rally: 1, entry: null });
+    expect(insideOther.message).toBe("The playhead is inside G1 R2");
+
+    // Moving a selected Rally's start inside another Game's Rally is also refused.
+    const moveIntoOther = markRallyStart(ctx(games, { game: 1, rally: 0, entry: null }, 1005));
+    expect(moveIntoOther.games).toBe(games);
+    expect(moveIntoOther.message).toBe("Frame 1005 is inside G1 R2");
+
+    // Shift+O extending an open Rally in Game 1 into or across a Rally in Game 2 is refused.
+    const withOpen = [
+      newGame(1, { start_frame: 0, end_frame: 999 }, [framed(1, 900, null)]),
+      newGame(2, { start_frame: 1000, end_frame: 2999 }, [framed(1, 1200, 1300)]),
+    ];
+    const endInside = markRallyEnd(ctx(withOpen, { game: 0, rally: 0, entry: null }, 1250));
+    expect(endInside.games).toBe(withOpen);
+    expect(endInside.message).toBe("Rallies can't overlap: G2 R1 is in the way");
+    const endAcross = markRallyEnd(ctx(withOpen, { game: 0, rally: 0, entry: null }, 1400));
+    expect(endAcross.games).toBe(withOpen);
+    expect(endAcross.message).toBe("Rallies can't overlap: G2 R1 is in the way");
+  });
 });
 
 describe("Game edges", () => {
@@ -296,6 +372,60 @@ describe("Start Game N + 1 at the playhead", () => {
     });
   });
 
+  it("never overlaps the previous bounded Game when ending an unbounded Game (migration overlap)", () => {
+    const migrationOverlap = [
+      newGame(1, { start_frame: 100, end_frame: 300 }, [framed(1, 100, 180)]),
+      newGame(2, null, []),
+      newGame(3, { start_frame: 500, end_frame: 640 }, [framed(1, 500, 560), framed(2, 600, 640)]),
+      // Left unbounded by migration because its Rally starts before Game 3 ends.
+      newGame(4, null, [framed(1, 550, 700)]),
+    ];
+    const ok = planNextGame(migrationOverlap, 800, 9999);
+    expect(ok.ok).toBe(true);
+    expect(ok.ok && ok.games.map((g) => [g.number, g.start_frame, g.end_frame])).toEqual([
+      [1, 100, 300],
+      [2, null, null],
+      [3, 500, 640],
+      [4, 641, 799],
+      [5, 800, 9999],
+    ]);
+
+    // When the playhead leaves no room after Game 3, block with a reason instead of overlapping.
+    const tight = [
+      newGame(3, { start_frame: 500, end_frame: 640 }, [framed(1, 500, 560)]),
+      newGame(4, null, [framed(1, 550, 600)]),
+    ];
+    expect(planNextGame(tight, 641, 9999)).toEqual({
+      ok: false,
+      reason:
+        "No room for Game 4 after Game 3 (ends at frame 640): move the playhead past frame 641",
+      number: 5,
+    });
+    expect(planNextGame(tight, 620, 9999)).toEqual({
+      ok: false,
+      reason:
+        "No room for Game 4 after Game 3 (ends at frame 640): move the playhead past frame 641",
+      number: 5,
+    });
+
+    // A later unbounded Game with a late Rally must not hide an earlier bounded Game's start.
+    const lateUnbounded = [
+      newGame(1, { start_frame: 0, end_frame: 400 }, [framed(1, 100, 200)]),
+      newGame(2, null, [framed(1, 900, 950)]),
+      newGame(3, { start_frame: 600, end_frame: 800 }, [framed(1, 650, 700)]),
+    ];
+    const inserted = planNextGame(lateUnbounded, 450, 9999);
+    expect(inserted.ok).toBe(true);
+    expect(
+      inserted.ok && inserted.games.map((g) => [g.number, g.start_frame, g.end_frame]),
+    ).toEqual([
+      [1, 0, 400],
+      [2, 450, 599],
+      [3, null, null],
+      [4, 600, 800],
+    ]);
+  });
+
   it("finds the Game holding a frame", () => {
     const split = startNextGame(ctx(games, NO_SELECTION, 500)).games;
     expect([gameAtFrame(split, 10), gameAtFrame(split, 500), gameAtFrame([], 0)]).toEqual([
@@ -332,6 +462,29 @@ describe("Merge into previous Game", () => {
     expect(edit.message).toBe("Game 2 merged into Game 1 (⌘Z to undo)");
     const history = commit(startHistory(games), edit.games);
     expect(undo(history).present).toBe(games);
+  });
+
+  it("extends a bounded previous Game over an unbounded Game's framed Rallies without overlapping the next Game", () => {
+    const migrationOverlap = [
+      newGame(1, { start_frame: 500, end_frame: 640 }, [framed(1, 500, 560), framed(2, 600, 640)]),
+      newGame(2, null, [framed(1, 550, 700)]),
+    ];
+    const merged = mergeIntoPreviousGame(ctx(migrationOverlap), 1);
+    expect(merged.games.map((g) => [g.number, g.start_frame, g.end_frame])).toEqual([
+      [1, 500, 700],
+    ]);
+    expect(checkMatch(merged.games, ROSTER).filter((i) => i.field === "frames")).toEqual([]);
+
+    // Clamped below the next bounded Game's start when one follows.
+    const withNext = [
+      ...migrationOverlap,
+      newGame(3, { start_frame: 680, end_frame: 900 }, [framed(1, 720, 800)]),
+    ];
+    const clamped = mergeIntoPreviousGame(ctx(withNext), 1);
+    expect(clamped.games.map((g) => [g.number, g.start_frame, g.end_frame])).toEqual([
+      [1, 500, 679],
+      [2, 680, 900],
+    ]);
   });
 
   it("has no previous Game for Game 1", () => {

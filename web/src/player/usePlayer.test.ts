@@ -50,9 +50,9 @@ class FakeVideo extends EventTarget {
 
 let video: FakeVideo;
 
-function renderPlayer() {
+function renderPlayer(knownFrames: number | null = null) {
   const ref = { current: video as unknown as HTMLVideoElement };
-  const { result } = renderHook(() => usePlayer(ref));
+  const { result } = renderHook(() => usePlayer(ref, knownFrames));
   video.loadMetadata();
   return {
     state: () => result.current[0],
@@ -197,6 +197,14 @@ describe("usePlayer", () => {
 
     expect(video.play).not.toHaveBeenCalled();
     expect(player.state().playing).toBe(false);
+  });
+
+  it("caps container duration to the server's known frame count", () => {
+    const player = renderPlayer(598);
+
+    expect(player.state().totalFrames).toBe(598);
+    act(() => player.controls().seek(10_000));
+    expect(player.state().frame).toBe(597);
   });
 
   it("sets the playback rate", () => {

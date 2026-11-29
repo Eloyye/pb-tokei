@@ -103,6 +103,7 @@ const MATCH: MatchDetail = {
   original_present: true,
   footage_dir: "/data/footage",
   source_video_path: null,
+  video_frames: null,
   tournament_id: "t-1",
   tour: "ppa",
   franchise_match_id: null,
@@ -1743,6 +1744,31 @@ describe("Workspace context menus", () => {
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, split));
     fireEvent.keyDown(window, { key: "z", metaKey: true });
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
+  });
+
+  it("caps Game 1's end to the server's video_frames when container duration runs longer", async () => {
+    // Video duration is 20s (1200 frames), while OpenCV reports 1195 frames (0..1194).
+    renderWorkspace("annotate", [], { match: { ...MATCH, video_frames: 1195 } });
+    await screen.findByText(/No Rally selected/);
+
+    fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const saved = apiMocks.replaceGames.mock.lastCall![1];
+    expect(saved.map((g) => [g.number, g.start_frame, g.end_frame])).toEqual([[1, 0, 1194]]);
+  });
+
+  it("closes an open Rally inline editor when clicking a Game span on the Games lane", async () => {
+    const games = sampleGames();
+    games[0] = { ...games[0]!, start_frame: 0, end_frame: 1199 };
+    const { container } = renderAnnotateWorkspace(games);
+    const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
+    fireEvent.click(await within(rallyList).findByRole("button", { name: /R1/ }));
+
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    expect(screen.getByRole("textbox", { name: "Score called" })).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("Game 1: frames 0–1199"));
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
   });
 
   it("splits a non-G1-R1 Rally (G2 R2) from its context menu without touching earlier Rallies", async () => {

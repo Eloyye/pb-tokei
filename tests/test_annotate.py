@@ -196,6 +196,8 @@ def test_broadcast_duration_backfills_and_survives_offline_footage(
     assert live["video_status"] == "ready"
     assert live["broadcast_seconds"] == 60
     assert live["operator_time_ratio"] == 0
+    if not list_view:
+        assert live["video_frames"] == 3600
     with RallyLog.open(db) as log:
         assert log.load_match(match_id).source_video_frames == 3600
 
@@ -215,6 +217,7 @@ def test_broadcast_duration_backfills_and_survives_offline_footage(
     offline = client.get(f"/api/matches/{match_id}").json()
     assert offline["video_status"] == "not_converted"
     assert offline["broadcast_seconds"] == 60
+    assert offline["video_frames"] == 3600
     assert offline["operator_time_ratio"] == 0.25
 
 

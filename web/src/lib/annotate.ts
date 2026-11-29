@@ -17,13 +17,18 @@ import type {
 } from "../api/client";
 import { clampCourtPoint } from "./courtView";
 import {
+  boundedNeighbour,
   boundsOf,
+  extendGameEnd,
+  type GameBounds,
   type GameEdge,
   gameAtFrame,
+  lastFramedEnd,
   moveGameEdge,
   nestRallies,
   newGame,
   planNextGame,
+  rallySpan,
   withGameEdge,
 } from "./games";
 import {
@@ -275,16 +280,44 @@ function nested(ctx: AnnotateContext, edit: AnnotateEdit): AnnotateEdit {
   return { games, selection, message };
 }
 
-/** Whether `frame` is inside a framed Rally (other than `except`); its index if so. */
-function rallyContaining(rallies: readonly Rally[], frame: number, except: number | null): number {
-  return rallies.findIndex(
-    (r, i) =>
-      i !== except &&
-      r.start_frame !== null &&
-      r.end_frame !== null &&
-      r.start_frame <= frame &&
-      frame <= r.end_frame,
-  );
+/** A framed Rally (other than `except`) whose span holds `frame`, across every Game. */
+function rallyContaining(
+  games: readonly Game[],
+  frame: number,
+  except: { game: number; rally: number } | null,
+): { gameIndex: number; rallyIndex: number; game: Game; rally: Rally } | undefined {
+  for (let gi = 0; gi < games.length; gi++) {
+    const game = games[gi]!;
+    for (let ri = 0; ri < game.rallies.length; ri++) {
+      if (except && gi === except.game && ri === except.rally) continue;
+      const rally = game.rallies[ri]!;
+      const span = rallySpan(rally);
+      if (span && span[0] <= frame && frame <= span[1]) {
+        return { gameIndex: gi, rallyIndex: ri, game, rally };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A framed Rally (other than `except`) starting within `[start, end]`, across every Game. */
+function rallyStartingIn(
+  games: readonly Game[],
+  start: number,
+  end: number,
+  except: { game: number; rally: number },
+): { game: Game; rally: Rally } | undefined {
+  for (let gi = 0; gi < games.length; gi++) {
+    const game = games[gi]!;
+    for (let ri = 0; ri < game.rallies.length; ri++) {
+      if (gi === except.game && ri === except.rally) continue;
+      const rally = game.rallies[ri]!;
+      if (rally.start_frame !== null && rally.start_frame >= start && rally.start_frame <= end) {
+        return { game, rally };
+      }
+    }
+  }
+  return undefined;
 }
 
 /** Moves the Rally at `index` among the framed Rallies by start frame; returns its new index. */
@@ -459,15 +492,25 @@ function startRally(ctx: AnnotateContext): AnnotateEdit {
   const rally = selectedRally(ctx.games, ctx.selection);
   const startTarget = rally && rallyStartTarget(rally, frame);
   const movesSelected = Boolean(rally && rallyIndex !== null && startTarget?.targetsSelectedRally);
-  // A new Rally goes into the Game that holds the playhead, or else the active Game.
+  // A new Rally goes into the Game that holds the playhead; past a later bounded Game it joins
+  // the last bounded Game before the playhead rather than an earlier active Game.
   const holding = movesSelected ? -1 : gameAtFrame(ctx.games, frame);
-  const gameIndex = holding >= 0 ? holding : ctx.selection.game;
+  const lastBefore =
+    movesSelected || holding >= 0
+      ? -1
+      : ctx.games.findLastIndex((g) => g.end_frame !== null && g.end_frame < frame);
+  const gameIndex =
+    holding >= 0
+      ? holding
+      : !movesSelected && lastBefore > ctx.selection.game
+        ? lastBefore
+        : ctx.selection.game;
   const game = ctx.games[gameIndex]!;
 
   if (rally && rallyIndex !== null && startTarget?.targetsSelectedRally) {
-    const inside = rallyContaining(game.rallies, frame, rallyIndex);
-    if (inside >= 0) {
-      return unchanged(ctx, `Frame ${frame} is inside ${rallyLabel(game, game.rallies[inside]!)}`);
+    const inside = rallyContaining(ctx.games, frame, { game: gameIndex, rally: rallyIndex });
+    if (inside) {
+      return unchanged(ctx, `Frame ${frame} is inside ${rallyLabel(inside.game, inside.rally)}`);
     }
     if (startTarget.disabledReason) {
       return unchanged(ctx, startTarget.disabledReason);
@@ -479,7 +522,11 @@ function startRally(ctx: AnnotateContext): AnnotateEdit {
       status: rally.status === "empty" ? "in_progress" : rally.status,
     };
     const at = placeChronologically(rallies, rallyIndex);
-    const games = withGame(ctx, gameIndex, rallies, Math.min(at, rallyIndex) - 1);
+    const games = extendGameEnd(
+      withGame(ctx, gameIndex, rallies, Math.min(at, rallyIndex) - 1),
+      gameIndex,
+      frame,
+    );
     return {
       games,
       selection: { ...ctx.selection, rally: at },
@@ -489,18 +536,18 @@ function startRally(ctx: AnnotateContext): AnnotateEdit {
   if (rally && rally.end_frame === null) {
     return unchanged(ctx, "Close this Rally with Shift+O before starting the next");
   }
-  const inside = rallyContaining(game.rallies, frame, null);
-  if (inside >= 0) {
+  const inside = rallyContaining(ctx.games, frame, null);
+  if (inside) {
     return {
-      ...unchanged(ctx, `The playhead is inside ${rallyLabel(game, game.rallies[inside]!)}`),
-      selection: selectRally(ctx.games, gameIndex, inside),
+      ...unchanged(ctx, `The playhead is inside ${rallyLabel(inside.game, inside.rally)}`),
+      selection: selectRally(ctx.games, inside.gameIndex, inside.rallyIndex),
     };
   }
   const rallies = [...game.rallies];
   let at = rallies.findIndex((r) => r.start_frame !== null && r.start_frame > frame);
   if (at < 0) at = rallies.length;
   rallies.splice(at, 0, newRally(at + 1, frame));
-  const games = withGame(ctx, gameIndex, rallies, at - 1);
+  const games = extendGameEnd(withGame(ctx, gameIndex, rallies, at - 1), gameIndex, frame);
   const created = games[gameIndex]!.rallies[at]!;
   return {
     games,
@@ -525,23 +572,23 @@ function endRally(ctx: AnnotateContext): AnnotateEdit {
     return unchanged(ctx, `A Rally can't end before it starts (frame ${rally.start_frame})`);
   }
   const game = ctx.games[selection.game]!;
-  const inside = rallyContaining(game.rallies, frame, selection.rally);
-  const overlapping = game.rallies.findIndex(
-    (r, i) =>
-      i !== selection.rally &&
-      r.start_frame !== null &&
-      r.start_frame > rally.start_frame! &&
-      r.start_frame <= frame,
-  );
-  if (inside >= 0 || overlapping >= 0) {
-    const other = game.rallies[inside >= 0 ? inside : overlapping]!;
-    return unchanged(ctx, `Rallies can't overlap: ${rallyLabel(game, other)} is in the way`);
+  const except = { game: selection.game, rally: selection.rally };
+  const blocker =
+    rallyContaining(ctx.games, frame, except) ??
+    rallyStartingIn(ctx.games, rally.start_frame, frame, except);
+  if (blocker) {
+    return unchanged(
+      ctx,
+      `Rallies can't overlap: ${rallyLabel(blocker.game, blocker.rally)} is in the way`,
+    );
   }
   const last = lastShotFrame(rally);
   const edit = editRally(ctx, (r) => ({ ...r, end_frame: frame }));
+  const games = extendGameEnd(edit.games, selection.game, frame);
   const label = rallyLabel(game, rally);
   return {
     ...edit,
+    games,
     message:
       last !== null && frame < last
         ? `${label} now ends at frame ${frame}, before its last Shot (frame ${last})`
@@ -798,10 +845,21 @@ export function mergeIntoPreviousGame(ctx: AnnotateContext, gameIndex: number): 
   const previous = ctx.games[gameIndex - 1]!;
   const earlier = boundsOf(previous);
   const later = boundsOf(game);
-  const bounds =
-    earlier && later
-      ? { start_frame: earlier.start_frame, end_frame: later.end_frame }
-      : (earlier ?? later);
+  let bounds: GameBounds | null;
+  if (earlier && later) {
+    bounds = { start_frame: earlier.start_frame, end_frame: later.end_frame };
+  } else if (earlier) {
+    const rallyEnd = lastFramedEnd([game]);
+    const nextBounded = ctx.games[boundedNeighbour(ctx.games, gameIndex, 1)];
+    const maxEnd = nextBounded ? nextBounded.start_frame! - 1 : Infinity;
+    const endFrame =
+      rallyEnd === null
+        ? earlier.end_frame
+        : Math.min(Math.max(earlier.end_frame, rallyEnd), maxEnd);
+    bounds = { start_frame: earlier.start_frame, end_frame: endFrame };
+  } else {
+    bounds = later;
+  }
   const merged = normalizeGame(
     {
       ...previous,

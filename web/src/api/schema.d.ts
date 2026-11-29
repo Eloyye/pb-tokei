@@ -1517,6 +1517,8 @@ export interface components {
       tournament_id: string;
       /** Tracked Segments */
       tracked_segments: number;
+      /** Video Frames */
+      video_frames: number | null;
       video_status: components["schemas"]["VideoStatus"];
     };
     /** MatchFilterOptions */
