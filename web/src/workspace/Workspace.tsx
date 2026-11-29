@@ -44,6 +44,7 @@ import {
   deselectSelection,
   insertUnseenRally,
   markRallyDone,
+  markRallyInProgress,
   markRallyEnd,
   markRallyStart,
   moveContact,
@@ -820,6 +821,8 @@ export function Workspace({
         if (result && result.selection.rally !== activeSelection.rally) goToRally(result.selection);
         return;
       }
+      case "undone":
+        return edit(markRallyInProgress);
       case "nextGame":
         return annotateEdit(startNextGame);
       case "addShot":

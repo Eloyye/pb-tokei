@@ -187,6 +187,7 @@ export type AnnotateAction =
   | { type: "unseenRally" }
   | { type: "deleteRally" }
   | { type: "done" }
+  | { type: "undone" }
   | { type: "nextGame" }
   | { type: "addShot" }
   | { type: "shotClass"; value: "soft" | "hard" | "lob" | "overhead" }

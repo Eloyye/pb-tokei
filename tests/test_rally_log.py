@@ -1043,6 +1043,13 @@ def test_match_summary_counts_done_and_total_rallies(log: RallyLog) -> None:
     summary = log.get_match_summary(match.id)
     assert (summary.done_rallies, summary.total_rallies) == (1, 3)
 
+    # Un-Done (#133): a Done Rally saved back as In progress drops out of the Done count.
+    (game,) = log.get_games(match.id)
+    undone = (replace(game.rallies[0], status=RallyStatus.IN_PROGRESS), *game.rallies[1:])
+    log.replace_games(match.id, (replace(game, rallies=undone),))
+    summary = log.get_match_summary(match.id)
+    assert (summary.done_rallies, summary.total_rallies) == (0, 3)
+
     log.replace_games(match.id, ())
     summary = log.get_match_summary(match.id)
     assert (summary.done_rallies, summary.total_rallies) == (0, 0)

@@ -105,7 +105,14 @@ export function contextMenuItems(
         ),
         annotate("Insert Unseen Rally after", "Shift+U", { type: "unseenRally" }),
         annotate("Delete Rally", "Shift+Backspace", { type: "deleteRally" }),
-        annotate("Mark Done", "Enter", { type: "done" }),
+        // No shortcut for un-Done: Enter stays one-way (#133).
+        rally?.status === "done"
+          ? {
+              label: "Mark In progress",
+              command: { kind: "annotate", action: { type: "undone" } },
+              disabledReason: annotateOnly,
+            }
+          : annotate("Mark Done", "Enter", { type: "done" }),
         fitRally,
         annotate("Rally details", "Shift+S", { type: "rallyForm" }),
       ];

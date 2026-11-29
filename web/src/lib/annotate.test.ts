@@ -11,6 +11,7 @@ import {
   deselectSelection,
   insertUnseenRally,
   markRallyDone,
+  markRallyInProgress,
   markRallyEnd,
   markRallyStart,
   moveContact,
@@ -167,6 +168,49 @@ describe("framing Rallies", () => {
     const last = markRallyDone(ctx(done.games, done.selection));
     expect(last.selection.rally).toBe(1);
     expect(last.message).toMatch(/Space plays on/);
+  });
+
+  it("Enter on a Done Rally leaves it Done and moves on", () => {
+    const edit = run([
+      [100, markRallyStart],
+      [400, markRallyEnd],
+      [600, markRallyStart],
+      [900, markRallyEnd],
+    ]);
+    const first = { game: 0, rally: 0, entry: null };
+    const done = markRallyDone(ctx(edit.games, first));
+    const again = markRallyDone(ctx(done.games, first));
+    expect(again.games[0]!.rallies[0]!.status).toBe("done");
+    expect(again.selection.rally).toBe(1);
+  });
+
+  it("un-Done returns a Done Rally to In progress and keeps it selected", () => {
+    const edit = run([
+      [100, markRallyStart],
+      [400, markRallyEnd],
+      [600, markRallyStart],
+      [900, markRallyEnd],
+    ]);
+    const first = { game: 0, rally: 0, entry: null };
+    const done = markRallyDone(ctx(edit.games, first));
+    const before = structuredClone(done.games);
+    const undone = markRallyInProgress(ctx(done.games, first));
+    expect(undone.games[0]!.rallies[0]!.status).toBe("in_progress");
+    expect(undone.games[0]!.rallies[1]).toBe(done.games[0]!.rallies[1]);
+    expect(undone.selection).toEqual(first);
+    expect(undone.message).toBe("G1 R1 In progress");
+    expect(done.games).toEqual(before);
+
+    // An empty Rally that was marked Done still comes back In progress, never Empty.
+    const empty = markRallyDone(ctx([{ number: 1, rallies: [newRally(1)] }], first));
+    expect(markRallyInProgress(ctx(empty.games, first)).games[0]!.rallies[0]!.status).toBe(
+      "in_progress",
+    );
+
+    const notDone = markRallyInProgress(ctx(undone.games, first));
+    expect(notDone.games).toBe(undone.games);
+    expect(notDone.message).toMatch(/is not Done/);
+    expect(markRallyInProgress(ctx(edit.games, NO_SELECTION)).message).toMatch(/Select a Rally/);
   });
 
   it("navigates Rallies across Games and Shots within a Rally", () => {
