@@ -307,21 +307,30 @@ function lastShotFrame(rally: Rally): number | null {
 
 export type RallyEdge = "start" | "end";
 
-/** The nearest legal frame for a Rally edge drag, and why it stopped there. */
-export function moveRallyEdge(
+type RallyEdgeLimits =
+  | { ok: false; frame: number | null; reason: string }
+  | {
+      ok: true;
+      start: boolean;
+      low: number;
+      high: number;
+      outerReason: string;
+      innerLabel: string;
+    };
+
+function rallyEdgeLimits(
   games: readonly Game[],
   selection: Selection,
   edge: RallyEdge,
-  frame: number,
-): { frame: number | null; reason: string | null } {
+): RallyEdgeLimits {
   const rally = selectedRally(games, selection);
   if (!rally || rally.start_frame === null) {
-    return { frame: null, reason: "Select a framed Rally first" };
+    return { ok: false, frame: null, reason: "Select a framed Rally first" };
   }
   const start = edge === "start";
   const current = start ? rally.start_frame : rally.end_frame;
   if (current === null) {
-    return { frame: null, reason: "Set the open-ended Rally's end with Shift+O" };
+    return { ok: false, frame: null, reason: "Set the open-ended Rally's end with Shift+O" };
   }
 
   // The Timeline covers every Game. An earlier open Rally still has a start that this
@@ -354,8 +363,31 @@ export function moveRallyEdge(
 
   const [low, high] = start ? [outerFrame, innerFrame] : [innerFrame, outerFrame];
   if (low > high) {
-    return { frame: current, reason: `No frame fits this Rally's ${edge} limits` };
+    return { ok: false, frame: current, reason: `No frame fits this Rally's ${edge} limits` };
   }
+  return { ok: true, start, low, high, outerReason, innerLabel };
+}
+
+/** Legal inclusive frame bounds `[min, max]` for dragging a Rally's edge, or null if none fit. */
+export function rallyEdgeBounds(
+  games: readonly Game[],
+  selection: Selection,
+  edge: RallyEdge,
+): { min: number; max: number } | null {
+  const limits = rallyEdgeLimits(games, selection, edge);
+  return limits.ok ? { min: limits.low, max: limits.high } : null;
+}
+
+/** The nearest legal frame for a Rally edge drag, and why it stopped there. */
+export function moveRallyEdge(
+  games: readonly Game[],
+  selection: Selection,
+  edge: RallyEdge,
+  frame: number,
+): { frame: number | null; reason: string | null } {
+  const limits = rallyEdgeLimits(games, selection, edge);
+  if (!limits.ok) return { frame: limits.frame, reason: limits.reason };
+  const { start, low, high, outerReason, innerLabel } = limits;
   if (frame < low || frame > high) {
     const clamped = frame < low ? low : high;
     const stoppedOutside = start ? frame < low : frame > high;

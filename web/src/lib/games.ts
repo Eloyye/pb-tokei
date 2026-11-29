@@ -136,6 +136,26 @@ export function nestRallies(
 }
 
 /**
+ * The frames a Game edge can move between: the neighbouring Game (or frame 0) and the Game's
+ * other edge. Null for a Game with no bounds. Used to keep Timeline snapping inside them.
+ */
+export function gameEdgeBounds(
+  games: readonly Game[],
+  gameIndex: number,
+  edge: GameEdge,
+): { min: number; max: number } | null {
+  const game = games[gameIndex];
+  const bounds = game && boundsOf(game);
+  if (!bounds) return null;
+  if (edge === "start") {
+    const previous = games[boundedNeighbour(games, gameIndex, -1)];
+    return { min: previous ? previous.end_frame! + 1 : 0, max: bounds.end_frame };
+  }
+  const next = games[boundedNeighbour(games, gameIndex, 1)];
+  return { min: bounds.start_frame, max: next ? next.start_frame! - 1 : Infinity };
+}
+
+/**
  * The nearest legal frame for a Game edge drag, and why it stopped there. An edge stops at the
  * neighbouring Game (Games can't overlap), at the Game's other edge, and at the edge of a Rally
  * it would otherwise cut in two: the edge it reaches first coming from where the Game edge is.

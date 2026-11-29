@@ -201,3 +201,165 @@ export function fitRange(start: number, end: number, totalFrames: number): Frame
   const span = Math.min(length + 2 * pad, fullView(totalFrames).end);
   return clampView({ start: centre - span / 2, end: centre + span / 2 }, totalFrames);
 }
+
+/** Screen distance, in pixels, within which a dragged Timeline edge snaps to a target. */
+export const SNAP_THRESHOLD_PX = 8;
+
+const SNAP_EPSILON = 1e-9;
+
+export type EdgeLane = "segment" | "rally" | "game";
+export type EdgeKind = "start" | "end";
+
+/** One framed item on a Timeline lane (a Play Segment, Rally, or Game). */
+export interface TimelineSpan {
+  start: number;
+  /** Inclusive end frame, or null when open-ended (e.g. an open-ended Rally). */
+  end: number | null;
+}
+
+export interface SnapSources {
+  segments?: readonly TimelineSpan[];
+  rallies?: readonly TimelineSpan[];
+  games?: readonly TimelineSpan[];
+  playhead?: number | null;
+}
+
+export interface DraggedEdge {
+  lane: EdgeLane;
+  /** Index of the dragged item in its lane's array (excluded from snap targets). */
+  index: number;
+  edge: EdgeKind;
+}
+
+/** A candidate position a dragged Timeline edge can snap to. */
+export interface SnapTarget {
+  /** Frame the dragged edge lands on when snapped (e.g. `next.start - 1` to touch a neighbour). */
+  frame: number;
+  /** Visual frame position on the Timeline for screen distance checks and the guide line. */
+  guideFrame: number;
+}
+
+export interface SnapResult {
+  /** The snapped frame, or the un-snapped frame when snapping is disabled or nothing is close. */
+  frame: number;
+  /** Visual frame position of the matched edge or playhead for the guide line, or null. */
+  guideFrame: number | null;
+}
+
+const SNAP_LANES: readonly { lane: EdgeLane; key: "segments" | "rallies" | "games" }[] = [
+  { lane: "segment", key: "segments" },
+  { lane: "rally", key: "rallies" },
+  { lane: "game", key: "games" },
+];
+
+/**
+ * Collects snap targets for a dragged edge across Play Segments, Rallies, Games, and the playhead.
+ * Every clip's start renders at `start` and inclusive end at `end + 1`, and the playhead renders
+ * at its frame. Each target maps a visual line `guideFrame` to the frame that places the dragged
+ * edge directly on that line (`guideFrame` for `start` drags, `guideFrame - 1` for `end` drags).
+ */
+export function edgeSnapTargets(dragged: DraggedEdge, sources: SnapSources): SnapTarget[] {
+  const targets: SnapTarget[] = [];
+  const addLine = (guideFrame: number) => {
+    if (dragged.edge === "end") {
+      if (guideFrame > 0) targets.push({ frame: guideFrame - 1, guideFrame });
+    } else {
+      targets.push({ frame: guideFrame, guideFrame });
+    }
+  };
+
+  for (const { lane, key } of SNAP_LANES) {
+    const spans = sources[key];
+    if (!spans) continue;
+    if (lane === dragged.lane) {
+      const current = spans[dragged.index];
+      if (!current) continue;
+      if (dragged.edge === "end") {
+        let nextStart: number | null = null;
+        for (let i = 0; i < spans.length; i++) {
+          if (i === dragged.index) continue;
+          const start = spans[i]!.start;
+          if (start > current.start && (nextStart === null || start < nextStart)) {
+            nextStart = start;
+          }
+        }
+        if (nextStart !== null) addLine(nextStart);
+      } else {
+        let prevEnd: number | null = null;
+        for (let i = 0; i < spans.length; i++) {
+          if (i === dragged.index) continue;
+          const span = spans[i]!;
+          if (span.end !== null && span.end < current.start) {
+            if (prevEnd === null || span.end > prevEnd) {
+              prevEnd = span.end;
+            }
+          }
+        }
+        if (prevEnd !== null) addLine(prevEnd + 1);
+      }
+      continue;
+    }
+
+    for (const span of spans) {
+      addLine(span.start);
+      if (span.end !== null) addLine(span.end + 1);
+    }
+  }
+  if (sources.playhead !== undefined && sources.playhead !== null) {
+    addLine(sources.playhead);
+  }
+  return targets;
+}
+
+/**
+ * Snaps a dragged edge to the nearest target within `thresholdPx` screen pixels.
+ * `dragFrame` may be fractional (the continuous frame under the pointer) so zoomed-in drags
+ * measure distance accurately; `fallbackFrame` is returned when snapping is off or out of range.
+ * Passing `bounds: null` means no frame is legal and disables snapping.
+ */
+export function snapEdgeFrame(
+  dragFrame: number,
+  targets: readonly SnapTarget[],
+  pixelsPerFrame: number,
+  {
+    disabled = false,
+    thresholdPx = SNAP_THRESHOLD_PX,
+    fallbackFrame = Math.floor(dragFrame),
+    bounds,
+  }: {
+    disabled?: boolean;
+    thresholdPx?: number;
+    fallbackFrame?: number;
+    bounds?: { min: number; max: number } | null;
+  } = {},
+): SnapResult {
+  if (
+    disabled ||
+    bounds === null ||
+    pixelsPerFrame <= 0 ||
+    !Number.isFinite(pixelsPerFrame) ||
+    !Number.isFinite(dragFrame) ||
+    thresholdPx < 0
+  ) {
+    return { frame: fallbackFrame, guideFrame: null };
+  }
+  let best: SnapTarget | null = null;
+  let bestDistancePx = thresholdPx;
+  for (const target of targets) {
+    if (bounds && (target.frame < bounds.min || target.frame > bounds.max)) continue;
+    const distancePx = Math.abs(dragFrame - target.guideFrame) * pixelsPerFrame;
+    if (distancePx > thresholdPx + SNAP_EPSILON) continue;
+    if (
+      best === null ||
+      distancePx < bestDistancePx - SNAP_EPSILON ||
+      (Math.abs(distancePx - bestDistancePx) <= SNAP_EPSILON &&
+        Math.abs(target.frame - fallbackFrame) < Math.abs(best.frame - fallbackFrame))
+    ) {
+      best = target;
+      bestDistancePx = distancePx;
+    }
+  }
+  return best
+    ? { frame: best.frame, guideFrame: best.guideFrame }
+    : { frame: fallbackFrame, guideFrame: null };
+}

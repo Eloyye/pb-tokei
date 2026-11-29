@@ -38,7 +38,7 @@ Like every rule check (ADR 0003), these never block saving or Mark Done.
 
 - A Match's first Game runs over the whole video when its length is known.
 - **Start Game N + 1 at playhead** (`Shift+Enter`, or the Games lane menu) ends the current Game on the frame before the playhead and starts the new Game there, running to the next Game's start or the end of the video. Re-nesting then moves the framed Rallies after the playhead, and their Unseen neighbours, into the new Game. It is blocked with a reason while the playhead is inside a Rally (`start < playhead ≤ end`). A Game with no bounds gets them from its first framed Rally.
-- Dragging a Game edge stops at the neighbouring Game and at the Game's other edge. A drag that would cut a Rally in two stops at the edge of that Rally it reaches first. A drag can still pass a whole Rally, which leaves it outside the Game for the Issues lane to flag.
+- Dragging a Game edge stops at the neighbouring Game and at the Game's other edge. A drag that would cut a Rally in two stops at the edge of that Rally it reaches first. A drag can still pass a whole Rally, which leaves it outside the Game for the Issues lane to flag. Game edges snap to nearby edges and the playhead like every Timeline edge, and other edges snap to Game edges.
 - **Merge into previous Game** extends the previous Game's end over this Game, appends this Game's Rallies to it and renumbers the Games.
 - **Delete Game** stays limited to empty Games.
 - Every Game edit is one undo step.

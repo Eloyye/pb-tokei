@@ -21,6 +21,7 @@ import {
   NO_SELECTION,
   nextRallySelection,
   nextShotSelection,
+  rallyEdgeBounds,
   type Selection,
   selectedRally,
   selectedShot,
@@ -429,6 +430,23 @@ describe("dragging Rally edges", () => {
       frame: 330,
       reason: "Stopped at a Shot's contact (frame 330)",
     });
+  });
+
+  it("exposes legal bounds via rallyEdgeBounds and returns null when none fit", () => {
+    expect(rallyEdgeBounds(gamesWith(), selection, "start")).toEqual({ min: 201, max: 330 });
+    expect(rallyEdgeBounds(gamesWith(), selection, "end")).toEqual({ min: 480, max: 599 });
+    // Open-ended Rally allows start bounds, not end bounds; Unseen Rally allows neither.
+    const openGames = gamesWith({ ...rally, end_frame: null });
+    expect(rallyEdgeBounds(openGames, selection, "start")).toEqual({ min: 201, max: 330 });
+    expect(rallyEdgeBounds(openGames, selection, "end")).toBeNull();
+    expect(rallyEdgeBounds(openGames, { ...selection, rally: 0 }, "start")).toBeNull();
+    // Crossed limits (Shot contact outside the neighbouring Rally's boundary) return null.
+    const crossedGames = gamesWith({
+      ...rally,
+      entries: [newShot(150), newShot(650)],
+    });
+    expect(rallyEdgeBounds(crossedGames, selection, "start")).toBeNull();
+    expect(rallyEdgeBounds(crossedGames, selection, "end")).toBeNull();
   });
 
   it("commits a clamped frame and keeps the selected Shot", () => {
