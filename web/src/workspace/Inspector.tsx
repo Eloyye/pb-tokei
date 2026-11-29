@@ -16,11 +16,13 @@ import {
   cycleContactZone,
   cycleSettled,
   ERROR_LABELS,
+  INLINE_RALLY_FIELDS,
+  type InlineRallyField,
   markRallyInProgress,
   RALLY_FIELDS,
   REFEREE_CALL_LABELS,
+  type RallyChoiceField,
   type RallyField,
-  type RallyFieldEdit,
   type Selection,
   SHOT_CLASS_LABELS,
   SHOT_FIELDS,
@@ -63,18 +65,7 @@ import { navigateMenu } from "./ContextMenu";
 import { Panel } from "./Panel";
 
 export type InspectorTab = "shot" | "rally";
-type InlineRallyField = RallyFieldEdit["field"];
-type RallyChoiceField = Exclude<InlineRallyField, "score">;
 export type RallyEditor = InlineRallyField | "challenge";
-
-const INLINE_RALLY_FIELDS: readonly InlineRallyField[] = [
-  "score",
-  "serving_team_id",
-  "server_id",
-  "returner_id",
-  "winner_id",
-  "scoreboard_winner_id",
-];
 
 const WINNER_SOURCE_LABELS: Record<WinnerSource, string> = {
   challenge: "Challenge",
@@ -610,6 +601,13 @@ function ShotTab({
   );
 }
 
+function nextInlineEditor(field: InlineRallyField, event: KeyboardEvent) {
+  event.stopPropagation();
+  const next = INLINE_RALLY_FIELDS[INLINE_RALLY_FIELDS.indexOf(field) + (event.shiftKey ? -1 : 1)];
+  if (next) event.preventDefault();
+  return next;
+}
+
 function RallyTab({
   rally,
   gameNumber,
@@ -639,7 +637,10 @@ function RallyTab({
   shotIssues: readonly RuleIssue[];
   onSelectIssue?: (issue: RuleIssue) => void;
 }) {
-  const [invalidScore, setInvalidScore] = useState<string | null>(null);
+  const [invalidScore, setInvalidScore] = useState<{ rally: Rally; text: string } | null>(null);
+  // Deleting a Rally can leave the next Rally at the same selection index.
+  const scoreDraft = invalidScore?.rally === rally ? invalidScore.text : null;
+  if (invalidScore !== null && scoreDraft === null) setInvalidScore(null);
   const triggers = useRef<Partial<Record<InlineRallyField, HTMLButtonElement>>>({});
   const at = rallyFieldIndex;
   const issuesFor = (field: RallyField) => issues.filter((i) => i.field === field);
@@ -650,13 +651,6 @@ function RallyTab({
   const closeEditor = (field: InlineRallyField, restoreFocus: boolean) => {
     onCloseEditor(field);
     if (restoreFocus) triggers.current[field]?.focus();
-  };
-  const nextEditor = (field: InlineRallyField, event: KeyboardEvent) => {
-    event.stopPropagation();
-    const next =
-      INLINE_RALLY_FIELDS[INLINE_RALLY_FIELDS.indexOf(field) + (event.shiftKey ? -1 : 1)];
-    if (next) event.preventDefault();
-    return next;
   };
   const row = (field: RallyField) => ({
     cursor: cursor === at(field),
@@ -681,7 +675,7 @@ function RallyTab({
       "aria-expanded": field === "score" ? undefined : editor === field,
       onKeyDown: (event) => {
         if (event.key === "Tab") {
-          const next = nextEditor(field, event);
+          const next = nextInlineEditor(field, event);
           if (next) openEditor(next);
         } else if (event.key === "Enter" || event.key === " ") {
           event.stopPropagation();
@@ -710,7 +704,7 @@ function RallyTab({
           }}
           onClose={(restoreFocus) => closeEditor(field, restoreFocus)}
           onTab={(event) => {
-            const next = nextEditor(field, event);
+            const next = nextInlineEditor(field, event);
             if (next) openEditor(next);
           }}
         />
@@ -759,28 +753,28 @@ function RallyTab({
       <Row label="Score called" {...inlineRow("score")} keys={<Keys keys={["⇧S"]} />}>
         {editor === "score" ? (
           <ScoreEditor
-            initial={invalidScore ?? (rally.score.value === null ? "" : formatScore(rally.score))}
+            initial={scoreDraft ?? (rally.score.value === null ? "" : formatScore(rally.score))}
             onSave={(value) => {
               setInvalidScore(null);
               onEdit((c) => setRallyField(c, { field: "score", value }));
             }}
-            onInvalid={setInvalidScore}
+            onInvalid={(text) => setInvalidScore({ rally, text })}
             onCancel={() => {
               setInvalidScore(null);
               closeEditor("score", true);
             }}
             onClose={(restoreFocus) => closeEditor("score", restoreFocus)}
             onTab={(event, save) => {
-              const next = nextEditor("score", event);
+              const next = nextInlineEditor("score", event);
               if (next) {
                 save();
                 openEditor(next);
               }
             }}
           />
-        ) : invalidScore !== null ? (
+        ) : scoreDraft !== null ? (
           <span className="val invalid-score" title="Invalid score">
-            {invalidScore}
+            {scoreDraft}
           </span>
         ) : (
           <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
@@ -981,7 +975,7 @@ function ScoreEditor({
       value={draft}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => {
-        if (save()) onClose(false);
+        if (save() || invalid) onClose(false);
       }}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;

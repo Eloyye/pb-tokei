@@ -795,12 +795,17 @@ export function setRefereeCall(ctx: AnnotateContext, call: RefereeCall): Annotat
   return edit;
 }
 
-type RallyChoiceField =
-  | "serving_team_id"
-  | "server_id"
-  | "returner_id"
-  | "winner_id"
-  | "scoreboard_winner_id";
+export const INLINE_RALLY_FIELDS = [
+  "score",
+  "serving_team_id",
+  "server_id",
+  "returner_id",
+  "winner_id",
+  "scoreboard_winner_id",
+] as const;
+
+export type InlineRallyField = (typeof INLINE_RALLY_FIELDS)[number];
+export type RallyChoiceField = Exclude<InlineRallyField, "score">;
 
 export type RallyFieldEdit =
   | { field: "score"; value: Score | null }

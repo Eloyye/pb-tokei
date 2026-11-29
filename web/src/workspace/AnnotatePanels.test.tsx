@@ -219,9 +219,15 @@ describe("InspectorPanel", () => {
     expect(score.value).toBe("0-0-2");
     fireEvent.change(score, { target: { value: "4-2-3" } });
     fireEvent.keyDown(score, { key: "Enter" });
-    fireEvent.blur(score);
     expect(score.getAttribute("aria-invalid")).toBe("true");
     expect(edits).toHaveLength(0);
+
+    fireEvent.blur(score);
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    expect(screen.getByTitle("Invalid score").textContent).toBe("4-2-3");
+    score = openScore();
+    expect(document.activeElement).toBe(score);
+    expect(score.value).toBe("4-2-3");
 
     fireEvent.change(score, { target: { value: "4–2–1" } });
     fireEvent.keyDown(score, { key: "Enter" });
