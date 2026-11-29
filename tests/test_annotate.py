@@ -6,12 +6,13 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import duckdb
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_calibration import MAIN, SIDELINE
 
-from pb_tokei import main
+from pb_tokei import camera_motion, main
 from pb_tokei.annotate import server
 from pb_tokei.annotate.app import CalibrationOut, create_app
 from pb_tokei.annotate.frontend import source_hash, stamp_bundle
@@ -1600,6 +1601,48 @@ def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
             ),
         )
         assert progress() == (2, 2, done)
+
+
+def test_calibrate_progress_uses_only_cached_off_reference_registrations(
+    client: TestClient, db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    match_id = add_match(db)
+    original = footage(tmp_path, converted=True)
+    set_video(db, match_id, original)
+    video = original.with_name("abc123.60fps.mp4")
+    segment = PlaySegment(0, 99, CameraView.MAIN)
+    # Three Landmarks on the reference frame are too few for a fit; the rest were clicked on
+    # frame 50 and only count once frame 50 is registered back to the reference frame.
+    on_ref = [Landmark.NEAR_BASELINE_LEFT, Landmark.NEAR_BASELINE_RIGHT, Landmark.FAR_BASELINE_LEFT]
+    landmarks = {
+        lm: replace(point, frame=0 if lm in on_ref else 50) for lm, point in MAIN.placed(0).items()
+    }
+    calibration = Calibration(CameraView.MAIN, 0, 0, landmarks)
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(match_id, [segment])
+        log.replace_calibrations(match_id, CameraView.MAIN, [calibration])
+
+    def no_registration(*_args: object, **_kwargs: object) -> dict[int, Any]:
+        raise AssertionError("Home must not register frames")
+
+    monkeypatch.setattr(camera_motion, "register_frames_to_reference", no_registration)
+    cache_dir = default_cache_dir(db)
+    [listed] = client.get("/api/matches").json()
+    assert (listed["total_segments"], listed["mapped_segments"]) == (1, 0)
+    assert not cache_dir.exists() or not any(cache_dir.iterdir())
+
+    # Registered the usual way, as the Calibrate workspace does; the camera never moves.
+    monkeypatch.setattr(
+        camera_motion,
+        "register_frames_to_reference",
+        lambda _video, _ref, frames, **_kwargs: {f: np.eye(3) for f in frames},
+    )
+    camera_motion.CameraMotionCache(cache_dir).landmark_frame_to_ref(
+        video, [segment], [calibration]
+    )
+    monkeypatch.setattr(camera_motion, "register_frames_to_reference", no_registration)
+    [listed] = client.get("/api/matches").json()
+    assert (listed["total_segments"], listed["mapped_segments"]) == (1, 1)
 
 
 def test_review_confirms_only_the_current_done_assisted_rallies(

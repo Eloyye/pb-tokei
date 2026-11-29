@@ -1,17 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type Game, getTabRallyLog, markMatchReviewed, type MatchDetail } from "../api/client";
 import { annotationComplete } from "../lib/rallyProgress";
-import { calibrateDone } from "../routes/homeModel";
+import { type CalibrateProgress, calibrateDone } from "../lib/calibrateProgress";
 
 export function MatchReviewAction({
   match,
   games,
   saved,
 }: {
-  match: Pick<
-    MatchDetail,
-    "id" | "video_status" | "total_segments" | "mapped_segments" | "tracked_segments" | "reviewed"
-  >;
+  match: Pick<MatchDetail, "id" | "video_status" | "reviewed"> & CalibrateProgress;
   games: Game[];
   saved: boolean;
 }) {

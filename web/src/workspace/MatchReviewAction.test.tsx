@@ -53,6 +53,14 @@ it.each([
     "Calibrate is not done",
     { match: { ...ready.match, total_segments: 0, mapped_segments: 0, tracked_segments: 0 } },
   ],
+  [
+    "a Play Segment is not tracked",
+    { match: { ...ready.match, total_segments: 2, mapped_segments: 2, tracked_segments: 1 } },
+  ],
+  [
+    "a Play Segment is not mapped",
+    { match: { ...ready.match, total_segments: 2, mapped_segments: 1, tracked_segments: 2 } },
+  ],
   ["the video is offline", { match: { ...ready.match, video_status: "not_converted" } }],
   ["edits are still saving", { saved: false }],
 ] satisfies [string, Partial<ReviewProps>][])(

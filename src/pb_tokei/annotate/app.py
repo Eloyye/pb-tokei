@@ -631,6 +631,10 @@ class _OpenRallyLog:
                     summary = replace(summary, source_video_frames=frames)
                     backfills.append(summary)
             job = self.footage.summary(summary.id, ready_url=video.ready_url)
+            # Calibrate progress costs per-Match disk work on every listing: a homography fit per
+            # Calibration, cached-registration reads for off-reference Landmarks, and a stat per
+            # Play Segment's Layer 1 cache. Nothing is registered or tracked, so it stays cheap at
+            # today's scale; if Home gets slow, memoise the fits or count only the shown Matches.
             video_path = video.converted_path if video.status is VideoStatus.READY else None
             views.append(
                 (
