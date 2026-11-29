@@ -88,17 +88,17 @@ export function contextMenuItems(
   });
   const segment = (
     label: string,
-    shortcut: string,
     action: SegmentAction,
-    reason?: string,
-    targetSegment?: PlaySegment,
+    options: { shortcut?: string; reason?: string; segment?: PlaySegment } = {},
   ): MenuItem => ({
     label,
-    shortcut,
-    command: targetSegment
-      ? { kind: "segment", action, segment: targetSegment }
-      : { kind: "segment", action },
-    disabledReason: segmentOnly ?? reason,
+    ...(options.shortcut ? { shortcut: options.shortcut } : {}),
+    command: {
+      kind: "segment",
+      action,
+      ...(options.segment ? { segment: options.segment } : {}),
+    },
+    disabledReason: segmentOnly ?? options.reason,
   });
 
   switch (target.kind) {
@@ -142,41 +142,35 @@ export function contextMenuItems(
         }),
       ];
     }
-    case "segment":
+    case "segment": {
+      const clip = (label: string, shortcut: string, action: SegmentAction, reason?: string) =>
+        segment(label, action, { shortcut, reason, segment: target.segment });
       return [
-        segment("Set Main View", "1", { type: "setView", view: "main" }, undefined, target.segment),
-        segment(
-          "Set Sideline View",
-          "2",
-          { type: "setView", view: "sideline" },
-          undefined,
-          target.segment,
-        ),
-        segment("Delete Play Segment", "Backspace", { type: "remove" }, undefined, target.segment),
-        segment(
+        clip("Set Main View", "1", { type: "setView", view: "main" }),
+        clip("Set Sideline View", "2", { type: "setView", view: "sideline" }),
+        clip("Delete Play Segment", "Backspace", { type: "remove" }),
+        clip(
           "Play Segment start at playhead",
           "Shift+I",
           { type: "markIn" },
           frame > target.segment.end_frame
             ? "Move the playhead to or before this Play Segment’s end"
             : undefined,
-          target.segment,
         ),
-        segment(
+        clip(
           "Play Segment end at playhead",
           "Shift+O",
           { type: "markOut" },
           segmentEndReason(target.segment),
-          target.segment,
         ),
-        segment(
+        clip(
           "Split Play Segment at playhead",
           "Meta+K Control+K",
           { type: "split" },
           segmentSplitBlocker(target.segment, frame),
-          target.segment,
         ),
       ];
+    }
     case "lane":
       return [
         fitRally,
@@ -192,18 +186,22 @@ export function contextMenuItems(
               ),
             ]
           : []),
-        segment("Play Segment start at playhead", "Shift+I", { type: "markIn" }),
+        segment("Play Segment start at playhead", { type: "markIn" }, { shortcut: "Shift+I" }),
         ...(pending
-          ? [segment("End pending Play Segment at playhead", "Shift+O", { type: "markOut" })]
+          ? [
+              segment(
+                "End pending Play Segment at playhead",
+                { type: "markOut" },
+                { shortcut: "Shift+O" },
+              ),
+            ]
           : []),
         ...(selectedSegment
           ? [
               segment(
                 "End selected Play Segment at playhead",
-                "Shift+O",
                 { type: "markOut" },
-                segmentEndReason(selectedSegment),
-                selectedSegment,
+                { reason: segmentEndReason(selectedSegment), segment: selectedSegment },
               ),
             ]
           : []),

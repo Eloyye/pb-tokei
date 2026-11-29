@@ -33,8 +33,10 @@ it.each(targets)("matches the displayed $kind shortcuts to the keymap", (target)
       pending: { start: 5, camera_view: "main" },
       selectedSegment: { start_frame: 10, end_frame: 40, camera_view: "main" },
     });
-    for (const { command, shortcut } of items) {
+    for (const { label, command, shortcut } of items) {
       if (command.kind !== "annotate" && command.kind !== "segment") continue;
+      // Keyboard Shift+O follows the pending/playhead segment, never the selected clip.
+      if (label === "End selected Play Segment at playhead") continue;
       expect(shortcut).toBeDefined();
       for (const alias of shortcut!.split(" ")) {
         const keys = alias.split("+");
@@ -224,7 +226,7 @@ describe("Timeline lane menu items", () => {
       selectedSegment: segment,
       frame: 100,
     })!;
-    expect(atStart.shortcut).toBe("Shift+O");
+    expect(atStart.shortcut).toBeUndefined();
     expect(atStart.command).toEqual({
       kind: "segment",
       action: { type: "markOut" },
