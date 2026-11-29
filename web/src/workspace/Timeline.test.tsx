@@ -502,18 +502,19 @@ describe("Timeline edge snapping", () => {
   });
 
   it("snaps a Rally edge to a Play Segment edge and to the playhead", () => {
-    const { clip, container, onMoveRallyEdge } = renderRallies(NO_SELECTION, {
+    const { clip, container, onMoveRallyEdge, onPreviewEdge } = renderRallies(NO_SELECTION, {
       playback: { frame: 640, playing: false },
       segments: [{ start_frame: 420, end_frame: 680, camera_view: "main" }],
     });
     const endHandle = clip.querySelector(".seg-handle.end")!;
 
     fireEvent.pointerDown(endHandle, { pointerId: 1, clientX: xForFrame(601) });
-    // Within 8 px of the playhead at frame 640.
+    // Within 8 px of the playhead at frame 640: right edge (639 + 1) lands flush on the playhead.
     fireEvent.pointerMove(endHandle, { pointerId: 1, clientX: xForFrame(635) });
     expect(
       Number.parseFloat(container.querySelector<HTMLElement>(".snap-guide")!.style.left),
     ).toBeCloseTo((240 / 600) * 100);
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(639, null);
 
     // Move within 8 px of the Play Segment's end (frame 680, visual right edge 681).
     fireEvent.pointerMove(endHandle, { pointerId: 1, clientX: xForFrame(676) });
@@ -566,12 +567,22 @@ describe("Timeline edge snapping", () => {
     expect(container.querySelector(".snap-guide")).not.toBeNull();
     expect(onPreviewEdge).toHaveBeenLastCalledWith(699, null);
 
+    // Other modifier keys leave snapping unchanged.
+    fireEvent.keyDown(window, { key: "Shift" });
+    expect(container.querySelector(".snap-guide")).not.toBeNull();
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(699, null);
+
     // Pressing Alt mid-drag immediately unsnaps without moving the pointer.
     fireEvent.keyDown(window, { key: "Alt" });
     expect(container.querySelector(".snap-guide")).toBeNull();
     expect(onPreviewEdge).toHaveBeenLastCalledWith(695, null);
 
-    // Moving while Alt is held stays unsnapped.
+    // Releasing Alt mid-drag immediately re-snaps without moving the pointer.
+    fireEvent.keyUp(window, { key: "Alt" });
+    expect(container.querySelector(".snap-guide")).not.toBeNull();
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(699, null);
+
+    // Moving while Alt is held stays unsnapped and commits the un-snapped frame.
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: xForFrame(696), altKey: true });
     expect(container.querySelector(".snap-guide")).toBeNull();
     expect(onPreviewEdge).toHaveBeenLastCalledWith(696, null);

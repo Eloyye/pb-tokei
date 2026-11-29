@@ -59,6 +59,19 @@ type EdgeTarget =
   | { kind: "segment"; start: number }
   | { kind: "rally"; game: number; rally: number };
 
+type EdgeSnapContext =
+  | {
+      kind: "segment";
+      targets: SnapTarget[];
+      bounds: { min: number; max: number } | null;
+      segmentIndex: number;
+    }
+  | {
+      kind: "rally";
+      targets: SnapTarget[];
+      bounds: { min: number; max: number } | null;
+    };
+
 interface EdgeDrag {
   kind: "edge";
   target: EdgeTarget;
@@ -70,6 +83,8 @@ interface EdgeDrag {
   originView: FrameRange;
   /** The un-snapped frame under the pointer, or null until the drag starts. */
   pointerFrame: number | null;
+  /** Snap targets and legal bounds precomputed when the edge drag started. */
+  snap: EdgeSnapContext;
   /** Whether ⌥/Alt is currently held to bypass snapping. */
   altKey: boolean;
   /** Visual frame of the snapped edge or playhead for the vertical guide line, or null. */
@@ -80,6 +95,16 @@ interface EdgeDrag {
   reason: string | null;
 }
 
+function clampBounds(
+  bounds: { min: number; max: number } | null,
+  maxFrame: number,
+): { min: number; max: number } | null {
+  if (!bounds) return null;
+  const min = Math.max(0, bounds.min);
+  const max = Math.min(maxFrame, bounds.max);
+  return min <= max ? { min, max } : null;
+}
+
 function edgeSnapContext(
   target: EdgeTarget,
   edge: RallyEdge,
@@ -87,7 +112,7 @@ function edgeSnapContext(
   games: readonly Game[] | undefined,
   playhead: number,
   totalFrames: number,
-): { targets: SnapTarget[]; bounds: { min: number; max: number }; segmentIndex: number } | null {
+): EdgeSnapContext | null {
   const maxFrame = Math.max(0, totalFrames - 1);
   const segmentSpans: TimelineSpan[] | undefined = segments?.map((s) => ({
     start: s.start_frame,
@@ -118,30 +143,22 @@ function edgeSnapContext(
     if (!segments) return null;
     const segmentIndex = segments.findIndex((s) => s.start_frame === target.start);
     if (segmentIndex < 0) return null;
-    const rawBounds = segmentEdgeBounds(segments, target.start, edge);
-    const bounds = rawBounds
-      ? { min: Math.max(0, rawBounds.min), max: Math.min(maxFrame, rawBounds.max) }
-      : { min: 1, max: 0 };
     return {
+      kind: "segment",
       targets: edgeSnapTargets({ lane: "segment", index: segmentIndex, edge }, sources),
-      bounds,
+      bounds: clampBounds(segmentEdgeBounds(segments, target.start, edge), maxFrame),
       segmentIndex,
     };
   }
 
   if (!games || draggedRallyIndex < 0) return null;
-  const rawBounds = rallyEdgeBounds(
-    games,
-    { game: target.game, rally: target.rally, entry: null },
-    edge,
-  );
-  const bounds = rawBounds
-    ? { min: Math.max(0, rawBounds.min), max: Math.min(maxFrame, rawBounds.max) }
-    : { min: 1, max: 0 };
   return {
+    kind: "rally",
     targets: edgeSnapTargets({ lane: "rally", index: draggedRallyIndex, edge }, sources),
-    bounds,
-    segmentIndex: -1,
+    bounds: clampBounds(
+      rallyEdgeBounds(games, { game: target.game, rally: target.rally, entry: null }, edge),
+      maxFrame,
+    ),
   };
 }
 
@@ -292,19 +309,10 @@ export function Timeline({
 
       const span = nextView.end - nextView.start;
       const pixelsPerFrame = span > 0 ? rect.width / span : 0;
-      const snapContext = edgeSnapContext(
-        drag.target,
-        drag.edge,
-        segments,
-        games,
-        frame,
-        totalFrames,
-      );
-      if (!snapContext) return;
-      const snapped = snapEdgeFrame(rawFrame, snapContext.targets, pixelsPerFrame, {
+      const snapped = snapEdgeFrame(rawFrame, drag.snap.targets, pixelsPerFrame, {
         disabled: nextAltKey,
         fallbackFrame: target,
-        bounds: snapContext.bounds,
+        bounds: drag.snap.bounds,
       });
 
       let reached = snapped.frame;
@@ -324,9 +332,9 @@ export function Timeline({
         if (starting && (game !== rallyLog.selection.game || rally !== rallyLog.selection.rally)) {
           rallyLog.onSelectRally(game, rally, "edge-drag");
         }
-      } else if (segments) {
+      } else if (drag.snap.kind === "segment" && segments) {
         const moved = moveEdge(segments, null, drag.target.start, drag.edge, snapped.frame);
-        const seg = moved.segments[snapContext.segmentIndex];
+        const seg = moved.segments[drag.snap.segmentIndex];
         if (seg) reached = drag.edge === "start" ? seg.start_frame : seg.end_frame;
       }
 
@@ -544,6 +552,8 @@ export function Timeline({
         onPointerDown={(event) => {
           const source = target.kind === "segment" ? segments : rallyEdgeSource;
           if (!source || event.button !== 0 || event.ctrlKey || activeDrag.current) return;
+          const snap = edgeSnapContext(target, edge, segments, games, frame, totalFrames);
+          if (!snap) return;
           event.stopPropagation();
           event.currentTarget.setPointerCapture(event.pointerId);
           activeDrag.current = {
@@ -557,6 +567,7 @@ export function Timeline({
             originX: event.clientX,
             originView: currentView(),
             pointerFrame: null,
+            snap,
             altKey: event.altKey,
             snapGuide: null,
             previewFrame: null,

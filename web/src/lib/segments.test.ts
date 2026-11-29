@@ -9,6 +9,7 @@ import {
   type PendingSegment,
   removeAt,
   segmentAt,
+  segmentEdgeBounds,
   setCameraView,
   splitPlaySegmentAt,
 } from "./segments";
@@ -199,6 +200,23 @@ describe("moveEdge", () => {
     const open = pending(600);
 
     expect(moveEdge(SEGMENTS, open, 100, "end", 120).pending).toBe(open);
+  });
+});
+
+describe("segmentEdgeBounds", () => {
+  it("returns inclusive legal bounds between neighbours and the segment's other edge", () => {
+    const segments = [seg(100, 200), seg(300, 750, "sideline"), seg(800, 900)];
+    expect(segmentEdgeBounds(segments, 100, "start")).toEqual({ min: 0, max: 200 });
+    expect(segmentEdgeBounds(segments, 300, "start")).toEqual({ min: 201, max: 750 });
+    expect(segmentEdgeBounds(segments, 300, "end")).toEqual({ min: 300, max: 799 });
+    expect(segmentEdgeBounds(segments, 800, "end")).toEqual({
+      min: 800,
+      max: Number.POSITIVE_INFINITY,
+    });
+  });
+
+  it("returns null for an unknown segment start", () => {
+    expect(segmentEdgeBounds(SEGMENTS, 999, "start")).toBeNull();
   });
 });
 
