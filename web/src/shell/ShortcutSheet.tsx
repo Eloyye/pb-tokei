@@ -2,6 +2,18 @@ import { useEffect, useRef } from "react";
 
 const GROUPS: [string, [string[], string][]][] = [
   [
+    "Home",
+    [
+      [["J", "K", "↑", "↓"], "Move between Matches"],
+      [["Enter"], "Open the selected Match's next step"],
+      [["E", "R"], "Edit the selected Match or open its Report"],
+      [["N"], "New Match"],
+      [["/"], "Focus the Match filter"],
+      [["Esc", "Enter"], "Leave the Match filter"],
+      [["1–6"], "All, Needs video, Calibrate, Annotate, Review, Done"],
+    ],
+  ],
+  [
     "Playback",
     [
       [["Space"], "Play / pause"],

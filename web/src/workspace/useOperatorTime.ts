@@ -51,11 +51,17 @@ function newerTotals(a: OperatorTime, b: OperatorTime): OperatorTime {
   };
 }
 
-function withTime<T extends Match>(match: T, time: OperatorTime): T {
+function withTime<T extends Match>(match: T, time: OperatorTime, endedAt?: string): T {
+  const lastWorked = match.last_worked_at;
+  const latest =
+    endedAt && (lastWorked === null || Date.parse(endedAt) > Date.parse(lastWorked))
+      ? endedAt
+      : lastWorked;
   return {
     ...match,
     operator_time: time,
     operator_time_ratio: operatorRatio(time.active_seconds, match.broadcast_seconds),
+    last_worked_at: latest,
   };
 }
 
@@ -97,9 +103,9 @@ function trackOperatorTime(
     if (!closed) onReading({ time: totals(Date.now()), idle: !isActive() });
   }
 
-  function cacheList(time: OperatorTime) {
+  function cacheList(time: OperatorTime, endedAt: string) {
     queryClient.setQueryData<Match[]>(MATCH_LIST, (matches) =>
-      matches?.map((match) => (match.id === matchId ? withTime(match, time) : match)),
+      matches?.map((match) => (match.id === matchId ? withTime(match, time, endedAt) : match)),
     );
   }
 
@@ -136,9 +142,10 @@ function trackOperatorTime(
         if (ownsCache()) {
           queryClient.setQueryData<MatchDetail>(
             ["matches", matchId],
-            (match) => match && withTime(match, newerTotals(match.operator_time, time)),
+            (match) =>
+              match && withTime(match, newerTotals(match.operator_time, time), body.ended_at),
           );
-          cacheList(closed ? totals() : persisted);
+          cacheList(closed ? totals() : persisted, body.ended_at);
           if (!closed) invalidateList();
         }
         publish();
@@ -258,9 +265,15 @@ function trackOperatorTime(
       window.removeEventListener("pagehide", flushNow);
       document.removeEventListener("visibilitychange", onVisibility);
       // Seed Home with the committed time on navigation while the closing write lands.
-      if (ownsCache() && [...sessions].some((s) => s.clock.committedMs > s.flushedMs)) {
+      const pendingEnd = Math.max(
+        -Infinity,
+        ...[...sessions]
+          .filter((s) => s.clock.committedMs > s.flushedMs)
+          .map((s) => s.clock.lastCommittedWallAt ?? -Infinity),
+      );
+      if (ownsCache() && Number.isFinite(pendingEnd)) {
         void queryClient.cancelQueries({ queryKey: MATCH_LIST, exact: true });
-        cacheList(totals());
+        cacheList(totals(), new Date(pendingEnd).toISOString());
       }
       void flushNow().then(invalidateList);
     },

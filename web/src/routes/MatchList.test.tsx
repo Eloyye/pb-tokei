@@ -7,25 +7,28 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Match, type MatchDetail } from "../api/client";
+import { matchStage, primaryAction } from "./homeModel";
 import { MatchList } from "./MatchList";
 
 type Client = typeof import("../api/client");
 
 vi.mock("../api/client", async (importOriginal) => ({
   ...(await importOriginal<Client>()),
+  getMatch: vi.fn<Client["getMatch"]>(),
   listMatches: vi.fn<Client["listMatches"]>(),
   updateMatch: vi.fn<Client["updateMatch"]>(),
 }));
 
-import { listMatches, updateMatch } from "../api/client";
+import { getMatch, listMatches, updateMatch } from "../api/client";
 
 function makeMatch(id: string, overrides: Partial<Match> = {}): Match {
   return {
     id,
     date: "2026-04-12",
+    tournament_id: "t-1",
     tournament: "PPA Atlanta Open 2026",
     team_a: ["Anna Bright", "Ben Johns"],
     team_b: ["Cara Lee", "Dan Kim"],
@@ -46,11 +49,15 @@ function makeMatch(id: string, overrides: Partial<Match> = {}): Match {
     footage_job: null,
     done_rallies: 0,
     total_rallies: 0,
+    in_progress_rallies: 0,
+    has_calibration: false,
+    reviewed: false,
+    last_worked_at: null,
     ...overrides,
   };
 }
 
-function makeMatchDetail(match: Match): MatchDetail {
+function makeMatchDetail(match: Match, overrides: Partial<MatchDetail> = {}): MatchDetail {
   return {
     ...match,
     fix_command: null,
@@ -58,7 +65,7 @@ function makeMatchDetail(match: Match): MatchDetail {
     original_present: false,
     footage_dir: "/data/footage",
     source_video_path: null,
-    tournament_id: "t-1",
+    games: [],
     tour: "ppa",
     franchise_match_id: null,
     franchise_a_id: null,
@@ -99,6 +106,7 @@ function makeMatchDetail(match: Match): MatchDetail {
         team: "b",
       },
     ],
+    ...overrides,
   };
 }
 
@@ -114,13 +122,19 @@ function renderList() {
     path: "/matches/$matchId/edit",
     component: () => <div>Edit Match</div>,
   });
+  const newRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/matches/new",
+    component: () => <div>New Match</div>,
+  });
   const matchRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/matches/$matchId/$workspace",
+    validateSearch: (search): { resume?: true } => (search.resume === true ? { resume: true } : {}),
     component: () => <div>Match</div>,
   });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, editRoute, matchRoute]),
+    routeTree: rootRoute.addChildren([indexRoute, newRoute, editRoute, matchRoute]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -129,6 +143,20 @@ function renderList() {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return router;
+}
+
+function mockMatches(matches: Match[]) {
+  vi.mocked(listMatches).mockResolvedValue(matches);
+  vi.mocked(getMatch).mockImplementation(async (id) =>
+    makeMatchDetail(matches.find((match) => match.id === id)!),
+  );
+}
+
+function matchRow(player: string) {
+  return within(screen.getByRole("region", { name: /^Matches/ })).getByRole("button", {
+    name: new RegExp(player),
+  });
 }
 
 afterEach(() => {
@@ -136,252 +164,370 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("MatchList Video pills", () => {
-  it("links each Match to its Edit page and Report", async () => {
-    vi.mocked(listMatches).mockResolvedValue([makeMatch("m1"), makeMatch("m2")]);
-    renderList();
-    expect(
-      (await screen.findAllByRole("link", { name: "Edit" })).map((link) =>
-        link.getAttribute("href"),
-      ),
-    ).toEqual(["/matches/m1/edit", "/matches/m2/edit"]);
-    expect(
-      screen.getAllByRole("link", { name: "Report" }).map((link) => link.getAttribute("href")),
-    ).toEqual(["/matches/m1/report", "/matches/m2/report"]);
-  });
+const ready = { video_status: "ready", has_calibration: true } as const;
+const complete = { done_rallies: 2, total_rallies: 2 };
+const working = { total_rallies: 2, in_progress_rallies: 1 };
 
-  it("offers New Match when the Rally Log has no Matches", async () => {
-    vi.mocked(listMatches).mockResolvedValue([]);
-    renderList();
-
-    const link = await screen.findByRole("link", { name: "New Match" });
-    expect(link.getAttribute("href")).toBe("/matches/new");
-    expect(screen.getByText("No Matches yet.")).toBeTruthy();
-  });
-
-  it("shows live download/convert progress, Queued (n), Fetch failed, and static statuses", async () => {
-    vi.mocked(listMatches).mockResolvedValue([
-      makeMatch("m1", { video_status: "ready" }),
-      makeMatch("m2", {
-        video_status: "none",
-        footage_job: { state: "downloading", queue_position: null, percent: 42.4 },
-      }),
-      makeMatch("m3", {
-        video_status: "not_converted",
-        footage_job: { state: "converting", queue_position: null, percent: 75 },
-      }),
-      makeMatch("m4", {
-        video_status: "none",
-        footage_job: { state: "queued", queue_position: 2, percent: null },
-      }),
-      makeMatch("m5", {
-        video_status: "none",
-        footage_job: { state: "error", queue_position: null, percent: null },
-      }),
-    ]);
-
-    renderList();
-
-    for (const text of [
-      "Video ready",
-      "Downloading 42%",
-      "Converting 75%",
-      "Queued (2)",
-      "Fetch failed",
-    ]) {
-      const pill = await screen.findByText(text);
-      expect(pill.tagName).toBe("SPAN");
-      expect(pill.closest("button")).toBeNull();
-    }
-  });
-
-  it("shows Rally progress, or that there are no Rallies yet", async () => {
-    vi.mocked(listMatches).mockResolvedValue([
-      makeMatch("m1", { done_rallies: 3, total_rallies: 12 }),
-      makeMatch("m2", { tournament: "APP Chicago 2026" }),
-    ]);
-    renderList();
-
-    expect(await screen.findByText("Progress")).toBeTruthy();
-    expect(screen.getByTitle("3 of 12 Rallies Done").textContent).toContain("3 / 12");
-    expect(screen.getByText("no Rallies yet")).toBeTruthy();
-  });
+describe("Match Stage", () => {
+  it.each([
+    [{ ...complete, has_calibration: true }, "video", "Fetch video", "annotate"],
+    [{ video_status: "not_converted" }, "video", "Convert video", "annotate"],
+    [{ ...complete, video_status: "ready" }, "calibrate", "Calibrate", "calibrate"],
+    [ready, "annotate", "Annotate", "annotate"],
+    [{ ...ready, total_rallies: 2 }, "annotate", "Annotate", "annotate"],
+    [{ ...ready, ...working }, "annotate", "Resume", "annotate"],
+    [{ ...ready, ...complete }, "done", "Report", "report"],
+    [{ ...ready, ...complete, annotation_mode: "assisted" }, "review", "Review", "review"],
+    [
+      { ...ready, ...complete, annotation_mode: "assisted", reviewed: true },
+      "done",
+      "Report",
+      "report",
+    ],
+  ] satisfies [Partial<Match>, string, string, string][])(
+    "uses recorded progress for %j → %s",
+    (fields, stage, label, workspace) => {
+      const match = makeMatch("m", fields);
+      expect(matchStage(match)).toBe(stage);
+      expect(primaryAction({ match, stage: matchStage(match) })).toMatchObject({
+        label,
+        workspace,
+      });
+    },
+  );
 });
 
-it("shows Mode, Active and Ratio in Match order with the Assisted budget", async () => {
-  const operator_time = {
-    active_seconds: 900,
-    calibrate_seconds: 240,
-    annotate_seconds: 600,
-    review_seconds: 60,
-  };
-  vi.mocked(listMatches).mockResolvedValue([
-    makeMatch("gold"),
-    makeMatch("at-budget", {
-      annotation_mode: "assisted",
-      operator_time,
-      broadcast_seconds: 3600,
-      operator_time_ratio: 0.25,
-      done_rallies: 3,
-      total_rallies: 12,
+it("defaults to the latest unfinished work and links to the first unfinished Rally in order", async () => {
+  const newest = makeMatch("new", { team_a: ["New One", "New Two"], date: "2026-04-30" });
+  const done = makeMatch("done", { ...ready, ...complete, last_worked_at: "2026-05-03T12:00:00Z" });
+  const resume = makeMatch("resume", {
+    ...ready,
+    team_a: ["Resume One", "Resume Two"],
+    done_rallies: 2,
+    total_rallies: 4,
+    in_progress_rallies: 1,
+    last_worked_at: "2026-05-02T12:00:00Z",
+  });
+  mockMatches([newest, done, resume]);
+  vi.mocked(getMatch).mockResolvedValueOnce(
+    makeMatchDetail(resume, {
+      games: [
+        { number: 1, rallies: [{ number: 1, status: "done", start_frame: 0 }] },
+        {
+          number: 2,
+          rallies: [
+            { number: 1, status: "done", start_frame: 600 },
+            { number: 2, status: "empty", start_frame: 1200 },
+            { number: 3, status: "in_progress", start_frame: 1800 },
+          ],
+        },
+      ],
     }),
-    makeMatch("over-budget", {
-      annotation_mode: "assisted",
-      operator_time,
-      broadcast_seconds: 3000,
-      operator_time_ratio: 0.3,
-    }),
+  );
+  const router = renderList();
+
+  expect(await screen.findByText("Continue where you left off")).toBeTruthy();
+  expect(matchRow("Resume One").getAttribute("aria-pressed")).toBe("true");
+  expect(within(matchRow("Resume One")).getByTitle("Continue Match")).toBeTruthy();
+  const primary = await screen.findByRole("link", { name: "Resume G2 R2" });
+  expect(primary.getAttribute("href")).toBe("/matches/resume/annotate?resume=true");
+  expect(screen.getByText("G2 R2 · frame 1200")).toBeTruthy();
+  expect(screen.getByTitle("G2 R2 · Not started · Resume")).toBeTruthy();
+  expect(screen.getByTitle("G2 R3 · In progress")).toBeTruthy();
+  const video = screen
+    .getByRole("link", { name: "Open Resume from the preview" })
+    .querySelector("video");
+  expect(video?.getAttribute("src")).toMatch(/\/matches\/resume\/video.*#t=20\.008$/);
+
+  fireEvent.keyDown(document.body, { key: "Enter" });
+  await waitFor(() =>
+    expect(router.state.location.href).toBe("/matches/resume/annotate?resume=true"),
+  );
+});
+
+it("selects the newest Match for the Report when all Matches are Done", async () => {
+  mockMatches([
+    makeMatch("first", { ...ready, ...complete }),
+    makeMatch("second", { ...ready, ...complete }),
   ]);
   renderList();
-
-  expect((await screen.findByText("Mode")).parentElement?.textContent).toBe(
-    "DateTournamentDisciplineMatchFranchise MatchVideoModeProgressActiveRatio",
+  expect((await screen.findByRole("link", { name: "Report" })).getAttribute("href")).toBe(
+    "/matches/first/report",
   );
-  expect(screen.getByText("Gold").classList.contains("pill-none")).toBe(true);
-  expect(
-    screen.getAllByText("Assisted").every((pill) => pill.classList.contains("pill-active")),
-  ).toBe(true);
-  expect(screen.getByText("0:00")).toBeTruthy();
-  expect(screen.getAllByTitle("Calibrate 4:00 · Annotate 10:00 · Review 1:00")).toHaveLength(2);
-  const atBudget = screen.getByText("0.25");
-  expect(atBudget.classList.contains("within-budget")).toBe(true);
-  expect(screen.getByTitle("3 of 12 Rallies Done").closest("a")).toBe(atBudget.closest("a"));
-  expect(screen.getByText("0.30").classList.contains("over-budget")).toBe(true);
-  const unknown = screen.getByText("Gold").closest("a")?.querySelector(".ratio");
-  expect(unknown?.textContent).toBe("—");
-  expect(unknown?.classList.contains("within-budget")).toBe(false);
-  expect(screen.getByText(/Assisted Annotation has a 0.25 budget/)).toBeTruthy();
+  expect(screen.queryByText("Continue where you left off")).toBeNull();
 });
 
-describe("MatchList editable date", () => {
-  it("shows — for an empty date, saves immediately on change, and refreshes server order", async () => {
-    const dated = makeMatch("m1", {
+it("groups Tournament ranges and navigates the visible rows with J, K and the arrows", async () => {
+  mockMatches([
+    makeMatch("first", { team_a: ["First One", "First Two"], date: "2026-04-30" }),
+    makeMatch("third", {
+      team_a: ["Third One", "Third Two"],
+      date: "2026-04-25",
+      tournament_id: "t-2",
+      tournament: "Chicago",
+    }),
+    makeMatch("second", { team_a: ["Second One", "Second Two"], date: "2026-04-23" }),
+  ]);
+  renderList();
+  expect(await screen.findByText("2026-04-23 – 2026-04-30")).toBeTruthy();
+  expect(matchRow("First One").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(document.body, { key: "j" });
+  expect(matchRow("Second One").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(matchRow("Third One"));
+  fireEvent.keyDown(document.activeElement!, { key: "k" });
+  expect(document.activeElement).toBe(matchRow("Second One"));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(matchRow("First One"));
+});
+
+it("focuses the name filter and leaves it with Enter or Escape without opening a Match", async () => {
+  mockMatches([
+    makeMatch("first", { date: "2026-04-13" }),
+    makeMatch("target", {
+      team_a: ["Kim Rose", "Jules Blue"],
+      franchise_a: "Harbor Hawks",
+      franchise_b: "Comets",
+    }),
+  ]);
+  const router = renderList();
+  const filter = await screen.findByRole<HTMLInputElement>("searchbox", { name: "Filter Matches" });
+  fireEvent.keyDown(document.body, { key: "/" });
+  expect(document.activeElement).toBe(filter);
+  fireEvent.change(filter, { target: { value: "atlanta HARBOR Kim" } });
+  expect(matchRow("Kim Rose").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText("2026-04-12 – 2026-04-13")).toBeTruthy();
+  for (const key of ["j", "e", "r", "n", "6"]) fireEvent.keyDown(filter, { key });
+  fireEvent.keyDown(filter, { key: "Enter" });
+  expect(document.activeElement).toBe(matchRow("Kim Rose"));
+  expect(router.state.location.pathname).toBe("/");
+  fireEvent.keyDown(document.activeElement!, { key: "/" });
+  fireEvent.keyDown(filter, { key: "Escape" });
+  expect(document.activeElement).toBe(matchRow("Kim Rose"));
+  expect(filter.value).toBe("atlanta HARBOR Kim");
+  expect(router.state.location.pathname).toBe("/");
+});
+
+it("uses 1–6 to filter by Stage with counts from the name filter", async () => {
+  mockMatches([
+    makeMatch("video", { team_a: ["A Video", "Partner"] }),
+    makeMatch("calibrate", { team_a: ["B Calibrate", "Partner"], video_status: "ready" }),
+    makeMatch("annotate", { team_a: ["C Annotate", "Partner"], ...ready }),
+    makeMatch("review", {
+      team_a: ["D Review", "Partner"],
+      ...ready,
+      ...complete,
+      annotation_mode: "assisted",
+    }),
+    makeMatch("done", { team_a: ["E Done", "Partner"], ...ready, ...complete }),
+  ]);
+  renderList();
+  const chips = await screen.findByRole("group", { name: "Filter by Match Stage" });
+  const labels = ["All 5", "Needs video 1", "Calibrate 1", "Annotate 1", "Review 1", "Done 1"];
+  for (const [index, label] of labels.entries()) {
+    fireEvent.keyDown(document.body, { key: String(index + 1) });
+    expect(within(chips).getByRole("button", { name: label }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(document.querySelectorAll("[data-home-match]")).toHaveLength(index === 0 ? 5 : 1);
+  }
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "E Done" } });
+  expect(within(chips).getByRole("button", { name: "All 1" })).toBeTruthy();
+  expect(within(chips).getByRole("button", { name: "Needs video 0" })).toBeTruthy();
+});
+
+it.each([
+  ["e", "/matches/m/edit"],
+  ["r", "/matches/m/report"],
+  ["n", "/matches/new"],
+])("opens %s without a mouse", async (key, path) => {
+  mockMatches([makeMatch("m")]);
+  const router = renderList();
+  await screen.findByText("Continue where you left off");
+  fireEvent.keyDown(document.body, { key });
+  await waitFor(() => expect(router.state.location.pathname).toBe(path));
+});
+
+it("shows footage placeholders, progress, and the terminal equivalent", async () => {
+  const match = makeMatch("fetch");
+  mockMatches([
+    match,
+    makeMatch("convert", { team_a: ["Convert One", "Partner"], video_status: "not_converted" }),
+    makeMatch("queued", {
+      team_a: ["Queued One", "Partner"],
+      footage_job: { state: "queued", queue_position: 2, percent: null },
+    }),
+    makeMatch("downloading", {
+      team_a: ["Download One", "Partner"],
+      footage_job: { state: "downloading", queue_position: null, percent: 42.4 },
+    }),
+    makeMatch("converting", {
+      team_a: ["Converting One", "Partner"],
+      video_status: "not_converted",
+      footage_job: { state: "converting", queue_position: null, percent: 75 },
+    }),
+    makeMatch("error", {
+      team_a: ["Failed One", "Partner"],
+      footage_job: { state: "error", queue_position: null, percent: null },
+    }),
+  ]);
+  vi.mocked(getMatch).mockResolvedValueOnce(
+    makeMatchDetail(match, { fix_command: "pb-tokei download <url> --match fetch" }),
+  );
+  const router = renderList();
+  expect(await screen.findByText("pb-tokei download <url> --match fetch")).toBeTruthy();
+  expect(screen.getByText("NO VIDEO", { exact: true })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Fetch video" }).getAttribute("href")).toBe(
+    "/matches/fetch/annotate",
+  );
+
+  fireEvent.click(matchRow("Convert One"));
+  expect(screen.getByText("NOT CONVERTED", { exact: true })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Convert video" }).getAttribute("href")).toBe(
+    "/matches/convert/annotate",
+  );
+  for (const [name, label] of [
+    ["Queued One", "Queued (2)"],
+    ["Download One", "Downloading 42%"],
+    ["Converting One", "Converting 75%"],
+  ] as const) {
+    fireEvent.click(matchRow(name));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: label }).disabled).toBe(true);
+    expect(screen.getByRole("progressbar", { name: label })).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(router.state.location.pathname).toBe("/");
+  }
+  fireEvent.click(matchRow("Failed One"));
+  expect(screen.getByText("Fetch failed")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Open Retry fetch from the preview" }).getAttribute("href"),
+  ).toBe("/matches/error/annotate");
+});
+
+it("shows Match details and the mode-specific Operator Time Ratio", async () => {
+  mockMatches([
+    makeMatch("assisted", {
+      annotation_mode: "assisted",
+      ...ready,
+      operator_time: {
+        active_seconds: 900,
+        calibrate_seconds: 240,
+        annotate_seconds: 600,
+        review_seconds: 60,
+      },
+      operator_time_ratio: 0.25,
+      broadcast_seconds: 3600,
+    }),
+    makeMatch("gold", { team_a: ["Gold Player", "Partner"], ...ready, discipline: "mens_doubles" }),
+  ]);
+  renderList();
+  expect(await screen.findByTitle("left-handed")).toBeTruthy();
+  expect(screen.getByText("Mixed Doubles")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Operator time 15:00" })).toBeTruthy();
+  expect(
+    screen.getByRole("heading", { name: "Ratio 0.25" }).querySelector(".within-budget"),
+  ).toBeTruthy();
+  expect(screen.getByText("1:00:00")).toBeTruthy();
+  fireEvent.click(matchRow("Gold Player"));
+  expect(screen.getByText("Men's Doubles")).toBeTruthy();
+  expect(screen.getByText("No budget (Gold)")).toBeTruthy();
+});
+
+it("offers New Match when the Rally Log has no Matches", async () => {
+  mockMatches([]);
+  renderList();
+  expect((await screen.findByRole("link", { name: "New Match" })).getAttribute("href")).toBe(
+    "/matches/new",
+  );
+  expect(screen.getByText("No Matches yet.")).toBeTruthy();
+  expect(getMatch).not.toHaveBeenCalled();
+});
+
+describe("Match date in the detail pane", () => {
+  const dateLabel = "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim";
+
+  async function openDate() {
+    fireEvent.click(await screen.findByRole("button", { name: dateLabel }));
+    return screen.getByLabelText<HTMLInputElement>(dateLabel);
+  }
+
+  it("saves immediately, reorders the groups, and keeps the selected Match", async () => {
+    const older = makeMatch("old", {
+      team_a: ["Alex One", "Avery Two"],
       date: "2026-04-10",
       tournament: "Older Open",
-      team_a: ["Alex One", "Avery Two"],
     });
-    const undated = makeMatch("m2", {
+    const undated = makeMatch("undated", {
       date: null,
       tournament: "Undated Open",
-      team_a: ["Anna Bright", "Ben Johns"],
+      tournament_id: "t-2",
     });
-    const updatedUndated = { ...undated, date: "2026-05-01" };
+    const updated = { ...undated, date: "2026-05-01" };
+    mockMatches([older, undated]);
     vi.mocked(listMatches)
-      .mockResolvedValueOnce([dated, undated])
-      .mockResolvedValueOnce([updatedUndated, dated]);
-    vi.mocked(updateMatch).mockResolvedValue(makeMatchDetail(updatedUndated));
-
+      .mockResolvedValueOnce([older, undated])
+      .mockResolvedValueOnce([updated, older]);
+    vi.mocked(updateMatch).mockResolvedValue(makeMatchDetail(updated));
     renderList();
+    await screen.findByText("Continue where you left off");
+    fireEvent.click(matchRow("Anna Bright"));
+    expect(screen.getByRole("button", { name: dateLabel }).textContent).toBe("—");
 
-    const dateButton = await screen.findByRole("button", {
-      name: "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    });
-    expect(dateButton.textContent).toBe("—");
-    expect(screen.getByText("2026-04-10")).toBeTruthy();
-
-    fireEvent.click(dateButton);
-    const input = screen.getByLabelText<HTMLInputElement>(
-      "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    );
-    expect(input.type).toBe("date");
-    expect(input.value).toBe("");
-
+    const input = await openDate();
     fireEvent.change(input, { target: { value: "2026-05-01" } });
-
     await waitFor(() =>
-      expect(updateMatch).toHaveBeenCalledWith("m2", { date: "2026-05-01" }, { rallyLog: null }),
+      expect(updateMatch).toHaveBeenCalledWith(
+        "undated",
+        { date: "2026-05-01" },
+        { rallyLog: null },
+      ),
     );
     fireEvent.blur(input);
-
-    await waitFor(() => {
-      const buttons = screen.getAllByRole("button");
-      expect(buttons.map((b) => b.textContent)).toEqual(["2026-05-01", "2026-04-10"]);
-    });
+    const list = screen.getByRole("region", { name: /^Matches/ });
+    await waitFor(() =>
+      expect(
+        within(list)
+          .getAllByRole("heading", { level: 2 })
+          .map((heading) => heading.textContent),
+      ).toEqual(["Undated Open2026-05-01", "Older Open2026-04-10"]),
+    );
+    expect(screen.getByRole("button", { name: dateLabel }).textContent).toBe("2026-05-01");
   });
 
-  it("refuses clearing a date and ignores partial years while editing", async () => {
-    const match = makeMatch("m1", { date: "2026-04-12" });
-    vi.mocked(listMatches).mockResolvedValue([match]);
+  it("leaves the original date when cleared or partially entered", async () => {
+    mockMatches([makeMatch("m")]);
     renderList();
-
-    const button = await screen.findByRole("button", {
-      name: "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    });
-    fireEvent.click(button);
-    const input = screen.getByLabelText<HTMLInputElement>(
-      "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    );
-
+    const input = await openDate();
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.change(input, { target: { value: "0002-04-12" } });
+    fireEvent.keyDown(input, { key: "Enter" });
     expect(updateMatch).not.toHaveBeenCalled();
-
-    fireEvent.blur(input);
-    const restored = await screen.findByRole("button", {
-      name: "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    });
-    expect(restored.textContent).toBe("2026-04-12");
+    expect(screen.getByRole("button", { name: dateLabel }).textContent).toBe("2026-04-12");
   });
 
-  it("shows a save error, reverts the displayed date, and clears the error on retry", async () => {
-    const match = makeMatch("m1", { date: null });
+  it("shows a failed save and clears the error on retry", async () => {
+    const match = makeMatch("m", { date: null });
     const updated = { ...match, date: "2026-04-18" };
+    mockMatches([match]);
     vi.mocked(listMatches).mockResolvedValueOnce([match]).mockResolvedValueOnce([updated]);
     vi.mocked(updateMatch)
       .mockRejectedValueOnce(new ApiError(503, "Rally Log unavailable"))
       .mockResolvedValueOnce(makeMatchDetail(updated));
-
     renderList();
 
-    const button = await screen.findByRole("button", {
-      name: "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    });
-    fireEvent.click(button);
-    const input = screen.getByLabelText<HTMLInputElement>(
-      "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    );
+    const input = await openDate();
     fireEvent.change(input, { target: { value: "2026-04-18" } });
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe("Rally Log unavailable");
+    expect((await screen.findByRole("alert")).textContent).toBe("Rally Log unavailable");
     expect(input.value).toBe("");
-    expect(input.getAttribute("aria-invalid")).toBe("true");
-
     fireEvent.blur(input);
-    const reverted = await screen.findByRole("button", {
-      name: "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    });
-    expect(reverted.textContent).toBe("—");
+    expect(screen.getByRole("button", { name: dateLabel }).textContent).toBe("—");
 
-    fireEvent.click(reverted);
-    const retryInput = screen.getByLabelText<HTMLInputElement>(
-      "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    );
-    fireEvent.change(retryInput, { target: { value: "2026-04-18" } });
-
+    const retry = await openDate();
+    fireEvent.change(retry, { target: { value: "2026-04-18" } });
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    fireEvent.blur(retryInput);
-    const saved = await screen.findByRole("button", {
-      name: "Date for Anna Bright / Ben Johns vs Cara Lee / Dan Kim",
-    });
-    expect(saved.textContent).toBe("2026-04-18");
+    fireEvent.blur(retry);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: dateLabel }).textContent).toBe("2026-04-18"),
+    );
   });
-});
-
-it("displays derived Match Discipline or em dash for legacy unclassified Matches", async () => {
-  vi.mocked(listMatches).mockResolvedValue([
-    makeMatch("m1", { discipline: "mens_doubles" }),
-    makeMatch("m2", { discipline: "womens_doubles" }),
-    makeMatch("m3", { discipline: "mixed_doubles" }),
-    makeMatch("m4", { discipline: null }),
-  ]);
-  renderList();
-
-  expect(await screen.findByText("Men's Doubles")).toBeTruthy();
-  expect(screen.getByText("Women's Doubles")).toBeTruthy();
-  expect(screen.getByText("Mixed Doubles")).toBeTruthy();
-  const disciplines = Array.from(document.querySelectorAll(".discipline")).map(
-    (el) => el.textContent,
-  );
-  expect(disciplines).toEqual(["Men's Doubles", "Women's Doubles", "Mixed Doubles", "—"]);
 });

@@ -99,7 +99,8 @@ const editMatchRoute = createRoute({
 const workspaceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/matches/$matchId/$workspace",
-  validateSearch: reportSearch,
+  validateSearch: (search): ReturnType<typeof reportSearch> & { resume?: true } =>
+    search.resume === true ? { ...reportSearch(search), resume: true } : reportSearch(search),
   beforeLoad: ({ params }) => {
     if (!isWorkspace(params.workspace)) throw notFound();
   },

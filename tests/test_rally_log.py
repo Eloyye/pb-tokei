@@ -532,6 +532,7 @@ def test_opening_an_older_database_migrates_match_metadata(
             else None
         )
         assert migrated.annotation_mode is AnnotationMode.GOLD
+        assert not log.get_match_summary(match_id).reviewed
         assert migrated.source_video_frames is None
         assert log.get_operator_time(match_id) == OperatorTimeSummary()
         log.set_match_source_video(match_id, video)

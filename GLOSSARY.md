@@ -272,6 +272,9 @@ The fixed group of Gold-Annotated Matches used only to measure the system, never
 **Assisted Annotation**:
 Annotation in which the system pre-fills the Rally Log and an operator confirms or fixes it.
 
+**Match Stage**:
+A Match's first unfinished step: Needs video, Calibrate, Annotate, or Review (Assisted Annotation only). The Match is Done when all its steps are finished.
+
 **Operator Time Ratio**:
 Operator minutes spent on a Match divided by its full broadcast minutes.
 

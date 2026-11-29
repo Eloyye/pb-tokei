@@ -9,12 +9,21 @@ const route = getRouteApi("/matches/$matchId/$workspace");
 
 export function MatchPage() {
   const { matchId, workspace } = route.useParams();
+  const { resume } = route.useSearch();
   if (!isWorkspace(workspace)) return <p className="notice">Page not found.</p>;
   if (workspace === "report") return <ReportPage matchId={matchId} />;
-  return <AnnotationPage matchId={matchId} workspace={workspace} />;
+  return <AnnotationPage matchId={matchId} workspace={workspace} resume={resume === true} />;
 }
 
-function AnnotationPage({ matchId, workspace }: { matchId: string; workspace: OperatorWorkspace }) {
+function AnnotationPage({
+  matchId,
+  workspace,
+  resume,
+}: {
+  matchId: string;
+  workspace: OperatorWorkspace;
+  resume: boolean;
+}) {
   const match = useQuery({ queryKey: ["matches", matchId], queryFn: () => getMatch(matchId) });
 
   if (match.isPending) return <p className="notice">Loading Match…</p>;
@@ -24,5 +33,12 @@ function AnnotationPage({ matchId, workspace }: { matchId: string; workspace: Op
   // becomes ready while the Match is open (the Match is refetched on window focus) needs a
   // fresh Workspace too.
   const playable = match.data.video_status === "ready";
-  return <Workspace key={`${matchId}:${playable}`} match={match.data} workspace={workspace} />;
+  return (
+    <Workspace
+      key={`${matchId}:${playable}`}
+      match={match.data}
+      workspace={workspace}
+      resume={resume}
+    />
+  );
 }

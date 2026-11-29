@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   type Calibration,
@@ -115,6 +116,7 @@ import {
   swapTeamPartners,
 } from "../lib/players";
 import { isShot, positionsFromTracking, rosterOf, shotsOf, teamKey } from "../lib/rallyLog";
+import { findResumeRally } from "../lib/rallyProgress";
 import {
   checkMatch,
   countIssues,
@@ -136,6 +138,7 @@ import { fitRange, type FrameRange, fullView, reconcileView, zoomView } from "..
 import { ZOOM_STEP } from "../lib/wheel";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
 import { usePlayer } from "../player/usePlayer";
+import { MatchReviewAction } from "./MatchReviewAction";
 import { Monitor } from "./Monitor";
 import type { PanelId } from "./Panel";
 import { CalibrationOverlay } from "./CalibrationOverlay";
@@ -210,7 +213,7 @@ const MESSAGES: Record<WorkspaceName, string> = {
     "Mark Play Segments with Shift+I and Shift+O, 1 / 2 for Main or Sideline; calibrate Landmarks, then track and anchor Players.",
   annotate:
     "⇧I at a Serve starts a Rally, M adds a Shot at each contact, Enter marks it Done; ? lists every key.",
-  review: "Review needs pre-filled Rally Logs, which don't exist yet.",
+  review: "Check the Rallies, then mark the Match reviewed.",
 };
 
 interface MenuSelection {
@@ -230,7 +233,15 @@ interface OpenMenu {
  * A Match open in one workspace: Monitor, Court and Inspector over Rallies and Timeline, with
  * resizable gutters. The player lives here so the Monitor and the Timeline share it.
  */
-export function Workspace({ match, workspace }: { match: MatchDetail; workspace: WorkspaceName }) {
+export function Workspace({
+  match,
+  workspace,
+  resume = false,
+}: {
+  match: MatchDetail;
+  workspace: WorkspaceName;
+  resume?: boolean;
+}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [state, controls] = usePlayer(videoRef);
   const { frame, previewFrame, totalFrames, playing, speed } = state;
@@ -242,8 +253,15 @@ export function Workspace({ match, workspace }: { match: MatchDetail; workspace:
   const [sizes, setSizes] = useState<PanelSizes>(loadSizes);
   const [focused, setFocused] = useState<PanelId>("monitor");
   const gridRef = useRef<HTMLDivElement>(null);
-  const [recordingState, recording] = useRecording(match.id);
-  const defaultMessage = MESSAGES[workspace];
+  const queryClient = useQueryClient();
+  const [recordingState, recording] = useRecording(match.id, () => {
+    void queryClient.invalidateQueries({ queryKey: ["matches"], exact: true });
+    void queryClient.invalidateQueries({ queryKey: ["matches", match.id], exact: true });
+  });
+  const defaultMessage =
+    workspace === "review" && match.annotation_mode === "gold"
+      ? "Gold Matches have no Review step."
+      : MESSAGES[workspace];
   const { notify } = recording;
   useEffect(() => notify(defaultMessage), [defaultMessage, notify]);
   const [edgeDragHint, setEdgeDragHint] = useState<string | null>(null);
@@ -568,6 +586,32 @@ export function Workspace({ match, workspace }: { match: MatchDetail; workspace:
     const target = isShot(shot) ? shot.contact_frame.value : rally.start_frame;
     if (target !== null) controls.seek(target);
   };
+
+  const didResume = useRef(false);
+  const resumeAt = useEffectEvent((game: number, rally: number) => {
+    setInspectorTab("rally");
+    goToRally({ game, rally, entry: null });
+  });
+  const loadedGames = recordingState.recording?.games;
+  useEffect(() => {
+    if (!annotating || !resume) {
+      didResume.current = false;
+      return;
+    }
+    if (didResume.current || !loadedGames) return;
+    const point = findResumeRally(loadedGames);
+    // A framed Rally must wait for the video's frame count so the seek is not clamped to 0.
+    if (point && point.rally.start_frame !== null && totalFrames === 0) return;
+    if (!point) {
+      didResume.current = true;
+      return;
+    }
+    const request = requestAnimationFrame(() => {
+      didResume.current = true;
+      resumeAt(point.gameIndex, point.rallyIndex);
+    });
+    return () => cancelAnimationFrame(request);
+  }, [annotating, resume, loadedGames, totalFrames]);
 
   /** Selects a Shot or Observation Gap and seeks to a Shot's contact. */
   const goToEntry = (next: Selection) => {
@@ -1652,6 +1696,16 @@ export function Workspace({ match, workspace }: { match: MatchDetail; workspace:
         workspace={workspace}
         issueCounts={showRuleChecks ? issueCounts : undefined}
         onNextIssue={() => cycleRuleIssue(1)}
+        reviewAction={
+          reviewing &&
+          match.annotation_mode === "assisted" && (
+            <MatchReviewAction
+              match={match}
+              games={games}
+              saved={recordingState.saveStatus.state === "saved"}
+            />
+          )
+        }
       />
       {menu && (
         <ContextMenu

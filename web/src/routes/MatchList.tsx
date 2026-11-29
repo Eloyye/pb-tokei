@@ -1,43 +1,35 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { type ChangeEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import {
-  ApiError,
-  getTabRallyLog,
-  isRetryable,
-  listMatches,
-  type Match,
-  type MatchDetail,
-  updateMatch,
-} from "../api/client";
-import {
-  formatActiveTime,
-  formatRatio,
-  operatorTimeTitle,
-  ratioClassName,
-} from "../lib/operatorTime";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { ApiError, isRetryable, listMatches, type Match } from "../api/client";
+import { isTextEntry } from "../lib/keymap";
 import { useOpenRallyLogPicker } from "../shell/rallyLog";
-import { disciplineLabel } from "./discipline";
-import { isValidMatchDate } from "./matchDate";
-import { franchisesLabel, teamsLabel, videoPill } from "./teams";
+import {
+  filterByName,
+  groupByTournament,
+  type HomeMatch,
+  matchStage,
+  pickContinue,
+  primaryAction,
+  type PrimaryAction,
+  STAGE_FILTERS,
+  STAGE_LABELS,
+  type StageFilter,
+} from "./homeModel";
+import { MatchDetailPane } from "./MatchDetailPane";
+import { isActiveFootageJob, teamsLabel } from "./teams";
+import "./home.css";
 
 const POLL_MS = 1000;
 
 export function MatchList() {
   const openPicker = useOpenRallyLogPicker();
-  const [dateError, setDateError] = useState<{ matchId: string; message: string } | null>(null);
   const matches = useQuery({
     queryKey: ["matches"],
     queryFn: listMatches,
     retry: (failures, error) => failures < 3 && isRetryable(error),
     refetchInterval: (query) =>
-      query.state.data?.some(
-        (m) =>
-          m.footage_job &&
-          (m.footage_job.state === "queued" ||
-            m.footage_job.state === "downloading" ||
-            m.footage_job.state === "converting"),
-      )
+      query.state.data?.some((match) => isActiveFootageJob(match.footage_job?.state))
         ? POLL_MS
         : false,
   });
@@ -61,254 +53,263 @@ export function MatchList() {
     );
   }
 
-  function handleDateError(matchId: string, message: string | null) {
-    setDateError((current) => {
-      if (message === null) return current?.matchId === matchId ? null : current;
-      return { matchId, message };
-    });
+  return <Home matches={matches.data} />;
+}
+
+function Home({ matches }: { matches: Match[] }) {
+  const navigate = useNavigate();
+  const [query, setQuery] = useState("");
+  const [stageFilter, setStageFilter] = useState<StageFilter>("all");
+  const [selection, setSelection] = useState<string | null>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const rows = useRef(new Map<string, HTMLButtonElement>());
+
+  const all = matches.map((match) => ({ match, stage: matchStage(match) }));
+  const continueId = pickContinue(all)?.match.id;
+  const matching = filterByName(all, query);
+  const counts: Record<StageFilter, number> = {
+    all: matching.length,
+    video: 0,
+    calibrate: 0,
+    annotate: 0,
+    review: 0,
+    done: 0,
+  };
+  for (const item of matching) counts[item.stage]++;
+  const groups = groupByTournament(
+    all,
+    stageFilter === "all" ? matching : matching.filter((item) => item.stage === stageFilter),
+  );
+  // Move in visible row order, including when a Tournament has nonconsecutive Match dates.
+  const visible = groups.flatMap((group) => group.items);
+  const selected =
+    visible.find((item) => item.match.id === selection) ??
+    visible.find((item) => item.match.id === continueId) ??
+    visible[0];
+  const selectedId = selected?.match.id;
+
+  const revealSelection = useEffectEvent((id: string) => {
+    rows.current.get(id)?.scrollIntoView({ block: "nearest" });
+  });
+  useEffect(() => {
+    if (selectedId) revealSelection(selectedId);
+  }, [selectedId]);
+
+  function moveSelection(direction: number) {
+    if (!selected) return;
+    const index = visible.indexOf(selected);
+    const next = visible[index + direction];
+    if (!next) return;
+    setSelection(next.match.id);
+    rows.current.get(next.match.id)?.focus({ preventScroll: true });
   }
 
-  const activeDateError =
-    dateError && matches.data.some((m) => m.id === dateError.matchId) ? dateError : null;
-  const [firstMatch] = matches.data;
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      isTextEntry(event.target)
+    )
+      return;
+
+    const key = event.key.toLowerCase();
+    if (key === "arrowdown" || key === "j" || key === "arrowup" || key === "k") {
+      if (!selected) return;
+      event.preventDefault();
+      moveSelection(key === "arrowdown" || key === "j" ? 1 : -1);
+      return;
+    }
+    const stage = /^[1-6]$/.test(key) ? STAGE_FILTERS[Number(key) - 1] : undefined;
+    if (stage) {
+      event.preventDefault();
+      setStageFilter(stage);
+      return;
+    }
+    if (key === "/") {
+      event.preventDefault();
+      filterRef.current?.focus();
+      return;
+    }
+    if (key === "n") {
+      event.preventDefault();
+      if (!event.repeat) void navigate({ to: "/matches/new" });
+      return;
+    }
+    if (!selected || (key !== "enter" && key !== "e" && key !== "r")) return;
+    // Enter activates a focused control normally. A Match row uses Home's primary action.
+    if (
+      key === "enter" &&
+      event.target instanceof Element &&
+      event.target.closest("button:not([data-home-match]), a[href], summary")
+    )
+      return;
+
+    event.preventDefault();
+    if (event.repeat) return;
+    const matchId = selected.match.id;
+    if (key === "e") {
+      void navigate({ to: "/matches/$matchId/edit", params: { matchId } });
+      return;
+    }
+    const action: PrimaryAction =
+      key === "r" ? { label: "Report", workspace: "report" } : primaryAction(selected);
+    if (!action.disabled) {
+      void navigate({
+        to: "/matches/$matchId/$workspace",
+        params: { matchId, workspace: action.workspace },
+        search: action.resume ? { resume: true } : {},
+      });
+    }
+  });
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKey(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
   return (
     <main className="home">
-      <div className="home-head">
-        <div className="match-list-title">
-          <h1>Matches</h1>
-          <span className="mono">{matches.data.length}</span>
+      <section className="home-list" aria-labelledby="home-list-heading">
+        <header className="home-list-header">
+          <h1 id="home-list-heading">
+            Matches{" "}
+            <span className="mono" aria-hidden="true">
+              {visible.length}
+            </span>
+          </h1>
+          <Link to="/matches/new" className="button" title="New Match (N)" aria-label="New Match">
+            + New
+          </Link>
+        </header>
+        <div className="home-list-controls">
+          <label className="home-filter">
+            <input
+              ref={filterRef}
+              type="search"
+              aria-label="Filter Matches"
+              placeholder="Filter by name"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.nativeEvent.isComposing ||
+                  (event.key !== "Escape" && event.key !== "Enter")
+                )
+                  return;
+                event.preventDefault();
+                const row = selectedId && rows.current.get(selectedId);
+                if (row) row.focus({ preventScroll: true });
+                else event.currentTarget.blur();
+              }}
+            />
+            <kbd aria-hidden="true">/</kbd>
+          </label>
+          <fieldset className="home-stage-filters" aria-label="Filter by Match Stage">
+            {STAGE_FILTERS.map((stage, index) => (
+              <button
+                key={stage}
+                type="button"
+                aria-pressed={stage === stageFilter}
+                data-stage={stage}
+                title={`${STAGE_LABELS[stage]} (${index + 1})`}
+                onClick={() => setStageFilter(stage)}
+              >
+                {stage !== "all" && <span className="home-stage-dot" aria-hidden="true" />}
+                {STAGE_LABELS[stage]} <span className="mono">{counts[stage]}</span>
+              </button>
+            ))}
+          </fieldset>
         </div>
-        <Link to="/matches/new" className="button primary">
-          New Match
-        </Link>
-      </div>
-      {activeDateError && (
-        <p className="match-list-error" role="alert">
-          {activeDateError.message}
-        </p>
-      )}
-      {matches.data.length === 0 ? (
-        <p className="notice">No Matches yet.</p>
-      ) : (
-        <div className="match-table">
-          <div className="tr thead">
-            <span>Date</span>
-            <span>Tournament</span>
-            <span>Discipline</span>
-            <span>Match</span>
-            <span>Franchise Match</span>
-            <span>Video</span>
-            <span>Mode</span>
-            <span>Progress</span>
-            <span className="number">Active</span>
-            <span className="number">Ratio</span>
-          </div>
-          {matches.data.map((match) => {
-            const pill = videoPill(match);
-            const assisted = match.annotation_mode === "assisted";
-            const budget = assisted ? match.assisted_ratio_budget : null;
-            const rowError = activeDateError?.matchId === match.id ? activeDateError.message : null;
-            return (
-              <div key={match.id} className="tr">
-                <MatchDateCell match={match} error={rowError} onError={handleDateError} />
-                <Link
-                  to="/matches/$matchId/$workspace"
-                  params={{ matchId: match.id, workspace: "annotate" }}
-                  className="match-row-main"
-                >
-                  <span className="dimmed">{match.tournament}</span>
-                  <span className={match.discipline === null ? "discipline dimmed" : "discipline"}>
-                    {disciplineLabel(match.discipline)}
-                  </span>
-                  <span className="teams-cell">
-                    <span className="swatch team-a" />
-                    {match.team_a.join(" / ")}
-                    <span className="vs">vs</span>
-                    <span className="swatch team-b" />
-                    {match.team_b.join(" / ")}
-                  </span>
-                  <span className="dimmed">{franchisesLabel(match) ?? "—"}</span>
-                  <span>
-                    <span className={pill.className}>{pill.label}</span>
-                  </span>
-                  <span>
-                    <span className={`pill ${assisted ? "pill-active" : "pill-none"}`}>
-                      {assisted ? "Assisted" : "Gold"}
-                    </span>
-                  </span>
-                  <Progress done={match.done_rallies} total={match.total_rallies} />
-                  <span
-                    className="number mono dimmed"
-                    title={operatorTimeTitle(match.operator_time)}
-                  >
-                    {formatActiveTime(match.operator_time.active_seconds)}
-                  </span>
-                  <span
-                    className={`number mono ${ratioClassName(match.operator_time_ratio, budget)}`}
-                  >
-                    {formatRatio(match.operator_time_ratio)}
-                  </span>
-                </Link>
-                <span className="match-row-actions">
-                  <Link
-                    to="/matches/$matchId/edit"
-                    params={{ matchId: match.id }}
-                    className="button match-report-link"
-                    title={`Edit ${teamsLabel(match)}`}
-                  >
-                    Edit
-                  </Link>
-                  <Link
-                    to="/matches/$matchId/$workspace"
-                    params={{ matchId: match.id, workspace: "report" }}
-                    className="button match-report-link"
-                    title={`Report for ${teamsLabel(match)}`}
-                  >
-                    Report
-                  </Link>
+        <div className="home-match-groups">
+          {groups.map((group) => (
+            <section key={group.id} aria-labelledby={`tournament-${group.id}`}>
+              <h2 className="home-tournament" id={`tournament-${group.id}`}>
+                {group.name}
+                <span className="mono">
+                  {group.firstDate ?? "Undated"}
+                  {group.lastDate !== group.firstDate && ` – ${group.lastDate}`}
                 </span>
-              </div>
-            );
-          })}
+              </h2>
+              <ul>
+                {group.items.map((item) => (
+                  <MatchRow
+                    key={item.match.id}
+                    item={item}
+                    selected={item.match.id === selectedId}
+                    isContinue={item.match.id === continueId}
+                    onSelect={() => setSelection(item.match.id)}
+                    rowRef={(row) => {
+                      if (row) rows.current.set(item.match.id, row);
+                      else rows.current.delete(item.match.id);
+                    }}
+                  />
+                ))}
+              </ul>
+            </section>
+          ))}
+          {visible.length === 0 && (
+            <p className="home-empty">
+              {all.length === 0 ? "No Matches yet." : "No Matches match these filters."}
+            </p>
+          )}
         </div>
-      )}
-      {firstMatch && (
-        <p className="ratio-note">
-          Ratio = operator minutes ÷ broadcast minutes. Assisted Annotation has a{" "}
-          {formatRatio(firstMatch.assisted_ratio_budget)} budget (ADR 0004). Gold Annotation has no
-          time budget.
-        </p>
-      )}
+      </section>
+      <section className="home-detail" aria-label="Match details">
+        {selected && (
+          <MatchDetailPane
+            key={selectedId}
+            item={selected}
+            isContinue={selectedId === continueId}
+          />
+        )}
+      </section>
     </main>
   );
 }
 
-/** Saves a Match's date serially per Match, updates the row in place, then refreshes server order. */
-function useMatchDateSave(
-  matchId: string,
-  onError: (matchId: string, message: string | null) => void,
-) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    scope: { id: `match-date-${matchId}` },
-    mutationFn: ({ date, rallyLog }: { date: string; rallyLog: string | null }) =>
-      updateMatch(matchId, { date }, { rallyLog }),
-    onMutate: () => {
-      onError(matchId, null);
-    },
-    onSuccess: (updated, { rallyLog }) => {
-      if (getTabRallyLog() !== rallyLog) return;
-      onError(matchId, null);
-      queryClient.setQueryData<Match[]>(["matches"], (current) =>
-        current?.map((item) => (item.id === updated.id ? updated : item)),
-      );
-      queryClient.setQueryData<MatchDetail>(
-        ["matches", updated.id],
-        (current) => current && { ...current, ...updated },
-      );
-      void queryClient.invalidateQueries({ queryKey: ["matches"], exact: true });
-    },
-    onError: (error, { rallyLog }) => {
-      if (getTabRallyLog() !== rallyLog) return;
-      onError(matchId, error instanceof Error ? error.message : "Could not save Match date.");
-    },
-  });
-}
-
-/** Inline date display ("—" when empty) that opens a date input and saves immediately on change. */
-function MatchDateCell({
-  match,
-  error,
-  onError,
+function MatchRow({
+  item: { match, stage },
+  selected,
+  isContinue,
+  onSelect,
+  rowRef,
 }: {
-  match: Match;
-  error: string | null;
-  onError: (matchId: string, message: string | null) => void;
+  item: HomeMatch;
+  selected: boolean;
+  isContinue: boolean;
+  onSelect: () => void;
+  rowRef: (row: HTMLButtonElement | null) => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const save = useMatchDateSave(match.id, onError);
-
-  useEffect(() => {
-    if (editing) inputRef.current?.focus();
-  }, [editing]);
-
-  const pendingDate = save.isPending ? save.variables.date : null;
-  const displayed = pendingDate ?? match.date;
-  const inputValue = draft ?? displayed ?? "";
-
-  function startEditing() {
-    setDraft(null);
-    setEditing(true);
-  }
-
-  function finishEditing() {
-    setEditing(false);
-    setDraft(null);
-  }
-
-  function handleChange(event: ChangeEvent<HTMLInputElement>) {
-    const value = event.target.value;
-    setDraft(value);
-    // Clearing a Match's date is not allowed; wait for a full YYYY-MM-DD date or revert on blur.
-    if (!value || !isValidMatchDate(value) || value === displayed) return;
-    save.mutate({ date: value, rallyLog: getTabRallyLog() }, { onError: () => setDraft(null) });
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "Escape" || event.key === "Enter") {
-      event.preventDefault();
-      finishEditing();
-    }
-  }
-
-  const label = teamsLabel(match);
-  if (editing) {
-    return (
-      <span className="match-date-cell">
-        <input
-          ref={inputRef}
-          type="date"
-          className={`match-date-input mono${error ? " error" : ""}`}
-          aria-label={`Date for ${label}`}
-          aria-invalid={error ? true : undefined}
-          aria-busy={save.isPending || undefined}
-          value={inputValue}
-          required
-          onChange={handleChange}
-          onBlur={finishEditing}
-          onKeyDown={handleKeyDown}
-        />
-      </span>
-    );
-  }
-
+  const progress = `${match.done_rallies} of ${match.total_rallies} Rallies Done`;
   return (
-    <span className="match-date-cell">
+    <li>
       <button
+        ref={rowRef}
         type="button"
-        className={`match-date-button mono${displayed === null ? " dimmed" : ""}${error ? " error" : ""}`}
-        aria-label={`Date for ${label}`}
-        title={error ?? (displayed === null ? "Set Match date" : "Edit Match date")}
-        aria-busy={save.isPending || undefined}
-        onClick={startEditing}
+        className="home-match-row"
+        data-home-match=""
+        data-stage={stage}
+        aria-label={`${teamsLabel(match)} · ${STAGE_LABELS[stage]} · ${progress}${isContinue ? " · Continue Match" : ""}`}
+        aria-pressed={selected}
+        tabIndex={selected ? 0 : -1}
+        onClick={onSelect}
       >
-        {displayed ?? "—"}
+        <span className="home-stage-dot" aria-hidden="true" title={STAGE_LABELS[stage]} />
+        <span className="home-row-teams" title={teamsLabel(match)}>
+          {match.team_a.join(" / ")} <span>vs</span> {match.team_b.join(" / ")}
+        </span>
+        <span className="home-row-progress mono" title={progress}>
+          {isContinue && (
+            <span className="home-continue-dot" aria-hidden="true" title="Continue Match" />
+          )}
+          {match.done_rallies}/{match.total_rallies}
+        </span>
       </button>
-    </span>
-  );
-}
-
-/** Rallies Done out of all Rallies, with a bar; or a note when there are none yet. */
-function Progress({ done, total }: { done: number; total: number }) {
-  if (total === 0) return <span className="dimmed">no Rallies yet</span>;
-  return (
-    <span className="progress" title={`${done} of ${total} Rallies Done`}>
-      <span className="progress-bar" aria-hidden>
-        <span style={{ width: `${(done / total) * 100}%` }} />
-      </span>
-      {done} / {total}
-    </span>
+    </li>
   );
 }

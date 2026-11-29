@@ -32,6 +32,7 @@ const apiMocks = vi.hoisted(() => ({
   getTeamEnds: vi.fn<() => Promise<TeamEnd[]>>(),
   replaceTeamEnds: vi.fn<(id: string, ends: TeamEnd[]) => Promise<TeamEnd[]>>(),
   getGames: vi.fn<() => Promise<Game[]>>(),
+  markMatchReviewed: vi.fn<(id: string, games: Game[], rallyLog: string | null) => Promise<void>>(),
   replaceGames: vi.fn<(id: string, games: Game[]) => Promise<Game[]>>(),
   getCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
   getCameraMotionFrames: vi.fn<() => Promise<CameraMotionFramesOut>>(),
@@ -51,6 +52,7 @@ vi.mock("../api/client", async (importOriginal) => {
     getTeamEnds: apiMocks.getTeamEnds,
     replaceTeamEnds: apiMocks.replaceTeamEnds,
     getGames: apiMocks.getGames,
+    markMatchReviewed: apiMocks.markMatchReviewed,
     replaceGames: apiMocks.replaceGames,
     getCameraMotion: apiMocks.getCameraMotion,
     getCameraMotionFrames: apiMocks.getCameraMotionFrames,
@@ -88,6 +90,11 @@ const MATCH: MatchDetail = {
   footage_job: null,
   done_rallies: 0,
   total_rallies: 1,
+  games: [],
+  has_calibration: true,
+  in_progress_rallies: 1,
+  last_worked_at: null,
+  reviewed: false,
   fix_command: null,
   source_url: null,
   original_present: true,
@@ -212,7 +219,11 @@ function liveTrackingFrames(): PlayerTrackingFramesOut {
   };
 }
 
-function renderWorkspace(workspace: WorkspaceName, games = sampleGames()) {
+function renderWorkspace(
+  workspace: WorkspaceName,
+  games = sampleGames(),
+  options?: { resume?: boolean; match?: MatchDetail },
+) {
   apiMocks.getGames.mockResolvedValue(games);
   apiMocks.replaceGames.mockImplementation(async (_id: string, next: Game[]) => next);
   apiMocks.replacePlayerAnchors.mockImplementation(
@@ -221,7 +232,7 @@ function renderWorkspace(workspace: WorkspaceName, games = sampleGames()) {
   apiMocks.replaceTeamEnds.mockImplementation(async (_id: string, next: TeamEnd[]) => next);
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
-      <Workspace match={MATCH} workspace={workspace} />
+      <Workspace match={options?.match ?? MATCH} workspace={workspace} resume={options?.resume} />
     </QueryClientProvider>,
   );
   const video = view.container.querySelector<HTMLVideoElement>("video")!;
@@ -283,6 +294,34 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it("opens Annotate on the first unfinished Rally at its start frame", async () => {
+  const games: Game[] = [
+    { number: 1, rallies: [{ ...newRally(1, 100), status: "done" }] },
+    {
+      number: 2,
+      rallies: [
+        { ...newRally(1, 400), status: "empty", entries: [newShot(410)] },
+        { ...newRally(2, 500), status: "in_progress" },
+      ],
+    },
+  ];
+  const { video } = renderWorkspace("annotate", games, { resume: true });
+  await waitFor(() => expect(video.currentTime).toBeCloseTo((400 + 0.5) / 60, 5));
+  expect(screen.getByText("R1 400–…")).toBeTruthy();
+});
+
+it("confirms the saved Rallies from the Assisted Review workspace", async () => {
+  const games: Game[] = [{ number: 1, rallies: [{ ...newRally(1, 100), status: "done" }] }];
+  apiMocks.markMatchReviewed.mockResolvedValue(undefined);
+  renderWorkspace("review", games, { match: { ...MATCH, annotation_mode: "assisted" } });
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Mark Match reviewed" });
+  await waitFor(() => expect(confirm.disabled).toBe(false));
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(apiMocks.markMatchReviewed).toHaveBeenCalledWith(MATCH.id, games, null),
+  );
 });
 
 describe("Workspace Timeline paging", () => {
