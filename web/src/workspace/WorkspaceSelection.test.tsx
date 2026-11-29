@@ -442,7 +442,7 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(screen.getByText("Shot deselected")).toBeTruthy();
   });
 
-  it("Esc closes an inline form first, then steps from Shot to Rally to nothing", async () => {
+  it("Esc closes the Score editor first, then steps from Shot to Rally to nothing", async () => {
     const { container } = renderAnnotateWorkspace();
     const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
     const rallyRow = await within(rallyList).findByRole("button", { name: /R1/ });
@@ -451,16 +451,17 @@ describe("Workspace Shot and Rally deselection", () => {
       "Shot 1 · contact 00:00:02:00",
     );
 
-    // Open Rally details form with Shift+S; Esc only closes the form, preserving Shot selection.
+    // Esc in the inline Score editor preserves Shot selection.
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    expect(screen.getByRole("form", { name: "Rally details" })).toBeTruthy();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("form", { name: "Rally details" })).toBeNull();
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    expect(document.activeElement).toBe(score);
+    fireEvent.keyDown(score, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
     );
 
-    // First Esc with no form open deselects the Shot and switches to the Rally tab.
+    // First Esc with no editor open deselects the Shot and switches to the Rally tab.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector(".court-mode")?.textContent).toBe("Live · 00:00:02:00");
     expect(screen.getByRole("tab", { name: "Rally" }).getAttribute("aria-selected")).toBe("true");
@@ -471,6 +472,55 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(rallyRow.getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByText("Rally deselected")).toBeTruthy();
     expect(screen.getByText(/No Rally selected/)).toBeTruthy();
+  });
+
+  it("Tabs through the inline Rally editors and undoes each changed field separately", async () => {
+    const games = sampleGames();
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    expect(document.activeElement).toBe(score);
+    fireEvent.change(score, { target: { value: "4-2-1" } });
+    fireEvent.keyDown(score, { key: "Tab" });
+    const serving = screen.getByRole("menu", { name: "Serving Team" });
+    expect(serving.contains(document.activeElement)).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const afterScore = apiMocks.replaceGames.mock.lastCall![1];
+    expect(afterScore[0]!.rallies[0]!.score).toEqual(
+      observed({ serving: 4, receiving: 2, server_number: 1 }),
+    );
+
+    const team = within(serving).getByRole("menuitemradio", { name: "Cara Lee / Dan Kim" });
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    expect(document.activeElement).toBe(team);
+    fireEvent.click(team);
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.serving_team_id).toEqual(
+      observed("B"),
+    );
+
+    for (const name of ["Server", "Returner", "Winner in play", "Scoreboard"]) {
+      fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+      expect(screen.getByRole("menu", { name }).contains(document.activeElement)).toBe(true);
+    }
+    fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+    expect(
+      screen.getByRole("menu", { name: "Winner in play" }).contains(document.activeElement),
+    ).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Winner" }));
+
+    fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+    await waitFor(() =>
+      expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, afterScore),
+    );
+    fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
   });
 
   it("clicking the selected Rally row or Timeline clip deselects both Rally and Shot, and Shift+I starts a new Rally", async () => {
@@ -587,7 +637,7 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(screen.getByText("Shot deselected: Court shows live tracking (Esc)")).toBeTruthy();
   });
 
-  it("handles Esc in Review mode (closes form first, steps Shot → Rally, ignores repeat/modifiers)", async () => {
+  it("handles Esc in Review mode (closes editor first, steps Shot → Rally, ignores repeat/modifiers)", async () => {
     const { container } = renderWorkspace("review");
     const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
     const rallyRow = await within(rallyList).findByRole("button", { name: /R1/ });
@@ -608,17 +658,18 @@ describe("Workspace Shot and Rally deselection", () => {
       "Shot 1 · contact 00:00:02:00",
     );
 
-    // Open Rally details form via the Rally tab; Esc closes only the form, keeping Shot 1 selected.
+    // Esc in the Score editor keeps Shot 1 selected in Review too.
     fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
     fireEvent.click(screen.getByRole("button", { name: "Score called" }));
-    expect(screen.getByRole("form", { name: "Rally details" })).toBeTruthy();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("form", { name: "Rally details" })).toBeNull();
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    expect(document.activeElement).toBe(score);
+    fireEvent.keyDown(score, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
     );
 
-    // First Esc with no form open deselects Shot 1 (keeps Rally 1).
+    // First Esc with no editor open deselects Shot 1 (keeps Rally 1).
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector(".court-mode")?.textContent).toBe("Live · 00:00:02:00");
     expect(rallyRow.getAttribute("aria-pressed")).toBe("true");
@@ -1004,13 +1055,12 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
     expect(screen.queryByLabelText(/Go to a frame number/)).toBeNull();
     expect(layer.classList.contains("placing")).toBe(true);
 
-    // Open inline form (Shift+S): Esc closes only the form; next Esc clears selected Player
+    // Esc closes the Score editor first, then clears the selected Player
     // (preserving Shot 1!); next Esc deselects Shot 1; final Esc deselects Rally 1.
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    expect(screen.getByRole("form", { name: "Rally details" })).toBeTruthy();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("form", { name: "Rally details" })).toBeNull();
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    fireEvent.keyDown(score, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
     expect(layer.classList.contains("placing")).toBe(true);
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
@@ -1093,7 +1143,7 @@ const rallyActions: [string, string?, string?][] = [
   ["Delete Rally", "Shift+Backspace"],
   ["Mark Done", "Enter"],
   ["Fit Rally"],
-  ["Rally details", "Shift+S"],
+  ["Edit Score called", "Shift+S"],
 ];
 
 describe("Workspace context menus", () => {
@@ -1114,9 +1164,9 @@ describe("Workspace context menus", () => {
     const first = menu.getByRole("menuitem", { name: "Rally start at playhead" });
     expect(document.activeElement).toBe(first);
     fireEvent.keyDown(first, { key: "End" });
-    const details = menu.getByRole("menuitem", { name: "Rally details" });
-    expect(document.activeElement).toBe(details);
-    fireEvent.keyDown(details, { key: "Escape" });
+    const score = menu.getByRole("menuitem", { name: "Edit Score called" });
+    expect(document.activeElement).toBe(score);
+    fireEvent.keyDown(score, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(clip);
     expect(clip.getAttribute("aria-pressed")).toBe("true");

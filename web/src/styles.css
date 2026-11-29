@@ -3365,6 +3365,8 @@ fieldset.transport-group {
 }
 
 .insp-row select,
+.rally-score-editor,
+.rally-choices,
 .insp-row .keys {
   position: relative;
   z-index: 1;
@@ -3489,7 +3491,8 @@ fieldset.transport-group {
 }
 
 .insp-form select,
-.insp-form input {
+.insp-form input,
+.rally-score-editor {
   min-width: 0;
   padding: 3px 4px;
   border: 1px solid var(--line-2);
@@ -3499,8 +3502,52 @@ fieldset.transport-group {
   font: inherit;
 }
 
-.insp-form input[aria-invalid="true"] {
+.rally-score-editor {
+  width: 100%;
+  max-width: 10em;
+}
+
+.insp-form input[aria-invalid="true"],
+.rally-score-editor[aria-invalid="true"] {
   border-color: var(--fail);
+}
+
+.rally-score-editor[aria-invalid="true"],
+.val.invalid-score {
+  color: var(--fail);
+}
+
+.rally-choices {
+  display: grid;
+  gap: 1px;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 3px;
+  padding: 3px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: var(--raised);
+}
+
+.insp-row:has(.rally-choices) {
+  align-items: start;
+}
+
+.rally-choices button {
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rally-choices button[aria-checked="true"] {
+  background: var(--accent-soft);
+}
+
+.rally-choices button:hover {
+  background: var(--hover);
 }
 
 .insp-form .btns {

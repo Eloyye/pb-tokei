@@ -155,7 +155,7 @@ import {
 import type { CourtNavigation } from "./CourtDiagram";
 import { type MonitorLanding, PlayerOverlay } from "./PlayerOverlay";
 import { PlayersPanel } from "./PlayersPanel";
-import { type InspectorForm, InspectorPanel, type InspectorTab } from "./Inspector";
+import { InspectorPanel, type InspectorTab, type RallyEditor } from "./Inspector";
 import { RalliesPanel } from "./RalliesPanel";
 import { CourtPanel } from "./SidePanels";
 import { Splitter } from "./Splitter";
@@ -312,16 +312,24 @@ export function Workspace({
   const deselectPlayer = calibrating ? undefined : () => setAnnotateSelectedPlayerId(null);
   const [showPlayerOverlay, setShowPlayerOverlay] = useState(true);
 
-  // Rally and Shot entry (#12): what is selected, the Inspector's tab, field cursor and form.
+  // Rally and Shot entry (#12): what is selected, the Inspector's tab, field cursor and editor.
   const roster = useMemo(() => rosterOf(match), [match]);
   const games = useMemo(() => recordingState.recording?.games ?? [], [recordingState.recording]);
-  const [rallySelection, setRallySelection] = useState<Selection>(NO_SELECTION);
+  const [rallySelection, setSelectionState] = useState<Selection>(NO_SELECTION);
   const current = clampSelection(games, rallySelection);
   const currentRally = selectedRally(games, current);
   const currentShot = selectedShot(games, current);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("shot");
+  const [inspectorTab, setTabState] = useState<InspectorTab>("shot");
   const [cursor, setCursor] = useState<Record<InspectorTab, number>>({ shot: 0, rally: 0 });
-  const [form, setForm] = useState<InspectorForm>(null);
+  const [editor, setEditor] = useState<RallyEditor | null>(null);
+  const setRallySelection = (next: Selection) => {
+    if (next.game !== current.game || next.rally !== current.rally) setEditor(null);
+    setSelectionState(next);
+  };
+  const setInspectorTab = (tab: InspectorTab) => {
+    if (tab !== inspectorTab) setEditor(null);
+    setTabState(tab);
+  };
   const stashRef = useRef<Stash>(new Map());
   const lastJumpedIssueIdRef = useRef<string | null>(null);
   const shotDeselectHintShownRef = useRef(false);
@@ -579,7 +587,7 @@ export function Workspace({
   /** Selects a Rally (its first Shot), fits the Timeline to it and seeks to its start. */
   const goToRally = (next: Selection) => {
     setRallySelection(next);
-    setForm(null);
+    setEditor(null);
     const rally = selectedRally(games, next);
     if (!rally) return;
     fitRally(rally);
@@ -622,12 +630,12 @@ export function Workspace({
       controls.seek(entry.contact_frame.value);
   };
 
-  /** Applies a deselection step, choosing the Inspector tab, form reset, and status hint. */
+  /** Applies a deselection step, choosing the Inspector tab and status hint. */
   const applyDeselect = (next: Selection) => {
     if (next.rally === current.rally && next.entry === current.entry) return;
     setRallySelection(next);
     if (next.rally === null) {
-      setForm(null);
+      setEditor(null);
       recording.notify("Rally deselected");
       return;
     }
@@ -652,12 +660,12 @@ export function Workspace({
   };
 
   /**
-   * `Esc`: closes Go-to popup or inline form first, then cancels Player placement (Annotate),
+   * `Esc`: closes Go-to popup or Rally editor first, then cancels Player placement (Annotate),
    * then steps selection Shot → Rally → none.
    */
   const handleEscape = () => {
     if (gotoOpen) return setGotoOpen(false);
-    if (form !== null) return setForm(null);
+    if (editor !== null) return setEditor(null);
     if (annotating && annotateSelectedPlayerId !== null) {
       setAnnotateSelectedPlayerId(null);
       recording.notify("Player placement cancelled");
@@ -669,7 +677,7 @@ export function Workspace({
   const jumpToIssue = (issue: RuleIssue) => {
     const index = ruleIssues.findIndex((i) => i.id === issue.id);
     lastJumpedIssueIdRef.current = issue.id;
-    setForm(null);
+    setEditor(null);
     if (issue.entryIndex !== null) {
       setRallySelection({
         game: issue.gameIndex,
@@ -794,7 +802,7 @@ export function Workspace({
         const canSplit = splitRallyReason(games, activeSelection, at) === undefined;
         const result = edit(splitRally);
         if (result && canSplit) {
-          setForm(null);
+          setEditor(null);
           focusField("rally", "frames");
         }
         return result;
@@ -802,19 +810,20 @@ export function Workspace({
       case "refereeCall":
         focusField("rally", "referee_call");
         return edit((c) => setRefereeCall(c, action.call));
-      case "rallyForm":
+      case "editScore":
         if (!selectedRally(games, activeSelection)) return recording.notify("Select a Rally first");
         setRallySelection(activeSelection);
         focusField("rally", "score");
-        return setForm("details");
+        return setEditor("score");
       case "challengeForm":
         if (!currentRally) return recording.notify("Select a Rally first");
         focusField("rally", "challenge");
-        return setForm("challenge");
+        return setEditor("challenge");
       case "unseenRally":
         focusField("rally", "score");
         return edit(insertUnseenRally);
       case "deleteRally":
+        setEditor(null);
         return edit(deleteRally);
       case "done": {
         const result = edit(markRallyDone);
@@ -942,7 +951,7 @@ export function Workspace({
       case "rally":
         selection = selectRally(games, target.game, target.rally);
         setInspectorTab("rally");
-        setForm(null);
+        setEditor(null);
         break;
       case "shot":
       case "gap":
@@ -1196,7 +1205,7 @@ export function Workspace({
       }
     }
     // Review does not run `annotateKeyAction`, so handle unmodified `Esc` here to match Annotate's
-    // form-close and Shot → Rally deselection.
+    // editor-close and Shot → Rally deselection.
     if (
       reviewing &&
       recordingState.recording &&
@@ -1563,9 +1572,9 @@ export function Workspace({
                 frame={frame}
                 cursor={cursor}
                 onCursor={(tab, index) => setCursor((c) => ({ ...c, [tab]: index }))}
-                form={form}
-                onOpenForm={setForm}
-                onCloseForm={() => setForm(null)}
+                editor={editor}
+                onOpenEditor={setEditor}
+                onCloseEditor={(field) => setEditor((active) => (active === field ? null : active))}
                 onEdit={(edit) => annotateEdit(edit)}
                 onMoveContactHere={() => {
                   if (current.entry === null) return;
@@ -1649,7 +1658,7 @@ export function Workspace({
               } else if (mode === "edge-drag") {
                 setRallySelection(selectRally(games, gi, ri));
                 setInspectorTab("rally");
-                setForm(null);
+                setEditor(null);
               } else {
                 selectOrToggleRally(gi, ri);
               }

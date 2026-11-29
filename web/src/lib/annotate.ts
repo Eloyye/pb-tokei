@@ -795,35 +795,44 @@ export function setRefereeCall(ctx: AnnotateContext, call: RefereeCall): Annotat
   return edit;
 }
 
-/** The Rally details form (`Shift+S`): the facts as the operator left them. */
-export interface RallyDetails {
-  score: Fact<Score>;
-  serving_team_id: Fact<string>;
-  server_id: Fact<string>;
-  returner_id: Fact<string>;
-  scoreboard_winner_id: Fact<string>;
-  /** A winner seen in play with no Error or Referee Call; null for none. */
-  manual_winner: string | null;
-}
+type RallyChoiceField =
+  | "serving_team_id"
+  | "server_id"
+  | "returner_id"
+  | "winner_id"
+  | "scoreboard_winner_id";
 
-export function setRallyDetails(ctx: AnnotateContext, details: RallyDetails): AnnotateEdit {
-  const edit = editRally(ctx, (r) => {
-    const enteredByHand = manualWinner(r) !== null;
-    return {
-      ...r,
-      score: details.score,
-      serving_team_id: details.serving_team_id,
-      server_id: details.server_id,
-      returner_id: details.returner_id,
-      scoreboard_winner_id: details.scoreboard_winner_id,
-      ...(details.manual_winner !== null
-        ? { winner_id: observed(details.manual_winner), winner_source: "play" as const }
-        : enteredByHand
-          ? { winner_id: UNKNOWN, winner_source: null }
-          : {}),
-    };
+export type RallyFieldEdit =
+  | { field: "score"; value: Score | null }
+  | { field: RallyChoiceField; value: string | null };
+
+/** Records one Rally field, then recomputes its dependent facts. */
+export function setRallyField(ctx: AnnotateContext, change: RallyFieldEdit): AnnotateEdit {
+  const labels = {
+    score: "Score called",
+    serving_team_id: "Serving Team",
+    server_id: "Server",
+    returner_id: "Returner",
+    winner_id: "Winner in play",
+    scoreboard_winner_id: "Scoreboard",
+  };
+  const label = labels[change.field];
+  const edit = editRally(ctx, (rally) => {
+    if (change.field === "score") {
+      const score = change.value === null ? UNKNOWN : observed(change.value);
+      if (formatScore(rally.score) === formatScore(score)) return `${label} unchanged`;
+      return { ...rally, score };
+    }
+    const fact = change.value === null ? UNKNOWN : observed(change.value);
+    if (change.field === "winner_id") {
+      // Clearing an Observed winner leaves other sources of winner evidence available.
+      if (manualWinner(rally) === change.value) return `${label} unchanged`;
+      return { ...rally, winner_id: fact, winner_source: change.value === null ? null : "play" };
+    }
+    if (sameFact(rally[change.field], fact)) return `${label} unchanged`;
+    return { ...rally, [change.field]: fact };
   });
-  if (!edit.message) edit.message = "Rally details saved";
+  if (!edit.message) edit.message = `${label} saved`;
   return edit;
 }
 

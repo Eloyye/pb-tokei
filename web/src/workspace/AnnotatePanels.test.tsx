@@ -11,14 +11,14 @@ import {
   markRallyStart,
   NO_SELECTION,
   type Selection,
-  setRallyDetails,
+  setRallyField,
 } from "../lib/annotate";
 import { FIT_COURT } from "../lib/courtView";
 import { inferred, newRally, newShot, numberShots, observed } from "../lib/rallyLog";
 import { checkMatch, type RuleIssue } from "../lib/ruleChecks";
 import { ROSTER } from "../lib/testRoster";
 import { wheelEvent } from "../test/wheelEvent";
-import { InspectorPanel, type InspectorTab } from "./Inspector";
+import { InspectorPanel, type InspectorTab, type RallyEditor } from "./Inspector";
 import { RalliesPanel } from "./RalliesPanel";
 import { CourtPanel } from "./SidePanels";
 import { Timeline } from "./Timeline";
@@ -132,7 +132,7 @@ function InspectorHarness({
 }) {
   const [state, setState] = useState(initial);
   const [tab, setTab] = useState<InspectorTab>(initialTab);
-  const [form, setForm] = useState<"details" | "challenge" | null>(null);
+  const [editor, setEditor] = useState<RallyEditor | null>(null);
   return (
     <InspectorPanel
       focused={false}
@@ -144,9 +144,9 @@ function InspectorHarness({
       frame={150}
       cursor={{ shot: 1, rally: 0 }}
       onCursor={vi.fn<() => void>()}
-      form={form}
-      onOpenForm={setForm}
-      onCloseForm={() => setForm(null)}
+      editor={editor}
+      onOpenEditor={setEditor}
+      onCloseEditor={(field) => setEditor((active) => (active === field ? null : active))}
       onEdit={(edit) => {
         const next = edit({ ...state, roster: ROSTER, frame: 150 });
         onEditSpy?.(next);
@@ -202,21 +202,88 @@ describe("InspectorPanel", () => {
     expect(edits.at(-1)!.message).toMatch(/Settled Unknown/);
   });
 
-  it("saves the Rally details form with Enter and keeps unchanged facts", () => {
+  it("edits Score called in its row, saves on Enter or blur, and cancels with Esc", () => {
     const edits: AnnotateEdit[] = [];
     const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
     render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
-    fireEvent.click(screen.getByRole("button", { name: "Score called" }));
-    const form = screen.getByRole("form", { name: "Rally details" });
-    const serving = within(form).getByLabelText("Serving Team");
-    fireEvent.change(serving, { target: { value: "B" } });
-    fireEvent.keyDown(within(form).getByLabelText("Score called"), { key: "Enter" });
-    const rally = edits.at(-1)!.games[0]!.rallies[0]!;
-    expect(rally.serving_team_id).toEqual(observed("B"));
-    // The score wasn't touched: it stays Inferred.
-    expect(rally.score).toEqual(inferred({ serving: 0, receiving: 0, server_number: 2 }));
-    expect(screen.queryByRole("form", { name: "Rally details" })).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Score called" });
+    const openScore = () => {
+      fireEvent.click(trigger);
+      return within(trigger.closest(".insp-row") as HTMLElement).getByRole("textbox", {
+        name: "Score called",
+      }) as HTMLInputElement;
+    };
+
+    let score = openScore();
+    expect(document.activeElement).toBe(score);
+    expect(score.value).toBe("0-0-2");
+    fireEvent.change(score, { target: { value: "4-2-3" } });
+    fireEvent.keyDown(score, { key: "Enter" });
+    fireEvent.blur(score);
+    expect(score.getAttribute("aria-invalid")).toBe("true");
+    expect(edits).toHaveLength(0);
+
+    fireEvent.change(score, { target: { value: "4–2–1" } });
+    fireEvent.keyDown(score, { key: "Enter" });
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[0]!.score).toEqual(
+      observed({ serving: 4, receiving: 2, server_number: 1 }),
+    );
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+
+    score = openScore();
+    fireEvent.change(score, { target: { value: "5-2-1" } });
+    fireEvent.keyDown(score, { key: "Escape" });
+    expect(edits).toHaveLength(1);
+    expect(document.activeElement).toBe(trigger);
+
+    score = openScore();
+    expect(score.value).toBe("4-2-1");
+    fireEvent.change(score, { target: { value: "6-2-1" } });
+    fireEvent.blur(score);
+    expect(edits).toHaveLength(2);
+    expect(edits[1]!.games[0]!.rallies[0]!.score).toEqual(
+      observed({ serving: 6, receiving: 2, server_number: 1 }),
+    );
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
   });
+
+  it.each([
+    { label: "Serving Team", field: "serving_team_id", option: "Cara Lee / Dan Kim", id: "B" },
+    { label: "Server", field: "server_id", option: "Ben Johns", id: "a2" },
+    { label: "Returner", field: "returner_id", option: "Dan Kim", id: "b2" },
+    { label: "Winner", field: "winner_id", option: "Anna Bright / Ben Johns", id: "A" },
+    { label: "Scoreboard", field: "scoreboard_winner_id", option: "Cara Lee / Dan Kim", id: "B" },
+  ] as const)(
+    "$label saves a dropdown choice immediately and can clear it",
+    ({ label, field, option, id }) => {
+      const edits: AnnotateEdit[] = [];
+      const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+      render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+      const trigger = screen.getByRole("button", { name: label });
+      const menuName = label === "Winner" ? "Winner in play" : label;
+      fireEvent.click(trigger);
+      let menu = screen.getByRole("menu", { name: menuName });
+      expect(within(menu).getByRole("menuitemradio", { name: "Unknown" })).toBeTruthy();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: option }));
+      expect(edits).toHaveLength(1);
+      const rally = edits[0]!.games[0]!.rallies[0]!;
+      expect(rally[field]).toEqual(observed(id));
+      expect(rally.score).toEqual(inferred({ serving: 0, receiving: 0, server_number: 2 }));
+      expect(screen.queryByRole("menu")).toBeNull();
+
+      fireEvent.click(trigger);
+      menu = screen.getByRole("menu", { name: menuName });
+      expect(within(menu).getByRole("menuitemradio", { name: option, checked: true })).toBeTruthy();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Unknown" }));
+      expect(edits).toHaveLength(2);
+      const cleared = edits[1]!.games[0]!.rallies[0]!;
+      // Clearing an Observed override lets inference from the Shots run again.
+      expect(cleared[field].certainty).not.toBe("observed");
+      expect(screen.queryByRole("menu")).toBeNull();
+    },
+  );
 
   it("records a Challenge from its form, and Esc cancels a form", () => {
     const edits: AnnotateEdit[] = [];
@@ -242,16 +309,9 @@ describe("InspectorPanel", () => {
 
   it("shows where the winner came from", () => {
     const state = annotated();
-    const withWinner = setRallyDetails(
+    const withWinner = setRallyField(
       { ...state, selection: { game: 0, rally: 0, entry: null }, roster: ROSTER, frame: 0 },
-      {
-        score: state.games[0]!.rallies[0]!.score,
-        serving_team_id: observed("A"),
-        server_id: observed("a1"),
-        returner_id: observed("b1"),
-        scoreboard_winner_id: observed("B"),
-        manual_winner: null,
-      },
+      { field: "scoreboard_winner_id", value: "B" },
     );
     render(<InspectorHarness initial={withWinner} tab="rally" />);
     const winner = screen.getByRole("button", { name: "Winner" }).closest(".insp-row")!;
@@ -776,9 +836,9 @@ describe("rule check UI surfaces", () => {
         frame={170}
         cursor={{ shot: 0, rally: 0 }}
         onCursor={vi.fn<() => void>()}
-        form={null}
-        onOpenForm={vi.fn<() => void>()}
-        onCloseForm={vi.fn<() => void>()}
+        editor={null}
+        onOpenEditor={vi.fn<() => void>()}
+        onCloseEditor={vi.fn<() => void>()}
         onEdit={vi.fn<() => void>()}
         onMoveContactHere={vi.fn<() => void>()}
         onSyncFromTracking={vi.fn<() => void>()}
@@ -803,9 +863,9 @@ describe("rule check UI surfaces", () => {
         frame={170}
         cursor={{ shot: 0, rally: 0 }}
         onCursor={vi.fn<() => void>()}
-        form={null}
-        onOpenForm={vi.fn<() => void>()}
-        onCloseForm={vi.fn<() => void>()}
+        editor={null}
+        onOpenEditor={vi.fn<() => void>()}
+        onCloseEditor={vi.fn<() => void>()}
         onEdit={vi.fn<() => void>()}
         onMoveContactHere={vi.fn<() => void>()}
         onSyncFromTracking={vi.fn<() => void>()}
@@ -932,9 +992,9 @@ describe("rule check UI surfaces", () => {
         frame={120}
         cursor={{ shot: 0, rally: 0 }}
         onCursor={vi.fn<() => void>()}
-        form={null}
-        onOpenForm={vi.fn<() => void>()}
-        onCloseForm={vi.fn<() => void>()}
+        editor={null}
+        onOpenEditor={vi.fn<() => void>()}
+        onCloseEditor={vi.fn<() => void>()}
         onEdit={vi.fn<() => void>()}
         onMoveContactHere={vi.fn<() => void>()}
         onSyncFromTracking={vi.fn<() => void>()}
@@ -958,9 +1018,9 @@ describe("rule check UI surfaces", () => {
         frame={120}
         cursor={{ shot: 0, rally: 0 }}
         onCursor={vi.fn<() => void>()}
-        form={null}
-        onOpenForm={vi.fn<() => void>()}
-        onCloseForm={vi.fn<() => void>()}
+        editor={null}
+        onOpenEditor={vi.fn<() => void>()}
+        onCloseEditor={vi.fn<() => void>()}
         onEdit={vi.fn<() => void>()}
         onMoveContactHere={vi.fn<() => void>()}
         onSyncFromTracking={vi.fn<() => void>()}

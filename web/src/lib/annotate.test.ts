@@ -25,7 +25,7 @@ import {
   selectedShot,
   setError,
   setLanding,
-  setRallyDetails,
+  setRallyField,
   setRallyEdge,
   setRefereeCall,
   splitRally,
@@ -1060,14 +1060,9 @@ describe("Shot entry", () => {
     const deleted = deleteEntry(ctx(base.games, base.selection));
     expect(selectedRally(deleted.games, deleted.selection)!.winner_id).toEqual(UNKNOWN);
 
-    const rally = selectedRally(base.games, base.selection)!;
-    const byHand = setRallyDetails(ctx(base.games, base.selection), {
-      score: rally.score,
-      serving_team_id: rally.serving_team_id,
-      server_id: rally.server_id,
-      returner_id: rally.returner_id,
-      scoreboard_winner_id: rally.scoreboard_winner_id,
-      manual_winner: "A",
+    const byHand = setRallyField(ctx(base.games, base.selection), {
+      field: "winner_id",
+      value: "A",
     });
     const cleared = setError(ctx(byHand.games, byHand.selection), null);
     expect(selectedRally(cleared.games, cleared.selection)!.winner_id).toEqual(observed("A"));
