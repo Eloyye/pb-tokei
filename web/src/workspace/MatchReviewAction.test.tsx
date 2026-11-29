@@ -15,7 +15,14 @@ vi.mock("../api/client", async (importOriginal) => ({
 
 type ReviewProps = ComponentProps<typeof MatchReviewAction>;
 const ready: ReviewProps = {
-  match: { id: "match", video_status: "ready", has_calibration: true, reviewed: false },
+  match: {
+    id: "match",
+    video_status: "ready",
+    total_segments: 1,
+    mapped_segments: 1,
+    tracked_segments: 1,
+    reviewed: false,
+  },
   games: [{ number: 1, rallies: [{ ...newRally(1, 100), status: "done" }] }],
   saved: true,
 };
@@ -42,7 +49,18 @@ afterEach(() => {
 it.each([
   ["a Rally is unfinished", { games: unfinished }],
   ["there are no Rallies", { games: [] }],
-  ["a Calibration is missing", { match: { ...ready.match, has_calibration: false } }],
+  [
+    "Calibrate is not done",
+    { match: { ...ready.match, total_segments: 0, mapped_segments: 0, tracked_segments: 0 } },
+  ],
+  [
+    "a Play Segment is not tracked",
+    { match: { ...ready.match, total_segments: 2, mapped_segments: 2, tracked_segments: 1 } },
+  ],
+  [
+    "a Play Segment is not mapped",
+    { match: { ...ready.match, total_segments: 2, mapped_segments: 1, tracked_segments: 2 } },
+  ],
   ["the video is offline", { match: { ...ready.match, video_status: "not_converted" } }],
   ["edits are still saving", { saved: false }],
 ] satisfies [string, Partial<ReviewProps>][])(

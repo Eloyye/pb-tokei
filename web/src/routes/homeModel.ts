@@ -1,4 +1,5 @@
 import type { Match } from "../api/client";
+import { calibrateDone, calibrateProgress } from "../lib/calibrateProgress";
 import { annotationComplete } from "../lib/rallyProgress";
 import type { Workspace } from "../lib/workspaces";
 import { normalizeName } from "./nameMatching";
@@ -21,7 +22,12 @@ export const STAGE_LABELS: Record<StageFilter, string> = {
 export function pipeline(match: Match) {
   const steps = [
     { stage: "video", label: "Video", done: match.video_status === "ready" },
-    { stage: "calibrate", label: "Calibrate", done: match.has_calibration },
+    {
+      stage: "calibrate",
+      label: "Calibrate",
+      done: calibrateDone(match),
+      detail: calibrateProgress(match),
+    },
     {
       stage: "annotate",
       label: "Annotate",

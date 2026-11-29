@@ -239,6 +239,12 @@ class PlayerTrackingService:
     def cache(self) -> PlayerTrackingCache:
         return self._cache
 
+    def tracked_segments(self, video_path: Path | None, segments: Sequence[PlaySegment]) -> int:
+        """How many Play Segments have Layer 1 detections cached. Only checks the files exist."""
+        if video_path is None:
+            return 0
+        return sum(self._cache.has_layer1(video_path, segment) for segment in segments)
+
     def close(self) -> None:
         """Cancels running jobs and prevents new ones when switching Rally Log or shutting down."""
         with self._lock:

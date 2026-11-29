@@ -601,11 +601,13 @@ class CameraMotionCache:
         segments: Sequence[PlaySegment] = (),
         *,
         cancel: threading.Event | None = None,
+        cached_only: bool = False,
     ) -> dict[int, Matrix]:
         """Returns normalised `frame -> reference_frame` matrices for off-reference Landmarks.
 
         Results are cached on disk beside span motion caches. Out-of-bounds frames and transient
-        video open/decode failures are never cached as permanent unmapped entries.
+        video open/decode failures are never cached as permanent unmapped entries. With
+        `cached_only`, frames not yet registered are left out rather than registered now.
         """
         ref_f = calibration.reference_frame
         other_frames = sorted({p.frame for p in calibration.landmarks.values() if p.frame != ref_f})
@@ -646,7 +648,7 @@ class CameraMotionCache:
             else:
                 uncached.append(src_f)
 
-        if uncached:
+        if uncached and not cached_only:
             computed = register_frames_to_reference(
                 video_path,
                 ref_f,
@@ -671,15 +673,21 @@ class CameraMotionCache:
         calibrations: Sequence[Calibration],
         *,
         cancel: threading.Event | None = None,
+        cached_only: bool = False,
     ) -> dict[tuple[CameraView, int], dict[int, Matrix]]:
-        """Maps `(camera_view, effective_from_frame)` to off-reference Landmark transforms."""
+        """Maps `(camera_view, effective_from_frame)` to off-reference Landmark transforms.
+
+        With `cached_only`, only registrations already on disk are used and nothing is computed.
+        """
         if video_path is None or not video_path.is_file():
             return {}
         out: dict[tuple[CameraView, int], dict[int, Matrix]] = {}
         for cal in calibrations:
             if not cal.has_off_reference_landmarks:
                 continue
-            f2r = self.register_calibration_frames(video_path, cal, segments, cancel=cancel)
+            f2r = self.register_calibration_frames(
+                video_path, cal, segments, cancel=cancel, cached_only=cached_only
+            )
             if f2r:
                 out[(cal.camera_view, cal.effective_from_frame)] = f2r
         return out
