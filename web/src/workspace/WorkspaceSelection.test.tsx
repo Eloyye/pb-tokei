@@ -1237,6 +1237,8 @@ describe("Workspace context menus", () => {
         ["Fit Rally"],
         ["Fit video"],
         ["Rally start at playhead", "Shift+I"],
+        ["End selected Rally at playhead", "Shift+O"],
+        ["Play Segment start at playhead", "Shift+I"],
       ]);
       expect(
         laneMenu.getByRole("menuitem", { name: "Fit Rally" }).getAttribute("aria-disabled"),
@@ -1246,6 +1248,14 @@ describe("Workspace context menus", () => {
       ).toBeNull();
       expect(laneMenu.getByRole("menuitem", { name: "Rally start at playhead" }).title).toBe(
         workspace === "annotate" ? "" : "Available in Annotate",
+      );
+      expect(laneMenu.getByRole("menuitem", { name: "End selected Rally at playhead" }).title).toBe(
+        workspace === "annotate"
+          ? "Move the playhead to or after this Rally’s start"
+          : "Available in Annotate",
+      );
+      expect(laneMenu.getByRole("menuitem", { name: "Play Segment start at playhead" }).title).toBe(
+        workspace === "calibrate" ? "" : "Available in Calibrate",
       );
       expect(row.getAttribute("aria-pressed")).toBe("true");
       expect(video.currentTime).toBe(playhead);
@@ -1622,6 +1632,87 @@ describe("Workspace context menus", () => {
     ).toBeTruthy();
     expect(apiMocks.replaceGames).not.toHaveBeenCalled();
     expect(apiMocks.replacePlaySegments).not.toHaveBeenCalled();
+  });
+
+  it("starts and closes a pending Play Segment and ends a selected Play Segment from the lane menu", async () => {
+    const first: PlaySegment = { start_frame: 100, end_frame: 200, camera_view: "main" };
+    apiMocks.getPlaySegments.mockResolvedValue([first]);
+    const { container } = renderWorkspace("calibrate");
+    const lane = container.querySelector<HTMLElement>(".lane.segments")!;
+    const clip = await screen.findByRole("button", {
+      name: "Main View Play Segment, frames 100–200",
+    });
+
+    // Step playhead to frame 300 (outside any segment) and start a pending Play Segment via lane menu.
+    for (let step = 0; step < 5; step++) {
+      fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    }
+    const startMenu = openContextMenu(lane, "Timeline actions");
+    fireEvent.click(startMenu.getByRole("menuitem", { name: "Play Segment start at playhead" }));
+    expect(
+      screen.getByText("Main View Play Segment from frame 300: Shift+O on its last frame"),
+    ).toBeTruthy();
+    expect(container.querySelector(".seg.pending")).toBeTruthy();
+    expect(apiMocks.replacePlaySegments).not.toHaveBeenCalled();
+
+    // Select the earlier clip via its context menu without moving the playhead (still at 300),
+    // dismiss, then open the lane menu: both End pending and End selected appear and keep selection.
+    openContextMenu(clip, "Play Segment actions");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+
+    // Step back to frame 240 (after first.start_frame 100, before pending.start 300).
+    fireEvent.keyDown(window, { key: "ArrowLeft", shiftKey: true });
+    const bothMenu = openContextMenu(lane, "Timeline actions");
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      bothMenu.getByRole("menuitem", { name: "End pending Play Segment at playhead" }),
+    ).toBeTruthy();
+    fireEvent.click(
+      bothMenu.getByRole("menuitem", { name: "End selected Play Segment at playhead" }),
+    );
+    await waitFor(() =>
+      expect(apiMocks.replacePlaySegments).toHaveBeenCalledExactlyOnceWith(MATCH.id, [
+        { start_frame: 100, end_frame: 240, camera_view: "main" },
+      ]),
+    );
+    // The pending Play Segment is still active; step to 420 and end it from the lane menu.
+    expect(container.querySelector(".seg.pending")).toBeTruthy();
+    for (let step = 0; step < 3; step++) {
+      fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    }
+    const pendingMenu = openContextMenu(lane, "Timeline actions");
+    fireEvent.click(
+      pendingMenu.getByRole("menuitem", { name: "End pending Play Segment at playhead" }),
+    );
+    await waitFor(() =>
+      expect(apiMocks.replacePlaySegments).toHaveBeenLastCalledWith(MATCH.id, [
+        { start_frame: 100, end_frame: 240, camera_view: "main" },
+        { start_frame: 300, end_frame: 420, camera_view: "main" },
+      ]),
+    );
+    expect(container.querySelector(".seg.pending")).toBeNull();
+  });
+
+  it("ends the selected Rally from the empty lane menu in Annotate", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.end_frame = null;
+    const { container } = renderAnnotateWorkspace(games);
+    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–open");
+    const lane = container.querySelector<HTMLElement>(".lane.rallies")!;
+
+    // Select Rally 1 (seeks to Shot 1 at frame 120) and step +120 frames to 240.
+    fireEvent.click(clip);
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+
+    const menu = openContextMenu(lane, "Timeline actions");
+    const endRally = menu.getByRole("menuitem", { name: "End selected Rally at playhead" });
+    expect(endRally.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(endRally);
+    expect(screen.getByText("G1 R1: frames 100–240")).toBeTruthy();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.end_frame).toBe(240);
   });
 });
 
