@@ -409,6 +409,7 @@ export type DeviceKind = Schemas["DeviceKind"];
 export type PlayerAnchor = Schemas["PlayerAnchorIO"];
 export type TeamEnd = Schemas["TeamEndIO"];
 export type TrackPlayersIn = Schemas["TrackPlayersIn"];
+export type ReorderTrackingIn = Schemas["ReorderTrackingIn"];
 export type PlayerTrackingStatus = Schemas["PlayerTrackingStatus"];
 export type PlayerTrackingSpanOut = Schemas["PlayerTrackingSpanOut"];
 export type PlayerTrackingOut = Schemas["PlayerTrackingOut"];
@@ -631,6 +632,7 @@ export async function trackPlayers(
   body?: Partial<TrackPlayersIn>,
 ): Promise<PlayerTrackingOut> {
   const payload: TrackPlayersIn = {
+    segment: body?.segment ?? null,
     priority_frame: body?.priority_frame ?? null,
     device: body?.device ?? "auto",
     wait: body?.wait ?? false,
@@ -646,11 +648,30 @@ export async function trackPlayers(
   return data;
 }
 
-export async function cancelPlayerTracking(matchId: string): Promise<PlayerTrackingOut> {
+export async function cancelPlayerTracking(
+  matchId: string,
+  itemId: string,
+): Promise<PlayerTrackingOut> {
   const { data, error, response } = await api.POST(
-    "/api/matches/{match_id}/player-tracking/cancel",
+    "/api/matches/{match_id}/player-tracking/{item_id}/cancel",
     {
-      params: { path: { match_id: matchId } },
+      params: { path: { match_id: matchId, item_id: itemId } },
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function reorderPlayerTracking(
+  matchId: string,
+  itemId: string,
+  order: ReorderTrackingIn,
+): Promise<PlayerTrackingOut> {
+  const { data, error, response } = await api.POST(
+    "/api/matches/{match_id}/player-tracking/{item_id}/reorder",
+    {
+      params: { path: { match_id: matchId, item_id: itemId } },
+      body: order,
     },
   );
   if (data === undefined) throw apiError(response, error);

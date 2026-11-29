@@ -65,6 +65,7 @@ from pb_tokei.annotate.players import (
     PlayerTrackingFramesOut,
     PlayerTrackingOut,
     PlayerTrackingService,
+    ReorderTrackingIn,
     TeamEndIO,
     TrackPlayersIn,
 )
@@ -106,7 +107,7 @@ from pb_tokei.footage import (
     validate_cookies_from_browser,
     validate_url,
 )
-from pb_tokei.player_tracking import default_player_cache_dir
+from pb_tokei.player_tracking import _prioritise_segments, default_player_cache_dir
 from pb_tokei.player_vision import DevicePreference, VisionBackend
 from pb_tokei.rally_log import (
     ASSISTED_RATIO_BUDGET,
@@ -852,13 +853,14 @@ class _RallyLogs:
             old = self._current
             if old is not None and old.db_file == db_file:
                 return
-            self._current = _OpenRallyLog(
+            new = _OpenRallyLog(
                 db_file,
                 footage_runner=self._footage_runner,
                 player_backend_factory=self._player_backend_factory,
             )
-        if old is not None:
-            old.close()
+            if old is not None:
+                old.close()
+            self._current = new
 
     def close(self) -> None:
         with self._lock:
@@ -1289,10 +1291,10 @@ def create_app(
         """Hard-deletes a Match and any orphans, then cancels any footage/tracking jobs for it."""
         mid = MatchId(match_id)
         rally_log.run(lambda log: delete_match_record(log, mid))
+        rally_log.players.cancel_match(mid)
         rally_log.footage.cancel(mid)
         rally_log.footage.wait_for(mid, timeout=5.0)
         rally_log.motion.cancel(mid)
-        rally_log.players.cancel_match(mid)
         return DeletedMatchOut(id=match_id)
 
     @app.post("/api/matches/{match_id}/replace-player", operation_id="replaceMatchPlayer")
@@ -1456,8 +1458,11 @@ def create_app(
         """Replaces all of a Match's Play Segments. 422 if any two share a frame."""
 
         def change(log: RallyLog) -> tuple[PlaySegment, ...]:
-            log.replace_play_segments(MatchId(match_id), [s.to_domain() for s in body])
-            return log.get_play_segments(MatchId(match_id))
+            mid = MatchId(match_id)
+            log.replace_play_segments(mid, [s.to_domain() for s in body])
+            segments = log.get_play_segments(mid)
+            rally_log.players.discard_changed_segments(mid, segments)
+            return segments
 
         return [PlaySegmentIO.from_domain(s) for s in rally_log.run_match_write(change)]
 
@@ -1648,8 +1653,10 @@ def create_app(
 
     @app.get("/api/matches/{match_id}/player-tracking", operation_id="getPlayerTracking")
     def get_player_tracking(match_id: UUID, rally_log: OpenLog) -> PlayerTrackingOut:
-        mid, video_path, segments, _calibrations = rally_log.motion_inputs(match_id)
-        return rally_log.players.status(mid, video_path, segments)
+        """Returns Match segment states and the ordered server-wide active queue."""
+        mid, video_path, segments, calibrations = rally_log.motion_inputs(match_id)
+        mapped = rally_log.motion.mapped_play_segments(video_path, segments, calibrations)
+        return rally_log.players.status(mid, video_path, segments, mapped)
 
     @app.post("/api/matches/{match_id}/player-tracking/track", operation_id="trackPlayers")
     def track_players(
@@ -1657,23 +1664,74 @@ def create_app(
         rally_log: OpenLog,
         body: Annotated[TrackPlayersIn | None, Body()] = None,
     ) -> PlayerTrackingOut:
-        """Explicitly triggers background Player Tracking, prioritising the playhead segment."""
+        """Appends a single Play Segment or all untracked, mapped Play Segments."""
         opts = TrackPlayersIn() if body is None else body
-        mid, video_path, segments, _calibrations = rally_log.motion_inputs(match_id)
-        return rally_log.players.trigger(
-            mid,
-            video_path,
-            segments,
-            priority_frame=opts.priority_frame,
-            device=opts.device,
-            wait=opts.wait,
-        )
+        with match_write_lock:
+            mid, video_path, segments, calibrations = rally_log.motion_inputs(match_id)
+            mapped = rally_log.motion.mapped_play_segments(video_path, segments, calibrations)
+            if video_path is None:
+                raise HTTPException(status_code=422, detail="Download and convert footage first")
+            if opts.segment is None:
+                requested = [
+                    s for s in _prioritise_segments(segments, opts.priority_frame) if s in mapped
+                ]
+            else:
+                selection = opts.segment
+                segment = next(
+                    (
+                        s
+                        for s in segments
+                        if s.start_frame == selection.start_frame
+                        and s.end_frame == selection.end_frame
+                        and s.camera_view == selection.camera_view
+                    ),
+                    None,
+                )
+                if segment is None:
+                    raise HTTPException(status_code=422, detail="This Play Segment has changed")
+                if segment not in mapped:
+                    raise HTTPException(
+                        status_code=422, detail="This Play Segment needs a working Calibration"
+                    )
+                requested = [segment]
+            try:
+                events = rally_log.players.enqueue(mid, video_path, requested, device=opts.device)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+        if opts.wait:
+            for event in events:
+                event.wait()
+        return get_player_tracking(match_id, rally_log)
 
-    @app.post("/api/matches/{match_id}/player-tracking/cancel", operation_id="cancelPlayerTracking")
-    def cancel_player_tracking(match_id: UUID, rally_log: OpenLog) -> PlayerTrackingOut:
-        """Cancels an active background Player Tracking job."""
-        mid, video_path, segments, _calibrations = rally_log.motion_inputs(match_id)
-        return rally_log.players.cancel(mid, video_path, segments)
+    @app.post(
+        "/api/matches/{match_id}/player-tracking/{item_id}/cancel",
+        operation_id="cancelPlayerTracking",
+    )
+    def cancel_player_tracking(
+        match_id: UUID, item_id: UUID, rally_log: OpenLog
+    ) -> PlayerTrackingOut:
+        """Cancels one waiting or running queue item."""
+        try:
+            rally_log.players.cancel(MatchId(match_id), item_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Player Tracking item not found") from None
+        return get_player_tracking(match_id, rally_log)
+
+    @app.post(
+        "/api/matches/{match_id}/player-tracking/{item_id}/reorder",
+        operation_id="reorderPlayerTracking",
+    )
+    def reorder_player_tracking(
+        match_id: UUID, item_id: UUID, body: ReorderTrackingIn, rally_log: OpenLog
+    ) -> PlayerTrackingOut:
+        """Moves one waiting item relative to the server-wide queue."""
+        try:
+            rally_log.players.reorder(MatchId(match_id), item_id, body)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Player Tracking item not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return get_player_tracking(match_id, rally_log)
 
     @app.get(
         "/api/matches/{match_id}/player-tracking/frames", operation_id="getPlayerTrackingFrames"

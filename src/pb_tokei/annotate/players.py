@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
@@ -18,9 +18,8 @@ from pb_tokei.player_tracking import (
     DEFAULT_DETECTION_STRIDE,
     OPPOSITE_END_FLIP_Y_FT,
     PlayerTrackingCache,
-    PlayerTrackingCancelledError,
-    _prioritise_segments,
-    sample_frames_for_segment,
+    SegmentDetections,
+    extract_segment_detections,
 )
 from pb_tokei.player_vision import (
     DEFAULT_DETECTOR_MODEL_ID,
@@ -106,22 +105,54 @@ class TeamEndIO(BaseModel):
         )
 
 
-class TrackPlayersIn(BaseModel):
-    """Optional parameters for triggering background Player Tracking."""
+class TrackingSegment(BaseModel):
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(ge=0)
+    camera_view: CameraView
 
+
+class TrackPlayersIn(BaseModel):
+    """Enqueues one Play Segment, or all mapped Play Segments when segment is omitted."""
+
+    segment: TrackingSegment | None = None
     priority_frame: int | None = Field(default=None, ge=0)
     device: DevicePreference = "auto"
     wait: bool = False
 
 
-class PlayerTrackingSpanOut(BaseModel):
+class ReorderTrackingIn(BaseModel):
+    """Places a waiting item before or after another waiting item, or at the front."""
+
+    relative_to: UUID | None = None
+    placement: Literal["before", "after"] = "before"
+
+
+class TrackingItemState(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    ERROR = "error"
+    CANCELLED = "cancelled"
+
+
+_ACTIVE_STATES = (TrackingItemState.QUEUED, TrackingItemState.RUNNING)
+
+
+class TrackingItemOut(TrackingSegment):
+    id: UUID
+    match_id: UUID
+    status: TrackingItemState
+
+
+class PlayerTrackingSpanOut(TrackingSegment):
     """Layer 1 tracking status for one Play Segment."""
 
-    start_frame: int
-    end_frame: int
-    camera_view: CameraView
     tracked: bool
-    status: Literal["pending", "tracking", "done"]
+    mapped: bool
+    status: TrackingItemState | Literal["pending"]
+    item_id: UUID | None
+    cancelling: bool
+    error: str | None
 
 
 class PlayerTrackingOut(BaseModel):
@@ -134,6 +165,7 @@ class PlayerTrackingOut(BaseModel):
     tracked_segments: int
     total_segments: int
     spans: list[PlayerTrackingSpanOut]
+    queue: list[TrackingItemOut]
     opposite_end_flip_y_ft: float = OPPOSITE_END_FLIP_Y_FT
 
 
@@ -187,27 +219,33 @@ class PlayerTrackingFramesOut(BaseModel):
     frames: list[PlayerTrackingFrameOut]
 
 
-@dataclass
-class _PlayerJobState:
+@dataclass(eq=False)
+class _TrackingItem:
+    match_id: MatchId
     video_path: Path
-    segments: tuple[PlaySegment, ...]
-    running: bool = False
+    segment: PlaySegment
+    preference: DevicePreference
+    id: UUID = field(default_factory=uuid4)
+    status: TrackingItemState = TrackingItemState.QUEUED
     error: str | None = None
     device: DeviceKind | None = None
     progress: float = 0.0
-    active_segment: tuple[int, int] | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
 
+    def snapshot(self) -> TrackingItemOut:
+        return TrackingItemOut(
+            id=self.id,
+            match_id=self.match_id,
+            start_frame=self.segment.start_frame,
+            end_frame=self.segment.end_frame,
+            camera_view=self.segment.camera_view,
+            status=self.status,
+        )
+
 
 class PlayerTrackingService:
-    """Runs explicit background Player Tracking per Match without touching the Rally Log DB.
-
-    Layer 1 GPU/MPS/CPU inference runs only when explicitly triggered (prioritising the Play
-    Segment under the playhead first). Layer 2 court projection and piecewise identity solving run
-    on demand from cached Layer 1 detections + current Calibrations, Camera Motion, anchors, and
-    `team_ends`.
-    """
+    """One Layer 1 inference worker across Matches, with Layer 2 solved on demand."""
 
     def __init__(
         self,
@@ -228,9 +266,10 @@ class PlayerTrackingService:
         self._motion_cache = motion_cache
         self._backend_factory = backend_factory
         self._lock = threading.Lock()
-        # One inference job at a time to avoid GPU/MPS memory contention.
-        self._slot = threading.Semaphore(1)
-        self._jobs: dict[MatchId, _PlayerJobState] = {}
+        self._items: dict[MatchId, dict[PlaySegment, _TrackingItem]] = {}
+        self._waiting: list[_TrackingItem] = []
+        self._running: _TrackingItem | None = None
+        self._worker: threading.Thread | None = None
         self._backends: dict[DeviceKind, VisionBackend] = {}
         self._default_device: DeviceKind | None = None
         self._closed = False
@@ -246,11 +285,16 @@ class PlayerTrackingService:
         return sum(self._cache.has_layer1(video_path, segment) for segment in segments)
 
     def close(self) -> None:
-        """Cancels running jobs and prevents new ones when switching Rally Log or shutting down."""
+        """Cancels all work and waits for the current worker before a Rally Log switch."""
         with self._lock:
             self._closed = True
-            for job in self._jobs.values():
-                job.cancel.set()
+            for item in self._waiting[:]:
+                self._cancel_item(item)
+            if self._running is not None:
+                self._cancel_item(self._running)
+            worker = self._worker
+        if worker is not None:
+            worker.join()
 
     def _detected_device(self) -> DeviceKind | None:
         if self._default_device is not None:
@@ -290,250 +334,214 @@ class PlayerTrackingService:
         match_id: MatchId,
         video_path: Path | None,
         segments: Sequence[PlaySegment],
+        mapped: set[PlaySegment],
     ) -> PlayerTrackingOut:
-        ordered = tuple(sorted(segments, key=lambda s: s.start_frame))
-        if video_path is None or not video_path.is_file():
-            return PlayerTrackingOut(
-                status=PlayerTrackingStatus.NO_VIDEO,
-                error=None,
-                device=self._detected_device(),
-                progress=0.0,
-                tracked_segments=0,
-                total_segments=len(ordered),
-                spans=[
-                    PlayerTrackingSpanOut(
-                        start_frame=s.start_frame,
-                        end_frame=s.end_frame,
-                        camera_view=s.camera_view,
-                        tracked=False,
-                        status="pending",
-                    )
-                    for s in ordered
-                ],
-            )
-
         with self._lock:
-            job = self._jobs.get(match_id)
-            if job is not None and (job.video_path != video_path or job.segments != ordered):
-                job = None
-            running = bool(job is not None and job.running)
-            job_error = None if job is None else job.error
-            job_device = None if job is None else job.device
-            job_progress = 0.0 if job is None else job.progress
-            active_seg = None if job is None else job.active_segment
-
-        spans: list[PlayerTrackingSpanOut] = []
-        tracked_count = 0
-        for seg in ordered:
-            done = self._cache.has_layer1(video_path, seg)
-            if done:
-                tracked_count += 1
-                seg_status: Literal["pending", "tracking", "done"] = "done"
-            elif running and active_seg == (seg.start_frame, seg.end_frame):
-                seg_status = "tracking"
-            else:
-                seg_status = "pending"
-            spans.append(
-                PlayerTrackingSpanOut(
-                    start_frame=seg.start_frame,
-                    end_frame=seg.end_frame,
-                    camera_view=seg.camera_view,
-                    tracked=done,
-                    status=seg_status,
+            items = self._items.get(match_id, {})
+            active = [self._running] if self._running is not None else []
+            queue = [item.snapshot() for item in active + self._waiting]
+            running = None
+            spans = []
+            for segment in sorted(segments, key=lambda seg: seg.start_frame):
+                item = items.get(segment)
+                if item is not None and item.video_path != video_path:
+                    item = None
+                if item is not None and item.status is TrackingItemState.RUNNING:
+                    running = item
+                tracked = video_path is not None and self._cache.has_layer1(video_path, segment)
+                if item is not None and item.status in _ACTIVE_STATES:
+                    segment_status = item.status
+                elif tracked:
+                    segment_status = TrackingItemState.DONE
+                elif item is not None and item.status is not TrackingItemState.DONE:
+                    segment_status = item.status
+                else:
+                    segment_status = "pending"
+                spans.append(
+                    PlayerTrackingSpanOut(
+                        start_frame=segment.start_frame,
+                        end_frame=segment.end_frame,
+                        camera_view=segment.camera_view,
+                        tracked=tracked,
+                        mapped=segment in mapped,
+                        status=segment_status,
+                        item_id=None if item is None else item.id,
+                        cancelling=bool(
+                            item is not None
+                            and item.status is TrackingItemState.RUNNING
+                            and item.cancel.is_set()
+                        ),
+                        error=None if tracked or item is None else item.error,
+                    )
                 )
-            )
 
-        total = len(ordered)
-        if running:
-            state = PlayerTrackingStatus.TRACKING
-            error = None
-            progress = job_progress
-        elif job_error is not None and tracked_count < total:
-            state = PlayerTrackingStatus.ERROR
-            error = job_error
-            progress = 100.0 * tracked_count / total if total > 0 else 0.0
-        elif total > 0 and tracked_count == total:
-            state = PlayerTrackingStatus.READY
-            error = None
-            progress = 100.0
-        else:
-            state = PlayerTrackingStatus.IDLE
-            error = None
-            progress = 100.0 * tracked_count / total if total > 0 else 0.0
-
+            tracked_count = sum(span.tracked for span in spans)
+            total = len(spans)
+            error = next((span.error for span in spans if span.error), None)
+            progress = 100.0 * tracked_count / total if total else 0.0
+            device = self._default_device
+            if video_path is None:
+                state = PlayerTrackingStatus.NO_VIDEO
+            elif running is not None or any(s.status == TrackingItemState.QUEUED for s in spans):
+                state = PlayerTrackingStatus.TRACKING
+                if running is not None:
+                    progress = running.progress
+                    device = running.device or device
+            elif error is not None:
+                state = PlayerTrackingStatus.ERROR
+            elif total and tracked_count == total:
+                state = PlayerTrackingStatus.READY
+            else:
+                state = PlayerTrackingStatus.IDLE
         return PlayerTrackingOut(
             status=state,
             error=error,
-            device=job_device or self._detected_device(),
+            device=device or self._detected_device(),
             progress=round(progress, 1),
             tracked_segments=tracked_count,
             total_segments=total,
             spans=spans,
+            queue=queue,
         )
 
-    def trigger(
+    def enqueue(
         self,
         match_id: MatchId,
-        video_path: Path | None,
+        video_path: Path,
         segments: Sequence[PlaySegment],
         *,
-        priority_frame: int | None = None,
-        device: DevicePreference = "auto",
-        wait: bool = False,
-    ) -> PlayerTrackingOut:
-        """Starts background Layer 1 inference for uncached segments, prioritising playhead."""
-        ordered = tuple(sorted(segments, key=lambda s: s.start_frame))
-        if video_path is None or not video_path.is_file() or not ordered:
-            return self.status(match_id, video_path, ordered)
-
-        prioritised = _prioritise_segments(ordered, priority_frame)
-        missing = [seg for seg in prioritised if not self._cache.has_layer1(video_path, seg)]
-        if not missing:
-            return self.status(match_id, video_path, ordered)
-
-        while True:
-            reused: _PlayerJobState | None = None
-            wait_cancelled: _PlayerJobState | None = None
-            started: _PlayerJobState | None = None
-            with self._lock:
-                existing = self._jobs.get(match_id)
-                if existing is not None and existing.running:
-                    if (
-                        not existing.cancel.is_set()
-                        and existing.video_path == video_path
-                        and existing.segments == ordered
-                    ):
-                        reused = existing
-                    else:
-                        existing.cancel.set()
-                        wait_cancelled = existing
-                elif not self._closed:
-                    started = _PlayerJobState(video_path, ordered, running=True)
-                    self._jobs[match_id] = started
-
-            if wait_cancelled is not None:
-                # Never attach to a cancelled job still winding down; wait outside the lock so a
-                # fresh tracking run starts once it finishes unwinding.
-                wait_cancelled.done.wait()
-                continue
-            break
-
-        if reused is not None:
-            if wait:
-                reused.done.wait()
-            return self.status(match_id, video_path, ordered)
-
-        if started is None:
-            return self.status(match_id, video_path, ordered)
-
-        if wait:
-            self._run_job(match_id, started, video_path, tuple(prioritised), device)
-            return self.status(match_id, video_path, ordered)
-
-        thread = threading.Thread(
-            target=self._run_job,
-            args=(match_id, started, video_path, tuple(prioritised), device),
-            daemon=True,
-        )
-        thread.start()
-        return self.status(match_id, video_path, ordered)
+        device: DevicePreference,
+    ) -> list[threading.Event]:
+        """Appends missing segments in order, reusing the ticket for active duplicates."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Player Tracking queue is closed")
+            items = self._items.setdefault(match_id, {})
+            done = []
+            for segment in segments:
+                if self._cache.has_layer1(video_path, segment):
+                    continue
+                item = items.get(segment)
+                if (
+                    item is None
+                    or item.video_path != video_path
+                    or item.status not in _ACTIVE_STATES
+                ):
+                    if item is not None:
+                        self._cancel_item(item)
+                    item = _TrackingItem(match_id, video_path, segment, device)
+                    items[segment] = item
+                    self._waiting.append(item)
+                done.append(item.done)
+            if self._waiting and self._worker is None:
+                self._worker = threading.Thread(target=self._run_queue, daemon=True)
+                self._worker.start()
+            return done
 
     def cancel_match(self, match_id: MatchId) -> None:
-        """Cancels an active Player Tracking job for `match_id` (used when deleting a Match)."""
+        """Cancels queued and running items when a Match is deleted."""
+        self.discard_changed_segments(match_id, ())
+
+    def discard_changed_segments(self, match_id: MatchId, segments: Sequence[PlaySegment]) -> None:
+        """Keeps work whose exact bounds and Camera View survived a Play Segment edit."""
         with self._lock:
-            job = self._jobs.pop(match_id, None)
-            if job is not None and job.running:
-                job.cancel.set()
+            items = self._items.get(match_id, {})
+            removed = items.keys() - set(segments)
+            for segment in removed:
+                self._cancel_item(items.pop(segment))
+            if not items:
+                self._items.pop(match_id, None)
 
-    def cancel(
-        self,
-        match_id: MatchId,
-        video_path: Path | None,
-        segments: Sequence[PlaySegment],
-    ) -> PlayerTrackingOut:
-        """Cancels an active Player Tracking job for `match_id`."""
+    def _cancel_item(self, item: _TrackingItem) -> None:
+        if item.status is TrackingItemState.QUEUED:
+            self._waiting.remove(item)
+            item.status = TrackingItemState.CANCELLED
+            item.done.set()
+        elif item.status is TrackingItemState.RUNNING:
+            item.cancel.set()
+
+    def _find_item(self, match_id: MatchId, item_id: UUID) -> _TrackingItem:
+        for item in self._items.get(match_id, {}).values():
+            if item.id == item_id:
+                return item
+        raise KeyError(item_id)
+
+    def cancel(self, match_id: MatchId, item_id: UUID) -> None:
         with self._lock:
-            job = self._jobs.get(match_id)
-            if job is not None and job.running:
-                job.cancel.set()
-        if job is not None:
-            job.done.wait(timeout=2.0)
-        return self.status(match_id, video_path, segments)
+            self._cancel_item(self._find_item(match_id, item_id))
 
-    def _run_job(
-        self,
-        match_id: MatchId,
-        state: _PlayerJobState,
-        video_path: Path,
-        prioritised_segments: tuple[PlaySegment, ...],
-        device: DevicePreference,
-    ) -> None:
-        error: str | None = None
-        try:
-            with self._slot:
-                if state.cancel.is_set():
-                    return
-                backend = self._get_backend(device)
-                with self._lock:
-                    state.device = backend.device
-                    self._default_device = backend.device
-
-                total_samples = sum(
-                    len(sample_frames_for_segment(s.start_frame, s.end_frame, self._cache.stride))
-                    for s in prioritised_segments
+    def reorder(self, match_id: MatchId, item_id: UUID, opts: ReorderTrackingIn) -> None:
+        with self._lock:
+            item = self._find_item(match_id, item_id)
+            if item.status is not TrackingItemState.QUEUED:
+                raise ValueError("Only waiting Player Tracking items can be moved")
+            if opts.relative_to == item_id:
+                return
+            target = None
+            if opts.relative_to is not None:
+                target = next(
+                    (other for other in self._waiting if other.id == opts.relative_to), None
                 )
-                completed = 0
-                for seg in prioritised_segments:
-                    if state.cancel.is_set():
-                        return
-                    seg_samples = len(
-                        sample_frames_for_segment(
-                            seg.start_frame, seg.end_frame, self._cache.stride
-                        )
-                    )
-                    if self._cache.has_layer1(video_path, seg):
-                        completed += seg_samples
-                        with self._lock:
-                            state.progress = (
-                                100.0 * completed / total_samples if total_samples > 0 else 100.0
-                            )
-                        continue
-                    with self._lock:
-                        state.active_segment = (seg.start_frame, seg.end_frame)
+                if target is None:
+                    raise ValueError("The target Player Tracking item is no longer waiting")
+            self._waiting.remove(item)
+            index = (
+                0 if target is None else self._waiting.index(target) + (opts.placement == "after")
+            )
+            self._waiting.insert(index, item)
 
-                    def on_progress(
-                        done_in_seg: int,
-                        _seg_total: int,
-                        _base: int = completed,
-                        _total: int = total_samples,
-                    ) -> None:
-                        pct = 100.0 * min(_total, _base + done_in_seg) / max(1, _total)
-                        with self._lock:
-                            state.progress = pct
-
-                    self._cache.get_or_extract_layer1(
-                        video_path,
-                        seg,
-                        backend,
-                        on_progress=on_progress,
-                        cancel=state.cancel,
-                    )
-                    completed += seg_samples
-                    with self._lock:
-                        state.progress = (
-                            100.0 * completed / total_samples if total_samples > 0 else 100.0
-                        )
-        except PlayerTrackingCancelledError:
-            pass
-        except Exception as exc:
-            error = str(exc)
-        finally:
+    def _run_queue(self) -> None:
+        while True:
             with self._lock:
-                state.running = False
-                state.active_segment = None
-                if self._jobs.get(match_id) is state:
-                    state.error = error
-                state.done.set()
+                if not self._waiting:
+                    self._worker = None
+                    return
+                item = self._waiting.pop(0)
+                self._running = item
+                item.status = TrackingItemState.RUNNING
+            self._track_item(item)
+
+    def _track_item(self, item: _TrackingItem) -> None:
+        def on_progress(done: int, total: int) -> None:
+            with self._lock:
+                item.progress = 100.0 * done / total
+
+        detections: SegmentDetections | None = None
+        error = None
+        try:
+            if not item.cancel.is_set() and not self._cache.has_layer1(
+                item.video_path, item.segment
+            ):
+                backend = self._get_backend(item.preference)
+                with self._lock:
+                    item.device = backend.device
+                    self._default_device = backend.device
+                detections = extract_segment_detections(
+                    item.video_path,
+                    item.segment,
+                    backend,
+                    stride=self._cache.stride,
+                    on_progress=on_progress,
+                    cancel=item.cancel,
+                )
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+
+        # Make the cancellation check and atomic cache write one transition. Once published,
+        # the item is done, even if a cancellation request was waiting for this lock.
+        with self._lock:
+            if item.cancel.is_set():
+                item.status = TrackingItemState.CANCELLED
+            else:
+                try:
+                    if detections is not None:
+                        self._cache.put_layer1(item.video_path, item.segment, detections)
+                except Exception as exc:
+                    error = str(exc) or type(exc).__name__
+                item.status = TrackingItemState.DONE if error is None else TrackingItemState.ERROR
+                item.error = error
+            self._running = None
+            item.done.set()
 
     def frames(
         self,

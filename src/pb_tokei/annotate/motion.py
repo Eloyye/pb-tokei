@@ -159,12 +159,16 @@ class CameraMotionService:
         segments: Sequence[PlaySegment],
         calibrations: Sequence[Calibration],
     ) -> int:
-        """How many Play Segments a Calibration with a working fit covers over their whole length.
+        """Counts Play Segments fully covered by Calibrations with working fits."""
+        return len(self.mapped_play_segments(video_path, segments, calibrations))
 
-        This is the Calibrate workspace's mapped property, worked out cheaply for Home: Landmarks
-        clicked off a Calibration's reference frame count only once their registration is cached,
-        and nothing is registered or tracked here.
-        """
+    def mapped_play_segments(
+        self,
+        video_path: Path | None,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+    ) -> set[PlaySegment]:
+        """Play Segments covered by working fits, using cached Landmark registrations only."""
         reg_map = self._cache.landmark_frame_to_ref(
             video_path, segments, calibrations, cached_only=True
         )
@@ -176,13 +180,13 @@ class CameraMotionService:
                 fits[key] = assess(cal, frame_to_ref=reg_map.get(key)).homography is not None
             return fits[key]
 
-        mapped = 0
+        mapped = set()
         for segment in segments:
             spans = calibration_spans([segment], calibrations)
             covered = sum(span.frame_count for span in spans)
             length = segment.end_frame - segment.start_frame + 1
             if covered == length and all(fits_court(s.calibration) for s in spans):
-                mapped += 1
+                mapped.add(segment)
         return mapped
 
     def status(
