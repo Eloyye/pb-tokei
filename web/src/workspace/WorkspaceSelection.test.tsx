@@ -1274,6 +1274,24 @@ describe("Workspace context menus", () => {
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
   });
 
+  it("un-Dones the right-clicked Done Rally row, not the selected Rally", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.status = "done";
+    games[0]!.rallies.push(newRally(2));
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    const r2 = await list.findByRole("button", { name: /R2/ });
+    fireEvent.click(r2);
+    expect(r2.getAttribute("aria-pressed")).toBe("true");
+
+    const menu = openContextMenu(list.getByRole("button", { name: /R1/ }), "Rally actions");
+    fireEvent.click(menu.getByRole("menuitem", { name: "Mark In progress" }));
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const saved = apiMocks.replaceGames.mock.lastCall![1];
+    expect(saved[0]!.rallies[0]!.status).toBe("in_progress");
+    expect(saved[0]!.rallies[1]).toEqual(games[0]!.rallies[1]);
+  });
+
   it("un-Dones a Done Rally by clicking its Inspector Status row; Enter only marks Done", async () => {
     const games = sampleGames();
     games[0]!.rallies[0]!.status = "done";
@@ -1297,10 +1315,11 @@ describe("Workspace context menus", () => {
     expect(clip.getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText("● In progress")).toBeTruthy();
 
-    // Clicking Status on a Rally that is not Done only moves the field cursor.
+    // Clicking Status on a Rally that is not Done only moves the field cursor: no edit, no message.
     fireEvent.click(screen.getByRole("button", { name: "Status" }));
+    await act(async () => {});
     expect(screen.getByText("● In progress")).toBeTruthy();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText(/is not Done/)).toBeNull();
     expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2);
   });
 
