@@ -471,6 +471,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/review": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Mark Match Reviewed
+     * @description Confirms Review against the exact saved Rally Log the operator reviewed.
+     */
+    put: operations["markMatchReviewed"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/team-ends": {
     parameters: {
       query?: never;
@@ -1212,6 +1232,16 @@ export interface components {
       rallies: components["schemas"]["RallyIO"][];
     };
     /**
+     * GameProgress
+     * @description A Game's Rally status and start frames in Rally order.
+     */
+    GameProgress: {
+      /** Number */
+      number: number;
+      /** Rallies */
+      rallies: components["schemas"]["RallyProgress"][];
+    };
+    /**
      * GapIO
      * @description An Observation Gap: Shots that happened but were not seen, an odd or even number.
      */
@@ -1399,11 +1429,19 @@ export interface components {
       franchise_b_id: string | null;
       /** Franchise Match Id */
       franchise_match_id: string | null;
+      /** Games */
+      games: components["schemas"]["GameProgress"][];
+      /** Has Calibration */
+      has_calibration: boolean;
       /**
        * Id
        * Format: uuid
        */
       id: string;
+      /** In Progress Rallies */
+      in_progress_rallies: number;
+      /** Last Worked At */
+      last_worked_at: string | null;
       operator_time: components["schemas"]["OperatorTimeOut"];
       /** Operator Time Ratio */
       operator_time_ratio: number | null;
@@ -1411,6 +1449,8 @@ export interface components {
       original_present: boolean;
       /** Players */
       players: components["schemas"]["MatchPlayerOut"][];
+      /** Reviewed */
+      reviewed: boolean;
       /** Source Url */
       source_url: string | null;
       /** Source Video Path */
@@ -1475,14 +1515,22 @@ export interface components {
       franchise_a: string | null;
       /** Franchise B */
       franchise_b: string | null;
+      /** Has Calibration */
+      has_calibration: boolean;
       /**
        * Id
        * Format: uuid
        */
       id: string;
+      /** In Progress Rallies */
+      in_progress_rallies: number;
+      /** Last Worked At */
+      last_worked_at: string | null;
       operator_time: components["schemas"]["OperatorTimeOut"];
       /** Operator Time Ratio */
       operator_time_ratio: number | null;
+      /** Reviewed */
+      reviewed: boolean;
       /** Team A */
       team_a: [string, string];
       /** Team B */
@@ -1494,6 +1542,11 @@ export interface components {
       total_rallies: number;
       /** Tournament */
       tournament: string;
+      /**
+       * Tournament Id
+       * Format: uuid
+       */
+      tournament_id: string;
       video_status: components["schemas"]["VideoStatus"];
     };
     /**
@@ -1869,6 +1922,14 @@ export interface components {
       path: string | null;
       /** Recent */
       recent: components["schemas"]["RecentRallyLogOut"][];
+    };
+    /** RallyProgress */
+    RallyProgress: {
+      /** Number */
+      number: number;
+      /** Start Frame */
+      start_frame: number | null;
+      status: components["schemas"]["RallyStatus"];
     };
     /**
      * RallyStatus
@@ -3401,6 +3462,39 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["MatchReport"];
         };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  markMatchReviewed: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["GameIO"][];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Validation Error */
       422: {

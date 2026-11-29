@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   type Calibration,
@@ -10,6 +10,7 @@ import {
   getPlayerAnchors,
   getPlaySegments,
   getTeamEnds,
+  getTabRallyLog,
   isRetryable,
   isStaleMatchError,
   type PlayerAnchor,
@@ -106,7 +107,10 @@ interface Queues {
  * Loads a Match's Play Segments and Calibrations and keeps them editable: every change is
  * recorded for undo and autosaved, each list in its own queue so saves never land out of order.
  */
-export function useRecording(matchId: string): [RecordingState, RecordingControls] {
+export function useRecording(
+  matchId: string,
+  onProgressSaved?: () => void,
+): [RecordingState, RecordingControls] {
   const [history, setHistory] = useState<History<Recording> | null>(null);
   const [pending, setPending] = useState<PendingSegment | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -120,6 +124,9 @@ export function useRecording(matchId: string): [RecordingState, RecordingControl
   const historyRef = useRef<History<Recording> | null>(null);
   const pendingRef = useRef<PendingSegment | null>(null);
   const queuesRef = useRef<Queues | null>(null);
+  const progressSaved = useEffectEvent((rallyLog: string | null) => {
+    if (getTabRallyLog() === rallyLog) onProgressSaved?.();
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -133,7 +140,9 @@ export function useRecording(matchId: string): [RecordingState, RecordingControl
     };
     // A view's saved Calibrations come back fitted; their fits replace that view's.
     const saveCalibrations = async (view: CameraView, list: Calibration[]) => {
+      const rallyLog = getTabRallyLog();
       const saved = await replaceCalibrations(matchId, view, list);
+      progressSaved(rallyLog);
       if (cancelled) return;
       setFits((previous) => {
         const next = new Map([...previous].filter(([, fit]) => fit.camera_view !== view));
@@ -166,7 +175,11 @@ export function useRecording(matchId: string): [RecordingState, RecordingControl
       },
       anchors: queue((anchors: PlayerAnchor[]) => replacePlayerAnchors(matchId, anchors)),
       teamEnds: queue((teamEnds: TeamEnd[]) => replaceTeamEnds(matchId, teamEnds)),
-      games: queue((games: Game[]) => replaceGames(matchId, games)),
+      games: queue(async (games: Game[]) => {
+        const rallyLog = getTabRallyLog();
+        await replaceGames(matchId, games);
+        progressSaved(rallyLog);
+      }),
     };
     const trackingQueues = [
       queues.segments,

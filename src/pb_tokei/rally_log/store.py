@@ -35,6 +35,7 @@ from .model import (
     FranchiseMatch,
     FranchiseMatchId,
     Game,
+    GameProgress,
     Gender,
     Handedness,
     Landmark,
@@ -56,6 +57,7 @@ from .model import (
     PlayerPosition,
     PlaySegment,
     Rally,
+    RallyProgress,
     RallyStatus,
     RefereeCall,
     RosterMismatchError,
@@ -437,6 +439,7 @@ class RallyLog:
             for table in MATCH_CONTENT_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE match_id = ?", [match.id])
             self._insert_content(match)
+            self._invalidate_review(match.id)
 
     def has_match(self, match_id: MatchId) -> bool:
         row = self._db.execute("SELECT 1 FROM matches WHERE id = ?", [match_id]).fetchone()
@@ -624,6 +627,7 @@ class RallyLog:
                 f"UPDATE matches SET {team_column} = ? WHERE id = ?",
                 [new_team.id, match_id],
             )
+            self._invalidate_review(match_id)
             return old_team_id
 
     def delete_match(self, match_id: MatchId) -> None:
@@ -901,18 +905,22 @@ class RallyLog:
     def _match_summaries(self, where: str, *params: Any) -> list[MatchSummary]:
         rows = self._all(
             f"""
-            SELECT m.id, m.date, t.name, m.source_video_frames, m.annotation_mode,
+            SELECT m.id, m.date, t.id, t.name, m.source_video_frames, m.annotation_mode,
                 COALESCE(ot.calibrate_seconds, 0), COALESCE(ot.annotate_seconds, 0),
                 COALESCE(ot.review_seconds, 0),
                 pa1.name, pa2.name, pb1.name, pb2.name,
                 pa1.gender, pa2.gender, pb1.gender, pb2.gender,
                 fa.name, fb.name,
                 m.source_video_url, m.source_video_id, m.source_video_path, m.franchise_match_id,
-                COALESCE(rc.done, 0), COALESCE(rc.total, 0)
+                COALESCE(rc.done, 0), COALESCE(rc.total, 0), COALESCE(rc.in_progress, 0),
+                EXISTS (SELECT 1 FROM calibrations c WHERE c.match_id = m.id),
+                m.reviewed, ot.last_worked_at
             FROM matches m
             JOIN tournaments t ON t.id = m.tournament_id
             LEFT JOIN (
-                SELECT match_id, {_OPERATOR_TOTALS} FROM operator_sessions GROUP BY match_id
+                SELECT match_id, {_OPERATOR_TOTALS},
+                    max(ended_at) AT TIME ZONE 'UTC' AS last_worked_at
+                FROM operator_sessions GROUP BY match_id
             ) ot ON ot.match_id = m.id
             JOIN teams ta ON ta.id = m.team_a_id
             JOIN players pa1 ON pa1.id = ta.player_low_id
@@ -926,6 +934,7 @@ class RallyLog:
             LEFT JOIN (
                 SELECT match_id,
                     count(*) FILTER (WHERE status = 'done') AS done,
+                    count(*) FILTER (WHERE status = 'in_progress') AS in_progress,
                     count(*) AS total
                 FROM rallies
                 GROUP BY match_id
@@ -939,6 +948,7 @@ class RallyLog:
             MatchSummary(
                 id=MatchId(id_),
                 date=match_date,
+                tournament_id=TournamentId(tournament_id),
                 tournament=tournament_name,
                 annotation_mode=AnnotationMode(mode),
                 source_video_frames=frames,
@@ -955,10 +965,15 @@ class RallyLog:
                 ),
                 done_rallies=done,
                 total_rallies=total,
+                in_progress_rallies=in_progress,
+                has_calibration=has_calibration,
+                reviewed=reviewed,
+                last_worked_at=None if last_worked is None else last_worked.replace(tzinfo=UTC),
             )
             for (
                 id_,
                 match_date,
+                tournament_id,
                 tournament_name,
                 frames,
                 mode,
@@ -981,6 +996,10 @@ class RallyLog:
                 fm_id,
                 done,
                 total,
+                in_progress,
+                has_calibration,
+                reviewed,
+                last_worked,
             ) in rows
         ]
 
@@ -1131,17 +1150,75 @@ class RallyLog:
         self._require_match(match_id)
         return self._load_games(match_id)
 
+    def get_game_progress(self, match_id: MatchId) -> tuple[GameProgress, ...]:
+        """A Match's Games and Rally progress in number order, without loading Shots."""
+        self._require_match(match_id)
+        rows = self._all(
+            """
+            SELECT g.number, r.number, r.status, r.start_frame
+            FROM games g
+            LEFT JOIN rallies r ON r.match_id = g.match_id AND r.game_number = g.number
+            WHERE g.match_id = ?
+            ORDER BY g.number, r.number
+            """,
+            match_id,
+        )
+        games: dict[int, list[RallyProgress]] = {}
+        for game, rally, status, start_frame in rows:
+            rallies = games.setdefault(game, [])
+            if rally is not None:
+                rallies.append(RallyProgress(rally, RallyStatus(status), start_frame))
+        return tuple(GameProgress(number, tuple(rallies)) for number, rallies in games.items())
+
+    def mark_match_reviewed(self, match_id: MatchId, games: Sequence[Game]) -> bool:
+        """Confirms an Assisted Match's Done Rallies. Returns false if the snapshot is stale."""
+        with self.transaction():
+            self._require_match(match_id)
+            mode, has_calibration = self._one(
+                """
+                SELECT annotation_mode,
+                    EXISTS (SELECT 1 FROM calibrations c WHERE c.match_id = m.id)
+                FROM matches m WHERE m.id = ?
+                """,
+                match_id,
+            )
+            if mode != AnnotationMode.ASSISTED:
+                raise ValueError("Only Assisted Matches have a Review step")
+            if not has_calibration:
+                raise ValueError("Add a Calibration before completing Review")
+            current = self._load_games(match_id)
+            if current != tuple(games):
+                return False
+            rallies = [rally for game in current for rally in game.rallies]
+            if not rallies or any(rally.status is not RallyStatus.DONE for rally in rallies):
+                raise ValueError("Mark every Rally Done before completing Review")
+            self._db.execute("UPDATE matches SET reviewed = TRUE WHERE id = ?", [match_id])
+            return True
+
+    def _invalidate_review(self, match_id: MatchId) -> None:
+        """Clear Review when recorded Match content is replaced or its Players change.
+
+        Always write the Match row in the same transaction so a concurrent Review of the old
+        content cannot commit after this edit.
+        """
+        self._db.execute("UPDATE matches SET reviewed = FALSE WHERE id = ?", [match_id])
+
     def replace_games(self, match_id: MatchId, games: Sequence[Game]) -> None:
         """Replaces all of a Match's Games, Rallies, Shots, positions and Observation Gaps,
         leaving its Play Segments, Calibrations, Player anchors and Team ends as they are.
 
+        Changes clear Review. Replaying an unchanged, reviewed snapshot preserves its Review.
         Raises ValueError if the Games don't fit the Match (see `check_games`).
         """
         with self.transaction():
             check_games(games, self.get_match_roster(match_id))
+            (reviewed,) = self._one("SELECT reviewed FROM matches WHERE id = ?", match_id)
+            if reviewed and self._load_games(match_id) == tuple(games):
+                return
             for table in GAME_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE match_id = ?", [match_id])
             self._insert_games(match_id, games)
+            self._invalidate_review(match_id)
 
     def get_calibrations(self, match_id: MatchId) -> tuple[Calibration, ...]:
         """A Match's Calibrations, by Camera View then effective-from frame."""

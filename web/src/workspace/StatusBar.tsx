@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { type MatchDetail, STALE_MATCH_MESSAGE } from "../api/client";
 import { FPS, formatLength } from "../lib/frames";
 import {
@@ -31,6 +32,7 @@ export function StatusBar({
   issueCounts,
   onNextIssue,
   calibrationFitRetry,
+  reviewAction,
 }: {
   message: string;
   saveStatus: SaveStatus;
@@ -47,6 +49,7 @@ export function StatusBar({
   issueCounts?: IssueCounts;
   onNextIssue?: () => void;
   calibrationFitRetry?: { message: string; onRetry: () => void };
+  reviewAction?: ReactNode;
 }) {
   const openHelp = useOpenHelp();
   const failed = saveStatus.state === "retrying" || saveStatus.state === "refused";
@@ -121,6 +124,7 @@ export function StatusBar({
           </button>
         </span>
       )}
+      {reviewAction}
       <span>
         <button type="button" onClick={openHelp}>
           <kbd>?</kbd> shortcuts

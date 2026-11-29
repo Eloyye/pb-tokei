@@ -46,7 +46,12 @@ function totals(annotate = 0, calibrate = 0, review = 0): OperatorTime {
 
 type TimingMatch = Pick<
   MatchDetail,
-  "id" | "video_status" | "operator_time" | "broadcast_seconds" | "operator_time_ratio"
+  | "id"
+  | "video_status"
+  | "operator_time"
+  | "broadcast_seconds"
+  | "operator_time_ratio"
+  | "last_worked_at"
 >;
 
 const match: TimingMatch = {
@@ -55,6 +60,7 @@ const match: TimingMatch = {
   operator_time: totals(10),
   broadcast_seconds: 100,
   operator_time_ratio: 0.1,
+  last_worked_at: null,
 };
 
 function renderClock(initialWorkspace: OperatorWorkspace = "annotate", initialMatch = match) {
@@ -287,14 +293,49 @@ describe("useOperatorTime", () => {
     unmount();
 
     expect(save.mock.calls[0]?.[2].active_seconds).toBe(4);
-    expect(queryClient.getQueryData<MatchDetail[]>(["matches"])?.[0]?.operator_time_ratio).toBe(
-      0.14,
-    );
+    expect(queryClient.getQueryData<TimingMatch[]>(["matches"])?.[0]).toMatchObject({
+      operator_time_ratio: 0.14,
+      last_worked_at: "2026-01-01T00:00:04.000Z",
+    });
     await act(async () => write.resolve(totals(14)));
     expect(queryClient.getQueryState(["matches"])?.isInvalidated).toBe(true);
     expect(queryClient.getQueryData<MatchDetail>(["matches", match.id])?.operator_time).toEqual(
       totals(14),
     );
+  });
+
+  it.each([
+    [null, "2026-01-01T00:00:01.000Z"],
+    ["2025-12-31T23:59:59Z", "2026-01-01T00:00:01.000Z"],
+    ["2026-01-01T00:00:02Z", "2026-01-01T00:00:02Z"],
+  ])(
+    "keeps the latest last-worked time when the cache has %s",
+    async (last_worked_at, expected) => {
+      const { queryClient } = renderClock("annotate", { ...match, last_worked_at });
+      input();
+      await advance(1000);
+      input();
+      input("blur");
+      await advance(0);
+
+      expect(queryClient.getQueryData<TimingMatch[]>(["matches"])?.[0]?.last_worked_at).toBe(
+        expected,
+      );
+      expect(queryClient.getQueryData<TimingMatch>(["matches", match.id])?.last_worked_at).toBe(
+        expected,
+      );
+    },
+  );
+
+  it("leaves the cached Home row alone when leaving with only uncommitted time", async () => {
+    const { queryClient, unmount } = renderClock();
+    const before = queryClient.getQueryData(["matches"]);
+    input();
+    await advance(1000);
+    unmount();
+
+    expect(queryClient.getQueryData(["matches"])).toBe(before);
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("stays idle and sends nothing when a Match has no ready footage", async () => {

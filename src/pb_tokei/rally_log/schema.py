@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     source_video_frames INTEGER CHECK (source_video_frames > 0),
     annotation_mode VARCHAR NOT NULL DEFAULT '{AnnotationMode.GOLD}'
         {_one_of("annotation_mode", AnnotationMode)},
+    reviewed BOOLEAN NOT NULL DEFAULT FALSE,
     CHECK (team_a_id <> team_b_id),
     CHECK (
         (source_video_url IS NULL AND source_video_id IS NULL AND source_video_path IS NULL)
@@ -98,7 +99,7 @@ def _migrate_matches(db: duckdb.DuckDBPyConnection) -> None:
             "SELECT column_name FROM duckdb_columns() WHERE table_name = 'matches'"
         ).fetchall()
     }
-    if {"source_video_frames", "annotation_mode", "date"} <= columns:
+    if {"source_video_frames", "annotation_mode", "date", "reviewed"} <= columns:
         return
 
     # Older logs can also predate SourceVideo or `date`. Absent columns take the new table defaults.
@@ -116,6 +117,7 @@ def _migrate_matches(db: duckdb.DuckDBPyConnection) -> None:
             "source_video_path",
             "source_video_frames",
             "annotation_mode",
+            "reviewed",
         )
         if name in columns
     )

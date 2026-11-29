@@ -9,7 +9,7 @@ import {
   getMatchFootage,
   type MatchDetail,
 } from "../api/client";
-import { VIDEO_STATUS_LABELS } from "../routes/teams";
+import { isActiveFootageJob, VIDEO_STATUS_LABELS } from "../routes/teams";
 
 const POLL_MS = 1000;
 
@@ -42,10 +42,6 @@ export function formatCookiesSpec(browser: string, profile: string): string | nu
   return cleanProfile ? `${cleanBrowser}:${cleanProfile}` : cleanBrowser;
 }
 
-function isActiveJob(state: FootageJobState | undefined): boolean {
-  return state === "queued" || state === "downloading" || state === "converting";
-}
-
 function renderHintWithLinks(hint: string): ReactNode {
   const urlPattern = /(https?:\/\/[^\s)]+)/g;
   const parts = hint.split(urlPattern);
@@ -76,7 +72,7 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
   const footageQuery = useQuery({
     queryKey: ["matches", match.id, "footage"],
     queryFn: () => getMatchFootage(match.id),
-    refetchInterval: (query) => (isActiveJob(query.state.data?.state) ? POLL_MS : false),
+    refetchInterval: (query) => (isActiveFootageJob(query.state.data?.state) ? POLL_MS : false),
   });
 
   const job = footageQuery.data;
@@ -91,7 +87,8 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
     prevStateRef.current = state;
     if (state === undefined || prev === state) return;
     // A job started before the Workspace opened may have finished before its first poll.
-    const mayHaveFinished = (prev === undefined || isActiveJob(prev)) && !isActiveJob(state);
+    const mayHaveFinished =
+      (prev === undefined || isActiveFootageJob(prev)) && !isActiveFootageJob(state);
     const finishedDownload =
       (prev === undefined || prev === "downloading") && state === "converting";
     if (mayHaveFinished || finishedDownload) {
@@ -106,7 +103,7 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
       setRequestError(null);
       queryClient.setQueryData<FootageJobOut>(["matches", match.id, "footage"], next);
       void queryClient.invalidateQueries({ queryKey: ["matches"] });
-      if (!isActiveJob(next.state)) {
+      if (!isActiveFootageJob(next.state)) {
         void queryClient.invalidateQueries({ queryKey: ["matches", match.id] });
       }
     },
@@ -136,7 +133,7 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
     Boolean(browser) && !COOKIE_BROWSERS.some((option) => option.value === browser);
 
   const state = job?.state ?? "idle";
-  const active = isActiveJob(state);
+  const active = isActiveFootageJob(state);
   const convertOnly = match.video_status === "not_converted" && match.original_present;
 
   const submitFetch = (event: FormEvent) => {

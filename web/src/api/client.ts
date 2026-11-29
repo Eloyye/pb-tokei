@@ -110,10 +110,14 @@ export async function createMatch(body: CreateMatchIn, rallyLog: string) {
   return data;
 }
 
-export async function getMatch(matchId: string, options?: { rallyLog?: string | null }) {
+export async function getMatch(
+  matchId: string,
+  options?: { rallyLog?: string | null; signal?: AbortSignal },
+) {
   const { data, error, response } = await api.GET("/api/matches/{match_id}", {
     params: { path: { match_id: matchId } },
     headers: rallyLogHeaders(options?.rallyLog),
+    signal: options?.signal,
   });
   if (data === undefined) throw apiError(response, error);
   return data;
@@ -131,6 +135,19 @@ export async function updateMatch(
   });
   if (data === undefined) throw apiError(response, error);
   return data;
+}
+
+export async function markMatchReviewed(
+  matchId: string,
+  games: Game[],
+  rallyLog: string | null,
+): Promise<void> {
+  const { error, response } = await api.PUT("/api/matches/{match_id}/review", {
+    params: { path: { match_id: matchId } },
+    body: games,
+    headers: rallyLogHeaders(rallyLog),
+  });
+  if (!response.ok) throw apiError(response, error);
 }
 
 export async function deleteMatch(
@@ -400,6 +417,7 @@ export type FrameDetectionOut = Schemas["FrameDetectionOut"];
 export type PlayerTrackingFrameOut = Schemas["PlayerTrackingFrameOut"];
 export type PlayerTrackingFramesOut = Schemas["PlayerTrackingFramesOut"];
 export type Game = Schemas["GameIO"];
+export type GameProgress = Schemas["GameProgress"];
 export type Rally = Schemas["RallyIO"];
 export type Shot = Schemas["ShotIO"];
 export type ObservationGap = Schemas["GapIO"];

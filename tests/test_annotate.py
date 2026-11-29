@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -17,6 +18,7 @@ from pb_tokei.annotate.frontend import source_hash, stamp_bundle
 from pb_tokei.annotate.motion import CameraMotionStatus
 from pb_tokei.camera_motion import default_cache_dir
 from pb_tokei.rally_log import (
+    AnnotationMode,
     Calibration,
     CameraView,
     Landmark,
@@ -110,11 +112,14 @@ def test_lists_matches_with_roster_and_video_status(
     response = client.get("/api/matches")
 
     assert response.status_code == 200
+    with RallyLog.open(db) as log:
+        tournaments = {row.id: str(row.tournament_id) for row in log.list_matches()}
     assert response.json() == [
         {
             "id": str(no_video),
             "date": "2026-04-12",
             "tournament": "APP Chicago 2026",
+            "tournament_id": tournaments[no_video],
             "team_a": ["Anna Bright", "Ben Johns"],
             "team_b": ["Cara Lee", "Dan Kim"],
             "discipline": "mixed_doubles",
@@ -129,11 +134,16 @@ def test_lists_matches_with_roster_and_video_status(
             "footage_job": None,
             "done_rallies": 0,
             "total_rallies": 0,
+            "in_progress_rallies": 0,
+            "has_calibration": False,
+            "reviewed": False,
+            "last_worked_at": None,
         },
         {
             "id": str(ready),
             "date": "2026-04-12",
             "tournament": "PPA Atlanta Open 2026",
+            "tournament_id": tournaments[ready],
             "team_a": ["Anna Bright", "Ben Johns"],
             "team_b": ["Cara Lee", "Dan Kim"],
             "discipline": "mixed_doubles",
@@ -148,6 +158,10 @@ def test_lists_matches_with_roster_and_video_status(
             "footage_job": None,
             "done_rallies": 0,
             "total_rallies": 0,
+            "in_progress_rallies": 0,
+            "has_calibration": False,
+            "reviewed": False,
+            "last_worked_at": None,
         },
     ]
 
@@ -218,6 +232,17 @@ def test_operator_session_put_is_monotonic_and_bound_to_the_named_log(
     unknown_match = f"/api/matches/{uuid4()}/operator-sessions/{uuid4()}"
     assert client.put(unknown_match, json=snapshot).status_code == 404
 
+    later_path = f"/api/matches/{match_id}/operator-sessions/{uuid4()}"
+    later = {
+        **snapshot,
+        "workspace": "review",
+        "ended_at": "2026-01-01T00:01:00Z",
+        "active_seconds": 1,
+    }
+    assert client.put(later_path, json=later).status_code == 200
+    assert client.put(path, json=snapshot).status_code == 200
+    assert client.get("/api/matches").json()[0]["last_worked_at"] == later["ended_at"]
+
     other = tmp_path / "other.duckdb"
     add_match(other)
     _open(client, other)
@@ -227,7 +252,7 @@ def test_operator_session_put_is_monotonic_and_bound_to_the_named_log(
         == 409
     )
     with RallyLog.open(db) as log:
-        assert log.get_operator_time(match_id).total_seconds == 15
+        assert log.get_operator_time(match_id).total_seconds == 16
 
 
 @pytest.mark.parametrize(
@@ -1469,7 +1494,7 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
     )
 
     games = [a_game(db, match_id), {"number": 2, "rallies": []}]
-    response = client.put(f"/api/matches/{match_id}/games", json=games)
+    response = client.put(f"/api/matches/{match_id}/games", json=games[::-1])
 
     assert response.status_code == 200
     assert response.json() == games
@@ -1478,8 +1503,77 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
     assert len(client.get(f"/api/matches/{match_id}/play-segments").json()) == 1
     listed = client.get("/api/matches").json()[0]
     assert (listed["done_rallies"], listed["total_rallies"]) == (1, 2)
+    assert listed["has_calibration"] is False
+    assert "games" not in listed
+    with RallyLog.open(db) as log:
+        log.replace_calibrations(
+            match_id, CameraView.MAIN, [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
+        )
     detail = client.get(f"/api/matches/{match_id}").json()
     assert (detail["done_rallies"], detail["total_rallies"]) == (1, 2)
+    assert detail["has_calibration"] is True
+    assert detail["games"] == [
+        {
+            "number": 1,
+            "rallies": [
+                {"number": 1, "status": "done", "start_frame": 100},
+                {"number": 2, "status": "empty", "start_frame": None},
+            ],
+        },
+        {"number": 2, "rallies": []},
+    ]
+
+
+def test_review_confirms_only_the_current_done_assisted_rallies(
+    client: TestClient, db: Path, tmp_path: Path
+) -> None:
+    match_id = add_match(db)
+    url = f"/api/matches/{match_id}"
+    original = footage(tmp_path, converted=True)
+    set_video(db, match_id, original)
+    gold = client.put(f"{url}/review", json=[])
+    assert gold.status_code == 422
+    assert gold.json()["detail"] == "Only Assisted Matches have a Review step"
+    with RallyLog.open(db) as log:
+        log.save_match(replace(log.load_match(match_id), annotation_mode=AnnotationMode.ASSISTED))
+    uncalibrated = client.put(f"{url}/review", json=[])
+    assert uncalibrated.status_code == 422
+    assert uncalibrated.json()["detail"] == "Add a Calibration before completing Review"
+    with RallyLog.open(db) as log:
+        log.replace_calibrations(
+            match_id, CameraView.MAIN, [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
+        )
+    assert client.put(f"{url}/review", json=[]).status_code == 422  # No Rallies
+
+    game = a_game(db, match_id)
+    game["rallies"][1]["status"] = "in_progress"
+    assert client.put(f"{url}/games", json=[game]).status_code == 200
+    assert client.get("/api/matches").json()[0]["in_progress_rallies"] == 1
+    assert client.put(f"{url}/review", json=[game]).status_code == 422
+    game["rallies"][1]["status"] = "done"
+    assert client.put(f"{url}/games", json=[game]).status_code == 200
+    assert client.get(url).json()["reviewed"] is False
+
+    converted = original.with_name("abc123.60fps.mp4")
+    converted.unlink()
+    offline = client.put(f"{url}/review", json=[game])
+    assert offline.status_code == 422
+    assert offline.json()["detail"] == "Review requires playable video"
+    assert client.get(url).json()["reviewed"] is False
+    converted.write_bytes(VIDEO_BYTES)
+
+    assert client.put(f"{url}/review", json=[game]).status_code == 204
+    assert client.get("/api/matches").json()[0]["reviewed"] is True
+
+    # Replaying a save preserves Review. Editing a Shot clears it even if its Rally is Done.
+    assert client.put(f"{url}/games", json=[game]).status_code == 200
+    assert client.get(url).json()["reviewed"] is True
+    edited = a_game(db, match_id)
+    edited["rallies"][1]["status"] = "done"
+    edited["rallies"][0]["entries"][0]["erne"] = fact(True)
+    assert client.put(f"{url}/games", json=[edited]).status_code == 200
+    assert client.put(f"{url}/review", json=[game]).status_code == 409
+    assert client.get(url).json()["reviewed"] is False
 
 
 def test_invalid_games_are_refused(client: TestClient, db: Path) -> None:

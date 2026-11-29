@@ -115,6 +115,7 @@ from pb_tokei.rally_log import (
     CameraView,
     Discipline,
     FranchiseId,
+    GameProgress,
     Gender,
     Handedness,
     Landmark,
@@ -265,6 +266,7 @@ class MatchOut(BaseModel):
 
     id: UUID
     date: datetime.date | None
+    tournament_id: UUID
     tournament: str
     discipline: Discipline | None
     team_a: tuple[str, str]
@@ -278,9 +280,13 @@ class MatchOut(BaseModel):
     operator_time_ratio: float | None
     assisted_ratio_budget: float = ASSISTED_RATIO_BUDGET
     footage_job: FootageJobSummaryOut | None = None
-    # Rallies marked Done, and all Rallies, for Home's Progress column.
+    # Progress facts for Home's Match Stage and Continue Match.
     done_rallies: int = 0
     total_rallies: int = 0
+    in_progress_rallies: int
+    has_calibration: bool
+    reviewed: bool
+    last_worked_at: datetime.datetime | None
 
     @classmethod
     def from_summary(
@@ -292,6 +298,7 @@ class MatchOut(BaseModel):
         return MatchOut(
             id=summary.id,
             date=summary.date,
+            tournament_id=summary.tournament_id,
             tournament=summary.tournament,
             discipline=summary.discipline,
             team_a=summary.team_a,
@@ -306,6 +313,10 @@ class MatchOut(BaseModel):
             footage_job=footage_job,
             done_rallies=summary.done_rallies,
             total_rallies=summary.total_rallies,
+            in_progress_rallies=summary.in_progress_rallies,
+            has_calibration=summary.has_calibration,
+            reviewed=summary.reviewed,
+            last_worked_at=summary.last_worked_at,
         )
 
 
@@ -328,7 +339,6 @@ class MatchDetailOut(MatchOut):
     original_present: bool
     footage_dir: str
     source_video_path: str | None
-    tournament_id: UUID
     tour: Tour
     franchise_match_id: UUID | None
     franchise_a_id: UUID | None
@@ -336,6 +346,7 @@ class MatchDetailOut(MatchOut):
     team_a_id: UUID
     team_b_id: UUID
     players: list[MatchPlayerOut]
+    games: tuple[GameProgress, ...]
 
     @classmethod
     def from_match(
@@ -349,6 +360,7 @@ class MatchDetailOut(MatchOut):
         original_present: bool,
         footage_dir: Path,
         source_video_path: Path | None,
+        games: tuple[GameProgress, ...],
     ) -> MatchDetailOut:
         players = [
             *(
@@ -382,7 +394,6 @@ class MatchDetailOut(MatchOut):
             original_present=original_present,
             footage_dir=str(footage_dir),
             source_video_path=None if source_video_path is None else str(source_video_path),
-            tournament_id=setup.tournament.id,
             tour=setup.tournament.tour,
             franchise_match_id=None if fm is None else fm.id,
             franchise_a_id=None if fm is None else fm.franchise_a_id,
@@ -390,6 +401,7 @@ class MatchDetailOut(MatchOut):
             team_a_id=roster.team_a_id,
             team_b_id=roster.team_b_id,
             players=players,
+            games=games,
         )
 
 
@@ -637,12 +649,19 @@ class _OpenRallyLog:
     def match_detail(self, match_id: UUID) -> MatchDetailOut:
         mid = MatchId(match_id)
 
-        def load(log: RallyLog) -> tuple[MatchSummary, MatchRoster, MatchSetup]:
+        def load(
+            log: RallyLog,
+        ) -> tuple[MatchSummary, MatchRoster, MatchSetup, tuple[GameProgress, ...]]:
             with log.transaction():
                 summary = _match_summary(log, match_id)
-                return summary, log.get_match_roster(mid), log.get_match_setup(mid)
+                return (
+                    summary,
+                    log.get_match_roster(mid),
+                    log.get_match_setup(mid),
+                    log.get_game_progress(mid),
+                )
 
-        summary, roster, setup = self.run(load)
+        summary, roster, setup, games = self.run(load)
         [(match, video)] = self.match_views([summary])
         return MatchDetailOut.from_match(
             match,
@@ -653,6 +672,7 @@ class _OpenRallyLog:
             original_present=video.original_present,
             footage_dir=self.db_file.parent / DEFAULT_FOOTAGE_DIR,
             source_video_path=video.source_path,
+            games=games,
         )
 
     def motion_inputs(
@@ -1178,6 +1198,25 @@ def create_app(
     @app.get("/api/matches/{match_id}", operation_id="getMatch")
     def get_match(match_id: UUID, rally_log: OpenLog) -> MatchDetailOut:
         return rally_log.match_detail(match_id)
+
+    @app.put("/api/matches/{match_id}/review", operation_id="markMatchReviewed", status_code=204)
+    def mark_match_reviewed(match_id: UUID, body: list[GameIO], rally_log: OpenLog) -> None:
+        """Confirms Review against the exact saved Rally Log the operator reviewed."""
+
+        def confirm(log: RallyLog) -> bool:
+            with log.transaction():
+                summary = _match_summary_for_write(log, match_id)
+                if rally_log.video(summary.source_video).status is not VideoStatus.READY:
+                    raise ValueError("Review requires playable video")
+                return log.mark_match_reviewed(
+                    MatchId(match_id), [game.to_domain() for game in body]
+                )
+
+        if not rally_log.run_match_write(confirm):
+            raise HTTPException(
+                status_code=409,
+                detail="The Rallies changed. Reload the Match before marking it reviewed.",
+            )
 
     @app.patch("/api/matches/{match_id}", operation_id="updateMatch")
     def update_match(match_id: UUID, body: UpdateMatchIn, rally_log: OpenLog) -> MatchDetailOut:

@@ -238,138 +238,6 @@ h1 {
   color: var(--text);
 }
 
-/* --- Home ----------------------------------------------------------------------------- */
-
-.home {
-  min-height: 0;
-  overflow: auto;
-  padding: 14px 0;
-}
-
-.home-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin-bottom: 10px;
-  color: var(--dim);
-}
-
-.match-list-title {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-
-.match-table {
-  min-width: 1500px;
-  overflow: hidden;
-  background: var(--panel);
-  border-radius: 4px;
-}
-
-.match-table .tr {
-  display: grid;
-  grid-template-columns: 126px minmax(140px, 1fr) 114px minmax(260px, 2.2fr) minmax(
-      140px,
-      1.2fr
-    ) 136px 68px 140px 60px 50px 116px;
-  gap: 16px;
-  align-items: center;
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.match-table .thead {
-  background: var(--header);
-  color: var(--dim);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.match-table .match-row-main {
-  grid-column: 2 / -2;
-  display: grid;
-  grid-template-columns: subgrid;
-  align-items: center;
-  padding-block: 7px;
-  margin-block: -7px;
-}
-
-.match-table .tr:has(.match-row-main:hover),
-.match-table .tr:has(.match-row-main:focus-visible) {
-  background: var(--hover);
-}
-
-.match-date-cell {
-  min-width: 0;
-}
-
-.match-date-button {
-  width: 100%;
-  padding: 2px 6px;
-  margin-inline: -6px;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  background: none;
-  text-align: left;
-  cursor: pointer;
-}
-
-.match-date-button:hover,
-.match-date-button:focus-visible {
-  border-color: var(--line-2);
-  background: var(--raised);
-  color: var(--text);
-}
-
-.match-date-button.error,
-.match-date-input.error {
-  border-color: var(--fail);
-  color: var(--fail);
-}
-
-.match-date-input {
-  width: 100%;
-  min-width: 0;
-  height: 24px;
-  padding: 1px 4px;
-  border: 1px solid var(--accent);
-  border-radius: 3px;
-  background: var(--app);
-  color: var(--text);
-  font-size: 11px;
-}
-
-.match-list-error {
-  margin: 0 0 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--fail);
-  border-radius: 3px;
-  background: var(--fail-soft);
-}
-
-.match-row-actions {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
-}
-
-.match-report-link {
-  text-align: center;
-}
-
-.match-table .tr:last-child {
-  border-bottom: 0;
-}
-
-.match-table .dimmed {
-  color: var(--dim);
-}
-
-.match-table .number {
-  text-align: right;
-}
-
 .ratio {
   color: var(--dim);
 }
@@ -380,24 +248,6 @@ h1 {
 
 .ratio.over-budget {
   color: var(--warn);
-}
-
-.ratio-note {
-  margin: 8px 0 0;
-  color: var(--dim);
-  font-size: 11px;
-}
-
-.teams-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.teams-cell .vs {
-  color: var(--faint);
 }
 
 .swatch {
@@ -3955,28 +3805,6 @@ fieldset.transport-group {
 .court.panning,
 .court.panning .court-player.draggable {
   cursor: grabbing;
-}
-
-.match-table .progress {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font: 11px var(--mono);
-}
-
-.match-table .progress-bar {
-  position: relative;
-  width: 60px;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--raised);
-}
-
-.match-table .progress-bar span {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--ok);
 }
 
 .insp-body .dimmed {

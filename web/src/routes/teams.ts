@@ -1,4 +1,4 @@
-import type { Match } from "../api/client";
+import type { FootageJobState, Match } from "../api/client";
 import type { components } from "../api/schema";
 
 export function teamsLabel(match: Pick<Match, "team_a" | "team_b">): string {
@@ -19,6 +19,10 @@ export const VIDEO_STATUS_LABELS: Record<Match["video_status"], string> = {
   not_converted: "Not converted",
   none: "No video",
 };
+
+export function isActiveFootageJob(state: FootageJobState | undefined): boolean {
+  return state === "queued" || state === "downloading" || state === "converting";
+}
 
 export function videoPill(match: Match): { label: string; className: string } {
   const job = match.footage_job;

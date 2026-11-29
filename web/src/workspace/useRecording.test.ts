@@ -62,8 +62,8 @@ function calibrationOut(view: "main" | "sideline", from: number): CalibrationOut
   };
 }
 
-async function loaded() {
-  const hook = renderHook(() => useRecording("match-1"));
+async function loaded(onProgressSaved?: () => void) {
+  const hook = renderHook(() => useRecording("match-1", onProgressSaved));
   await waitFor(() => expect(hook.result.current[0].recording).not.toBeNull());
   return hook;
 }
@@ -112,6 +112,38 @@ function holdNextSegmentsSave(): () => void {
 function ctx(games: Parameters<typeof markRallyStart>[0]["games"]) {
   return { games, selection: NO_SELECTION, roster: ROSTER, frame: 100 };
 }
+
+it("refreshes Home progress after Games and Calibration saves land", async () => {
+  const onProgressSaved = vi.fn<() => void>();
+  const { result } = await loaded(onProgressSaved);
+  act(() => result.current[1].editSegments((s, p) => markIn(s, p, 500)));
+  act(() => result.current[1].editSegments((s, p) => markOut(s, p, 600)));
+  await flush();
+  expect(onProgressSaved).not.toHaveBeenCalled();
+
+  let finishGames: (() => void) | undefined;
+  vi.mocked(replaceGames).mockImplementationOnce(
+    (_id, games) =>
+      new Promise((resolve) => {
+        finishGames = () => resolve(games);
+      }),
+  );
+  act(() => result.current[1].editGames((games) => markRallyStart(ctx(games))));
+  await flush();
+  expect(replaceGames).toHaveBeenCalledOnce();
+  expect(onProgressSaved).not.toHaveBeenCalled();
+  await act(async () => finishGames?.());
+  expect(onProgressSaved).toHaveBeenCalledOnce();
+
+  act(() =>
+    result.current[1].editCalibrations((list) =>
+      placeLandmark(list, SEGMENTS[0]!, 150, "near_kitchen_left", { x: 0.25, y: 0.5 }),
+    ),
+  );
+  await flush();
+  expect(replaceCalibrations).toHaveBeenCalledOnce();
+  expect(onProgressSaved).toHaveBeenCalledTimes(2);
+});
 
 describe("useRecording with a Rally Log switch", () => {
   it("holds a switch until its queued save has landed", async () => {

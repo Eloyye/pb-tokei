@@ -944,11 +944,27 @@ class MatchGames(MatchMetadata):
     games: tuple[Game, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class RallyProgress:
+    number: int
+    status: RallyStatus
+    start_frame: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class GameProgress:
+    """A Game's Rally status and start frames in Rally order."""
+
+    number: int
+    rallies: tuple[RallyProgress, ...]
+
+
 @dataclass(frozen=True)
 class MatchSummary:
     """A Match's roster, by name, without its Games: one line of a Match listing."""
 
     id: MatchId
+    tournament_id: TournamentId = field(kw_only=True)
     tournament: str
     team_a: tuple[str, str]
     team_b: tuple[str, str]
@@ -963,6 +979,10 @@ class MatchSummary:
     discipline: Discipline | None = field(default=None, kw_only=True)
     done_rallies: int = 0
     total_rallies: int = 0
+    in_progress_rallies: int = 0
+    has_calibration: bool = False
+    reviewed: bool = False
+    last_worked_at: datetime.datetime | None = None
 
     @property
     def has_video(self) -> bool:

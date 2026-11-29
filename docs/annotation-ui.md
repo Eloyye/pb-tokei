@@ -68,21 +68,33 @@ Annotate and Review share the saved panel swap. In the small slot, the Monitor s
 
 ## Home
 
-A separate screen: a dense table of Matches (newest date first, undated Matches last, then Tournament name) with these columns:
+Home opens with the Continue Match selected. This is the unfinished Match with the most recent recorded operator session. When no unfinished Match has a session, Home selects the newest unfinished Match by date. When every Match is Done, it selects the newest Match.
 
-- Date (editable inline; undated Matches show `—`; changing it saves straight away and clearing is not allowed)
-- Tournament
-- Match (Teams with color swatches)
-- Franchise Match
-- Video
-- Mode (Gold or Assisted pill)
-- Progress (Rallies Done out of total, with a bar)
-- Active (persisted active time, with a workspace breakdown on hover)
-- Ratio (green within the 0.25 budget and amber over it in Assisted mode)
+The left panel groups Matches by Tournament and shows each Tournament's date range. Tournaments are ordered by their newest visible Match, and Matches within each Tournament are newest first with undated Matches last. Each row shows the Match Stage, Teams, and Rallies Done out of the total. A blue dot marks the Continue Match. The filter matches Player, Team, Tournament, and Franchise names. Stage counts reflect the name filter.
 
-Clicking a row opens the Match in Annotate.
+The selected Match's detail pane shows the Tournament, Teams, Stage, Annotation Mode, and video status. Click the Match date to edit it inline. A valid date saves immediately and clearing the date leaves it as it was. The side column shows Players and handedness, the Pipeline, operator time by workspace, and the Operator Time Ratio. Divide operator minutes by full broadcast minutes. Assisted Annotation has a 0.25 budget under ADR 0004. Gold Annotation has no time budget. The ratio uses the saved broadcast length when footage is offline.
 
-The table footer explains the Operator Time Ratio. Divide operator minutes by full broadcast minutes. Assisted Annotation has a 0.25 budget under ADR 0004. Gold Annotation has no time budget. Both Home and the workspace can show the ratio from the saved broadcast length while footage is offline.
+| Match Stage | Condition | Primary action |
+|---|---|---|
+| Needs video | Converted footage is unavailable | **Fetch video**, **Convert video**, or **Retry fetch** opens the Annotate fetch panel. While a job is active, the action shows progress and is disabled. |
+| Calibrate | Video is ready and the Match has no Calibration | **Calibrate** |
+| Annotate | No Rallies yet, or some Rallies are unfinished | **Annotate** or **Resume** |
+| Review | Assisted Match with all Rallies Done and Review outstanding | **Review** |
+| Done | All steps are complete | **Report** |
+
+For an Assisted Match, **Mark Match reviewed** in the Review status bar confirms the saved Rallies once the video is playable, a Calibration is saved, and every Rally is Done. Editing the Games, changing Match Players, or replacing the full Match record clears the confirmation. Inline date edits preserve it. Gold Matches skip Review.
+
+The resume point is the first unfinished Rally in Game and Rally number order, including an empty Rally before an In progress Rally. It appears next to the primary action and in blue in the Games strip. Opening Annotate from Home selects that Rally and seeks to its start frame when one exists. The clickable preview shows that frame from the converted video. For an Unseen Rally or a Match without a resume point, it shows the first frame. If footage is unavailable, the preview shows a court diagram, the next action or live progress, and the terminal command when video is missing.
+
+| Input | Action |
+|---|---|
+| `J` / `K` or `↓` / `↑` | Select the next or previous visible Match |
+| `Enter` | Open the selected Match's primary action |
+| `E` / `R` | Edit the selected Match or open its Report |
+| `N` | New Match |
+| `/` | Focus the Match filter |
+| `Esc` / `Enter` in the filter | Leave the filter |
+| `1`–`6` | Select All, Needs video, Calibrate, Annotate, Review, or Done |
 
 ## Operator time
 
