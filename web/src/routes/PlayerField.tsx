@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import type { Discipline, Gender, Handedness } from "../api/client";
-import { DISCIPLINES, genderLabel, genderShort, playerMetaBadge } from "./discipline";
+import { DISCIPLINES, genderLabel, genderShort, genderTitle, playerMetaBadge } from "./discipline";
 import {
   buildPlayerDropdown,
   checkNewPlayerDraft,
@@ -37,7 +37,7 @@ function handTitle(handedness: Handedness): string {
 }
 
 function metaTitle(player: { handedness: Handedness; gender: Gender | null }): string {
-  return `${handTitle(player.handedness)}, ${player.gender ? genderLabel(player.gender) : "Unknown gender"}`;
+  return `${handTitle(player.handedness)}, ${genderTitle(player.gender)}`;
 }
 
 function optionKey(option: DropdownOption): string {

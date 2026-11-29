@@ -15,6 +15,9 @@
   --accent-soft: rgb(45 140 235 / 20%);
   --team-a: #2bb3a3;
   --team-b: #9b7cf6;
+  --gender-m: #7ccfff;
+  --gender-w: #ff829f;
+  --gender-unknown: #f5df57;
   --warn: #e8a33d;
   --warn-soft: rgb(232 163 61 / 16%);
   --fail: #ec4c56;

@@ -22,6 +22,16 @@ export function genderLabel(gender: Gender | null | undefined): string {
   return "—";
 }
 
+export function genderTitle(gender: Gender | null | undefined): string {
+  return gender ? genderLabel(gender) : "Gender unknown";
+}
+
+export function genderSymbol(gender: Gender | null | undefined): "♂" | "♀" | "?" {
+  if (gender === "male") return "♂";
+  if (gender === "female") return "♀";
+  return "?";
+}
+
 export function genderShort(gender: Gender | null | undefined): "M" | "W" | "?" {
   if (gender === "male") return "M";
   if (gender === "female") return "W";

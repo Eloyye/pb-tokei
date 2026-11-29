@@ -13,7 +13,7 @@ import { frameToSeekTime } from "../lib/frames";
 import { formatActiveTime, formatRatio, ratioClassName } from "../lib/operatorTime";
 import { findResumeRally } from "../lib/rallyProgress";
 import { OPERATOR_WORKSPACES, WORKSPACE_LABELS } from "../lib/workspaces";
-import { disciplineLabel } from "./discipline";
+import { disciplineLabel, genderSymbol, genderTitle } from "./discipline";
 import {
   type HomeMatch,
   pipeline,
@@ -354,15 +354,31 @@ function CourtSketch() {
 function Players({ players }: { players: MatchPlayer[] }) {
   return (
     <ul className="home-players">
-      {players.map((player) => (
-        <li key={player.id}>
-          <span className={`swatch team-${player.team}`} aria-hidden="true" />
-          <span className="home-player-name">{player.name}</span>
-          <span className="home-hand mono" title={`${player.handedness}-handed`}>
-            {player.handedness === "left" ? "L" : "R"}
-          </span>
-        </li>
-      ))}
+      {players.map((player) => {
+        const label = genderTitle(player.gender);
+        return (
+          <li key={player.id}>
+            <span className={`swatch team-${player.team}`} aria-hidden="true" />
+            <span className="home-player-identity">
+              <span className="home-player-name">{player.name}</span>
+              {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- Label the text glyph as a single icon. */}
+              <span
+                className="home-player-gender"
+                data-gender={player.gender ?? "unknown"}
+                role="img"
+                aria-label={label}
+                title={label}
+              >
+                {genderSymbol(player.gender)}
+              </span>
+              {/* oxlint-enable jsx-a11y/prefer-tag-over-role */}
+            </span>
+            <span className="home-hand mono" title={`${player.handedness}-handed`}>
+              {player.handedness === "left" ? "L" : "R"}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }
