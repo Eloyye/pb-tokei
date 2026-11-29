@@ -1298,79 +1298,95 @@ def test_opening_a_pre_gender_database_migrates_players_with_null_gender(
 
 # --- Match reviewed & legacy ghost foreign-key migrations (#126) ---------------------------
 
+_LEGACY_TEAMS_DDL = (
+    "CREATE TABLE teams (id UUID PRIMARY KEY, "
+    "player_low_id UUID NOT NULL REFERENCES players (id), "
+    "player_high_id UUID NOT NULL REFERENCES players (id), "
+    "CHECK (player_low_id < player_high_id), "
+    "UNIQUE (player_low_id, player_high_id))"
+)
+
+_LEGACY_FRANCHISE_MATCHES_DDL = (
+    "CREATE TABLE franchise_matches (id UUID PRIMARY KEY, "
+    "tournament_id UUID NOT NULL REFERENCES tournaments (id), "
+    "franchise_a_id UUID NOT NULL REFERENCES franchises (id), "
+    "franchise_b_id UUID NOT NULL REFERENCES franchises (id))"
+)
+
+_PRE_REVIEW_MATCH_COLUMNS = (
+    "id, tournament_id, team_a_id, team_b_id, franchise_match_id, date, "
+    "source_video_url, source_video_id, source_video_path, "
+    "source_video_frames, annotation_mode"
+)
+
+
+def _legacy_matches_ddl(name: str, *, with_fks: bool, with_reviewed: bool = False) -> str:
+    t_ref = " REFERENCES tournaments (id)" if with_fks else ""
+    team_ref = " REFERENCES teams (id)" if with_fks else ""
+    fm_ref = " REFERENCES franchise_matches (id)" if with_fks else ""
+    reviewed_col = "\n        reviewed BOOLEAN NOT NULL DEFAULT FALSE," if with_reviewed else ""
+    return f"""
+    CREATE TABLE {name} (
+        id UUID PRIMARY KEY,
+        tournament_id UUID NOT NULL{t_ref},
+        team_a_id UUID NOT NULL{team_ref},
+        team_b_id UUID NOT NULL{team_ref},
+        franchise_match_id UUID{fm_ref},
+        date DATE,
+        source_video_url VARCHAR,
+        source_video_id VARCHAR,
+        source_video_path VARCHAR,
+        source_video_frames INTEGER CHECK (source_video_frames > 0),
+        annotation_mode VARCHAR NOT NULL DEFAULT 'gold'
+            CHECK (annotation_mode IN ('gold', 'assisted')),{reviewed_col}
+        CHECK (team_a_id <> team_b_id),
+        CHECK (
+            (source_video_url IS NULL AND source_video_id IS NULL AND source_video_path IS NULL)
+            OR (
+                source_video_url IS NOT NULL
+                AND source_video_id IS NOT NULL
+                AND source_video_path IS NOT NULL
+            )
+        ),
+        CHECK (source_video_frames IS NULL OR source_video_path IS NOT NULL)
+    )
+    """
+
+
+def _matches_schema(db_path: Path) -> tuple[list[tuple[Any, ...]], list[tuple[str, str]]]:
+    with duckdb.connect(str(db_path)) as conn:
+        cols = conn.execute(
+            "SELECT column_name, data_type, is_nullable, column_default "
+            "FROM duckdb_columns() WHERE table_name = 'matches' ORDER BY column_index"
+        ).fetchall()
+        constraints = sorted(
+            conn.execute(
+                "SELECT constraint_type, constraint_text "
+                "FROM duckdb_constraints() WHERE table_name = 'matches'"
+            ).fetchall()
+        )
+        return cols, constraints
+
 
 def _recreate_pre_review_matches(
     conn: duckdb.DuckDBPyConnection, *, with_foreign_keys: bool
 ) -> None:
     """Rewrites `matches` directly (without `RENAME TO`) to the pre-#125 schema."""
-    t_ref = " REFERENCES tournaments (id)" if with_foreign_keys else ""
-    team_ref = " REFERENCES teams (id)" if with_foreign_keys else ""
-    fm_ref = " REFERENCES franchise_matches (id)" if with_foreign_keys else ""
     conn.execute("CREATE TEMP TABLE saved_matches AS SELECT * FROM matches")
     conn.execute("DROP TABLE matches")
     if with_foreign_keys:
         for table, ddl in (
-            (
-                "franchise_matches",
-                "CREATE TABLE franchise_matches (id UUID PRIMARY KEY, "
-                "tournament_id UUID NOT NULL REFERENCES tournaments (id), "
-                "franchise_a_id UUID NOT NULL REFERENCES franchises (id), "
-                "franchise_b_id UUID NOT NULL REFERENCES franchises (id))",
-            ),
-            (
-                "teams",
-                "CREATE TABLE teams (id UUID PRIMARY KEY, "
-                "player_low_id UUID NOT NULL REFERENCES players (id), "
-                "player_high_id UUID NOT NULL REFERENCES players (id), "
-                "CHECK (player_low_id < player_high_id), "
-                "UNIQUE (player_low_id, player_high_id))",
-            ),
+            ("franchise_matches", _LEGACY_FRANCHISE_MATCHES_DDL),
+            ("teams", _LEGACY_TEAMS_DDL),
         ):
             conn.execute(f"CREATE TEMP TABLE saved_{table} AS SELECT * FROM {table}")
             conn.execute(f"DROP TABLE {table}")
             conn.execute(ddl)
             conn.execute(f"INSERT INTO {table} SELECT * FROM saved_{table}")
+    conn.execute(_legacy_matches_ddl("matches", with_fks=with_foreign_keys))
     conn.execute(
-        f"""
-        CREATE TABLE matches (
-            id UUID PRIMARY KEY,
-            tournament_id UUID NOT NULL{t_ref},
-            team_a_id UUID NOT NULL{team_ref},
-            team_b_id UUID NOT NULL{team_ref},
-            franchise_match_id UUID{fm_ref},
-            date DATE,
-            source_video_url VARCHAR,
-            source_video_id VARCHAR,
-            source_video_path VARCHAR,
-            source_video_frames INTEGER CHECK (source_video_frames > 0),
-            annotation_mode VARCHAR NOT NULL DEFAULT 'gold'
-                CHECK (annotation_mode IN ('gold', 'assisted')),
-            CHECK (team_a_id <> team_b_id),
-            CHECK (
-                (source_video_url IS NULL AND source_video_id IS NULL AND source_video_path IS NULL)
-                OR (
-                    source_video_url IS NOT NULL
-                    AND source_video_id IS NOT NULL
-                    AND source_video_path IS NOT NULL
-                )
-            ),
-            CHECK (source_video_frames IS NULL OR source_video_path IS NOT NULL)
-        )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO matches (
-            id, tournament_id, team_a_id, team_b_id, franchise_match_id, date,
-            source_video_url, source_video_id, source_video_path,
-            source_video_frames, annotation_mode
-        )
-        SELECT
-            id, tournament_id, team_a_id, team_b_id, franchise_match_id, date,
-            source_video_url, source_video_id, source_video_path,
-            source_video_frames, annotation_mode
-        FROM saved_matches
-        """
+        f"INSERT INTO matches ({_PRE_REVIEW_MATCH_COLUMNS}) "
+        f"SELECT {_PRE_REVIEW_MATCH_COLUMNS} FROM saved_matches"
     )
 
 
@@ -1449,25 +1465,9 @@ def test_opening_a_pre_review_database_adds_reviewed_for_every_match(
         assert log.get_match_summary(mlp_match.id).reviewed
         assert not log.get_match_summary(ppa_match.id).reviewed
 
-    def matches_schema(
-        db_path: Path,
-    ) -> tuple[list[tuple[Any, ...]], list[tuple[str, str]]]:
-        with duckdb.connect(str(db_path)) as conn:
-            cols = conn.execute(
-                "SELECT column_name, data_type, is_nullable, column_default "
-                "FROM duckdb_columns() WHERE table_name = 'matches' ORDER BY column_index"
-            ).fetchall()
-            constraints = sorted(
-                conn.execute(
-                    "SELECT constraint_type, constraint_text "
-                    "FROM duckdb_constraints() WHERE table_name = 'matches'"
-                ).fetchall()
-            )
-            return cols, constraints
-
     fresh = tmp_path / "fresh.duckdb"
     RallyLog.open(fresh).close()
-    assert matches_schema(path) == matches_schema(fresh)
+    assert _matches_schema(path) == _matches_schema(fresh)
 
     with duckdb.connect(str(path)) as conn, pytest.raises(duckdb.ConstraintException):
         conn.execute("UPDATE matches SET reviewed = NULL WHERE id = ?", [ppa_match.id])
@@ -1518,42 +1518,15 @@ def _write_legacy_db_with_ghost_fks(path: Path) -> Match:
             "id UUID PRIMARY KEY, name VARCHAR NOT NULL, handedness VARCHAR NOT NULL)"
         )
         conn.execute("INSERT INTO players SELECT id, name, handedness FROM saved_players")
-        conn.execute(
-            "CREATE TABLE teams (id UUID PRIMARY KEY, "
-            "player_low_id UUID NOT NULL REFERENCES players (id), "
-            "player_high_id UUID NOT NULL REFERENCES players (id), "
-            "CHECK (player_low_id < player_high_id), UNIQUE (player_low_id, player_high_id))"
-        )
+        conn.execute(_LEGACY_TEAMS_DDL)
         conn.execute("INSERT INTO teams SELECT * FROM saved_teams")
-        conn.execute(
-            "CREATE TABLE franchise_matches (id UUID PRIMARY KEY, "
-            "tournament_id UUID NOT NULL REFERENCES tournaments (id), "
-            "franchise_a_id UUID NOT NULL REFERENCES franchises (id), "
-            "franchise_b_id UUID NOT NULL REFERENCES franchises (id))"
-        )
+        conn.execute(_LEGACY_FRANCHISE_MATCHES_DDL)
         conn.execute("INSERT INTO franchise_matches SELECT * FROM saved_franchise_matches")
 
         # Reproduce the pre-ADR-0016 `*_migrated` -> RENAME TO sequence that left stale
         # parent-table FK entries for `matches_migrated`, `rallies_migrated`, and
         # `shot_positions_migrated`.
-        conn.execute(
-            """
-            CREATE TABLE matches_migrated (
-                id UUID PRIMARY KEY,
-                tournament_id UUID NOT NULL REFERENCES tournaments (id),
-                team_a_id UUID NOT NULL REFERENCES teams (id),
-                team_b_id UUID NOT NULL REFERENCES teams (id),
-                franchise_match_id UUID REFERENCES franchise_matches (id),
-                date DATE,
-                source_video_url VARCHAR,
-                source_video_id VARCHAR,
-                source_video_path VARCHAR,
-                source_video_frames INTEGER CHECK (source_video_frames > 0),
-                annotation_mode VARCHAR NOT NULL DEFAULT 'gold'
-                    CHECK (annotation_mode IN ('gold', 'assisted'))
-            )
-            """
-        )
+        conn.execute(_legacy_matches_ddl("matches_migrated", with_fks=True))
         conn.execute("INSERT INTO matches_migrated SELECT * EXCLUDE (reviewed) FROM saved_matches")
         conn.execute("ALTER TABLE matches_migrated RENAME TO matches")
 
@@ -1654,38 +1627,10 @@ def test_opening_a_half_migrated_database_with_ghost_matches_fk_recovers(
     # Simulate a log whose `matches` was already rebuilt with `reviewed` and no outgoing FKs,
     # leaving `franchise_matches` and `teams` stuck on the ghost `matches_migrated` reference.
     with duckdb.connect(str(path)) as conn:
+        conn.execute(_legacy_matches_ddl("matches_rebuilt", with_fks=False, with_reviewed=True))
         conn.execute(
-            """
-            CREATE TABLE matches_rebuilt (
-                id UUID PRIMARY KEY,
-                tournament_id UUID NOT NULL,
-                team_a_id UUID NOT NULL,
-                team_b_id UUID NOT NULL,
-                franchise_match_id UUID,
-                date DATE,
-                source_video_url VARCHAR,
-                source_video_id VARCHAR,
-                source_video_path VARCHAR,
-                source_video_frames INTEGER CHECK (source_video_frames > 0),
-                annotation_mode VARCHAR NOT NULL DEFAULT 'gold'
-                    CHECK (annotation_mode IN ('gold', 'assisted')),
-                reviewed BOOLEAN NOT NULL DEFAULT FALSE
-            )
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO matches_rebuilt (
-                id, tournament_id, team_a_id, team_b_id, franchise_match_id, date,
-                source_video_url, source_video_id, source_video_path,
-                source_video_frames, annotation_mode
-            )
-            SELECT
-                id, tournament_id, team_a_id, team_b_id, franchise_match_id, date,
-                source_video_url, source_video_id, source_video_path,
-                source_video_frames, annotation_mode
-            FROM matches
-            """
+            f"INSERT INTO matches_rebuilt ({_PRE_REVIEW_MATCH_COLUMNS}) "
+            f"SELECT {_PRE_REVIEW_MATCH_COLUMNS} FROM matches"
         )
         conn.execute("DROP TABLE matches")
         conn.execute("ALTER TABLE matches_rebuilt RENAME TO matches")

@@ -104,10 +104,10 @@ def _migrate_matches(db: duckdb.DuckDBPyConnection) -> None:
 
     if {"source_video_frames", "annotation_mode", "date"} <= columns:
         # `reviewed` adds no CHECK constraint, so alter `matches` in place rather than rebuilding.
+        # DuckDB's ADD COLUMN ... DEFAULT FALSE fills existing rows before SET NOT NULL runs.
         db.execute("BEGIN TRANSACTION")
         try:
             db.execute("ALTER TABLE matches ADD COLUMN reviewed BOOLEAN DEFAULT FALSE")
-            db.execute("UPDATE matches SET reviewed = FALSE WHERE reviewed IS NULL")
             db.execute("ALTER TABLE matches ALTER COLUMN reviewed SET NOT NULL")
         except BaseException:
             db.execute("ROLLBACK")
@@ -443,7 +443,7 @@ def _migrate_players(db: duckdb.DuckDBPyConnection) -> None:
         return
     # A log that dropped outgoing FKs before `gender` was added can still carry stale parent-table
     # references on `players` from pre-ADR-0016 table renames.
-    _clear_ghost_foreign_keys(db, parents=frozenset({"players"}))
+    _clear_ghost_foreign_keys(db)
     db.execute("BEGIN TRANSACTION")
     try:
         db.execute(players_table("players_migrated"))
@@ -535,25 +535,18 @@ _LEGACY_GHOST_FOREIGN_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-def _clear_ghost_foreign_keys(
-    db: duckdb.DuckDBPyConnection,
-    *,
-    parents: frozenset[str] | None = None,
-) -> None:
+def _clear_ghost_foreign_keys(db: duckdb.DuckDBPyConnection) -> None:
     """Clears stale parent-table FK entries left by pre-ADR-0016 table renames.
 
     Creating and immediately dropping an empty table of the ghost name referencing those parents
-    makes DuckDB remove every dangling reference to that ghost name.
+    makes DuckDB remove every dangling reference to that ghost name. Verified on DuckDB 2.0.0;
+    recheck when bumping `duckdb` in `pyproject.toml`.
     """
     existing = {name for (name,) in db.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
     for ghost_table, ghost_parents in _LEGACY_GHOST_FOREIGN_KEYS:
         if ghost_table in existing:
             continue
-        target_parents = tuple(
-            parent
-            for parent in ghost_parents
-            if parent in existing and (parents is None or parent in parents)
-        )
+        target_parents = tuple(parent for parent in ghost_parents if parent in existing)
         if not target_parents:
             continue
         columns = ", ".join(
@@ -618,6 +611,8 @@ def _migrate_drop_foreign_keys(db: duckdb.DuckDBPyConnection) -> None:
     for table, ddl in child_tables:
         if table in fk_tables:
             _rebuild_table(db, table, ddl)
+    # Stale `*_migrated` refs on parents block DROP TABLE below; clear them once children are
+    # rebuilt.
     _clear_ghost_foreign_keys(db)
     for table, ddl in parent_tables:
         if table in fk_tables:
