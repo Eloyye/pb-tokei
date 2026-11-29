@@ -1525,13 +1525,24 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
 
 
 def test_review_confirms_only_the_current_done_assisted_rallies(
-    client: TestClient, db: Path
+    client: TestClient, db: Path, tmp_path: Path
 ) -> None:
     match_id = add_match(db)
     url = f"/api/matches/{match_id}"
-    assert client.put(f"{url}/review", json=[]).status_code == 422  # Gold
+    original = footage(tmp_path, converted=True)
+    set_video(db, match_id, original)
+    gold = client.put(f"{url}/review", json=[])
+    assert gold.status_code == 422
+    assert gold.json()["detail"] == "Only Assisted Matches have a Review step"
     with RallyLog.open(db) as log:
         log.save_match(replace(log.load_match(match_id), annotation_mode=AnnotationMode.ASSISTED))
+    uncalibrated = client.put(f"{url}/review", json=[])
+    assert uncalibrated.status_code == 422
+    assert uncalibrated.json()["detail"] == "Add a Calibration before completing Review"
+    with RallyLog.open(db) as log:
+        log.replace_calibrations(
+            match_id, CameraView.MAIN, [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
+        )
     assert client.put(f"{url}/review", json=[]).status_code == 422  # No Rallies
 
     game = a_game(db, match_id)
@@ -1542,6 +1553,15 @@ def test_review_confirms_only_the_current_done_assisted_rallies(
     game["rallies"][1]["status"] = "done"
     assert client.put(f"{url}/games", json=[game]).status_code == 200
     assert client.get(url).json()["reviewed"] is False
+
+    converted = original.with_name("abc123.60fps.mp4")
+    converted.unlink()
+    offline = client.put(f"{url}/review", json=[game])
+    assert offline.status_code == 422
+    assert offline.json()["detail"] == "Review requires playable video"
+    assert client.get(url).json()["reviewed"] is False
+    converted.write_bytes(VIDEO_BYTES)
+
     assert client.put(f"{url}/review", json=[game]).status_code == 204
     assert client.get("/api/matches").json()[0]["reviewed"] is True
 

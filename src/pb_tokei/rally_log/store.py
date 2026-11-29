@@ -420,8 +420,7 @@ class RallyLog:
                         ) THEN matches.source_video_frames
                         ELSE NULL
                     END,
-                    annotation_mode = excluded.annotation_mode,
-                    reviewed = FALSE
+                    annotation_mode = excluded.annotation_mode
                 """,
                 [
                     match.id,
@@ -440,6 +439,7 @@ class RallyLog:
             for table in MATCH_CONTENT_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE match_id = ?", [match.id])
             self._insert_content(match)
+            self._invalidate_review(match.id)
 
     def has_match(self, match_id: MatchId) -> bool:
         row = self._db.execute("SELECT 1 FROM matches WHERE id = ?", [match_id]).fetchone()
@@ -624,9 +624,10 @@ class RallyLog:
                 [new_team.id, match_id, old_team_id],
             )
             self._db.execute(
-                f"UPDATE matches SET {team_column} = ?, reviewed = FALSE WHERE id = ?",
+                f"UPDATE matches SET {team_column} = ? WHERE id = ?",
                 [new_team.id, match_id],
             )
+            self._invalidate_review(match_id)
             return old_team_id
 
     def delete_match(self, match_id: MatchId) -> None:
@@ -1173,9 +1174,18 @@ class RallyLog:
         """Confirms an Assisted Match's Done Rallies. Returns false if the snapshot is stale."""
         with self.transaction():
             self._require_match(match_id)
-            (mode,) = self._one("SELECT annotation_mode FROM matches WHERE id = ?", match_id)
+            mode, has_calibration = self._one(
+                """
+                SELECT annotation_mode,
+                    EXISTS (SELECT 1 FROM calibrations c WHERE c.match_id = m.id)
+                FROM matches m WHERE m.id = ?
+                """,
+                match_id,
+            )
             if mode != AnnotationMode.ASSISTED:
                 raise ValueError("Only Assisted Matches have a Review step")
+            if not has_calibration:
+                raise ValueError("Add a Calibration before completing Review")
             current = self._load_games(match_id)
             if current != tuple(games):
                 return False
@@ -1185,23 +1195,30 @@ class RallyLog:
             self._db.execute("UPDATE matches SET reviewed = TRUE WHERE id = ?", [match_id])
             return True
 
+    def _invalidate_review(self, match_id: MatchId) -> None:
+        """Clear Review when recorded Match content is replaced or its Players change.
+
+        Always write the Match row in the same transaction so a concurrent Review of the old
+        content cannot commit after this edit.
+        """
+        self._db.execute("UPDATE matches SET reviewed = FALSE WHERE id = ?", [match_id])
+
     def replace_games(self, match_id: MatchId, games: Sequence[Game]) -> None:
         """Replaces all of a Match's Games, Rallies, Shots, positions and Observation Gaps,
         leaving its Play Segments, Calibrations, Player anchors and Team ends as they are.
 
+        Changes clear Review. Replaying an unchanged, reviewed snapshot preserves its Review.
         Raises ValueError if the Games don't fit the Match (see `check_games`).
         """
         with self.transaction():
             check_games(games, self.get_match_roster(match_id))
             (reviewed,) = self._one("SELECT reviewed FROM matches WHERE id = ?", match_id)
             if reviewed and self._load_games(match_id) == tuple(games):
-                return  # Replaying an already saved snapshot preserves its Review.
+                return
             for table in GAME_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE match_id = ?", [match_id])
             self._insert_games(match_id, games)
-            # Share the Match row write with Review so concurrent transactions cannot confirm
-            # a stale snapshot on a connection that started before these Games changed.
-            self._db.execute("UPDATE matches SET reviewed = FALSE WHERE id = ?", [match_id])
+            self._invalidate_review(match_id)
 
     def get_calibrations(self, match_id: MatchId) -> tuple[Calibration, ...]:
         """A Match's Calibrations, by Camera View then effective-from frame."""

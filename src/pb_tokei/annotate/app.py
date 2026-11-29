@@ -1204,7 +1204,13 @@ def create_app(
         """Confirms Review against the exact saved Rally Log the operator reviewed."""
 
         def confirm(log: RallyLog) -> bool:
-            return log.mark_match_reviewed(MatchId(match_id), [game.to_domain() for game in body])
+            with log.transaction():
+                summary = _match_summary_for_write(log, match_id)
+                if rally_log.video(summary.source_video).status is not VideoStatus.READY:
+                    raise ValueError("Review requires playable video")
+                return log.mark_match_reviewed(
+                    MatchId(match_id), [game.to_domain() for game in body]
+                )
 
         if not rally_log.run_match_write(confirm):
             raise HTTPException(

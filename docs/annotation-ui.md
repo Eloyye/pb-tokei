@@ -82,7 +82,7 @@ The selected Match's detail pane shows the Tournament, Teams, Stage, Annotation 
 | Review | Assisted Match with all Rallies Done and Review outstanding | **Review** |
 | Done | All steps are complete | **Report** |
 
-For an Assisted Match, **Mark Match reviewed** in the Review status bar confirms the saved Rallies once they're all Done. Changes to the recorded Games or Match Players clear the confirmation. Gold Matches skip Review.
+For an Assisted Match, **Mark Match reviewed** in the Review status bar confirms the saved Rallies once the video is playable, a Calibration is saved, and every Rally is Done. Editing the Games, changing Match Players, or replacing the full Match record clears the confirmation. Inline date edits preserve it. Gold Matches skip Review.
 
 The resume point is the first unfinished Rally in Game and Rally number order, including an empty Rally before an In progress Rally. It appears next to the primary action and in blue in the Games strip. Opening Annotate from Home selects that Rally and seeks to its start frame when one exists. The clickable preview shows that frame from the converted video. For an Unseen Rally or a Match without a resume point, it shows the first frame. If footage is unavailable, the preview shows a court diagram, the next action or live progress, and the terminal command when video is missing.
 

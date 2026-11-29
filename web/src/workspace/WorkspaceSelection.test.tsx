@@ -17,6 +17,7 @@ import type {
   TeamEnd,
 } from "../api/client";
 import { unproject } from "../lib/calibrations";
+import { timeToFrame } from "../lib/frames";
 import { inferred, newRally, newShot, numberShots, observed } from "../lib/rallyLog";
 import { ROSTER } from "../lib/testRoster";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
@@ -311,6 +312,35 @@ it("opens Annotate on the first unfinished Rally at its start frame", async () =
   await waitFor(() => expect(video.currentTime).toBeCloseTo((400 + 0.5) / 60, 5));
   expect(screen.getByText("R1 400–…")).toBeTruthy();
 });
+
+it("selects an unfinished Unseen Rally on resume without seeking", async () => {
+  const games: Game[] = [
+    {
+      number: 1,
+      rallies: [{ ...newRally(1, 100), status: "done" }, newRally(2), newRally(3, 400)],
+    },
+  ];
+  const { video } = renderWorkspace("annotate", games, { resume: true });
+  expect(await screen.findByTitle(/Unseen · click to deselect/)).toBeTruthy();
+  expect(timeToFrame(video.currentTime)).toBe(0);
+});
+
+it.each([
+  { resume: false, status: "in_progress" },
+  { resume: true, status: "done" },
+] as const)(
+  "leaves the playhead alone for $status with resume=$resume",
+  async ({ resume, status }) => {
+    const games: Game[] = [
+      { number: 1, rallies: [{ ...newRally(1, 100), end_frame: 300, status }] },
+    ];
+    const { container, video } = renderWorkspace("annotate", games, { resume });
+    await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    await act(async () => new Promise<void>((done) => requestAnimationFrame(() => done())));
+    expect(container.querySelector(".r-row.on")).toBeNull();
+    expect(timeToFrame(video.currentTime)).toBe(0);
+  },
+);
 
 it("confirms the saved Rallies from the Assisted Review workspace", async () => {
   const games: Game[] = [{ number: 1, rallies: [{ ...newRally(1, 100), status: "done" }] }];

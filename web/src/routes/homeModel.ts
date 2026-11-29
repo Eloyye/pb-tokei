@@ -1,4 +1,5 @@
 import type { Match } from "../api/client";
+import { annotationComplete } from "../lib/rallyProgress";
 import type { Workspace } from "../lib/workspaces";
 import { normalizeName } from "./nameMatching";
 import { franchisesLabel, isActiveFootageJob, teamsLabel, videoPill } from "./teams";
@@ -24,7 +25,7 @@ export function pipeline(match: Match) {
     {
       stage: "annotate",
       label: "Annotate",
-      done: match.total_rallies > 0 && match.done_rallies === match.total_rallies,
+      done: annotationComplete(match.done_rallies, match.total_rallies),
     },
   ] as const;
   return match.annotation_mode === "assisted"
@@ -48,6 +49,14 @@ export interface PrimaryAction {
   resume?: true;
 }
 
+function annotationStarted(match: Match): boolean {
+  return (
+    match.done_rallies > 0 ||
+    match.in_progress_rallies > 0 ||
+    match.operator_time.annotate_seconds > 0
+  );
+}
+
 export function primaryAction({ match, stage }: HomeMatch): PrimaryAction {
   switch (stage) {
     case "video":
@@ -62,13 +71,12 @@ export function primaryAction({ match, stage }: HomeMatch): PrimaryAction {
       };
     case "calibrate":
       return { label: "Calibrate", workspace: "calibrate" };
-    case "annotate": {
-      const started =
-        match.done_rallies > 0 ||
-        match.in_progress_rallies > 0 ||
-        match.operator_time.annotate_seconds > 0;
-      return { label: started ? "Resume" : "Annotate", workspace: "annotate", resume: true };
-    }
+    case "annotate":
+      return {
+        label: annotationStarted(match) ? "Resume" : "Annotate",
+        workspace: "annotate",
+        resume: true,
+      };
     case "review":
       return { label: "Review", workspace: "review" };
     case "done":

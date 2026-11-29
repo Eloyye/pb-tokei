@@ -1,5 +1,9 @@
 import type { GameProgress } from "../api/client";
 
+export function annotationComplete(done: number, total: number): boolean {
+  return total > 0 && done === total;
+}
+
 /** Games and Rallies arrive in number order, including any Unseen Rallies. */
 export function findResumeRally(games: readonly GameProgress[]) {
   for (const [gameIndex, game] of games.entries()) {

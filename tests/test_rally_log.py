@@ -460,6 +460,28 @@ def test_source_video_columns_are_all_or_nothing(tmp_path: Path) -> None:
         )
 
 
+def test_replacing_recorded_match_content_or_players_clears_review(log: RallyLog) -> None:
+    game = Game(1, (Rally(1, start_frame=10, end_frame=40, status=RallyStatus.DONE),))
+    match = replace(small_match(), annotation_mode=AnnotationMode.ASSISTED, games=(game,))
+    log.save_match(match)
+    assert log.mark_match_reviewed(match.id, (game,))
+    assert log.get_match_summary(match.id).reviewed
+
+    log.set_match_date(match.id, date(2026, 4, 11))
+    assert log.get_match_summary(match.id).reviewed
+    player = Player(PlayerId(new_id()), "Substitute", Handedness.LEFT)
+    log.save_player(player)
+    log.rewrite_match_player(match.id, P1.id, player.id)
+    assert not log.get_match_summary(match.id).reviewed
+
+    updated = log.load_match(match.id)
+    assert log.mark_match_reviewed(match.id, updated.games)
+    assert log.get_match_summary(match.id).reviewed
+    # Full saves rewrite the recorded content even when the caller only changed metadata.
+    log.save_match(replace(updated, date=date(2026, 4, 12)))
+    assert not log.get_match_summary(match.id).reviewed
+
+
 @pytest.mark.parametrize("has_video_columns", [False, True])
 def test_opening_an_older_database_migrates_match_metadata(
     tmp_path: Path, has_video_columns: bool
