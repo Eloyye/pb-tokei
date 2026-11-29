@@ -900,7 +900,8 @@ export function Workspace({
       return result;
     });
 
-  // The keyboard follows the playhead and pending segment. A clip menu targets that clip.
+  // The keyboard and lane start/pending actions follow the playhead and pending segment;
+  // clip menu items and "End selected Play Segment" pass an explicit target clip.
   const runSegment = (action: SegmentAction, target?: PlaySegment) => {
     if (action.type === "split") {
       if (!calibrating) return recording.notify("Split Play Segment is available in Calibrate");
@@ -947,7 +948,8 @@ export function Workspace({
         break;
     }
     if (selection) setRallySelection(selection);
-    setSegmentSelection(target.kind === "segment" ? target.segment : null);
+    if (target.kind === "segment") setSegmentSelection(target.segment);
+    else if (target.kind !== "lane") setSegmentSelection(null);
     const trigger = event.currentTarget;
     setFocused(trigger.closest('[data-panel="rallies"]') ? "rallies" : "timeline");
     const { clientX: x, clientY: y } = event;
@@ -969,8 +971,7 @@ export function Workspace({
       case "annotate":
         return runAnnotate(command.action, frame, menu.selection);
       case "segment":
-        if (menu.target.kind === "segment") return runSegment(command.action, menu.target.segment);
-        return;
+        return runSegment(command.action, command.segment);
       case "fitRally":
         return fitRally();
       case "fitVideo":
@@ -1718,6 +1719,8 @@ export function Workspace({
             games,
             rally: currentRally,
             entry: selectedEntry(games, current),
+            pending: recordingState.pending,
+            selectedSegment,
           })}
           onRun={runMenuCommand}
           onClose={closeMenu}

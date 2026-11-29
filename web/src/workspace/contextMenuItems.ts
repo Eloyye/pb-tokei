@@ -2,7 +2,7 @@ import type { MouseEvent } from "react";
 import type { Game, PlaySegment, Rally, RallyEntry } from "../api/client";
 import { rallyStartTarget, splitRallyReason } from "../lib/annotate";
 import type { AnnotateAction, SegmentAction } from "../lib/keymap";
-import { segmentSplitBlocker } from "../lib/segments";
+import { type PendingSegment, segmentSplitBlocker } from "../lib/segments";
 import type { OperatorWorkspace } from "../lib/workspaces";
 
 export type ContextMenuTarget =
@@ -15,7 +15,7 @@ export type OpenContextMenu = (event: MouseEvent<HTMLElement>, target: ContextMe
 
 export type MenuCommand =
   | { kind: "annotate"; action: AnnotateAction }
-  | { kind: "segment"; action: SegmentAction }
+  | { kind: "segment"; action: SegmentAction; segment?: PlaySegment }
   | { kind: "fitRally" }
   | { kind: "fitVideo" };
 
@@ -44,6 +44,8 @@ export function contextMenuItems(
     games,
     rally,
     entry,
+    pending = null,
+    selectedSegment = null,
   }: {
     workspace: OperatorWorkspace;
     hasVideo: boolean;
@@ -51,12 +53,22 @@ export function contextMenuItems(
     games: readonly Game[];
     rally: Rally | undefined;
     entry: RallyEntry | undefined;
+    pending?: PendingSegment | null;
+    selectedSegment?: PlaySegment | null;
   },
 ): MenuItem[] {
   const noVideo = hasVideo ? undefined : "Load the video first";
   const annotateOnly = workspace === "annotate" ? undefined : "Available in Annotate";
   const segmentOnly = workspace === "calibrate" ? noVideo : "Available in Calibrate";
   const unframed = rally?.start_frame == null ? "Select a framed Rally first" : undefined;
+  const rallyEndReason =
+    noVideo ??
+    unframed ??
+    (rally?.start_frame != null && frame < rally.start_frame
+      ? "Move the playhead to or after this Rally’s start"
+      : undefined);
+  const segmentEndReason = (seg: PlaySegment) =>
+    frame < seg.start_frame ? "Move the playhead to or after this Play Segment’s start" : undefined;
   const fitRally: MenuItem = {
     label: "Fit Rally",
     command: { kind: "fitRally" },
@@ -79,10 +91,13 @@ export function contextMenuItems(
     shortcut: string,
     action: SegmentAction,
     reason?: string,
+    targetSegment?: PlaySegment,
   ): MenuItem => ({
     label,
     shortcut,
-    command: { kind: "segment", action },
+    command: targetSegment
+      ? { kind: "segment", action, segment: targetSegment }
+      : { kind: "segment", action },
     disabledReason: segmentOnly ?? reason,
   });
 
@@ -95,7 +110,7 @@ export function contextMenuItems(
           { type: "rallyStart" },
           noVideo ?? (rally && rallyStartTarget(rally, frame).disabledReason),
         ),
-        annotate("Rally end at playhead", "Shift+O", { type: "rallyEnd" }, noVideo ?? unframed),
+        annotate("Rally end at playhead", "Shift+O", { type: "rallyEnd" }, rallyEndReason),
         annotate(
           "Split Rally at playhead",
           "Meta+K Control+K",
@@ -129,9 +144,15 @@ export function contextMenuItems(
     }
     case "segment":
       return [
-        segment("Set Main View", "1", { type: "setView", view: "main" }),
-        segment("Set Sideline View", "2", { type: "setView", view: "sideline" }),
-        segment("Delete Play Segment", "Backspace", { type: "remove" }),
+        segment("Set Main View", "1", { type: "setView", view: "main" }, undefined, target.segment),
+        segment(
+          "Set Sideline View",
+          "2",
+          { type: "setView", view: "sideline" },
+          undefined,
+          target.segment,
+        ),
+        segment("Delete Play Segment", "Backspace", { type: "remove" }, undefined, target.segment),
         segment(
           "Play Segment start at playhead",
           "Shift+I",
@@ -139,20 +160,21 @@ export function contextMenuItems(
           frame > target.segment.end_frame
             ? "Move the playhead to or before this Play Segment’s end"
             : undefined,
+          target.segment,
         ),
         segment(
           "Play Segment end at playhead",
           "Shift+O",
           { type: "markOut" },
-          frame < target.segment.start_frame
-            ? "Move the playhead to or after this Play Segment’s start"
-            : undefined,
+          segmentEndReason(target.segment),
+          target.segment,
         ),
         segment(
           "Split Play Segment at playhead",
           "Meta+K Control+K",
           { type: "split" },
           segmentSplitBlocker(target.segment, frame),
+          target.segment,
         ),
       ];
     case "lane":
@@ -160,6 +182,31 @@ export function contextMenuItems(
         fitRally,
         { label: "Fit video", command: { kind: "fitVideo" }, disabledReason: noVideo },
         annotate("Rally start at playhead", "Shift+I", { type: "rallyStart" }, noVideo),
+        ...(rally
+          ? [
+              annotate(
+                "End selected Rally at playhead",
+                "Shift+O",
+                { type: "rallyEnd" },
+                rallyEndReason,
+              ),
+            ]
+          : []),
+        segment("Play Segment start at playhead", "Shift+I", { type: "markIn" }),
+        ...(pending
+          ? [segment("End pending Play Segment at playhead", "Shift+O", { type: "markOut" })]
+          : []),
+        ...(selectedSegment
+          ? [
+              segment(
+                "End selected Play Segment at playhead",
+                "Shift+O",
+                { type: "markOut" },
+                segmentEndReason(selectedSegment),
+                selectedSegment,
+              ),
+            ]
+          : []),
       ];
   }
 }
