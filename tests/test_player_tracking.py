@@ -21,7 +21,7 @@ from pb_tokei import main
 from pb_tokei.annotate import players
 from pb_tokei.annotate.app import create_app
 from pb_tokei.calibration import CourtMapping, Homography, Lens, fit_landmarks
-from pb_tokei.camera_motion import CalibrationSpan, CameraMotion, SpanMotion
+from pb_tokei.camera_motion import CalibrationSpan, CameraMotion, CameraMotionCache, SpanMotion
 from pb_tokei.player_tracking import (
     METHOD_VERSION,
     PlayerTrackingCache,
@@ -1071,6 +1071,76 @@ def test_player_tracking_queue_orders_and_cancels_across_matches(
         assert [(span["status"], span["item_id"]) for span in status["spans"]] == [
             ("done", None)
         ] * 3
+
+
+def test_track_now_moves_new_and_waiting_segments_ahead_of_waiting_work(tmp_path: Path) -> None:
+    db, match_id, _roster, _video = _setup_api_match(tmp_path)
+    backend = _BlockingVisionBackend()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: backend)
+    match = f"/api/matches/{match_id}"
+    endpoint = f"{match}/player-tracking"
+    running, waiting, urgent = [
+        {"start_frame": start, "end_frame": start + 7, "camera_view": "main"}
+        for start in (0, 10, 20)
+    ]
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        try:
+            assert client.put(f"{match}/play-segments", json=[running, waiting, urgent]).is_success
+            assert client.post(f"{endpoint}/track", json={"segment": running}).is_success
+            assert backend.started.wait(timeout=5)
+            initial = client.post(f"{endpoint}/track", json={"segment": waiting}).json()["queue"]
+
+            enqueued = client.post(
+                f"{endpoint}/track", json={"segment": urgent, "front": True}
+            ).json()["queue"]
+            assert [item["start_frame"] for item in enqueued] == [0, 20, 10]
+            assert enqueued[0] == initial[0] and enqueued[0]["status"] == "running"
+
+            promoted = client.post(
+                f"{endpoint}/track", json={"segment": waiting, "front": True}
+            ).json()["queue"]
+            assert promoted == [initial[0], initial[1], enqueued[1]]
+            assert (
+                client.post(f"{endpoint}/track", json={"segment": running, "front": True}).json()[
+                    "queue"
+                ]
+                == promoted
+            )
+        finally:
+            backend.release.set()
+
+
+def test_player_tracking_prepends_batch_in_request_order(tmp_path: Path) -> None:
+    video = tmp_path / "batch.60fps.mp4"
+    _write_dummy_video(video, n_frames=40)
+    backend = _BlockingVisionBackend()
+    service = players.PlayerTrackingService(
+        tmp_path / "players",
+        CameraMotionCache(tmp_path / "motion"),
+        backend_factory=lambda _pref: backend,
+    )
+    match_id = MatchId(new_id())
+    running, waiting, first, second, third = [
+        PlaySegment(start, start + 5, CameraView.MAIN) for start in (0, 8, 16, 24, 32)
+    ]
+    batch = [third, first, second]
+    segments = [running, waiting, first, second, third]
+    try:
+        service.enqueue(match_id, video, [running, waiting], device="auto")
+        assert backend.started.wait(timeout=5)
+        service.enqueue(match_id, video, batch, device="auto", front=True)
+
+        queue = service.status(match_id, video, segments, set(segments)).queue
+        assert [item.start_frame for item in queue] == [
+            segment.start_frame for segment in [running, *batch, waiting]
+        ]
+        assert queue[0].status is players.TrackingItemState.RUNNING
+    finally:
+        backend.release.set()
+        service.close()
 
 
 def test_player_tracking_requires_current_mapped_segments(tmp_path: Path) -> None:

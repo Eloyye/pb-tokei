@@ -1710,6 +1710,38 @@ fieldset.transport-group {
   text-align: center;
 }
 
+.court-tracking-banner {
+  flex: none;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  padding: 5px 8px;
+  background: var(--header);
+  font-size: 11px;
+}
+
+[data-panel="calibration"] > .court-tracking-banner {
+  margin: 4px 4px 0;
+}
+
+.court-tracking-row,
+.court-tracking-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.court-tracking-row {
+  justify-content: space-between;
+  min-height: 23px;
+}
+
+.court-tracking-banner [role="alert"] {
+  margin-top: 4px;
+  color: var(--fail);
+  overflow-wrap: anywhere;
+}
+
 .court {
   overflow: hidden;
   touch-action: none;

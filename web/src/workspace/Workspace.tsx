@@ -153,6 +153,7 @@ import {
   type OpenContextMenu,
 } from "./contextMenuItems";
 import type { CourtNavigation } from "./CourtDiagram";
+import { CourtTrackingBanner } from "./CourtTrackingBanner";
 import { type MonitorLanding, PlayerOverlay } from "./PlayerOverlay";
 import { PlayersPanel } from "./PlayersPanel";
 import { InspectorPanel, type InspectorTab, type RallyEditor } from "./Inspector";
@@ -238,10 +239,12 @@ export function Workspace({
   match,
   workspace,
   resume = false,
+  onOpenCalibrate,
 }: {
   match: MatchDetail;
   workspace: WorkspaceName;
   resume?: boolean;
+  onOpenCalibrate: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [state, controls] = usePlayer(videoRef);
@@ -364,9 +367,11 @@ export function Workspace({
   const calibrations = recordingState.recording?.calibrations ?? [];
   const anchors = recordingState.recording?.anchors ?? [];
   const teamEnds = recordingState.recording?.teamEnds ?? [];
+  const videoReady = match.video_status === "ready";
+  const showingTrackingQueue = calibrating && calibrateTab === "players";
   const cameraMotion = useCameraMotion(
     match.id,
-    (calibrating || annotating) && match.video_status === "ready",
+    videoReady,
     recordingState.trackingSaveStatus,
     segments,
     calibrations,
@@ -375,7 +380,7 @@ export function Workspace({
   );
   const playerTracking = usePlayerTracking(
     match.id,
-    (calibrating || annotating) && match.video_status === "ready",
+    videoReady,
     recordingState.trackingSaveStatus,
     segments,
     calibrations,
@@ -383,8 +388,36 @@ export function Workspace({
     teamEnds,
     cameraMotion.motion?.tracked_spans ?? 0,
     frame,
-    calibrating && calibrateTab === "players",
+    showingTrackingQueue,
   );
+  const {
+    status: playheadTracking,
+    span: playheadSpan,
+    error: playheadTrackingError,
+  } = playerTracking.playhead;
+  const showTrackingBanner =
+    videoReady &&
+    segments !== null &&
+    playheadTracking?.status !== "no_video" &&
+    !(playheadSpan?.status === "done" && playheadSpan.mapped);
+  const trackingBanner = showTrackingBanner ? (
+    <CourtTrackingBanner
+      segment={segment}
+      tracking={playheadTracking}
+      span={playheadSpan}
+      busy={playerTracking.status === null || playerTracking.queueBusy}
+      error={showingTrackingQueue ? null : (playheadTrackingError ?? playheadSpan?.error ?? null)}
+      onTrackNow={(playSegment) =>
+        playerTracking.startTracking({ segment: playSegment, front: true })
+      }
+      onCancel={playerTracking.cancelTracking}
+      onCalibrate={() => {
+        setCalibrateTab("landmarks");
+        setFocused("calibration");
+        if (!calibrating) onOpenCalibrate();
+      }}
+    />
+  ) : null;
   const unmappedRanges = cameraMotion.motion?.unmapped_ranges ?? [];
   const unmappedHere = unmappedRangeAt(unmappedRanges, frame);
   const calibration = segment && calibrationAt(calibrations, segment.camera_view, frame);
@@ -1494,6 +1527,7 @@ export function Workspace({
               onRetrack={cameraMotion.retrack}
               activeTab={calibrateTab}
               onTabChange={setCalibrateTab}
+              trackingBanner={trackingBanner}
               playersPanel={
                 <PlayersPanel
                   match={match}
@@ -1538,6 +1572,7 @@ export function Workspace({
                 slot={courtSlot}
                 navigation={courtNavigation}
                 swapButton={swapButton}
+                trackingBanner={trackingBanner}
                 frame={frame}
                 frameData={playerTracking.frameData}
                 teamEnds={teamEnds}

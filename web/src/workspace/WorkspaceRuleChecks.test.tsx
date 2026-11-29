@@ -140,7 +140,7 @@ function renderWorkspace(workspace: "annotate" | "review" | "calibrate", games: 
   const client = new QueryClient();
   const tree = (active: typeof workspace) => (
     <QueryClientProvider client={client}>
-      <Workspace match={MATCH} workspace={active} />
+      <Workspace match={MATCH} workspace={active} onOpenCalibrate={() => {}} />
     </QueryClientProvider>
   );
   const result = render(tree(workspace));

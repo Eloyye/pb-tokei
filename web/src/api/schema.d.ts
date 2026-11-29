@@ -408,7 +408,7 @@ export interface paths {
     put?: never;
     /**
      * Track Players
-     * @description Appends a single Play Segment or all untracked, mapped Play Segments.
+     * @description Queues a single Play Segment or all untracked, mapped Play Segments.
      */
     post: operations["trackPlayers"];
     delete?: never;
@@ -2424,6 +2424,12 @@ export interface components {
        * @enum {string}
        */
       device: "auto" | "cuda" | "mps" | "cpu";
+      /**
+       * Front
+       * @description Put the requested work first in the waiting queue.
+       * @default false
+       */
+      front: boolean;
       /** Priority Frame */
       priority_frame?: number | null;
       segment?: components["schemas"]["TrackingSegment"] | null;

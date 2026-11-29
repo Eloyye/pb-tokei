@@ -167,6 +167,7 @@ describe("usePlayerTracking", () => {
     ];
     rerender({ segments: halves, saveStatus: { state: "saving" } });
     expect(result.current.status).toBeNull();
+    expect(result.current.playhead.span).toBeUndefined();
     expect(result.current.frameData).toBeUndefined();
     expect(result.current.cachedAt(10)).toBeUndefined();
     expect(await result.current.trackingAt(10)).toBeUndefined();
@@ -240,22 +241,24 @@ describe("usePlayerTracking", () => {
     expect(result.current.frameData?.frame).toBe(25);
   });
 
-  it("cancels an active tracking job and stops polling", async () => {
+  it("cancels an active tracking job and polls only while its Play Segment is at the playhead", async () => {
     vi.useFakeTimers();
     vi.mocked(getPlayerTracking).mockResolvedValue(TRACKING_STATUS);
 
-    const { result } = renderHook(() =>
-      usePlayerTracking(
-        "match-1",
-        true,
-        SAVED,
-        SEGMENTS,
-        CALIBRATIONS,
-        EMPTY_ANCHORS,
-        EMPTY_ENDS,
-        0,
-        10,
-      ),
+    const { result, rerender } = renderHook(
+      ({ frame }) =>
+        usePlayerTracking(
+          "match-1",
+          true,
+          SAVED,
+          SEGMENTS,
+          CALIBRATIONS,
+          EMPTY_ANCHORS,
+          EMPTY_ENDS,
+          0,
+          frame,
+        ),
+      { initialProps: { frame: 10 } },
     );
 
     await act(async () => {
@@ -270,11 +273,66 @@ describe("usePlayerTracking", () => {
     expect(cancelPlayerTracking).toHaveBeenCalledWith("match-1", "item-1");
     expect(result.current.status?.status).toBe("idle");
 
+    vi.mocked(getPlayerTracking).mockResolvedValue(IDLE_STATUS);
     const callsAfterCancel = vi.mocked(getPlayerTracking).mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(getPlayerTracking).toHaveBeenCalledTimes(callsAfterCancel + 1);
+    rerender({ frame: 400 });
+    const callsOutsidePlay = vi.mocked(getPlayerTracking).mock.calls.length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
-    expect(vi.mocked(getPlayerTracking).mock.calls.length).toBe(callsAfterCancel);
+    expect(getPlayerTracking).toHaveBeenCalledTimes(callsOutsidePlay);
+  });
+
+  it("fetches once on entering each tracked Play Segment and keeps its banner status during a save", async () => {
+    vi.useFakeTimers();
+    const second = { ...SEGMENT, start_frame: 400, end_frame: 799 };
+    const segments = [SEGMENT, second];
+    const readySpans = READY_STATUS.spans.map((span) => ({ ...span, ...second, mapped: false }));
+    vi.mocked(getPlayerTracking).mockResolvedValue({
+      ...READY_STATUS,
+      total_segments: 2,
+      tracked_segments: 2,
+      spans: [...READY_STATUS.spans, ...readySpans],
+    });
+    const initialProps: { frame: number; saveStatus: SaveStatus } = {
+      frame: 10,
+      saveStatus: SAVED,
+    };
+    const { result, rerender } = renderHook(
+      ({ frame, saveStatus }) =>
+        usePlayerTracking(
+          "match-1",
+          true,
+          saveStatus,
+          segments,
+          CALIBRATIONS,
+          EMPTY_ANCHORS,
+          EMPTY_ENDS,
+          0,
+          frame,
+        ),
+      { initialProps },
+    );
+    await act(async () => {});
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(getPlayerTracking).toHaveBeenCalledTimes(1);
+    rerender({ frame: 20, saveStatus: SAVED });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(getPlayerTracking).toHaveBeenCalledTimes(1);
+
+    rerender({ frame: 400, saveStatus: SAVED });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(getPlayerTracking).toHaveBeenCalledTimes(2);
+    expect(result.current.playhead.span?.start_frame).toBe(second.start_frame);
+
+    rerender({ frame: 400, saveStatus: { state: "saving" } });
+    expect(result.current.status).toBeNull();
+    expect(result.current.playhead.span).toEqual(readySpans[0]);
+    expect(result.current.frameData).toBeUndefined();
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(getPlayerTracking).toHaveBeenCalledTimes(2);
   });
 
   it("caches frame windows across seeks and fetches the next window past PLAYER_WINDOW_SIZE", async () => {
