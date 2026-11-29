@@ -20,8 +20,8 @@ it.each(targets)("matches the displayed $kind shortcuts to the keymap", (target)
           { type: "gap", missing: "even" },
         ]
       : [undefined];
-  for (const entry of entries) {
-    const rally = newRally(1, 10);
+  const rallies = [newRally(1, 10), { ...newRally(1, 10), status: "done" as const }];
+  for (const [entry, rally] of entries.flatMap((e) => rallies.map((r) => [e, r] as const))) {
     const items = contextMenuItems(target, {
       workspace: target.kind === "segment" ? "calibrate" : "annotate",
       hasVideo: true,
@@ -32,6 +32,8 @@ it.each(targets)("matches the displayed $kind shortcuts to the keymap", (target)
     });
     for (const { command, shortcut } of items) {
       if (command.kind !== "annotate" && command.kind !== "segment") continue;
+      // Un-Done deliberately has no key, so Enter stays one-way (#133; tested below).
+      if (command.kind === "annotate" && command.action.type === "undone") continue;
       expect(shortcut).toBeDefined();
       for (const alias of shortcut!.split(" ")) {
         const keys = alias.split("+");
@@ -50,6 +52,38 @@ it.each(targets)("matches the displayed $kind shortcuts to the keymap", (target)
       }
     }
   }
+});
+
+describe("Mark Done / Mark In progress", () => {
+  const target: ContextMenuTarget = { kind: "rally", game: 0, rally: 0 };
+  const labels = (rally: ReturnType<typeof newRally>, workspace: "annotate" | "review") =>
+    contextMenuItems(target, {
+      workspace,
+      hasVideo: true,
+      frame: 20,
+      games: [{ number: 1, rallies: [rally] }],
+      rally,
+      entry: undefined,
+    });
+
+  it("offers Mark In progress, with no shortcut, instead of Mark Done on a Done Rally", () => {
+    const done = { ...newRally(1, 10), status: "done" as const };
+    const items = labels(done, "annotate");
+    expect(items.some((item) => item.label === "Mark Done")).toBe(false);
+    const undone = items.find((item) => item.label === "Mark In progress")!;
+    expect(undone.command).toEqual({ kind: "annotate", action: { type: "undone" } });
+    expect(undone.shortcut).toBeUndefined();
+    expect(undone.disabledReason).toBeUndefined();
+    expect(
+      labels(done, "review").find((item) => item.label === "Mark In progress")!.disabledReason,
+    ).toBe("Available in Annotate");
+  });
+
+  it("offers Mark Done on a Rally that is not Done", () => {
+    const items = labels(newRally(1, 10), "annotate");
+    expect(items.find((item) => item.label === "Mark Done")!.shortcut).toBe("Enter");
+    expect(items.some((item) => item.label === "Mark In progress")).toBe(false);
+  });
 });
 
 describe("Split Rally menu item availability", () => {

@@ -8,7 +8,7 @@ Rally and Shot entry (#12) needs two things the Rally Log did not hold: how far 
 
 ### 1. `rallies.status` is annotation-workflow state that Event Processing ignores
 
-`status VARCHAR NOT NULL CHECK (status IN ('empty', 'in_progress', 'done'))` (`RallyStatus` in `model.py`, default `empty`) records the Rallies panel's ○ Empty / ● In progress / ✓ Done. The first edit to a Rally makes it In progress, `Enter` makes it Done, and Done never locks editing.
+`status VARCHAR NOT NULL CHECK (status IN ('empty', 'in_progress', 'done'))` (`RallyStatus` in `model.py`, default `empty`) records the Rallies panel's ○ Empty / ● In progress / ✓ Done. The first edit to a Rally makes it In progress, `Enter` makes it Done, and Done never locks editing. Un-Done (the Inspector's Status row or the Rally menu's Mark In progress) returns a Done Rally to In progress, never Empty.
 
 It is stored in the Rally Log, like Play Segments, Calibrations, Player anchors and Team ends (ADR 0005, ADR 0012), because it is the operator's own record of their work: it must survive reloads, travel with the Rally Log file, and feed Home's Progress column (`done_rallies` / `total_rallies` on `MatchSummary` and `MatchOut`). It is not a fact about the Rally, so Event Processing (#16) never reads it and no stat depends on it. A Rally left In progress still counts in every stat.
 

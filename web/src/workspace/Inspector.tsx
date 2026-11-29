@@ -7,6 +7,7 @@ import {
   cycleContactZone,
   cycleSettled,
   ERROR_LABELS,
+  markRallyInProgress,
   RALLY_FIELDS,
   REFEREE_CALL_LABELS,
   type RallyDetails,
@@ -726,6 +727,11 @@ function RallyTab({
       <Row
         label="Status"
         {...row("status")}
+        onClick={() => {
+          onCursor(at("status"));
+          // Clicking a Done Rally's Status un-Dones it (#133); Enter only ever marks Done.
+          if (rally.status === "done") onEdit(markRallyInProgress);
+        }}
         keys={<Keys keys={["Enter"]} lit={rally.status === "done" ? ["Enter"] : []} />}
       >
         <span className="val cert-observed">

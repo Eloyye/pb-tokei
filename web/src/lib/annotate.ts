@@ -723,6 +723,24 @@ export function markRallyDone(ctx: AnnotateContext): AnnotateEdit {
   };
 }
 
+/**
+ * Un-Done: returns the selected Done Rally to In progress (never Empty, ADR 0013) and keeps it
+ * selected. `Enter` stays one-way so stepping through Done Rallies never un-Dones them.
+ */
+export function markRallyInProgress(ctx: AnnotateContext): AnnotateEdit {
+  const { selection } = ctx;
+  const rally = selectedRally(ctx.games, selection);
+  if (!rally || selection.rally === null) return unchanged(ctx, "Select a Rally first");
+  const game = ctx.games[selection.game]!;
+  const label = rallyLabel(game, rally);
+  if (rally.status !== "done") return unchanged(ctx, `${label} is not Done`);
+  const rallies = [...game.rallies];
+  rallies[selection.rally] = { ...rally, status: "in_progress" };
+  const games = [...ctx.games];
+  games[selection.game] = { ...game, rallies };
+  return { games, selection, message: `${label} In progress` };
+}
+
 /** The Rally `direction` steps from the selected one, across Games; undefined at either end. */
 export function nextRallySelection(
   games: readonly Game[],

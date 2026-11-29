@@ -213,12 +213,14 @@ Rallies are grouped by Game. Each row shows:
 
 The panel header shows Done out of total, with **+ Unseen** (`Shift+U`) and **+ Game** (`Shift+Enter`). Clicking a row, or `PgUp`/`PgDn`, moves to that Rally, selects its first Shot and fits the timeline to it. Clicking the selected Rally's row again deselects the Rally and any Shot. Clicking a Game's header makes it the active Game; an empty Game can be deleted from its header.
 
-Right-click a row to select its Rally and open the same menu as a Rally clip without moving the playhead. The menu includes Rally start and end, Split Rally at playhead, Insert Unseen Rally after, Delete Rally, Mark Done, Fit Rally, and Rally details. Hover a disabled action to see why it is unavailable.
+Right-click a row to select its Rally and open the same menu as a Rally clip without moving the playhead. The menu includes Rally start and end, Split Rally at playhead, Insert Unseen Rally after, Delete Rally, Mark Done (Mark In progress on a Done Rally), Fit Rally, and Rally details. Hover a disabled action to see why it is unavailable.
 
 Status rules (stored on `rallies.status`, ADR 0013):
 
 - A Rally becomes In progress on its first edit.
 - `Enter` marks it Done and moves to the next Rally. On the last Rally it stays selected, and since it is Done, `Space` plays on past its end to find the next Rally.
+- `Enter` on a Rally that is already Done leaves it Done and moves on.
+- To un-Done a Rally, click the Inspector's **Status** row or choose **Mark In progress** from its context menu. It goes back to In progress (never Empty), stays selected, and `⌘Z` undoes it. There is no key for this, so pressing `Enter` through Done Rallies never un-Dones them.
 - Done never locks editing.
 
 Lifecycle:
