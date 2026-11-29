@@ -69,6 +69,7 @@ interface PinDrag {
 type TimelineDrag = { pointerId: number; clientX: number } & (
   | { kind: "scrub"; frame: number | null }
   | { kind: "pan"; overview: boolean }
+  | { kind: "selection"; clientY: number; moved: boolean }
   | EdgeDrag
   | ({ kind: "pin" } & PinDrag)
 );
@@ -79,19 +80,19 @@ function preventMiddleDefault(event: MouseEvent<HTMLElement>) {
   if (event.button === MIDDLE_BUTTON) event.preventDefault();
 }
 
-/** Rally Log content for the Rallies, Shots, and Issues tracks (Annotate and Review). */
+/** Rally Log content and the actions available for its tracks. */
 export interface TimelineRallies {
   games: readonly Game[];
   selection: Selection;
   roster: Roster;
   issues?: readonly RuleIssue[];
   onSelectRally: (game: number, rally: number, mode?: "edge-drag") => void;
-  onMoveRallyEdge: (game: number, rally: number, edge: RallyEdge, frame: number) => void;
+  onMoveRallyEdge?: (game: number, rally: number, edge: RallyEdge, frame: number) => void;
   onSelectEntry: (game: number, rally: number, entry: number) => void;
-  onMoveContact: (game: number, rally: number, entry: number, frame: number) => void;
+  onMoveContact?: (game: number, rally: number, entry: number, frame: number) => void;
   onSelectIssue?: (issue: RuleIssue) => void;
   /** Fits the view to the selected Rally (or the whole video without one). */
-  onFitRally: () => void;
+  onFitRally?: () => void;
 }
 
 /**
@@ -139,13 +140,16 @@ export function Timeline({
   onMoveEdge: (segmentStart: number, edge: RallyEdge, frame: number) => void;
   /** Shows the pointer frame in the Monitor and any Rally clamp reason in the status bar. */
   onPreviewEdge: (frame: number | null, reason: string | null) => void;
-  /** The Rally Log's Rallies and Shots, in Annotate and Review. */
+  /** The Rally Log's Rallies and Shots. */
   rallyLog?: TimelineRallies;
 }) {
   const whole = fullView(totalFrames);
   const ticks = rulerTicks(view);
   const hasVideo = totalFrames > 0;
   const games = rallyLog?.games;
+  const rallyEdgeSource = rallyLog?.onMoveRallyEdge ? games : undefined;
+  const canMoveContact = Boolean(rallyLog?.onMoveContact);
+  const showIssues = rallyLog?.issues !== undefined;
 
   const bodyRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
@@ -176,7 +180,7 @@ export function Timeline({
 
   const applyDrag = (clientX: number, nextView: FrameRange, rect: DOMRect, fromWheel = false) => {
     const drag = activeDrag.current;
-    if (!drag || drag.kind === "pan" || rect.width <= 0) return;
+    if (!drag || drag.kind === "pan" || drag.kind === "selection" || rect.width <= 0) return;
     const target = clampFrame(frameAt(nextView, (clientX - rect.left) / rect.width), totalFrames);
     if (drag.kind === "edge") {
       activeDrag.current = { ...drag, clientX };
@@ -261,6 +265,10 @@ export function Timeline({
       queueViewChange(panView(previous, (viewDeltaX / width) * framesAcross, totalFrames));
       return;
     }
+    if (drag.kind === "selection") {
+      drag.moved ||= movedFromPress(drag, event);
+      return;
+    }
     const rect = rulerRef.current?.getBoundingClientRect();
     if (rect) applyDrag(event.clientX, currentView(), rect);
   };
@@ -303,7 +311,7 @@ export function Timeline({
       } else if (drag.pointerFrame === null) {
         rallyLog?.onSelectRally(drag.target.game, drag.target.rally);
       } else {
-        rallyLog?.onMoveRallyEdge(drag.target.game, drag.target.rally, drag.edge, drag.frame);
+        rallyLog?.onMoveRallyEdge?.(drag.target.game, drag.target.rally, drag.edge, drag.frame);
       }
     }
     if (drag.kind === "pin") {
@@ -311,7 +319,7 @@ export function Timeline({
       if (!commit) return;
       if (drag.moved) {
         if (drag.frame !== drag.from) {
-          rallyLog?.onMoveContact(drag.game, drag.rally, drag.entry, drag.frame);
+          rallyLog?.onMoveContact?.(drag.game, drag.rally, drag.entry, drag.frame);
         }
       } else {
         rallyLog?.onSelectEntry(drag.game, drag.rally, drag.entry);
@@ -355,6 +363,30 @@ export function Timeline({
     onPointerCancel: finishDrag,
     onLostPointerCapture: finishDrag,
   };
+  const selectOnly = (select: () => void) => ({
+    ...dragHandlers,
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      event.stopPropagation();
+      if (event.button !== 0 || event.ctrlKey || activeDrag.current) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      activeDrag.current = {
+        kind: "selection",
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        moved: false,
+      };
+    },
+    onPointerUp: (event: PointerEvent<HTMLElement>) => {
+      const drag = activeDrag.current;
+      if (drag?.kind !== "selection" || drag.pointerId !== event.pointerId) return;
+      finishDrag(event);
+      if (!drag.moved && !movedFromPress(drag, event)) select();
+    },
+    onClick: (event: MouseEvent<HTMLElement>) => {
+      if (event.detail === 0) select();
+    },
+  });
   const scrubHandlers = { ...dragHandlers, onPointerDown: startScrub };
   const surfaceHandlers = { ...scrubHandlers, onPointerDownCapture: startPan };
   const openLaneMenu = (event: MouseEvent<HTMLElement>) => {
@@ -370,7 +402,7 @@ export function Timeline({
         className={`seg-handle ${edge}`}
         aria-hidden
         onPointerDown={(event) => {
-          const source = target.kind === "segment" ? segments : games;
+          const source = target.kind === "segment" ? segments : rallyEdgeSource;
           if (!source || event.button !== 0 || event.ctrlKey || activeDrag.current) return;
           event.stopPropagation();
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -437,15 +469,21 @@ export function Timeline({
     return () => body.removeEventListener("wheel", listener);
   }, []);
 
-  const syncEdgeDrag = useEffectEvent(
+  const syncDrag = useEffectEvent(
     (
       nextView: FrameRange,
-      currentGames: readonly Game[] | undefined,
+      currentRallyEdgeSource: readonly Game[] | undefined,
       currentSegments: PlaySegment[] | null,
+      contactIsEditable: boolean,
     ) => {
       const drag = activeDrag.current;
+      // Switching to Calibrate can revoke Shot editing while a contact is being dragged.
+      if (drag?.kind === "pin" && !contactIsEditable) {
+        activeDrag.current = null;
+        setPinPreview(undefined);
+      }
       if (drag?.kind !== "edge") return;
-      const source = drag.target.kind === "segment" ? currentSegments : currentGames;
+      const source = drag.target.kind === "segment" ? currentSegments : currentRallyEdgeSource;
       if (drag.source !== source) {
         activeDrag.current = null;
         clearEdgePreview(drag);
@@ -456,7 +494,10 @@ export function Timeline({
       if (rect) applyDrag(drag.clientX, nextView, rect);
     },
   );
-  useLayoutEffect(() => syncEdgeDrag(view, games, segments), [view, games, segments]);
+  useLayoutEffect(
+    () => syncDrag(view, rallyEdgeSource, segments, canMoveContact),
+    [view, rallyEdgeSource, segments, canMoveContact],
+  );
 
   return (
     <Panel
@@ -484,7 +525,7 @@ export function Timeline({
           >
             <Icon name="plus" />
           </button>
-          {rallyLog && (
+          {rallyLog?.onFitRally && (
             <button
               type="button"
               className="icon-button"
@@ -502,7 +543,7 @@ export function Timeline({
     >
       <div
         ref={bodyRef}
-        className="timeline-body"
+        className={`timeline-body${showIssues ? " with-issues" : ""}`}
         onMouseDownCapture={preventMiddleDefault}
         onAuxClickCapture={preventMiddleDefault}
       >
@@ -566,7 +607,7 @@ export function Timeline({
               />
             ))}
         </div>
-        {TRACKS.map((track, i) => (
+        {TRACKS.filter(({ id }) => showIssues || id !== "issues").map((track, i) => (
           <div key={track.id} style={{ display: "contents" }}>
             <div className="track-head" style={{ gridRow: i + 3 }}>
               {track.label}
@@ -620,7 +661,7 @@ export function Timeline({
                   );
                 })
               ) : track.id === "rallies" && rallyLog && hasFramedRallies(rallyLog.games) ? (
-                rallyClips(rallyLog, view, edgePreview, edgeHandle, onContextMenu)
+                rallyClips(rallyLog, view, edgePreview, edgeHandle, selectOnly, onContextMenu)
               ) : track.id === "shots" && rallyLog && hasShots(rallyLog.games) ? (
                 <ShotMarks
                   rallyLog={rallyLog}
@@ -629,6 +670,7 @@ export function Timeline({
                   onPinDown={startPinDrag}
                   onMove={moveDrag}
                   onUp={finishDrag}
+                  selectOnly={selectOnly}
                   onContextMenu={onContextMenu}
                 />
               ) : (
@@ -645,43 +687,27 @@ export function Timeline({
               )}
               {track.id === "segments" &&
                 unmappedRanges?.map((range) => (
-                  <div
+                  <button
                     key={`seg-unmapped:${range.start_frame}-${range.end_frame}`}
+                    type="button"
                     className="seg-unmapped"
                     style={{
                       left: `${toPercent(view, range.start_frame)}%`,
                       width: `${toPercent(view, range.end_frame + 1) - toPercent(view, range.start_frame)}%`,
                     }}
-                    title={`Unmapped frames ${range.start_frame}–${range.end_frame}: Camera Motion lost`}
+                    title={`Unmapped frames ${range.start_frame}–${range.end_frame}: click to seek and re-anchor`}
+                    aria-label={`Unmapped frames ${range.start_frame} to ${range.end_frame}`}
+                    {...selectOnly(() => onSeek(range.start_frame))}
                   />
                 ))}
-              {track.id === "issues" &&
-                (rallyLog ? (
-                  <IssueMarks rallyLog={rallyLog} view={view} />
-                ) : (
-                  unmappedRanges?.map((range) => (
-                    <button
-                      key={`issue-unmapped:${range.start_frame}-${range.end_frame}`}
-                      type="button"
-                      className="issue-unmapped"
-                      style={{
-                        left: `${toPercent(view, range.start_frame)}%`,
-                        width: `${toPercent(view, range.end_frame + 1) - toPercent(view, range.start_frame)}%`,
-                      }}
-                      title={`Unmapped frames ${range.start_frame}–${range.end_frame}: click to seek and re-anchor`}
-                      aria-label={`Unmapped frames ${range.start_frame} to ${range.end_frame}`}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={() => onSeek(range.start_frame)}
-                    />
-                  ))
-                ))}
+              {track.id === "issues" && rallyLog && <IssueMarks rallyLog={rallyLog} view={view} />}
             </div>
           </div>
         ))}
-        <div className="track-head" style={{ gridRow: 7 }} />
+        <div className="track-head" style={{ gridRow: -2 }} />
         <div
           className="timeline-fill"
-          style={{ gridRow: 7 }}
+          style={{ gridRow: -2 }}
           title="Drag to scrub"
           {...surfaceHandlers}
           onContextMenu={openLaneMenu}
@@ -693,6 +719,17 @@ export function Timeline({
     </Panel>
   );
 }
+
+function movedFromPress(
+  drag: Extract<TimelineDrag, { kind: "selection" }>,
+  event: PointerEvent<HTMLElement>,
+) {
+  return (
+    Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) >= DRAG_THRESHOLD_PX
+  );
+}
+
+type SelectOnly = (select: () => void) => React.HTMLAttributes<HTMLElement>;
 
 /** Where a Rally's clip ends: its end frame, or while open its last Shot (or start). */
 function rallyEnd(rally: Game["rallies"][number]): number {
@@ -728,6 +765,7 @@ function rallyClips(
   view: FrameRange,
   preview: EdgeDrag | undefined,
   edgeHandle: (target: EdgeTarget, edge: RallyEdge, frame: number) => React.ReactNode,
+  selectOnly: SelectOnly,
   onContextMenu?: OpenContextMenu,
 ) {
   const { games, selection, roster } = rallyLog;
@@ -739,6 +777,7 @@ function rallyClips(
       const team = teamKey(roster, rally.serving_team_id.value);
       const on = gi === selection.game && ri === selection.rally;
       const target = { kind: "rally", game: gi, rally: ri } as const;
+      const select = () => rallyLog.onSelectRally(gi, ri);
       return (
         <button
           key={`clip-${gi}-${ri}`}
@@ -750,16 +789,22 @@ function rallyClips(
             width: `${toPercent(view, end + 1) - toPercent(view, rally.start_frame)}%`,
           }}
           title={`Game ${game.number} Rally ${rally.number}: frames ${rally.start_frame}–${rally.end_frame ?? "open"}`}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={() => rallyLog.onSelectRally(gi, ri)}
+          {...(rallyLog.onMoveRallyEdge
+            ? {
+                onPointerDown: (event: PointerEvent<HTMLElement>) => event.stopPropagation(),
+                onClick: select,
+              }
+            : selectOnly(select))}
           onContextMenu={(event) => onContextMenu?.(event, target)}
         >
           <span className="clip-label">
             {STATUS_MARK[rally.status]} R{rally.number}
             <span className="mono">{formatScore(rally.score)}</span>
           </span>
-          {edgeHandle(target, "start", rally.start_frame)}
-          {rally.end_frame !== null && edgeHandle(target, "end", rally.end_frame)}
+          {rallyLog.onMoveRallyEdge && edgeHandle(target, "start", rally.start_frame)}
+          {rallyLog.onMoveRallyEdge &&
+            rally.end_frame !== null &&
+            edgeHandle(target, "end", rally.end_frame)}
         </button>
       );
     }),
@@ -773,6 +818,7 @@ function ShotMarks({
   onPinDown,
   onMove,
   onUp,
+  selectOnly,
   onContextMenu,
 }: {
   rallyLog: TimelineRallies;
@@ -781,9 +827,10 @@ function ShotMarks({
   onPinDown: (event: PointerEvent<HTMLElement>, pin: Omit<PinDrag, "startX" | "moved">) => void;
   onMove: (event: PointerEvent<HTMLElement>) => void;
   onUp: (event: PointerEvent<HTMLElement>, commit?: boolean) => void;
+  selectOnly: SelectOnly;
   onContextMenu?: OpenContextMenu;
 }) {
-  const { games, selection, roster } = rallyLog;
+  const { games, selection, roster, onMoveContact } = rallyLog;
   return (
     <>
       {games.flatMap((game, gi) =>
@@ -796,6 +843,7 @@ function ShotMarks({
           });
           return rally.entries.map((entry, ei) => {
             const on = gi === selection.game && ri === selection.rally && ei === selection.entry;
+            const select = () => rallyLog.onSelectEntry(gi, ri, ei);
             if (entry.type === "gap") {
               // Halfway between the Shots around it (or the Rally's start / end).
               const before = frames.slice(0, ei).findLast((f) => f !== null) ?? rally.start_frame;
@@ -810,9 +858,14 @@ function ShotMarks({
                   aria-pressed={on}
                   className={`gap-pill ${on ? "on" : ""}`}
                   style={{ left: `${toPercent(view, (a + b) / 2)}%` }}
-                  title={`An ${entry.missing} number of Shots unseen (${on ? "click to deselect, " : "click, then "}⌫ deletes or G / ⇧G flips)`}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={() => rallyLog.onSelectEntry(gi, ri, ei)}
+                  title={`An ${entry.missing} number of Shots unseen${onMoveContact ? ` (${on ? "click to deselect, " : "click, then "}⌫ deletes or G / ⇧G flips)` : ""}`}
+                  {...(onMoveContact
+                    ? {
+                        onPointerDown: (event: PointerEvent<HTMLElement>) =>
+                          event.stopPropagation(),
+                        onClick: select,
+                      }
+                    : selectOnly(select))}
                   onContextMenu={(event) =>
                     onContextMenu?.(event, { kind: "gap", game: gi, rally: ri, entry: ei })
                   }
@@ -826,22 +879,30 @@ function ShotMarks({
             const hitter = entry.hitter_id.value;
             const team = hitter === null ? null : teamKey(roster, teamOf(roster, hitter));
             const number = entry.shot_number.value;
+            const label = `Shot ${number ?? "?"} at frame ${frame}`;
             return (
               <button
                 key={`pin-${gi}-${ri}-${ei}`}
                 type="button"
                 aria-pressed={on}
-                className={`pin ${team ? `team-${team}` : ""} ${entry.hitter_id.certainty === "inferred" ? "inferred" : ""} ${on ? "on" : ""}`}
+                className={`pin ${team ? `team-${team}` : ""} ${entry.hitter_id.certainty === "inferred" ? "inferred" : ""} ${on ? "on" : ""} ${onMoveContact ? "draggable" : ""}`}
                 style={{ left: `${toPercent(view, frame)}%` }}
-                title={`Shot ${number ?? "?"} at frame ${frame} (${on ? "click to deselect, or " : ""}drag to move its contact)`}
-                aria-label={`Shot ${number ?? "?"} at frame ${frame}`}
-                onPointerDown={(event) =>
-                  onPinDown(event, { game: gi, rally: ri, entry: ei, from: frame, frame })
+                title={
+                  onMoveContact
+                    ? `${label} (${on ? "click to deselect, or " : ""}drag to move its contact)`
+                    : label
                 }
-                onPointerMove={onMove}
-                onPointerUp={(event) => onUp(event, true)}
-                onPointerCancel={onUp}
-                onLostPointerCapture={onUp}
+                aria-label={label}
+                {...(onMoveContact
+                  ? {
+                      onPointerDown: (event: PointerEvent<HTMLElement>) =>
+                        onPinDown(event, { game: gi, rally: ri, entry: ei, from: frame, frame }),
+                      onPointerMove: onMove,
+                      onPointerUp: (event: PointerEvent<HTMLElement>) => onUp(event, true),
+                      onPointerCancel: onUp,
+                      onLostPointerCapture: onUp,
+                    }
+                  : selectOnly(select))}
                 onContextMenu={(event) =>
                   onContextMenu?.(event, { kind: "shot", game: gi, rally: ri, entry: ei })
                 }

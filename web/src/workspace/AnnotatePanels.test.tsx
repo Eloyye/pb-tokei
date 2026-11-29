@@ -824,11 +824,11 @@ describe("rule check UI surfaces", () => {
     );
   });
 
-  it("draws merged clickable Issue markers on Timeline without scrubbing, and preserves Calibrate unmappedRanges", () => {
+  it("draws merged clickable Issue markers on the Timeline without scrubbing", () => {
     const { games, issues } = gamesWithIssues();
     const onSelectIssue = vi.fn<(issue: RuleIssue) => void>();
     const onSeek = vi.fn<(frame: number) => void>();
-    const { container, unmount } = render(
+    const { container } = render(
       <Timeline
         view={{ start: 0, end: 1000 }}
         onViewChange={vi.fn<() => void>()}
@@ -839,7 +839,6 @@ describe("rule check UI surfaces", () => {
         onZoom={vi.fn<() => void>()}
         focused={false}
         segments={[]}
-        unmappedRanges={[{ camera_view: "main", start_frame: 10, end_frame: 50 }]}
         pending={null}
         onMoveEdge={vi.fn<() => void>()}
         onPreviewEdge={vi.fn<() => void>()}
@@ -857,8 +856,6 @@ describe("rule check UI surfaces", () => {
         }}
       />,
     );
-    // In Annotate/Review, unmappedRanges are NOT shown on the Issues track.
-    expect(container.querySelectorAll(".issue-unmapped")).toHaveLength(0);
     // 1 merged Shot triangle (Shot 2, Red > Amber, 2 lines in tooltip)
     const tris = container.querySelectorAll<HTMLButtonElement>(".issue-tri");
     expect(tris).toHaveLength(1);
@@ -879,10 +876,11 @@ describe("rule check UI surfaces", () => {
     expect(onSelectIssue).toHaveBeenLastCalledWith(
       expect.objectContaining({ code: "server_wrong_team", severity: "red", entryIndex: null }),
     );
-    unmount();
+  });
 
-    // In Calibrate (no rallyLog), unmappedRanges still render unchanged.
-    const cal = render(
+  it("seeks to an unmapped Camera Motion range from the Segments lane", () => {
+    const onSeek = vi.fn<(frame: number) => void>();
+    const { container } = render(
       <Timeline
         view={{ start: 0, end: 1000 }}
         onViewChange={vi.fn<() => void>()}
@@ -899,9 +897,10 @@ describe("rule check UI surfaces", () => {
         onPreviewEdge={vi.fn<() => void>()}
       />,
     );
-    expect(cal.container.querySelectorAll(".issue-unmapped")).toHaveLength(1);
-    expect(cal.container.querySelectorAll(".issue-bar")).toHaveLength(0);
-    expect(cal.container.querySelectorAll(".issue-tri")).toHaveLength(0);
+    const segments = within(container.querySelector<HTMLElement>(".lane.segments")!);
+    fireEvent.click(segments.getByRole("button", { name: "Unmapped frames 10 to 50" }));
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(10);
+    expect(screen.queryByText("Issues")).toBeNull();
   });
 
   it("shows missing_landing on the Shot Inspector Landing row, Rally tab, RalliesPanel, and Timeline", () => {
