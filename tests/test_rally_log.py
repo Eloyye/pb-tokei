@@ -20,6 +20,10 @@ from pb_tokei.rally_log import (
     Error,
     ErrorKind,
     Fact,
+    Franchise,
+    FranchiseId,
+    FranchiseMatch,
+    FranchiseMatchId,
     Game,
     Gender,
     Handedness,
@@ -617,6 +621,7 @@ def test_opening_a_pre_date_database_migrates_matches_with_null_date(tmp_path: P
         assert migrated == replace(match, date=None)
         summary = log.get_match_summary(match.id)
         assert summary.date is None
+        assert not summary.reviewed
         assert summary.annotation_mode is AnnotationMode.ASSISTED
         assert summary.source_video_frames == 3600
         assert log.get_operator_time(match.id).annotate_seconds == 20
@@ -1289,3 +1294,437 @@ def test_opening_a_pre_gender_database_migrates_players_with_null_gender(
 
     with duckdb.connect(str(path)) as conn, pytest.raises(duckdb.ConstraintException):
         conn.execute("UPDATE players SET gender = 'invalid' WHERE id = ?", [P1.id])
+
+
+# --- Match reviewed & legacy ghost foreign-key migrations (#126) ---------------------------
+
+
+def _recreate_pre_review_matches(
+    conn: duckdb.DuckDBPyConnection, *, with_foreign_keys: bool
+) -> None:
+    """Rewrites `matches` directly (without `RENAME TO`) to the pre-#125 schema."""
+    t_ref = " REFERENCES tournaments (id)" if with_foreign_keys else ""
+    team_ref = " REFERENCES teams (id)" if with_foreign_keys else ""
+    fm_ref = " REFERENCES franchise_matches (id)" if with_foreign_keys else ""
+    conn.execute("CREATE TEMP TABLE saved_matches AS SELECT * FROM matches")
+    conn.execute("DROP TABLE matches")
+    if with_foreign_keys:
+        for table, ddl in (
+            (
+                "franchise_matches",
+                "CREATE TABLE franchise_matches (id UUID PRIMARY KEY, "
+                "tournament_id UUID NOT NULL REFERENCES tournaments (id), "
+                "franchise_a_id UUID NOT NULL REFERENCES franchises (id), "
+                "franchise_b_id UUID NOT NULL REFERENCES franchises (id))",
+            ),
+            (
+                "teams",
+                "CREATE TABLE teams (id UUID PRIMARY KEY, "
+                "player_low_id UUID NOT NULL REFERENCES players (id), "
+                "player_high_id UUID NOT NULL REFERENCES players (id), "
+                "CHECK (player_low_id < player_high_id), "
+                "UNIQUE (player_low_id, player_high_id))",
+            ),
+        ):
+            conn.execute(f"CREATE TEMP TABLE saved_{table} AS SELECT * FROM {table}")
+            conn.execute(f"DROP TABLE {table}")
+            conn.execute(ddl)
+            conn.execute(f"INSERT INTO {table} SELECT * FROM saved_{table}")
+    conn.execute(
+        f"""
+        CREATE TABLE matches (
+            id UUID PRIMARY KEY,
+            tournament_id UUID NOT NULL{t_ref},
+            team_a_id UUID NOT NULL{team_ref},
+            team_b_id UUID NOT NULL{team_ref},
+            franchise_match_id UUID{fm_ref},
+            date DATE,
+            source_video_url VARCHAR,
+            source_video_id VARCHAR,
+            source_video_path VARCHAR,
+            source_video_frames INTEGER CHECK (source_video_frames > 0),
+            annotation_mode VARCHAR NOT NULL DEFAULT 'gold'
+                CHECK (annotation_mode IN ('gold', 'assisted')),
+            CHECK (team_a_id <> team_b_id),
+            CHECK (
+                (source_video_url IS NULL AND source_video_id IS NULL AND source_video_path IS NULL)
+                OR (
+                    source_video_url IS NOT NULL
+                    AND source_video_id IS NOT NULL
+                    AND source_video_path IS NOT NULL
+                )
+            ),
+            CHECK (source_video_frames IS NULL OR source_video_path IS NOT NULL)
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO matches (
+            id, tournament_id, team_a_id, team_b_id, franchise_match_id, date,
+            source_video_url, source_video_id, source_video_path,
+            source_video_frames, annotation_mode
+        )
+        SELECT
+            id, tournament_id, team_a_id, team_b_id, franchise_match_id, date,
+            source_video_url, source_video_id, source_video_path,
+            source_video_frames, annotation_mode
+        FROM saved_matches
+        """
+    )
+
+
+@pytest.mark.parametrize("with_foreign_keys", [False, True])
+def test_opening_a_pre_review_database_adds_reviewed_for_every_match(
+    tmp_path: Path, with_foreign_keys: bool
+) -> None:
+    path = tmp_path / "pre_review.duckdb"
+    mlp_tournament = Tournament(TournamentId(new_id()), "MLP Atlanta", Tour.MLP)
+    franchise_a = Franchise(FranchiseId(new_id()), "Dallas Flash")
+    franchise_b = Franchise(FranchiseId(new_id()), "Miami Pickleball Club")
+    franchise_match = FranchiseMatch(
+        FranchiseMatchId(new_id()), mlp_tournament.id, franchise_a.id, franchise_b.id
+    )
+    video = SourceVideo("https://example.com/pre-review", "prerev001", Path("footage/prerev.mp4"))
+    done_game = Game(1, (Rally(1, start_frame=10, end_frame=40, status=RallyStatus.DONE),))
+    ppa_match = replace(
+        small_match(),
+        date=date(2026, 4, 10),
+        source_video=video,
+        source_video_frames=3600,
+    )
+    mlp_match = replace(
+        small_match(),
+        id=MatchId(new_id()),
+        tournament_id=mlp_tournament.id,
+        franchise_match_id=franchise_match.id,
+        date=date(2026, 4, 12),
+        annotation_mode=AnnotationMode.ASSISTED,
+        games=(done_game,),
+    )
+    start = datetime(2026, 4, 12, tzinfo=UTC)
+    session = OperatorSession(
+        new_id(), OperatorWorkspace.ANNOTATE, start, start + timedelta(seconds=25), 20
+    )
+
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_tournament(mlp_tournament)
+        log.save_franchise(franchise_a)
+        log.save_franchise(franchise_b)
+        log.save_franchise_match(franchise_match)
+        log.save_match(ppa_match)
+        log.save_match(mlp_match)
+        log.upsert_operator_session(ppa_match.id, session)
+
+    with duckdb.connect(str(path)) as conn:
+        _recreate_pre_review_matches(conn, with_foreign_keys=with_foreign_keys)
+        if not with_foreign_keys:
+            # A table comment survives ALTER TABLE in place, whereas DROP + RENAME wipes it.
+            conn.execute("COMMENT ON TABLE matches IS 'pre-review'")
+
+    with RallyLog.open(path) as log:
+        summaries = {s.id: s for s in log.list_matches()}
+        assert set(summaries) == {ppa_match.id, mlp_match.id}
+        assert all(not summary.reviewed for summary in summaries.values())
+        assert summaries[mlp_match.id].franchise_match_id == franchise_match.id
+        assert summaries[ppa_match.id].source_video == video
+        assert summaries[ppa_match.id].source_video_frames == 3600
+        assert log.load_match(ppa_match.id) == ppa_match
+        assert log.load_match(mlp_match.id) == mlp_match
+        assert log.get_operator_time(ppa_match.id).annotate_seconds == 20
+
+        assert log.mark_match_reviewed(mlp_match.id, (done_game,))
+        assert log.get_match_summary(mlp_match.id).reviewed
+
+    if not with_foreign_keys:
+        with duckdb.connect(str(path)) as conn:
+            comment = conn.execute(
+                "SELECT comment FROM duckdb_tables() WHERE table_name = 'matches'"
+            ).fetchone()
+            assert comment == ("pre-review",)
+
+    # Reopening preserves Review state and matches a fresh Rally Log's `matches` schema.
+    with RallyLog.open(path) as log:
+        assert log.get_match_summary(mlp_match.id).reviewed
+        assert not log.get_match_summary(ppa_match.id).reviewed
+
+    def matches_schema(
+        db_path: Path,
+    ) -> tuple[list[tuple[Any, ...]], list[tuple[str, str]]]:
+        with duckdb.connect(str(db_path)) as conn:
+            cols = conn.execute(
+                "SELECT column_name, data_type, is_nullable, column_default "
+                "FROM duckdb_columns() WHERE table_name = 'matches' ORDER BY column_index"
+            ).fetchall()
+            constraints = sorted(
+                conn.execute(
+                    "SELECT constraint_type, constraint_text "
+                    "FROM duckdb_constraints() WHERE table_name = 'matches'"
+                ).fetchall()
+            )
+            return cols, constraints
+
+    fresh = tmp_path / "fresh.duckdb"
+    RallyLog.open(fresh).close()
+    assert matches_schema(path) == matches_schema(fresh)
+
+    with duckdb.connect(str(path)) as conn, pytest.raises(duckdb.ConstraintException):
+        conn.execute("UPDATE matches SET reviewed = NULL WHERE id = ?", [ppa_match.id])
+
+
+def _write_legacy_db_with_ghost_fks(path: Path) -> Match:
+    """Creates a pre-ADR-0016 database whose `matches`, `rallies`, and `shot_positions` were
+    rebuilt through `*_migrated` renames with `REFERENCES` constraints, leaving DuckDB's stale
+    parent-table FK references behind."""
+    mlp_tournament = Tournament(TournamentId(new_id()), "MLP Legacy", Tour.MLP)
+    franchise_a = Franchise(FranchiseId(new_id()), "Dallas Flash")
+    franchise_b = Franchise(FranchiseId(new_id()), "Miami Pickleball Club")
+    franchise_match = FranchiseMatch(
+        FranchiseMatchId(new_id()), mlp_tournament.id, franchise_a.id, franchise_b.id
+    )
+    match = replace(
+        small_match(),
+        tournament_id=mlp_tournament.id,
+        franchise_match_id=franchise_match.id,
+        date=date(2026, 4, 11),
+        annotation_mode=AnnotationMode.ASSISTED,
+    )
+    with RallyLog.open(path) as log:
+        log.save_tournament(mlp_tournament)
+        for player in (P1, P2, P3, P4):
+            log.save_player(player)
+        log.save_team(SERVERS)
+        log.save_team(RECEIVERS)
+        log.save_franchise(franchise_a)
+        log.save_franchise(franchise_b)
+        log.save_franchise_match(franchise_match)
+        log.save_match(match)
+
+    with duckdb.connect(str(path)) as conn:
+        for table in (
+            "players",
+            "teams",
+            "franchise_matches",
+            "matches",
+            "rallies",
+            "shot_positions",
+        ):
+            conn.execute(f"CREATE TEMP TABLE saved_{table} AS SELECT * FROM {table}")
+            conn.execute(f"DROP TABLE {table}")
+
+        conn.execute(
+            "CREATE TABLE players ("
+            "id UUID PRIMARY KEY, name VARCHAR NOT NULL, handedness VARCHAR NOT NULL)"
+        )
+        conn.execute("INSERT INTO players SELECT id, name, handedness FROM saved_players")
+        conn.execute(
+            "CREATE TABLE teams (id UUID PRIMARY KEY, "
+            "player_low_id UUID NOT NULL REFERENCES players (id), "
+            "player_high_id UUID NOT NULL REFERENCES players (id), "
+            "CHECK (player_low_id < player_high_id), UNIQUE (player_low_id, player_high_id))"
+        )
+        conn.execute("INSERT INTO teams SELECT * FROM saved_teams")
+        conn.execute(
+            "CREATE TABLE franchise_matches (id UUID PRIMARY KEY, "
+            "tournament_id UUID NOT NULL REFERENCES tournaments (id), "
+            "franchise_a_id UUID NOT NULL REFERENCES franchises (id), "
+            "franchise_b_id UUID NOT NULL REFERENCES franchises (id))"
+        )
+        conn.execute("INSERT INTO franchise_matches SELECT * FROM saved_franchise_matches")
+
+        # Reproduce the pre-ADR-0016 `*_migrated` -> RENAME TO sequence that left stale
+        # parent-table FK entries for `matches_migrated`, `rallies_migrated`, and
+        # `shot_positions_migrated`.
+        conn.execute(
+            """
+            CREATE TABLE matches_migrated (
+                id UUID PRIMARY KEY,
+                tournament_id UUID NOT NULL REFERENCES tournaments (id),
+                team_a_id UUID NOT NULL REFERENCES teams (id),
+                team_b_id UUID NOT NULL REFERENCES teams (id),
+                franchise_match_id UUID REFERENCES franchise_matches (id),
+                date DATE,
+                source_video_url VARCHAR,
+                source_video_id VARCHAR,
+                source_video_path VARCHAR,
+                source_video_frames INTEGER CHECK (source_video_frames > 0),
+                annotation_mode VARCHAR NOT NULL DEFAULT 'gold'
+                    CHECK (annotation_mode IN ('gold', 'assisted'))
+            )
+            """
+        )
+        conn.execute("INSERT INTO matches_migrated SELECT * EXCLUDE (reviewed) FROM saved_matches")
+        conn.execute("ALTER TABLE matches_migrated RENAME TO matches")
+
+        conn.execute(
+            """
+            CREATE TABLE rallies_migrated (
+                match_id UUID NOT NULL,
+                game_number INTEGER NOT NULL,
+                number INTEGER NOT NULL,
+                start_frame INTEGER,
+                end_frame INTEGER,
+                score_serving INTEGER,
+                score_receiving INTEGER,
+                score_server_number INTEGER,
+                score_certainty VARCHAR NOT NULL,
+                serving_team_id UUID REFERENCES teams (id),
+                serving_team_id_certainty VARCHAR NOT NULL,
+                server_id UUID REFERENCES players (id),
+                server_id_certainty VARCHAR NOT NULL,
+                returner_id UUID REFERENCES players (id),
+                returner_id_certainty VARCHAR NOT NULL,
+                referee_call VARCHAR,
+                referee_call_certainty VARCHAR NOT NULL,
+                has_challenge BOOLEAN NOT NULL,
+                challenger_id UUID REFERENCES players (id),
+                challenger_id_certainty VARCHAR,
+                challenge_original_call VARCHAR,
+                challenge_original_call_certainty VARCHAR,
+                challenge_ruling VARCHAR,
+                challenge_ruling_certainty VARCHAR,
+                winner_id UUID REFERENCES teams (id),
+                winner_id_certainty VARCHAR NOT NULL,
+                winner_source VARCHAR,
+                scoreboard_winner_id UUID REFERENCES teams (id),
+                scoreboard_winner_id_certainty VARCHAR NOT NULL,
+                status VARCHAR NOT NULL,
+                PRIMARY KEY (match_id, game_number, number)
+            )
+            """
+        )
+        conn.execute("INSERT INTO rallies_migrated SELECT * FROM saved_rallies")
+        conn.execute("ALTER TABLE rallies_migrated RENAME TO rallies")
+
+        conn.execute(
+            """
+            CREATE TABLE shot_positions_migrated (
+                match_id UUID NOT NULL,
+                game_number INTEGER NOT NULL,
+                rally_number INTEGER NOT NULL,
+                log_position INTEGER NOT NULL,
+                player_id UUID NOT NULL REFERENCES players (id),
+                position_x DOUBLE,
+                position_y DOUBLE,
+                position_certainty VARCHAR NOT NULL,
+                settled BOOLEAN,
+                settled_certainty VARCHAR NOT NULL,
+                PRIMARY KEY (match_id, game_number, rally_number, log_position, player_id)
+            )
+            """
+        )
+        conn.execute("INSERT INTO shot_positions_migrated SELECT * FROM saved_shot_positions")
+        conn.execute("ALTER TABLE shot_positions_migrated RENAME TO shot_positions")
+
+    return match
+
+
+def test_opening_a_legacy_database_clears_ghost_foreign_keys_from_past_renames(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ghost_fks.duckdb"
+    match = _write_legacy_db_with_ghost_fks(path)
+
+    with RallyLog.open(path) as log:
+        summary = log.get_match_summary(match.id)
+        assert not summary.reviewed
+        assert summary.date == date(2026, 4, 11)
+        assert summary.annotation_mode is AnnotationMode.ASSISTED
+        assert summary.franchise_match_id == match.franchise_match_id
+        assert log.load_match(match.id) == match
+        assert all(p.gender is None for p in log.list_players())
+
+        # Orphan cleanup deletes from matches, franchise_matches, franchises, teams, players, and
+        # tournaments in one transaction; any lingering ghost FK on those parents would fail here.
+        log.delete_match(match.id)
+        assert log.list_matches() == []
+        assert log.list_franchise_matches() == []
+        assert log.list_franchises() == []
+        assert log.list_players() == []
+        assert log.list_tournaments() == []
+
+
+def test_opening_a_half_migrated_database_with_ghost_matches_fk_recovers(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "half_migrated.duckdb"
+    match = _write_legacy_db_with_ghost_fks(path)
+
+    # Simulate a log whose `matches` was already rebuilt with `reviewed` and no outgoing FKs,
+    # leaving `franchise_matches` and `teams` stuck on the ghost `matches_migrated` reference.
+    with duckdb.connect(str(path)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE matches_rebuilt (
+                id UUID PRIMARY KEY,
+                tournament_id UUID NOT NULL,
+                team_a_id UUID NOT NULL,
+                team_b_id UUID NOT NULL,
+                franchise_match_id UUID,
+                date DATE,
+                source_video_url VARCHAR,
+                source_video_id VARCHAR,
+                source_video_path VARCHAR,
+                source_video_frames INTEGER CHECK (source_video_frames > 0),
+                annotation_mode VARCHAR NOT NULL DEFAULT 'gold'
+                    CHECK (annotation_mode IN ('gold', 'assisted')),
+                reviewed BOOLEAN NOT NULL DEFAULT FALSE
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO matches_rebuilt (
+                id, tournament_id, team_a_id, team_b_id, franchise_match_id, date,
+                source_video_url, source_video_id, source_video_path,
+                source_video_frames, annotation_mode
+            )
+            SELECT
+                id, tournament_id, team_a_id, team_b_id, franchise_match_id, date,
+                source_video_url, source_video_id, source_video_path,
+                source_video_frames, annotation_mode
+            FROM matches
+            """
+        )
+        conn.execute("DROP TABLE matches")
+        conn.execute("ALTER TABLE matches_rebuilt RENAME TO matches")
+
+    with RallyLog.open(path) as log:
+        assert not log.get_match_summary(match.id).reviewed
+        assert log.load_match(match.id) == match
+        log.delete_match(match.id)
+        assert log.list_matches() == []
+        assert log.list_tournaments() == []
+
+
+def test_opening_a_pre_gender_database_with_ghost_player_fk_migrates_players(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ghost_player_fk.duckdb"
+    match = small_match()
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+
+    # Simulate a log that already dropped all outgoing FKs before `players.gender` existed,
+    # leaving a ghost `shot_positions_migrated` reference on `players`.
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("CREATE TEMP TABLE saved_players AS SELECT * FROM players")
+        conn.execute("DROP TABLE players")
+        conn.execute(
+            "CREATE TABLE players ("
+            "id UUID PRIMARY KEY, name VARCHAR NOT NULL, handedness VARCHAR NOT NULL)"
+        )
+        conn.execute("INSERT INTO players SELECT id, name, handedness FROM saved_players")
+        conn.execute(
+            "CREATE TABLE shot_positions_migrated (player_id UUID NOT NULL REFERENCES players (id))"
+        )
+        conn.execute("ALTER TABLE shot_positions_migrated RENAME TO shot_positions_old")
+        conn.execute("DROP TABLE shot_positions_old")
+
+    with RallyLog.open(path) as log:
+        assert all(p.gender is None for p in log.list_players())
+        assert log.load_match(match.id) == match
+        log.delete_match(match.id)
+        assert log.list_players() == []

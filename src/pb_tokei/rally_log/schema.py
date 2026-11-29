@@ -102,6 +102,19 @@ def _migrate_matches(db: duckdb.DuckDBPyConnection) -> None:
     if {"source_video_frames", "annotation_mode", "date", "reviewed"} <= columns:
         return
 
+    if {"source_video_frames", "annotation_mode", "date"} <= columns:
+        # `reviewed` adds no CHECK constraint, so alter `matches` in place rather than rebuilding.
+        db.execute("BEGIN TRANSACTION")
+        try:
+            db.execute("ALTER TABLE matches ADD COLUMN reviewed BOOLEAN DEFAULT FALSE")
+            db.execute("UPDATE matches SET reviewed = FALSE WHERE reviewed IS NULL")
+            db.execute("ALTER TABLE matches ALTER COLUMN reviewed SET NOT NULL")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        db.execute("COMMIT")
+        return
+
     # Older logs can also predate SourceVideo or `date`. Absent columns take the new table defaults.
     copied = ", ".join(
         name
@@ -428,6 +441,9 @@ def _migrate_players(db: duckdb.DuckDBPyConnection) -> None:
     }
     if "gender" in columns:
         return
+    # A log that dropped outgoing FKs before `gender` was added can still carry stale parent-table
+    # references on `players` from pre-ADR-0016 table renames.
+    _clear_ghost_foreign_keys(db, parents=frozenset({"players"}))
     db.execute("BEGIN TRANSACTION")
     try:
         db.execute(players_table("players_migrated"))
@@ -509,6 +525,72 @@ CREATE TABLE IF NOT EXISTS {name} (
 )"""
 
 
+# Pre-ADR-0016 migrations rebuilt these tables with REFERENCES constraints under `<name>_migrated`
+# and renamed them into place. DuckDB leaves the temporary name in the referenced parent tables'
+# internal FK lists, blocking later DROP TABLE and DELETE statements on those parents.
+_LEGACY_GHOST_FOREIGN_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("matches_migrated", ("tournaments", "teams", "franchise_matches")),
+    ("rallies_migrated", ("teams", "players")),
+    ("shot_positions_migrated", ("players",)),
+)
+
+
+def _clear_ghost_foreign_keys(
+    db: duckdb.DuckDBPyConnection,
+    *,
+    parents: frozenset[str] | None = None,
+) -> None:
+    """Clears stale parent-table FK entries left by pre-ADR-0016 table renames.
+
+    Creating and immediately dropping an empty table of the ghost name referencing those parents
+    makes DuckDB remove every dangling reference to that ghost name.
+    """
+    existing = {name for (name,) in db.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
+    for ghost_table, ghost_parents in _LEGACY_GHOST_FOREIGN_KEYS:
+        if ghost_table in existing:
+            continue
+        target_parents = tuple(
+            parent
+            for parent in ghost_parents
+            if parent in existing and (parents is None or parent in parents)
+        )
+        if not target_parents:
+            continue
+        columns = ", ".join(
+            f"ref_{idx} UUID REFERENCES {parent} (id)" for idx, parent in enumerate(target_parents)
+        )
+        db.execute("BEGIN TRANSACTION")
+        try:
+            db.execute(f"CREATE TABLE {ghost_table} ({columns})")
+            db.execute(f"DROP TABLE {ghost_table}")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        db.execute("COMMIT")
+
+
+def _rebuild_table(db: duckdb.DuckDBPyConnection, table: str, ddl: Callable[[str], str]) -> None:
+    columns = [
+        col
+        for (col,) in db.execute(
+            "SELECT column_name FROM duckdb_columns() WHERE table_name = ? ORDER BY column_index",
+            [table],
+        ).fetchall()
+    ]
+    cols = ", ".join(columns)
+    migrated = f"{table}_migrated"
+    db.execute("BEGIN TRANSACTION")
+    try:
+        db.execute(ddl(migrated))
+        db.execute(f"INSERT INTO {migrated} ({cols}) SELECT {cols} FROM {table}")
+        db.execute(f"DROP TABLE {table}")
+        db.execute(f"ALTER TABLE {migrated} RENAME TO {table}")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    db.execute("COMMIT")
+
+
 def _migrate_drop_foreign_keys(db: duckdb.DuckDBPyConnection) -> None:
     """Rebuilds legacy tables carrying foreign keys so edits and orphan deletes can share one
     transaction (ADR 0016). Children are rebuilt before their parents."""
@@ -521,39 +603,25 @@ def _migrate_drop_foreign_keys(db: duckdb.DuckDBPyConnection) -> None:
     }
     if not fk_tables:
         return
-    ordered: tuple[tuple[str, Callable[[str], str]], ...] = (
+    child_tables: tuple[tuple[str, Callable[[str], str]], ...] = (
         ("shot_positions", shot_positions_table),
         ("shots", shots_table),
         ("rallies", rallies_table),
         ("player_anchors", player_anchors_table),
         ("team_ends", team_ends_table),
         ("matches", matches_table),
+    )
+    parent_tables: tuple[tuple[str, Callable[[str], str]], ...] = (
         ("franchise_matches", franchise_matches_table),
         ("teams", teams_table),
     )
-    for table, ddl in ordered:
-        if table not in fk_tables:
-            continue
-        columns = [
-            col
-            for (col,) in db.execute(
-                "SELECT column_name FROM duckdb_columns() "
-                "WHERE table_name = ? ORDER BY column_index",
-                [table],
-            ).fetchall()
-        ]
-        cols = ", ".join(columns)
-        migrated = f"{table}_migrated"
-        db.execute("BEGIN TRANSACTION")
-        try:
-            db.execute(ddl(migrated))
-            db.execute(f"INSERT INTO {migrated} ({cols}) SELECT {cols} FROM {table}")
-            db.execute(f"DROP TABLE {table}")
-            db.execute(f"ALTER TABLE {migrated} RENAME TO {table}")
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
+    for table, ddl in child_tables:
+        if table in fk_tables:
+            _rebuild_table(db, table, ddl)
+    _clear_ghost_foreign_keys(db)
+    for table, ddl in parent_tables:
+        if table in fk_tables:
+            _rebuild_table(db, table, ddl)
 
 
 _RALLY_KEY = "match_id UUID NOT NULL, game_number INTEGER NOT NULL"
