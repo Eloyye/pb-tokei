@@ -23,10 +23,19 @@ const ready: ReviewProps = {
     tracked_segments: 1,
     reviewed: false,
   },
-  games: [{ number: 1, rallies: [{ ...newRally(1, 100), status: "done" }] }],
+  games: [
+    {
+      number: 1,
+      start_frame: null,
+      end_frame: null,
+      rallies: [{ ...newRally(1, 100), status: "done" }],
+    },
+  ],
   saved: true,
 };
-const unfinished: ReviewProps["games"] = [{ number: 1, rallies: [newRally(1, 100)] }];
+const unfinished: ReviewProps["games"] = [
+  { number: 1, start_frame: null, end_frame: null, rallies: [newRally(1, 100)] },
+];
 
 function renderReview(overrides: Partial<ReviewProps> = {}) {
   const queryClient = new QueryClient();

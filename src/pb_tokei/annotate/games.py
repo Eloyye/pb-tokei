@@ -141,15 +141,30 @@ class RallyIO(BaseModel):
 
 
 class GameIO(BaseModel):
+    """A Game: its span on the video (both frames inclusive, or both null with no bounds yet)
+    and its Rallies (ADR 0017)."""
+
     number: int = Field(ge=1)
+    start_frame: int | None = Field(ge=0)
+    end_frame: int | None = Field(ge=0)
     rallies: list[RallyIO]
 
     def to_domain(self) -> Game:
-        return Game(self.number, tuple(_rally(r) for r in self.rallies))
+        return Game(
+            self.number,
+            tuple(_rally(r) for r in self.rallies),
+            start_frame=self.start_frame,
+            end_frame=self.end_frame,
+        )
 
     @classmethod
     def from_domain(cls, game: Game) -> GameIO:
-        return GameIO(number=game.number, rallies=[_rally_io(r) for r in game.rallies])
+        return GameIO(
+            number=game.number,
+            start_frame=game.start_frame,
+            end_frame=game.end_frame,
+            rallies=[_rally_io(r) for r in game.rallies],
+        )
 
 
 def games_from_domain(games: Iterable[Game]) -> list[GameIO]:
@@ -159,6 +174,10 @@ def games_from_domain(games: Iterable[Game]) -> list[GameIO]:
 def frames_in(games: Iterable[GameIO]) -> Iterable[tuple[str, int]]:
     """Every frame the Games refer to, with what it is, for checking against the video."""
     for game in games:
+        if game.start_frame is not None:
+            yield f"Game {game.number} start", game.start_frame
+        if game.end_frame is not None:
+            yield f"Game {game.number} end", game.end_frame
         for rally in game.rallies:
             where = f"Game {game.number} Rally {rally.number}"
             if rally.start_frame is not None:

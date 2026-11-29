@@ -18,6 +18,7 @@ import {
 import { formatScore, type Roster, teamKey, teamOf } from "../lib/rallyLog";
 import { type RuleIssue, timelineIssueMarkers } from "../lib/ruleChecks";
 import { clampFrame, formatTimecode } from "../lib/frames";
+import { boundsOf, type GameEdge, gameEdgeBounds, moveGameEdge, withGameEdge } from "../lib/games";
 import {
   describe,
   moveEdge,
@@ -46,6 +47,7 @@ import { Panel, PanelTitle } from "./Panel";
 
 const TRACKS = [
   { id: "segments", label: "Segments", empty: "No Play Segments marked" },
+  { id: "games", label: "Games", empty: "No Game has frames yet" },
   { id: "rallies", label: "Rallies", empty: "No Rallies yet" },
   { id: "shots", label: "Shots", empty: "No Shots yet" },
   { id: "issues", label: "Issues", empty: "" },
@@ -57,7 +59,8 @@ const MIDDLE_BUTTON_MASK = 4;
 
 type EdgeTarget =
   | { kind: "segment"; start: number }
-  | { kind: "rally"; game: number; rally: number };
+  | { kind: "rally"; game: number; rally: number }
+  | { kind: "game"; game: number };
 
 type EdgeSnapContext =
   | {
@@ -67,7 +70,7 @@ type EdgeSnapContext =
       segmentIndex: number;
     }
   | {
-      kind: "rally";
+      kind: "rally" | "game";
       targets: SnapTarget[];
       bounds: { min: number; max: number } | null;
     };
@@ -133,9 +136,19 @@ function edgeSnapContext(
       }
     }
   }
+  // Games with bounds, by their position among them, so every edge can snap to Game edges.
+  const boundedGames: TimelineSpan[] = [];
+  let draggedGameIndex = -1;
+  games?.forEach((game, gi) => {
+    const bounds = boundsOf(game);
+    if (!bounds) return;
+    if (target.kind === "game" && gi === target.game) draggedGameIndex = boundedGames.length;
+    boundedGames.push({ start: bounds.start_frame, end: bounds.end_frame });
+  });
   const sources = {
     segments: segmentSpans,
     rallies: rallySpans,
+    games: games ? boundedGames : undefined,
     playhead: totalFrames > 0 ? playhead : null,
   };
 
@@ -148,6 +161,15 @@ function edgeSnapContext(
       targets: edgeSnapTargets({ lane: "segment", index: segmentIndex, edge }, sources),
       bounds: clampBounds(segmentEdgeBounds(segments, target.start, edge), maxFrame),
       segmentIndex,
+    };
+  }
+
+  if (target.kind === "game") {
+    if (!games || draggedGameIndex < 0) return null;
+    return {
+      kind: "game",
+      targets: edgeSnapTargets({ lane: "game", index: draggedGameIndex, edge }, sources),
+      bounds: clampBounds(gameEdgeBounds(games, target.game, edge), maxFrame),
     };
   }
 
@@ -194,6 +216,10 @@ export interface TimelineRallies {
   issues?: readonly RuleIssue[];
   onSelectRally: (game: number, rally: number, mode?: "edge-drag") => void;
   onMoveRallyEdge?: (game: number, rally: number, edge: RallyEdge, frame: number) => void;
+  /** Makes a Game the active Game. */
+  onSelectGame?: (game: number) => void;
+  /** Commits a Games lane edge drag (ADR 0017). */
+  onMoveGameEdge?: (game: number, edge: GameEdge, frame: number) => void;
   onSelectEntry: (game: number, rally: number, entry: number) => void;
   onMoveContact?: (game: number, rally: number, entry: number, frame: number) => void;
   onSelectIssue?: (issue: RuleIssue) => void;
@@ -254,6 +280,7 @@ export function Timeline({
   const hasVideo = totalFrames > 0;
   const games = rallyLog?.games;
   const rallyEdgeSource = rallyLog?.onMoveRallyEdge ? games : undefined;
+  const gameEdgeSource = rallyLog?.onMoveGameEdge ? games : undefined;
   const canMoveContact = Boolean(rallyLog?.onMoveContact);
   const showIssues = rallyLog?.issues !== undefined;
 
@@ -332,6 +359,12 @@ export function Timeline({
         if (starting && (game !== rallyLog.selection.game || rally !== rallyLog.selection.rally)) {
           rallyLog.onSelectRally(game, rally, "edge-drag");
         }
+      } else if (drag.target.kind === "game") {
+        if (!rallyLog) return;
+        const result = moveGameEdge(rallyLog.games, drag.target.game, drag.edge, snapped.frame);
+        if (result.frame === null) return;
+        reached = result.frame;
+        reason = result.reason;
       } else if (drag.snap.kind === "segment" && segments) {
         const moved = moveEdge(segments, null, drag.target.start, drag.edge, snapped.frame);
         const seg = moved.segments[drag.snap.segmentIndex];
@@ -456,6 +489,9 @@ export function Timeline({
       if (!commit) return;
       if (drag.target.kind === "segment") {
         onMoveEdge(drag.target.start, drag.edge, drag.frame);
+      } else if (drag.target.kind === "game") {
+        if (drag.pointerFrame === null) rallyLog?.onSelectGame?.(drag.target.game);
+        else rallyLog?.onMoveGameEdge?.(drag.target.game, drag.edge, drag.frame);
       } else if (drag.pointerFrame === null) {
         rallyLog?.onSelectRally(drag.target.game, drag.target.rally);
       } else {
@@ -540,7 +576,8 @@ export function Timeline({
   const openLaneMenu = (event: MouseEvent<HTMLElement>) => {
     // Issue markers keep their own click behavior and aren't empty space.
     if (event.target instanceof Element && event.target.closest("button")) return;
-    onContextMenu?.(event, { kind: "lane" });
+    const gamesLane = event.currentTarget.classList.contains("games");
+    onContextMenu?.(event, gamesLane ? { kind: "games" } : { kind: "lane" });
   };
 
   const edgeHandle = (target: EdgeTarget, edge: RallyEdge, edgeFrame: number) =>
@@ -550,7 +587,12 @@ export function Timeline({
         className={`seg-handle ${edge}`}
         aria-hidden
         onPointerDown={(event) => {
-          const source = target.kind === "segment" ? segments : rallyEdgeSource;
+          const source =
+            target.kind === "segment"
+              ? segments
+              : target.kind === "game"
+                ? gameEdgeSource
+                : rallyEdgeSource;
           if (!source || event.button !== 0 || event.ctrlKey || activeDrag.current) return;
           const snap = edgeSnapContext(target, edge, segments, games, frame, totalFrames);
           if (!snap) return;
@@ -648,6 +690,7 @@ export function Timeline({
     (
       nextView: FrameRange,
       currentRallyEdgeSource: readonly Game[] | undefined,
+      currentGameEdgeSource: readonly Game[] | undefined,
       currentSegments: PlaySegment[] | null,
       contactIsEditable: boolean,
     ) => {
@@ -658,7 +701,12 @@ export function Timeline({
         setPinPreview(undefined);
       }
       if (drag?.kind !== "edge") return;
-      const source = drag.target.kind === "segment" ? currentSegments : currentRallyEdgeSource;
+      const source =
+        drag.target.kind === "segment"
+          ? currentSegments
+          : drag.target.kind === "game"
+            ? currentGameEdgeSource
+            : currentRallyEdgeSource;
       if (drag.source !== source) {
         activeDrag.current = null;
         clearEdgePreview(drag);
@@ -670,8 +718,8 @@ export function Timeline({
     },
   );
   useLayoutEffect(
-    () => syncDrag(view, rallyEdgeSource, segments, canMoveContact),
-    [view, rallyEdgeSource, segments, canMoveContact],
+    () => syncDrag(view, rallyEdgeSource, gameEdgeSource, segments, canMoveContact),
+    [view, rallyEdgeSource, gameEdgeSource, segments, canMoveContact],
   );
 
   const snapGuide =
@@ -843,6 +891,8 @@ export function Timeline({
                     </button>
                   );
                 })
+              ) : track.id === "games" && rallyLog && rallyLog.games.some(boundsOf) ? (
+                gameSpans(rallyLog, view, edgePreview, edgeHandle, selectOnly, onContextMenu)
               ) : track.id === "rallies" && rallyLog && hasFramedRallies(rallyLog.games) ? (
                 rallyClips(rallyLog, view, edgePreview, edgeHandle, selectOnly, onContextMenu)
               ) : track.id === "shots" && rallyLog && hasShots(rallyLog.games) ? (
@@ -944,6 +994,68 @@ function rallyWithPreview(
   return preview && target?.kind === "rally" && target.game === game && target.rally === index
     ? withRallyEdge(rally, preview.edge, preview.frame)
     : rally;
+}
+
+function gameWithPreview(game: Game, index: number, preview: EdgeDrag | undefined): Game {
+  const target = preview?.target;
+  return preview && target?.kind === "game" && target.game === index
+    ? withGameEdge(game, preview.edge, preview.frame)
+    : game;
+}
+
+/** The Games lane: each Game with bounds as a span labelled "Game N", with draggable edges. */
+function gameSpans(
+  rallyLog: TimelineRallies,
+  view: FrameRange,
+  preview: EdgeDrag | undefined,
+  edgeHandle: (target: EdgeTarget, edge: RallyEdge, frame: number) => React.ReactNode,
+  selectOnly: SelectOnly,
+  onContextMenu?: OpenContextMenu,
+) {
+  const { games, selection } = rallyLog;
+  return games.map((original, gi) => {
+    const game = gameWithPreview(original, gi, preview);
+    const bounds = boundsOf(game);
+    if (!bounds) return null;
+    const on = gi === selection.game;
+    const target = { kind: "game", game: gi } as const;
+    const select = () => rallyLog.onSelectGame?.(gi);
+    const label = `Game ${game.number}: frames ${bounds.start_frame}–${bounds.end_frame}`;
+    return (
+      <button
+        // Keyed by position, which an edge drag never changes (Games can't pass each other).
+        key={`game-${gi}`}
+        type="button"
+        aria-pressed={on}
+        aria-label={label}
+        className={`game-span ${on ? "on" : ""}`}
+        style={{
+          left: `${toPercent(view, bounds.start_frame)}%`,
+          width: `${toPercent(view, bounds.end_frame + 1) - toPercent(view, bounds.start_frame)}%`,
+        }}
+        title={
+          rallyLog.onMoveGameEdge
+            ? `${label} (drag an edge to move it; right-click for more)`
+            : label
+        }
+        {...(rallyLog.onMoveGameEdge
+          ? {
+              onPointerDown: (event: PointerEvent<HTMLElement>) => event.stopPropagation(),
+              onClick: select,
+            }
+          : selectOnly(select))}
+        onContextMenu={(event) => onContextMenu?.(event, target)}
+      >
+        <span className="clip-label">Game {game.number}</span>
+        {rallyLog.onMoveGameEdge && (
+          <>
+            {edgeHandle(target, "start", bounds.start_frame)}
+            {edgeHandle(target, "end", bounds.end_frame)}
+          </>
+        )}
+      </button>
+    );
+  });
 }
 
 function rallyClips(

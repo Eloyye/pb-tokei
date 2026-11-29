@@ -23,7 +23,7 @@ import datetime
 import itertools
 import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC
 from enum import StrEnum
@@ -441,8 +441,14 @@ class Rally:
 
 @dataclass(frozen=True)
 class Game:
+    """A Game and its Rallies. `start_frame` and `end_frame` are its span on the video, both
+    inclusive, or both None while it has no bounds yet. Which Game a framed Rally belongs to
+    follows its frames (ADR 0017)."""
+
     number: int  # 1-based within its Match
     rallies: tuple[Rally, ...] = ()
+    start_frame: int | None = None
+    end_frame: int | None = None
 
 
 MAX_STORED_INT = 2**31 - 1
@@ -455,8 +461,10 @@ class RosterMismatchError(ValueError):
 
 def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
     """Raises ValueError unless the Games fit the Match: unique positive Game and Rally numbers,
-    frame bounds in order, every number small enough to store, and every Team and Player one of
-    the Match's."""
+    frame bounds in order, Game spans that don't overlap and follow Game number order, every
+    number small enough to store, and every Team and Player one of the Match's.
+
+    A Rally outside its Game's span is allowed here: the Issues lane flags it (ADR 0017)."""
     teams = {roster.team_a_id, roster.team_b_id}
 
     def storable(value: int | None, what: str) -> None:
@@ -478,6 +486,7 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
                 f"{what}: Player {fact.value} is not in Match {roster.match_id}"
             )
 
+    games = tuple(games)
     for game in games:
         if game.number < 1:
             raise ValueError(f"Game number must be 1 or more: {game.number}")
@@ -485,6 +494,8 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
         if game.number in game_numbers:
             raise ValueError(f"two Games numbered {game.number}")
         game_numbers.add(game.number)
+    _check_game_spans(games, storable)
+    for game in games:
         rally_numbers: set[int] = set()
         for rally in game.rallies:
             where = f"Game {game.number} Rally {rally.number}"
@@ -532,6 +543,36 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
                             f"{where} position: Player {player_id} is not in Match "
                             f"{roster.match_id}"
                         )
+
+
+def _check_game_spans(games: Iterable[Game], storable: Callable[[int | None, str], None]) -> None:
+    """Game bounds are both set or both None, in order, and never overlap. Bounded Games follow
+    Game number order on the video."""
+    previous: Game | None = None
+    for game in sorted(games, key=lambda g: g.number):
+        where = f"Game {game.number}"
+        if (game.start_frame is None) != (game.end_frame is None):
+            raise ValueError(f"{where} needs both a start and an end frame, or neither")
+        if game.start_frame is None or game.end_frame is None:
+            continue
+        storable(game.start_frame, f"{where} start frame")
+        storable(game.end_frame, f"{where} end frame")
+        if game.start_frame < 0:
+            raise ValueError(f"{where} cannot start before frame 0: {game.start_frame}")
+        if game.end_frame < game.start_frame:
+            raise ValueError(
+                f"{where} ends (frame {game.end_frame}) before it starts (frame {game.start_frame})"
+            )
+        if (
+            previous is not None
+            and previous.end_frame is not None
+            and game.start_frame <= previous.end_frame
+        ):
+            raise ValueError(
+                f"{where} (from frame {game.start_frame}) overlaps or comes before "
+                f"Game {previous.number} (to frame {previous.end_frame})"
+            )
+        previous = game
 
 
 @dataclass(frozen=True)

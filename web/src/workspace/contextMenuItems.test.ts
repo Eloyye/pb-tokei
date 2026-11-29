@@ -10,6 +10,8 @@ const targets: ContextMenuTarget[] = [
   { kind: "shot", game: 0, rally: 0, entry: 0 },
   { kind: "gap", game: 0, rally: 0, entry: 1 },
   { kind: "segment", segment: { start_frame: 10, end_frame: 40, camera_view: "main" } },
+  { kind: "game", game: 0 },
+  { kind: "games" },
   { kind: "lane" },
 ];
 
@@ -27,7 +29,7 @@ it.each(targets)("matches the displayed $kind shortcuts to the keymap", (target)
       workspace: target.kind === "segment" ? "calibrate" : "annotate",
       hasVideo: true,
       frame: 20,
-      games: [{ number: 1, rallies: [rally] }],
+      games: [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
       rally,
       entry,
       pending: { start: 5, camera_view: "main" },
@@ -39,6 +41,8 @@ it.each(targets)("matches the displayed $kind shortcuts to the keymap", (target)
       if (label === "End selected Play Segment at playhead") continue;
       // Un-Done deliberately has no key, so Enter stays one-way (#133; tested below).
       if (command.kind === "annotate" && command.action.type === "undone") continue;
+      // Merging and deleting a Game are menu-only.
+      if (command.kind === "annotate" && /^(merge|delete)Game$/.test(command.action.type)) continue;
       expect(shortcut).toBeDefined();
       for (const alias of shortcut!.split(" ")) {
         const keys = alias.split("+");
@@ -66,7 +70,7 @@ describe("Mark Done / Mark In progress", () => {
       workspace,
       hasVideo: true,
       frame: 20,
-      games: [{ number: 1, rallies: [rally] }],
+      games: [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
       rally,
       entry: undefined,
     });
@@ -98,7 +102,7 @@ describe("Split Rally menu item availability", () => {
 
   it("enables Split Rally in Annotate when start < frame <= end and explains why otherwise", () => {
     const rally = { ...newRally(1, 100), end_frame: 300 };
-    const games: Game[] = [{ number: 1, rallies: [rally] }];
+    const games: Game[] = [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }];
     const at = (frame: number, overrides: Partial<Parameters<typeof contextMenuItems>[1]> = {}) =>
       splitItem({
         workspace: "annotate",
@@ -122,14 +126,19 @@ describe("Split Rally menu item availability", () => {
 
     const unseen = newRally(1);
     expect(
-      at(200, { games: [{ number: 1, rallies: [unseen] }], rally: unseen }).disabledReason,
+      at(200, {
+        games: [{ number: 1, start_frame: null, end_frame: null, rallies: [unseen] }],
+        rally: unseen,
+      }).disabledReason,
     ).toBe("An Unseen Rally has no frames");
   });
 
   it("checks later Rallies when splitting an open-ended Rally", () => {
     const open = newRally(1, 100);
     const next = { ...newRally(2, 500), end_frame: 700 };
-    const games: Game[] = [{ number: 1, rallies: [open, next] }];
+    const games: Game[] = [
+      { number: 1, start_frame: null, end_frame: null, rallies: [open, next] },
+    ];
     expect(
       splitItem({
         workspace: "annotate",
@@ -156,8 +165,18 @@ describe("Split Rally menu item availability", () => {
     const g2r2 = newRally(2, 400);
     const g2r3 = { ...newRally(3, 600), end_frame: 750 };
     const games: Game[] = [
-      { number: 1, rallies: [{ ...newRally(1, 10), end_frame: 100 }] },
-      { number: 2, rallies: [{ ...newRally(1, 200), end_frame: 300 }, g2r2, g2r3] },
+      {
+        number: 1,
+        start_frame: null,
+        end_frame: null,
+        rallies: [{ ...newRally(1, 10), end_frame: 100 }],
+      },
+      {
+        number: 2,
+        start_frame: null,
+        end_frame: null,
+        rallies: [{ ...newRally(1, 200), end_frame: 300 }, g2r2, g2r3],
+      },
     ];
     const g2r2Target: ContextMenuTarget = { kind: "rally", game: 1, rally: 1 };
     const at = (frame: number) =>
@@ -176,6 +195,58 @@ describe("Split Rally menu item availability", () => {
   });
 });
 
+describe("Game menus (ADR 0017)", () => {
+  const games: Game[] = [
+    {
+      number: 1,
+      start_frame: 0,
+      end_frame: 499,
+      rallies: [{ ...newRally(1, 100), end_frame: 300 }],
+    },
+    { number: 2, start_frame: 500, end_frame: 999, rallies: [] },
+  ];
+  const items = (target: ContextMenuTarget, frame: number, hasVideo = true) =>
+    contextMenuItems(target, {
+      workspace: "annotate",
+      hasVideo,
+      frame,
+      lastFrame: 999,
+      games,
+      rally: undefined,
+      entry: undefined,
+    }).map(({ label, disabledReason, command }) => ({
+      label,
+      disabledReason,
+      type: command.kind === "annotate" ? command.action.type : command.kind,
+    }));
+
+  it("offers Start Game N + 1, Merge into previous Game and Delete Game on a Game", () => {
+    expect(items({ kind: "game", game: 1 }, 400)).toEqual([
+      { label: "Start Game 2 at playhead", disabledReason: undefined, type: "nextGame" },
+      { label: "Merge into previous Game", disabledReason: undefined, type: "mergeGame" },
+      { label: "Delete Game", disabledReason: undefined, type: "deleteGame" },
+    ]);
+    expect(items({ kind: "game", game: 0 }, 400).map((i) => i.disabledReason)).toEqual([
+      undefined,
+      "Game 1 has no previous Game",
+      "Game 1 still has Rallies",
+    ]);
+  });
+
+  it("says why the next Game can't start inside a Rally or without video", () => {
+    expect(items({ kind: "games" }, 200)).toEqual([
+      {
+        label: "Start Game 2 at playhead",
+        disabledReason:
+          "The playhead (frame 200) is inside G1 R1 (frames 100–300): move it to the Rally's start or past its end",
+        type: "nextGame",
+      },
+    ]);
+    expect(items({ kind: "games" }, 700)[0]!.label).toBe("Start Game 3 at playhead");
+    expect(items({ kind: "games" }, 700, false)[0]!.disabledReason).toBe("Load the video first");
+  });
+});
+
 describe("Timeline lane menu items", () => {
   type Context = Parameters<typeof contextMenuItems>[1];
   const segment: PlaySegment = { start_frame: 100, end_frame: 200, camera_view: "main" };
@@ -189,7 +260,7 @@ describe("Timeline lane menu items", () => {
         workspace: "calibrate",
         hasVideo: true,
         frame: 350,
-        games: [{ number: 1, rallies: [rally] }],
+        games: [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
         rally: undefined,
         entry: undefined,
         ...overrides,
@@ -352,7 +423,7 @@ describe("Timeline lane menu items", () => {
     expect(
       itemByLabel("End selected Rally at playhead", {
         workspace: "annotate",
-        games: [{ number: 1, rallies: [unseen] }],
+        games: [{ number: 1, start_frame: null, end_frame: null, rallies: [unseen] }],
         rally: unseen,
         frame: 200,
       })!.disabledReason,
@@ -388,7 +459,7 @@ describe("Timeline lane menu items", () => {
         workspace: "annotate",
         hasVideo: true,
         frame: 99,
-        games: [{ number: 1, rallies: [rally] }],
+        games: [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
         rally,
         entry: undefined,
       },

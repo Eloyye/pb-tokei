@@ -7,6 +7,7 @@ import {
   SHOT_FIELDS,
   type ShotField,
 } from "./annotate";
+import { boundsOf, gameHoldingRally, rallySpan } from "./games";
 import {
   isGap,
   isRosterTeam,
@@ -73,12 +74,21 @@ export type RuleIssueCode =
   | "server_parity"
   | "returner_parity"
   | "score_backwards"
-  | "score_jump";
+  | "score_jump"
+  | "rally_straddles_game"
+  | "rally_outside_games"
+  | "game_without_bounds";
 
 export type ShotIssueField = Extract<ShotField, "hitter_id" | "contact_kind" | "landing" | "error">;
 export type RallyIssueField = Extract<
   RallyField,
-  "score" | "serving_team_id" | "server_id" | "returner_id" | "referee_call" | "winner_id"
+  | "frames"
+  | "score"
+  | "serving_team_id"
+  | "server_id"
+  | "returner_id"
+  | "referee_call"
+  | "winner_id"
 >;
 export type RuleIssueField = ShotIssueField | RallyIssueField;
 
@@ -968,6 +978,71 @@ function checkGame(roster: Roster, gameIndex: number, game: Game, out: RuleIssue
 }
 
 /**
+ * Game bounds (ADR 0017): a framed Rally must sit inside its Game's span. One that straddles a
+ * Game boundary or falls outside every Game is Red. A Game with no bounds yet is Amber, flagged
+ * on its first Rally; its framed Rallies aren't also flagged as outside every Game.
+ */
+function checkGameBounds(games: readonly Game[], gameIndex: number, out: RuleIssue[]): void {
+  const game = games[gameIndex]!;
+  const emit = (ri: number, code: RuleIssueCode, severity: RuleSeverity, message: string) =>
+    out.push(
+      makeIssue(
+        gameIndex,
+        ri,
+        game.number,
+        game.rallies[ri]!.number,
+        null,
+        null,
+        code,
+        severity,
+        "frames",
+        message,
+      ),
+    );
+  const bounds = boundsOf(game);
+  if (!bounds) {
+    if (game.rallies.length > 0) {
+      emit(
+        0,
+        "game_without_bounds",
+        "amber",
+        `Game ${game.number} has no start or end frame yet, so its Rallies can't be checked against it.`,
+      );
+    }
+    return;
+  }
+  game.rallies.forEach((rally, ri) => {
+    const span = rallySpan(rally);
+    if (!span) return;
+    const [start, end] = span;
+    // Inside its own Game, or inside another that the next edit re-nests it into.
+    if (gameHoldingRally(games, rally) >= 0) return;
+    const frames = start === end ? `frame ${start}` : `frames ${start}–${end}`;
+    const label = `Game ${game.number} Rally ${rally.number} (${frames})`;
+    const crossed = games.find((other) => {
+      const b = boundsOf(other);
+      return b !== null && start <= b.end_frame && b.start_frame <= end;
+    });
+    if (crossed) {
+      const b = boundsOf(crossed)!;
+      emit(
+        ri,
+        "rally_straddles_game",
+        "red",
+        `${label} straddles a boundary of Game ${crossed.number} (frames ${b.start_frame}–${b.end_frame}); a Rally belongs to one Game.`,
+      );
+    } else {
+      emit(
+        ri,
+        "rally_outside_games",
+        "red",
+        `${label} is outside every Game; drag a Game's edge over it on the Games lane.`,
+      );
+    }
+  });
+}
+
+/**
  * Evaluates all rule checks across every Game and Rally of a Match, returning issues in
  * canonical chronological order: Game.number → Rally.number → Rally-level (Inspector field order)
  * → Shot-level (entryIndex order, then Inspector field order).
@@ -975,6 +1050,7 @@ function checkGame(roster: Roster, gameIndex: number, game: Game, out: RuleIssue
 export function checkMatch(games: readonly Game[], roster: Roster): RuleIssue[] {
   const out: RuleIssue[] = [];
   for (let gi = 0; gi < games.length; gi++) {
+    checkGameBounds(games, gi, out);
     checkGame(roster, gi, games[gi]!, out);
   }
   out.sort(compareIssues);

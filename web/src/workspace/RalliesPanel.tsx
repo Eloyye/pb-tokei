@@ -66,7 +66,7 @@ export function RalliesPanel({
           <button
             type="button"
             className="icon-button"
-            title="Start the next Game (Shift+Enter)"
+            title="Start the next Game at the playhead (Shift+Enter)"
             onClick={onAddGame}
           >
             + Game

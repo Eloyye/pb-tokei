@@ -38,6 +38,8 @@ describe("side-out pre-fill", () => {
   it("opens every Game at 0-0-2 and follows Points, second servers and side outs", () => {
     const game: Game = {
       number: 1,
+      start_frame: null,
+      end_frame: null,
       rallies: [
         rally(1, {
           serving_team_id: observed("A"),
@@ -70,6 +72,8 @@ describe("side-out pre-fill", () => {
   it("cascades a changed ruling through Inferred Rallies but never overwrites Observed facts", () => {
     const base: Game = {
       number: 1,
+      start_frame: null,
+      end_frame: null,
       rallies: [
         rally(1, {
           serving_team_id: observed("A"),
@@ -104,6 +108,8 @@ describe("side-out pre-fill", () => {
   it("leaves facts Unknown when the previous Rally's winner isn't known", () => {
     const game: Game = {
       number: 1,
+      start_frame: null,
+      end_frame: null,
       rallies: [rally(1, { serving_team_id: observed("A") }), rally(2)],
     };
     const [, r2] = normalizeGame(game, ROSTER, -1).rallies;
@@ -114,7 +120,12 @@ describe("side-out pre-fill", () => {
   it("syncs the Server and Returner from Shots 1 and 2's Observed hitters", () => {
     const serve = { ...newShot(10), hitter_id: observed("b2") };
     const ret = { ...newShot(40), hitter_id: observed("a1") };
-    const game: Game = { number: 1, rallies: [rally(1, { entries: [serve, ret] })] };
+    const game: Game = {
+      number: 1,
+      start_frame: null,
+      end_frame: null,
+      rallies: [rally(1, { entries: [serve, ret] })],
+    };
     const [r1] = normalizeGame(game, ROSTER, -1).rallies;
     expect(r1!.server_id).toEqual(inferred("b2"));
     expect(r1!.serving_team_id).toEqual(inferred("B"));

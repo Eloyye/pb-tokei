@@ -111,6 +111,7 @@ const MATCH: MatchDetail = {
   original_present: true,
   footage_dir: "/data/footage",
   source_video_path: null,
+  video_frames: null,
   tournament_id: "t-1",
   tour: "ppa",
   franchise_match_id: null,
@@ -158,7 +159,7 @@ function sampleGames(): Game[] {
       },
     ],
   });
-  return [{ number: 1, rallies: [r1] }];
+  return [{ number: 1, start_frame: null, end_frame: null, rallies: [r1] }];
 }
 
 function liveTrackingFrames(): PlayerTrackingFramesOut {
@@ -557,9 +558,16 @@ describe("Court Player Tracking banner", () => {
 
 it("opens Annotate on the first unfinished Rally at its start frame", async () => {
   const games: Game[] = [
-    { number: 1, rallies: [{ ...newRally(1, 100), status: "done" }] },
+    {
+      number: 1,
+      start_frame: null,
+      end_frame: null,
+      rallies: [{ ...newRally(1, 100), status: "done" }],
+    },
     {
       number: 2,
+      start_frame: null,
+      end_frame: null,
       rallies: [
         { ...newRally(1, 400), status: "empty", entries: [newShot(410)] },
         { ...newRally(2, 500), status: "in_progress" },
@@ -575,6 +583,8 @@ it("selects an unfinished Unseen Rally on resume without seeking", async () => {
   const games: Game[] = [
     {
       number: 1,
+      start_frame: null,
+      end_frame: null,
       rallies: [{ ...newRally(1, 100), status: "done" }, newRally(2), newRally(3, 400)],
     },
   ];
@@ -590,7 +600,12 @@ it.each([
   "leaves the playhead alone for $status with resume=$resume",
   async ({ resume, status }) => {
     const games: Game[] = [
-      { number: 1, rallies: [{ ...newRally(1, 100), end_frame: 300, status }] },
+      {
+        number: 1,
+        start_frame: null,
+        end_frame: null,
+        rallies: [{ ...newRally(1, 100), end_frame: 300, status }],
+      },
     ];
     const { container, video } = renderWorkspace("annotate", games, { resume });
     await screen.findByTitle("Game 1 Rally 1: frames 100–300");
@@ -601,7 +616,14 @@ it.each([
 );
 
 it("confirms the saved Rallies from the Assisted Review workspace", async () => {
-  const games: Game[] = [{ number: 1, rallies: [{ ...newRally(1, 100), status: "done" }] }];
+  const games: Game[] = [
+    {
+      number: 1,
+      start_frame: null,
+      end_frame: null,
+      rallies: [{ ...newRally(1, 100), status: "done" }],
+    },
+  ];
   apiMocks.markMatchReviewed.mockResolvedValue(undefined);
   renderWorkspace("review", games, { match: { ...MATCH, annotation_mode: "assisted" } });
   const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "Mark Match reviewed" });
@@ -1927,13 +1949,90 @@ describe("Workspace context menus", () => {
     );
   });
 
+  it("starts the next Game at the playhead with Shift+Enter, merges it back from the Games lane, and undoes both", async () => {
+    const games = sampleGames();
+    games[0] = {
+      ...games[0]!,
+      start_frame: 0,
+      end_frame: 1199,
+      rallies: [...games[0]!.rallies, { ...newRally(2, 600), end_frame: 800 }],
+    };
+    const { container } = renderAnnotateWorkspace(games);
+    const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
+    const rows = await within(rallyList).findAllByRole("button", { name: /R\d/ });
+
+    // Inside Rally 1 (the playhead is on its first Shot), the next Game can't start.
+    fireEvent.click(rows[0]!);
+    fireEvent.keyDown(window, { key: "Enter", code: "Enter", shiftKey: true });
+    expect(
+      screen.getByText(/^The playhead \(frame 120\) is inside G1 R1 \(frames 100–300\)/),
+    ).toBeTruthy();
+    expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+
+    // At Rally 2's start it can: Game 1 ends just before, and Rally 2 moves into Game 2.
+    fireEvent.click(rows[1]!);
+    fireEvent.keyDown(window, { key: "Enter", code: "Enter", shiftKey: true });
+    expect(
+      screen.getByText(
+        "Game 2 starts at frame 600; Game 1 ends at frame 599; 1 Rally moved into it",
+      ),
+    ).toBeTruthy();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const split = apiMocks.replaceGames.mock.lastCall![1];
+    expect(split.map((g) => [g.number, g.start_frame, g.end_frame, g.rallies.length])).toEqual([
+      [1, 0, 599, 1],
+      [2, 600, 1199, 1],
+    ]);
+
+    // Merge Game 2 back from its span's menu on the Games lane.
+    const game2 = await screen.findByLabelText("Game 2: frames 600–1199");
+    const menu = openContextMenu(game2, "Game actions");
+    fireEvent.click(menu.getByRole("menuitem", { name: "Merge into previous Game" }));
+    expect(screen.getByText("Game 2 merged into Game 1 (⌘Z to undo)")).toBeTruthy();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
+    const merged = apiMocks.replaceGames.mock.lastCall![1];
+    expect(merged.map((g) => [g.number, g.start_frame, g.end_frame, g.rallies.length])).toEqual([
+      [1, 0, 1199, 2],
+    ]);
+
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, split));
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
+  });
+
+  it("caps Game 1's end to the server's video_frames when container duration runs longer", async () => {
+    // Video duration is 20s (1200 frames), while OpenCV reports 1195 frames (0..1194).
+    renderWorkspace("annotate", [], { match: { ...MATCH, video_frames: 1195 } });
+    await screen.findByText(/No Rally selected/);
+
+    fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const saved = apiMocks.replaceGames.mock.lastCall![1];
+    expect(saved.map((g) => [g.number, g.start_frame, g.end_frame])).toEqual([[1, 0, 1194]]);
+  });
+
+  it("closes an open Rally inline editor when clicking a Game span on the Games lane", async () => {
+    const games = sampleGames();
+    games[0] = { ...games[0]!, start_frame: 0, end_frame: 1199 };
+    const { container } = renderAnnotateWorkspace(games);
+    const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
+    fireEvent.click(await within(rallyList).findByRole("button", { name: /R1/ }));
+
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    expect(screen.getByRole("textbox", { name: "Score called" })).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("Game 1: frames 0–1199"));
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+  });
+
   it("splits a non-G1-R1 Rally (G2 R2) from its context menu without touching earlier Rallies", async () => {
     const g1r1 = sampleGames()[0]!.rallies[0]!;
     const g2r1 = { ...newRally(1, 350), end_frame: 420 };
     const g2r2 = { ...newRally(2, 450), end_frame: 650 };
     const games: Game[] = [
-      { number: 1, rallies: [g1r1] },
-      { number: 2, rallies: [g2r1, g2r2] },
+      { number: 1, start_frame: null, end_frame: null, rallies: [g1r1] },
+      { number: 2, start_frame: null, end_frame: null, rallies: [g2r1, g2r2] },
     ];
     const { container } = renderAnnotateWorkspace(games);
     const clip = await screen.findByTitle("Game 2 Rally 2: frames 450–650");

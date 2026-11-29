@@ -191,6 +191,64 @@ CREATE TABLE IF NOT EXISTS {name} (
 )"""
 
 
+def games_table(name: str) -> str:
+    """The Games table. A Game's span is inclusive at both ends, or both NULL with no bounds yet.
+    `check_games` keeps spans from overlapping (ADR 0017)."""
+    return f"""
+CREATE TABLE IF NOT EXISTS {name} (
+    match_id UUID NOT NULL,
+    number INTEGER NOT NULL,
+    start_frame INTEGER CHECK (start_frame >= 0),
+    end_frame INTEGER,
+    CHECK ((start_frame IS NULL) = (end_frame IS NULL)),
+    CHECK (start_frame <= end_frame),
+    PRIMARY KEY (match_id, number)
+)"""
+
+
+def _migrate_game_bounds(db: duckdb.DuckDBPyConnection) -> None:
+    """Gives an older `games` table stored bounds (ADR 0017).
+
+    A Game runs from its first framed Rally's start to its last framed Rally's end (an
+    open-ended Rally counts by its start). A Game with no framed Rallies gets no bounds, and so
+    does a Game whose span would overlap an earlier Game's, since Games can't overlap.
+    """
+    has_bounds = db.execute(
+        "SELECT 1 FROM duckdb_columns() WHERE table_name = 'games' AND column_name = 'start_frame'"
+    ).fetchone()
+    if has_bounds is not None:
+        return
+    rows = db.execute(
+        """
+        SELECT g.match_id, g.number, min(r.start_frame), max(coalesce(r.end_frame, r.start_frame))
+        FROM games g
+        LEFT JOIN rallies r
+          ON r.match_id = g.match_id AND r.game_number = g.number AND r.start_frame IS NOT NULL
+        GROUP BY g.match_id, g.number
+        ORDER BY g.match_id, g.number
+        """
+    ).fetchall()
+    migrated: list[tuple[object, int, int | None, int | None]] = []
+    last_end: dict[object, int] = {}
+    for match_id, number, start, end in rows:
+        if start is not None and (match_id not in last_end or start > last_end[match_id]):
+            migrated.append((match_id, number, start, end))
+            last_end[match_id] = end
+        else:
+            migrated.append((match_id, number, None, None))
+    db.execute("BEGIN TRANSACTION")
+    try:
+        db.execute(games_table("games_migrated"))
+        if migrated:
+            db.executemany("INSERT INTO games_migrated VALUES (?, ?, ?, ?)", migrated)
+        db.execute("DROP TABLE games")
+        db.execute("ALTER TABLE games_migrated RENAME TO games")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    db.execute("COMMIT")
+
+
 def rallies_table(name: str) -> str:
     """The Rallies table. `status` is annotation-workflow state that Event Processing ignores, and
     `scoreboard_winner_id` is kept apart from `winner_id` (ADR 0013)."""
@@ -419,6 +477,7 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_rally_status(db)
     _migrate_drop_foreign_keys(db)
     _migrate_players(db)
+    _migrate_game_bounds(db)
 
 
 def players_table(name: str) -> str:
@@ -662,12 +721,7 @@ CREATE TABLE IF NOT EXISTS calibrations (
     PRIMARY KEY (match_id, camera_view, effective_from_frame)
 )""",
     calibration_landmarks_table("calibration_landmarks"),
-    """
-CREATE TABLE IF NOT EXISTS games (
-    match_id UUID NOT NULL,
-    number INTEGER NOT NULL,
-    PRIMARY KEY (match_id, number)
-)""",
+    games_table("games"),
     rallies_table("rallies"),
     shots_table("shots"),
     shot_positions_table("shot_positions"),

@@ -2753,12 +2753,12 @@ fieldset.transport-group {
   min-height: 0;
   display: grid;
   grid-template-columns: 100px minmax(0, 1fr);
-  grid-template-rows: 16px 22px repeat(3, auto) 1fr;
+  grid-template-rows: 16px 22px repeat(4, auto) 1fr;
   user-select: none;
 }
 
 .timeline-body.with-issues {
-  grid-template-rows: 16px 22px repeat(4, auto) 1fr;
+  grid-template-rows: 16px 22px repeat(5, auto) 1fr;
 }
 
 .timeline-timecode {
@@ -2955,6 +2955,37 @@ fieldset.transport-group {
 
 .seg-handle:hover {
   background: var(--accent-soft);
+}
+
+.lane.games {
+  height: 22px;
+}
+
+.game-span {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  z-index: 3;
+  min-width: 3px;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  background: var(--header);
+  color: var(--dim);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.game-span .seg-handle {
+  width: min(7px, calc(3px + 50%));
+}
+
+.game-span.on {
+  border-color: var(--accent);
+  color: var(--text);
 }
 
 .lane.rallies {

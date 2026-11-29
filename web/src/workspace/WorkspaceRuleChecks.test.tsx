@@ -95,6 +95,7 @@ const MATCH: MatchDetail = {
   original_present: true,
   footage_dir: "/data/footage",
   source_video_path: null,
+  video_frames: null,
   tournament_id: "t-1",
   tour: "ppa",
   franchise_match_id: null,
@@ -131,7 +132,7 @@ function sampleGames(): Game[] {
     score: observed({ serving: -1, receiving: 0, server_number: 2 }), // Red Check 8
     serving_team_id: observed("A"),
   });
-  return [{ number: 1, rallies: [r1, r2Unseen] }];
+  return [{ number: 1, start_frame: 0, end_frame: 1_000_000, rallies: [r1, r2Unseen] }];
 }
 
 function renderWorkspace(workspace: "annotate" | "review" | "calibrate", games: Game[]) {
@@ -531,6 +532,8 @@ describe("Workspace live rule checks and F8 navigation", () => {
     const clean: Game[] = [
       {
         number: 1,
+        start_frame: 0,
+        end_frame: 1_000_000,
         rallies: [
           numberShots({
             ...newRally(1, 100),
@@ -560,6 +563,8 @@ describe("Workspace live rule checks and F8 navigation", () => {
     const games: Game[] = [
       {
         number: 1,
+        start_frame: 0,
+        end_frame: 1_000_000,
         rallies: [
           numberShots({
             ...newRally(1, 100),

@@ -78,7 +78,10 @@ describe("editing Rally fields", () => {
   const selection = { game: 0, rally: 0, entry: null };
 
   const withRally = (facts: Partial<Rally> = {}) =>
-    ctx([{ number: 1, rallies: [{ ...newRally(1), ...facts }] }], selection);
+    ctx(
+      [{ number: 1, start_frame: null, end_frame: null, rallies: [{ ...newRally(1), ...facts }] }],
+      selection,
+    );
 
   it("keeps an Inferred Score when it is re-entered, and confirms an Inferred dropdown choice", () => {
     const context = withRally({ score: inferred(score), serving_team_id: inferred("A") });
@@ -194,7 +197,7 @@ describe("framing Rallies", () => {
     expect(rallies).toHaveLength(2);
     expect(rallies[1]).toMatchObject({ number: 2, start_frame: null, end_frame: null });
 
-    const game2 = startNextGame(ctx(edit.games, edit.selection));
+    const game2 = startNextGame(ctx(edit.games, edit.selection, 1000));
     expect(game2.games.map((g) => g.number)).toEqual([1, 2]);
     expect(game2.selection).toEqual({ game: 1, rally: null, entry: null });
     const rally1 = markRallyStart(ctx(game2.games, game2.selection, 2000));
@@ -259,7 +262,9 @@ describe("framing Rallies", () => {
     expect(done.games).toEqual(before);
 
     // An empty Rally that was marked Done still comes back In progress, never Empty.
-    const empty = markRallyDone(ctx([{ number: 1, rallies: [newRally(1)] }], first));
+    const empty = markRallyDone(
+      ctx([{ number: 1, start_frame: null, end_frame: null, rallies: [newRally(1)] }], first),
+    );
     expect(markRallyInProgress(ctx(empty.games, first)).games[0]!.rallies[0]!.status).toBe(
       "in_progress",
     );
@@ -276,7 +281,7 @@ describe("framing Rallies", () => {
       [150, (c) => addShot(c, null)],
       [180, (c) => addShot(c, null)],
       [400, markRallyEnd],
-      [0, startNextGame],
+      [1000, startNextGame],
       [2000, markRallyStart],
     ]);
     const start = { game: 0, rally: 0, entry: 0 };
@@ -292,7 +297,7 @@ describe("framing Rallies", () => {
       [150, (c) => addShot(c, null)],
       [180, (c) => addShot(c, null)],
       [400, markRallyEnd],
-      [0, startNextGame],
+      [1000, startNextGame],
       [2000, markRallyStart],
       [2050, (c) => addShot(c, null)],
     ]);
@@ -351,9 +356,14 @@ describe("dragging Rally edges", () => {
   });
   function gamesWith(target = rally): Game[] {
     return [
-      { number: 1, rallies: [{ ...newRally(1, 100), end_frame: 200 }] },
-      { number: 2, rallies: [newRally(1), target] },
-      { number: 3, rallies: [newRally(1, 600)] },
+      {
+        number: 1,
+        start_frame: null,
+        end_frame: null,
+        rallies: [{ ...newRally(1, 100), end_frame: 200 }],
+      },
+      { number: 2, start_frame: null, end_frame: null, rallies: [newRally(1), target] },
+      { number: 3, start_frame: null, end_frame: null, rallies: [newRally(1, 600)] },
     ];
   }
 
@@ -391,6 +401,8 @@ describe("dragging Rally edges", () => {
     const games: Game[] = [
       {
         number: 1,
+        start_frame: null,
+        end_frame: null,
         rallies: [{ ...newRally(1, 0), end_frame: 40 }, newRally(2, 100), { ...rally, number: 3 }],
       },
     ];
@@ -401,7 +413,14 @@ describe("dragging Rally edges", () => {
   });
 
   it("stops at frame zero and respects an unnumbered Shot's known contact", () => {
-    const games = [{ number: 1, rallies: [{ ...rally, entries: [newShot(330)] }] }];
+    const games = [
+      {
+        number: 1,
+        start_frame: null,
+        end_frame: null,
+        rallies: [{ ...rally, entries: [newShot(330)] }],
+      },
+    ];
     const first = { game: 0, rally: 0, entry: null };
     expect(moveRallyEdge(games, first, "start", -10)).toEqual({
       frame: 0,
@@ -478,11 +497,20 @@ describe("Split Rally at playhead", () => {
 
     // No Rally selected or Unseen Rally or 1-frame Rally are no-ops.
     expect(splitRally(ctx(base.games, NO_SELECTION, 250)).message).toBe("Select a Rally first");
-    const unseen: Game[] = [{ number: 1, rallies: [newRally(1)] }];
+    const unseen: Game[] = [
+      { number: 1, start_frame: null, end_frame: null, rallies: [newRally(1)] },
+    ];
     expect(splitRally(ctx(unseen, { game: 0, rally: 0, entry: null }, 250)).message).toBe(
       "An Unseen Rally has no frames",
     );
-    const singleFrame: Game[] = [{ number: 1, rallies: [{ ...newRally(1, 100), end_frame: 100 }] }];
+    const singleFrame: Game[] = [
+      {
+        number: 1,
+        start_frame: null,
+        end_frame: null,
+        rallies: [{ ...newRally(1, 100), end_frame: 100 }],
+      },
+    ];
     expect(splitRally(ctx(singleFrame, { game: 0, rally: 0, entry: null }, 100)).message).toBe(
       "This Rally is only one frame long",
     );
@@ -525,6 +553,8 @@ describe("Split Rally at playhead", () => {
     const withNext: Game[] = [
       {
         number: 1,
+        start_frame: null,
+        end_frame: null,
         rallies: [open.games[0]!.rallies[0]!, { ...newRally(2, 500), end_frame: 700 }],
       },
     ];
@@ -535,6 +565,8 @@ describe("Split Rally at playhead", () => {
     const tight: Game[] = [
       {
         number: 1,
+        start_frame: null,
+        end_frame: null,
         rallies: [newRally(1, 100), { ...newRally(2, 101), end_frame: 200 }],
       },
     ];
@@ -564,7 +596,7 @@ describe("Split Rally at playhead", () => {
         newShot(260),
       ],
     });
-    const games: Game[] = [{ number: 1, rallies: [rally] }];
+    const games: Game[] = [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }];
     const split = splitRally(ctx(games, { game: 0, rally: 0, entry: null }, 200));
     const [first, second] = split.games[0]!.rallies;
     // Shot 120 and the Gap sitting right at the split stay with the first Rally.
@@ -586,7 +618,11 @@ describe("Split Rally at playhead", () => {
       entries: [{ type: "gap", missing: "odd" }, newShot(250), newShot(300)],
     });
     const leadSplit = splitRally(
-      ctx([{ number: 1, rallies: [leadGapRally] }], { game: 0, rally: 0, entry: null }, 200),
+      ctx(
+        [{ number: 1, start_frame: null, end_frame: null, rallies: [leadGapRally] }],
+        { game: 0, rally: 0, entry: null },
+        200,
+      ),
     );
     expect(leadSplit.games[0]!.rallies[0]!.entries).toEqual([{ type: "gap", missing: "odd" }]);
     const leadSecondShots = leadSplit.games[0]!.rallies[1]!.entries as Shot[];
@@ -645,7 +681,14 @@ describe("Split Rally at playhead", () => {
       server_id: observed("b2"),
       returner_id: inferred("a2"),
     };
-    const games: Game[] = [{ number: 1, rallies: [combined, laterInferred, laterObserved] }];
+    const games: Game[] = [
+      {
+        number: 1,
+        start_frame: null,
+        end_frame: null,
+        rallies: [combined, laterInferred, laterObserved],
+      },
+    ];
 
     const split = splitRally(ctx(games, { game: 0, rally: 0, entry: 0 }, 260));
     const [r1, r2, r3, r4] = split.games[0]!.rallies;
@@ -768,7 +811,9 @@ describe("Split Rally at playhead", () => {
         },
       ],
     });
-    const games: Game[] = [{ number: 1, rallies: [manualRally] }];
+    const games: Game[] = [
+      { number: 1, start_frame: null, end_frame: null, rallies: [manualRally] },
+    ];
     const split = splitRally(ctx(games, { game: 0, rally: 0, entry: 0 }, 200));
     const [r1, r2] = split.games[0]!.rallies;
 
@@ -822,7 +867,11 @@ describe("Split Rally at playhead", () => {
       ],
     });
     const split = splitRally(
-      ctx([{ number: 1, rallies: [rally] }], { game: 0, rally: 0, entry: 0 }, 200),
+      ctx(
+        [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
+        { game: 0, rally: 0, entry: 0 },
+        200,
+      ),
     );
     const [r1, r2] = split.games[0]!.rallies;
     expect(r1!.winner_id).toEqual(UNKNOWN);
@@ -870,7 +919,11 @@ describe("Split Rally at playhead", () => {
       ],
     });
     const bodySplit = splitRally(
-      ctx([{ number: 1, rallies: [bodyHitRally] }], { game: 0, rally: 0, entry: 0 }, 200),
+      ctx(
+        [{ number: 1, start_frame: null, end_frame: null, rallies: [bodyHitRally] }],
+        { game: 0, rally: 0, entry: 0 },
+        200,
+      ),
     );
     const bodyShots = bodySplit.games[0]!.rallies[1]!.entries as Shot[];
     expect(bodyShots[0]!.hitter_id).toEqual(inferred("b1"));
@@ -907,7 +960,11 @@ describe("Split Rally at playhead", () => {
       ],
     });
     const edgeSplit = splitRally(
-      ctx([{ number: 1, rallies: [edgeErrorRally] }], { game: 0, rally: 0, entry: 0 }, 200),
+      ctx(
+        [{ number: 1, start_frame: null, end_frame: null, rallies: [edgeErrorRally] }],
+        { game: 0, rally: 0, entry: 0 },
+        200,
+      ),
     );
     const edgeEntries = edgeSplit.games[0]!.rallies[1]!.entries;
     const kitchenShot = edgeEntries[1] as Shot;
@@ -927,7 +984,11 @@ describe("Split Rally at playhead", () => {
       entries: [newShot(120), unknownBefore, newShot(250), unknownAfter],
     });
     const split = splitRally(
-      ctx([{ number: 1, rallies: [rally] }], { game: 0, rally: 0, entry: 0 }, 200),
+      ctx(
+        [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
+        { game: 0, rally: 0, entry: 0 },
+        200,
+      ),
     );
     const [first, second] = split.games[0]!.rallies;
     expect((first!.entries as Shot[]).map((s) => s.contact_frame.value)).toEqual([120, null]);
@@ -988,7 +1049,12 @@ describe("Shot entry", () => {
   it("M derives Serving Team from Server when Unknown and ignores a Server or Returner on the wrong Team", () => {
     // Serving Team Unknown, Server a1 -> Shot 1 is a1 and Shot 2 is B's first Player (b1).
     const unknownServing: Game[] = [
-      { number: 1, rallies: [{ ...newRally(1, 100), server_id: observed("a1") }] },
+      {
+        number: 1,
+        start_frame: null,
+        end_frame: null,
+        rallies: [{ ...newRally(1, 100), server_id: observed("a1") }],
+      },
     ];
     let state = addShot(ctx(unknownServing, { game: 0, rally: 0, entry: null }, 120), null);
     state = addShot(ctx(state.games, state.selection, 160), null);
@@ -1001,6 +1067,8 @@ describe("Shot entry", () => {
     const wrongServer: Game[] = [
       {
         number: 1,
+        start_frame: null,
+        end_frame: null,
         rallies: [
           { ...newRally(1, 100), serving_team_id: observed("B"), server_id: observed("a1") },
         ],
@@ -1013,6 +1081,8 @@ describe("Shot entry", () => {
     const wrongReturner: Game[] = [
       {
         number: 1,
+        start_frame: null,
+        end_frame: null,
         rallies: [
           {
             ...newRally(1, 100),

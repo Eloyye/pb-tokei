@@ -348,6 +348,7 @@ class MatchDetailOut(MatchOut):
     original_present: bool
     footage_dir: str
     source_video_path: str | None
+    video_frames: int | None
     tour: Tour
     franchise_match_id: UUID | None
     franchise_a_id: UUID | None
@@ -369,6 +370,7 @@ class MatchDetailOut(MatchOut):
         original_present: bool,
         footage_dir: Path,
         source_video_path: Path | None,
+        video_frames: int | None,
         games: tuple[GameProgress, ...],
     ) -> MatchDetailOut:
         players = [
@@ -403,6 +405,7 @@ class MatchDetailOut(MatchOut):
             original_present=original_present,
             footage_dir=str(footage_dir),
             source_video_path=None if source_video_path is None else str(source_video_path),
+            video_frames=video_frames,
             tour=setup.tournament.tour,
             franchise_match_id=None if fm is None else fm.id,
             franchise_a_id=None if fm is None else fm.franchise_a_id,
@@ -620,7 +623,9 @@ class _OpenRallyLog:
     def video(self, source_video: SourceVideo | None) -> _VideoState:
         return _VideoState(source_video, self.db_file)
 
-    def match_views(self, summaries: list[MatchSummary]) -> list[tuple[MatchOut, _VideoState]]:
+    def match_views(
+        self, summaries: list[MatchSummary]
+    ) -> list[tuple[MatchOut, _VideoState, int | None]]:
         """Uses the converted footage on disk and caches changed counts for offline use."""
         views = []
         backfills = []
@@ -651,6 +656,7 @@ class _OpenRallyLog:
                         ),
                     ),
                     video,
+                    summary.source_video_frames,
                 )
             )
 
@@ -691,7 +697,7 @@ class _OpenRallyLog:
                 )
 
         summary, roster, setup, games = self.run(load)
-        [(match, video)] = self.match_views([summary])
+        [(match, video, video_frames)] = self.match_views([summary])
         return MatchDetailOut.from_match(
             match,
             roster,
@@ -701,6 +707,7 @@ class _OpenRallyLog:
             original_present=video.original_present,
             footage_dir=self.db_file.parent / DEFAULT_FOOTAGE_DIR,
             source_video_path=video.source_path,
+            video_frames=video_frames,
             games=games,
         )
 
@@ -1192,7 +1199,7 @@ def create_app(
     @app.get("/api/matches", operation_id="listMatches")
     def list_matches(rally_log: OpenLog) -> list[MatchOut]:
         summaries = rally_log.run(lambda log: log.list_matches())
-        return [match for match, _ in rally_log.match_views(summaries)]
+        return [match for match, _, _ in rally_log.match_views(summaries)]
 
     @app.get("/api/roster", operation_id="getRoster")
     def get_roster(rally_log: OpenLog) -> RosterOut:

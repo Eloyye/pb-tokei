@@ -27,10 +27,12 @@ export interface PlayerControls {
 
 /**
  * Drives a `<video>` by frame number. Every seek goes to a frame's midpoint; while playing, the
- * frame on screen comes from `requestVideoFrameCallback`.
+ * frame on screen comes from `requestVideoFrameCallback`. When the server's frame count is known,
+ * it caps the container duration so a longer audio track never produces frames past the video.
  */
 export function usePlayer(
   videoRef: RefObject<HTMLVideoElement | null>,
+  knownFrames: number | null = null,
 ): [PlayerState, PlayerControls] {
   const [frame, setFrame] = useState(0);
   const [previewFrame, setPreviewFrame] = useState<number | null>(null);
@@ -42,6 +44,7 @@ export function usePlayer(
   const frameRef = useRef(0);
   const previewRef = useRef<number | null>(null);
   const totalRef = useRef(0);
+  const knownFramesRef = useRef<number | null>(knownFrames);
 
   const seek = useCallback(
     (n: number) => {
@@ -118,7 +121,9 @@ export function usePlayer(
     if (!video) return;
 
     const onLoadedMetadata = () => {
-      totalRef.current = frameCount(video.duration);
+      const count = frameCount(video.duration);
+      const cap = knownFramesRef.current;
+      totalRef.current = cap !== null && cap > 0 ? Math.min(count, cap) : count;
       setTotalFrames(totalRef.current);
       seek(0);
     };
@@ -170,6 +175,15 @@ export function usePlayer(
       video.removeEventListener("pause", onPause);
     };
   }, [videoRef, seek]);
+
+  useEffect(() => {
+    knownFramesRef.current = knownFrames;
+    if (knownFrames !== null && knownFrames > 0 && totalRef.current > knownFrames) {
+      totalRef.current = knownFrames;
+      setTotalFrames(knownFrames);
+      if (frameRef.current >= knownFrames) seek(knownFrames - 1);
+    }
+  }, [knownFrames, seek]);
 
   return [
     { frame, previewFrame, totalFrames, playing, speed },

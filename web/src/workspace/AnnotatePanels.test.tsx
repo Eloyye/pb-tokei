@@ -63,6 +63,7 @@ const MATCH: MatchDetail = {
   original_present: true,
   footage_dir: "/data/footage",
   source_video_path: null,
+  video_frames: null,
   tournament_id: "t-1",
   tour: "ppa",
   franchise_match_id: null,
@@ -808,7 +809,9 @@ function gamesWithIssues() {
     score: observed({ serving: -1, receiving: 0, server_number: 2 }), // Red Check 8
     serving_team_id: observed("A"),
   });
-  const games = [{ number: 1, rallies: [r1, r2Open, r3Unseen] }];
+  const games = [
+    { number: 1, start_frame: 0, end_frame: 1_000_000, rallies: [r1, r2Open, r3Unseen] },
+  ];
   return { games, issues: checkMatch(games, ROSTER) };
 }
 
@@ -993,7 +996,7 @@ describe("rule check UI surfaces", () => {
         { ...newShot(170), hitter_id: observed("b1"), contact_kind: observed("bounce") },
       ],
     });
-    const games = [{ number: 1, rallies: [r1] }];
+    const games = [{ number: 1, start_frame: 0, end_frame: 1_000_000, rallies: [r1] }];
     const issues = checkMatch(games, ROSTER);
     const onSelectIssue = vi.fn<(issue: RuleIssue) => void>();
 

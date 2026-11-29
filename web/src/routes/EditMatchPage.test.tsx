@@ -130,6 +130,7 @@ function makeDetail(overrides: Partial<MatchDetail> = {}): MatchDetail {
     original_present: true,
     footage_dir: "/data/footage",
     source_video_path: "/data/footage/abc.webm",
+    video_frames: null,
     players: [
       {
         id: "p-a1",

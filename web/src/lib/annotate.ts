@@ -17,6 +17,21 @@ import type {
 } from "../api/client";
 import { clampCourtPoint } from "./courtView";
 import {
+  boundedNeighbour,
+  boundsOf,
+  extendGameEnd,
+  type GameBounds,
+  type GameEdge,
+  gameAtFrame,
+  lastFramedEnd,
+  moveGameEdge,
+  nestRallies,
+  newGame,
+  planNextGame,
+  rallySpan,
+  withGameEdge,
+} from "./games";
+import {
   contactZoneFor,
   type Fact,
   FRONTCOURT_MAX_Y_FT,
@@ -69,6 +84,8 @@ export interface AnnotateContext {
   roster: Roster;
   /** The playhead. */
   frame: number;
+  /** The video's last frame, when known: a Match's first Game runs to it. */
+  lastFrame?: number | null;
 }
 
 export interface AnnotateEdit {
@@ -237,21 +254,70 @@ function editShot(
 
 // --- Games and Rallies --------------------------------------------------------------------
 
+/** Game 1 runs over the whole video when it is known (ADR 0017). */
 function ensureGame(ctx: AnnotateContext): AnnotateContext {
   if (ctx.games.length > 0) return { ...ctx, selection: clampSelection(ctx.games, ctx.selection) };
-  return { ...ctx, games: [{ number: 1, rallies: [] }], selection: NO_SELECTION };
+  const last = ctx.lastFrame ?? null;
+  const game = newGame(1, last === null ? null : { start_frame: 0, end_frame: last });
+  return { ...ctx, games: [game], selection: NO_SELECTION };
 }
 
-/** Whether `frame` is inside a framed Rally (other than `except`); its index if so. */
-function rallyContaining(rallies: readonly Rally[], frame: number, except: number | null): number {
-  return rallies.findIndex(
-    (r, i) =>
-      i !== except &&
-      r.start_frame !== null &&
-      r.end_frame !== null &&
-      r.start_frame <= frame &&
-      frame <= r.end_frame,
-  );
+/**
+ * After an edit that moves a Rally or a Game boundary, re-nests each framed Rally into the Game
+ * that holds it (ADR 0017) and says when the selected Rally changed Game.
+ */
+function nested(ctx: AnnotateContext, edit: AnnotateEdit): AnnotateEdit {
+  if (edit.games === ctx.games) return edit;
+  const result = nestRallies(edit.games, ctx.roster, edit.selection);
+  if (result.games === edit.games) return edit;
+  const games = [...result.games];
+  const { selection } = result;
+  let message = edit.message;
+  if (selection.rally !== null && selection.game !== edit.selection.game) {
+    const game = games[selection.game]!;
+    message += `${message ? "; " : ""}now ${rallyLabel(game, game.rallies[selection.rally]!)}`;
+  }
+  return { games, selection, message };
+}
+
+/** A framed Rally (other than `except`) whose span holds `frame`, across every Game. */
+function rallyContaining(
+  games: readonly Game[],
+  frame: number,
+  except: { game: number; rally: number } | null,
+): { gameIndex: number; rallyIndex: number; game: Game; rally: Rally } | undefined {
+  for (let gi = 0; gi < games.length; gi++) {
+    const game = games[gi]!;
+    for (let ri = 0; ri < game.rallies.length; ri++) {
+      if (except && gi === except.game && ri === except.rally) continue;
+      const rally = game.rallies[ri]!;
+      const span = rallySpan(rally);
+      if (span && span[0] <= frame && frame <= span[1]) {
+        return { gameIndex: gi, rallyIndex: ri, game, rally };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A framed Rally (other than `except`) starting within `[start, end]`, across every Game. */
+function rallyStartingIn(
+  games: readonly Game[],
+  start: number,
+  end: number,
+  except: { game: number; rally: number },
+): { game: Game; rally: Rally } | undefined {
+  for (let gi = 0; gi < games.length; gi++) {
+    const game = games[gi]!;
+    for (let ri = 0; ri < game.rallies.length; ri++) {
+      if (gi === except.game && ri === except.rally) continue;
+      const rally = game.rallies[ri]!;
+      if (rally.start_frame !== null && rally.start_frame >= start && rally.start_frame <= end) {
+        return { game, rally };
+      }
+    }
+  }
+  return undefined;
 }
 
 /** Moves the Rally at `index` among the framed Rallies by start frame; returns its new index. */
@@ -371,8 +437,15 @@ export function withRallyEdge(rally: Rally, edge: RallyEdge, frame: number): Ral
   return edge === "start" ? { ...rally, start_frame: frame } : { ...rally, end_frame: frame };
 }
 
-/** Commits a Timeline edge drag without changing the selected entry or the Rally's order. */
+/**
+ * Commits a Timeline edge drag without changing the selected entry or the Rally's order in its
+ * Game; the Rally then moves to the Game that holds it, if that changed.
+ */
 export function setRallyEdge(ctx: AnnotateContext, edge: RallyEdge, target: number): AnnotateEdit {
+  return nested(ctx, moveRallyEdgeTo(ctx, edge, target));
+}
+
+function moveRallyEdgeTo(ctx: AnnotateContext, edge: RallyEdge, target: number): AnnotateEdit {
   const { frame, reason } = moveRallyEdge(ctx.games, ctx.selection, edge, target);
   const rally = selectedRally(ctx.games, ctx.selection);
   if (!rally || frame === null) return unchanged(ctx, reason ?? "");
@@ -410,17 +483,34 @@ export function rallyStartTarget(
  */
 export function markRallyStart(input: AnnotateContext): AnnotateEdit {
   const ctx = ensureGame(input);
+  return nested(ctx, startRally(ctx));
+}
+
+function startRally(ctx: AnnotateContext): AnnotateEdit {
   const { frame } = ctx;
-  const gameIndex = ctx.selection.game;
-  const game = ctx.games[gameIndex]!;
   const rallyIndex = ctx.selection.rally;
   const rally = selectedRally(ctx.games, ctx.selection);
-
   const startTarget = rally && rallyStartTarget(rally, frame);
+  const movesSelected = Boolean(rally && rallyIndex !== null && startTarget?.targetsSelectedRally);
+  // A new Rally goes into the Game that holds the playhead; past a later bounded Game it joins
+  // the last bounded Game before the playhead rather than an earlier active Game.
+  const holding = movesSelected ? -1 : gameAtFrame(ctx.games, frame);
+  const lastBefore =
+    movesSelected || holding >= 0
+      ? -1
+      : ctx.games.findLastIndex((g) => g.end_frame !== null && g.end_frame < frame);
+  const gameIndex =
+    holding >= 0
+      ? holding
+      : !movesSelected && lastBefore > ctx.selection.game
+        ? lastBefore
+        : ctx.selection.game;
+  const game = ctx.games[gameIndex]!;
+
   if (rally && rallyIndex !== null && startTarget?.targetsSelectedRally) {
-    const inside = rallyContaining(game.rallies, frame, rallyIndex);
-    if (inside >= 0) {
-      return unchanged(ctx, `Frame ${frame} is inside ${rallyLabel(game, game.rallies[inside]!)}`);
+    const inside = rallyContaining(ctx.games, frame, { game: gameIndex, rally: rallyIndex });
+    if (inside) {
+      return unchanged(ctx, `Frame ${frame} is inside ${rallyLabel(inside.game, inside.rally)}`);
     }
     if (startTarget.disabledReason) {
       return unchanged(ctx, startTarget.disabledReason);
@@ -432,7 +522,11 @@ export function markRallyStart(input: AnnotateContext): AnnotateEdit {
       status: rally.status === "empty" ? "in_progress" : rally.status,
     };
     const at = placeChronologically(rallies, rallyIndex);
-    const games = withGame(ctx, gameIndex, rallies, Math.min(at, rallyIndex) - 1);
+    const games = extendGameEnd(
+      withGame(ctx, gameIndex, rallies, Math.min(at, rallyIndex) - 1),
+      gameIndex,
+      frame,
+    );
     return {
       games,
       selection: { ...ctx.selection, rally: at },
@@ -442,18 +536,18 @@ export function markRallyStart(input: AnnotateContext): AnnotateEdit {
   if (rally && rally.end_frame === null) {
     return unchanged(ctx, "Close this Rally with Shift+O before starting the next");
   }
-  const inside = rallyContaining(game.rallies, frame, null);
-  if (inside >= 0) {
+  const inside = rallyContaining(ctx.games, frame, null);
+  if (inside) {
     return {
-      ...unchanged(ctx, `The playhead is inside ${rallyLabel(game, game.rallies[inside]!)}`),
-      selection: selectRally(ctx.games, gameIndex, inside),
+      ...unchanged(ctx, `The playhead is inside ${rallyLabel(inside.game, inside.rally)}`),
+      selection: selectRally(ctx.games, inside.gameIndex, inside.rallyIndex),
     };
   }
   const rallies = [...game.rallies];
   let at = rallies.findIndex((r) => r.start_frame !== null && r.start_frame > frame);
   if (at < 0) at = rallies.length;
   rallies.splice(at, 0, newRally(at + 1, frame));
-  const games = withGame(ctx, gameIndex, rallies, at - 1);
+  const games = extendGameEnd(withGame(ctx, gameIndex, rallies, at - 1), gameIndex, frame);
   const created = games[gameIndex]!.rallies[at]!;
   return {
     games,
@@ -464,6 +558,10 @@ export function markRallyStart(input: AnnotateContext): AnnotateEdit {
 
 /** `Shift+O`: ends the selected Rally at the playhead. */
 export function markRallyEnd(ctx: AnnotateContext): AnnotateEdit {
+  return nested(ctx, endRally(ctx));
+}
+
+function endRally(ctx: AnnotateContext): AnnotateEdit {
   const { frame, selection } = ctx;
   const rally = selectedRally(ctx.games, selection);
   if (!rally || selection.rally === null) return unchanged(ctx, "Start a Rally with Shift+I first");
@@ -474,23 +572,23 @@ export function markRallyEnd(ctx: AnnotateContext): AnnotateEdit {
     return unchanged(ctx, `A Rally can't end before it starts (frame ${rally.start_frame})`);
   }
   const game = ctx.games[selection.game]!;
-  const inside = rallyContaining(game.rallies, frame, selection.rally);
-  const overlapping = game.rallies.findIndex(
-    (r, i) =>
-      i !== selection.rally &&
-      r.start_frame !== null &&
-      r.start_frame > rally.start_frame! &&
-      r.start_frame <= frame,
-  );
-  if (inside >= 0 || overlapping >= 0) {
-    const other = game.rallies[inside >= 0 ? inside : overlapping]!;
-    return unchanged(ctx, `Rallies can't overlap: ${rallyLabel(game, other)} is in the way`);
+  const except = { game: selection.game, rally: selection.rally };
+  const blocker =
+    rallyContaining(ctx.games, frame, except) ??
+    rallyStartingIn(ctx.games, rally.start_frame, frame, except);
+  if (blocker) {
+    return unchanged(
+      ctx,
+      `Rallies can't overlap: ${rallyLabel(blocker.game, blocker.rally)} is in the way`,
+    );
   }
   const last = lastShotFrame(rally);
   const edit = editRally(ctx, (r) => ({ ...r, end_frame: frame }));
+  const games = extendGameEnd(edit.games, selection.game, frame);
   const label = rallyLabel(game, rally);
   return {
     ...edit,
+    games,
     message:
       last !== null && frame < last
         ? `${label} now ends at frame ${frame}, before its last Shot (frame ${last})`
@@ -598,6 +696,10 @@ function recomputeSplitShots(roster: Roster, rally: Rally): Rally {
  * and non-Observed facts on the second Rally and every later Rally in the Game are recomputed.
  */
 export function splitRally(ctx: AnnotateContext): AnnotateEdit {
+  return nested(ctx, splitRallyAt(ctx));
+}
+
+function splitRallyAt(ctx: AnnotateContext): AnnotateEdit {
   const { frame, selection, roster } = ctx;
   const reason = splitRallyReason(ctx.games, selection, frame);
   if (reason) return unchanged(ctx, reason);
@@ -688,13 +790,104 @@ export function insertUnseenRally(input: AnnotateContext): AnnotateEdit {
   };
 }
 
-/** `Shift+Enter`: starts Game N + 1 and makes it the active Game. */
+/**
+ * `Shift+Enter`: Start Game N + 1 at the playhead. Ends the current Game on the frame before the
+ * playhead, starts the new Game there and moves the framed Rallies after the playhead, with their
+ * Unseen neighbours, into it. Blocked while the playhead is inside a Rally (ADR 0017).
+ */
 export function startNextGame(ctx: AnnotateContext): AnnotateEdit {
-  const number = ctx.games.length + 1;
+  const plan = planNextGame(ctx.games, ctx.frame, ctx.lastFrame ?? null);
+  if (!plan.ok) return unchanged(ctx, plan.reason);
+  const edit = nested(ctx, {
+    games: plan.games,
+    selection: { game: plan.created, rally: null, entry: null },
+    message: "",
+  });
+  const created = edit.games[plan.created]!;
+  const ended = plan.ended === null ? undefined : edit.games[plan.ended];
+  const moved = created.rallies.length;
+  const parts = [
+    `Game ${created.number} starts at frame ${created.start_frame ?? ctx.frame}`,
+    ...(ended ? [`Game ${ended.number} ends at frame ${ended.end_frame}`] : []),
+    moved > 0
+      ? `${moved} ${moved === 1 ? "Rally" : "Rallies"} moved into it`
+      : "Shift+I starts its Rally 1 at 0-0-2",
+  ];
+  return { ...edit, message: parts.join("; ") };
+}
+
+/** Commits a Games lane edge drag; Rallies then move to the Game that holds them. */
+export function setGameEdge(
+  ctx: AnnotateContext,
+  gameIndex: number,
+  edge: GameEdge,
+  target: number,
+): AnnotateEdit {
+  const { frame, reason } = moveGameEdge(ctx.games, gameIndex, edge, target);
+  const game = ctx.games[gameIndex];
+  if (!game || frame === null) return unchanged(ctx, reason ?? "");
+  const current = edge === "start" ? game.start_frame : game.end_frame;
+  if (current === frame) return unchanged(ctx, reason ?? `Game ${game.number} unchanged`);
+  const games = [...ctx.games];
+  games[gameIndex] = withGameEdge(game, edge, frame);
+  const edit = nested(ctx, { games, selection: ctx.selection, message: "" });
+  return { ...edit, message: reason ?? `Game ${game.number} ${edge}s at frame ${frame}` };
+}
+
+/**
+ * Merge into previous Game: the previous Game's end extends over this Game, this Game's Rallies
+ * follow the previous Game's (side-out facts recomputed), and the Games are renumbered.
+ */
+export function mergeIntoPreviousGame(ctx: AnnotateContext, gameIndex: number): AnnotateEdit {
+  const game = ctx.games[gameIndex];
+  if (!game) return unchanged(ctx, "No such Game");
+  if (gameIndex === 0) return unchanged(ctx, `Game ${game.number} has no previous Game`);
+  const previous = ctx.games[gameIndex - 1]!;
+  const earlier = boundsOf(previous);
+  const later = boundsOf(game);
+  let bounds: GameBounds | null;
+  if (earlier && later) {
+    bounds = { start_frame: earlier.start_frame, end_frame: later.end_frame };
+  } else if (earlier) {
+    const rallyEnd = lastFramedEnd([game]);
+    const nextBounded = ctx.games[boundedNeighbour(ctx.games, gameIndex, 1)];
+    const maxEnd = nextBounded ? nextBounded.start_frame! - 1 : Infinity;
+    const endFrame =
+      rallyEnd === null
+        ? earlier.end_frame
+        : Math.min(Math.max(earlier.end_frame, rallyEnd), maxEnd);
+    bounds = { start_frame: earlier.start_frame, end_frame: endFrame };
+  } else {
+    bounds = later;
+  }
+  const merged = normalizeGame(
+    {
+      ...previous,
+      start_frame: bounds?.start_frame ?? null,
+      end_frame: bounds?.end_frame ?? null,
+      rallies: renumberRallies([...previous.rallies, ...game.rallies]),
+    },
+    ctx.roster,
+    previous.rallies.length - 1,
+  );
+  const games = renumberGames(
+    ctx.games.flatMap((g, i) => (i === gameIndex ? [] : i === gameIndex - 1 ? [merged] : [g])),
+  );
+  const { selection } = ctx;
+  const moved =
+    selection.game === gameIndex
+      ? {
+          game: gameIndex - 1,
+          rally: selection.rally === null ? null : selection.rally + previous.rallies.length,
+          entry: selection.rally === null ? null : selection.entry,
+        }
+      : selection.game > gameIndex
+        ? { ...selection, game: selection.game - 1 }
+        : selection;
+  const edit = nested(ctx, { games, selection: moved, message: "" });
   return {
-    games: [...ctx.games, { number, rallies: [] }],
-    selection: { game: ctx.games.length, rally: null, entry: null },
-    message: `Game ${number} started: Shift+I starts its Rally 1 at 0-0-2`,
+    ...edit,
+    message: `Game ${game.number} merged into Game ${previous.number} (⌘Z to undo)`,
   };
 }
 

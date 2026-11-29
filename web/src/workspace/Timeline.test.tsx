@@ -213,6 +213,8 @@ function renderRallies(
     games: [
       {
         number: 1,
+        start_frame: null,
+        end_frame: null,
         rallies: [
           numberShots({
             ...newRally(1, 450),
@@ -460,6 +462,116 @@ describe("Timeline Rally edge drags", () => {
   });
 });
 
+function renderGames() {
+  const onSelectGame = vi.fn<NonNullable<TimelineRallies["onSelectGame"]>>();
+  const onMoveGameEdge = vi.fn<NonNullable<TimelineRallies["onMoveGameEdge"]>>();
+  const onContextMenu = vi.fn<NonNullable<TimelineProps["onContextMenu"]>>();
+  const log: TimelineRallies = {
+    roster: ROSTER,
+    selection: { game: 1, rally: null, entry: null },
+    games: [
+      { number: 1, start_frame: 400, end_frame: 599, rallies: [newRally(1, 450)] },
+      { number: 2, start_frame: 700, end_frame: 900, rallies: [] },
+      { number: 3, start_frame: null, end_frame: null, rallies: [] },
+    ],
+    onSelectRally: vi.fn<TimelineRallies["onSelectRally"]>(),
+    onMoveRallyEdge: vi.fn<NonNullable<TimelineRallies["onMoveRallyEdge"]>>(),
+    onSelectEntry: vi.fn<TimelineRallies["onSelectEntry"]>(),
+    onSelectGame,
+    onMoveGameEdge,
+  };
+  log.games[0]!.rallies[0]!.end_frame = 550;
+  const view = render(
+    <Timeline
+      view={{ start: 400, end: 1000 }}
+      onViewChange={vi.fn<() => void>()}
+      frame={800}
+      totalFrames={3000}
+      playing={false}
+      onSeek={vi.fn<() => void>()}
+      onZoom={vi.fn<() => void>()}
+      focused={false}
+      segments={[]}
+      pending={null}
+      onMoveEdge={vi.fn<() => void>()}
+      onPreviewEdge={vi.fn<() => void>()}
+      onContextMenu={onContextMenu}
+      rallyLog={log}
+    />,
+  );
+  const ruler = view.container.querySelector<HTMLElement>(".ruler")!;
+  vi.spyOn(ruler, "getBoundingClientRect").mockReturnValue(
+    DOMRect.fromRect({ x: 100, width: 600, height: 22 }),
+  );
+  return { ...view, onSelectGame, onMoveGameEdge, onContextMenu };
+}
+
+describe("Timeline Games lane", () => {
+  it("draws each Game with bounds as a labelled span, above the Rallies", () => {
+    const { container } = renderGames();
+    const spans = [...container.querySelectorAll<HTMLElement>(".lane.games .game-span")];
+    expect(spans.map((s) => s.textContent)).toEqual(["Game 1", "Game 2"]);
+    expect(spans[0]!.getAttribute("aria-label")).toBe("Game 1: frames 400–599");
+    expect(spans[1]!.getAttribute("aria-pressed")).toBe("true");
+    expect(Number.parseFloat(spans[1]!.style.left)).toBeCloseTo((300 / 600) * 100);
+    const heads = [...container.querySelectorAll(".track-head")].map((h) => h.textContent);
+    expect(heads.indexOf("Games")).toBe(heads.indexOf("Rallies") - 1);
+  });
+
+  it("stops an edge at the neighbouring Game and commits the clamped frame", () => {
+    const { container, onMoveGameEdge } = renderGames();
+    const game1 = screen.getByLabelText("Game 1: frames 400–599");
+    const handle = game1.querySelector(".seg-handle.end")!;
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 299 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 450 });
+    // The preview shows the edge held back before Game 2.
+    expect(container.querySelector(".game-span")!.getAttribute("aria-label")).toBe(
+      "Game 1: frames 400–699",
+    );
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 450 });
+    expect(onMoveGameEdge).toHaveBeenCalledExactlyOnceWith(0, "end", 699);
+  });
+
+  it("stops at a Rally's edge rather than splitting it", () => {
+    const { onMoveGameEdge } = renderGames();
+    const handle = screen
+      .getByLabelText("Game 1: frames 400–599")
+      .querySelector(".seg-handle.end")!;
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 299 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 200 });
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 200 });
+    expect(onMoveGameEdge).toHaveBeenCalledExactlyOnceWith(0, "end", 550);
+  });
+
+  it("snaps a Game edge to a Rally's edge and to the next Game, with a guide line", () => {
+    const { container, onMoveGameEdge } = renderGames();
+    const handle = screen
+      .getByLabelText("Game 1: frames 400–599")
+      .querySelector(".seg-handle.end")!;
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 299 });
+    // 4 px left of Rally 1's visual end (frame 551): Game 1 ends with the Rally, at 550.
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 247 });
+    const guide = () => container.querySelector<HTMLElement>(".snap-guide");
+    expect(Number.parseFloat(guide()!.style.left)).toBeCloseTo((151 / 600) * 100);
+    // 5 px before Game 2's start (frame 700): Game 1 ends just before it.
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 395 });
+    expect(Number.parseFloat(guide()!.style.left)).toBeCloseTo((300 / 600) * 100);
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 395 });
+    expect(onMoveGameEdge).toHaveBeenCalledExactlyOnceWith(0, "end", 699);
+  });
+
+  it("selects a Game on click and opens Game and lane menus", () => {
+    const { container, onSelectGame, onContextMenu } = renderGames();
+    const game2 = screen.getByLabelText("Game 2: frames 700–900");
+    fireEvent.click(game2);
+    expect(onSelectGame).toHaveBeenCalledExactlyOnceWith(1);
+    fireEvent.contextMenu(game2);
+    expect(onContextMenu).toHaveBeenLastCalledWith(expect.anything(), { kind: "game", game: 1 });
+    fireEvent.contextMenu(container.querySelector(".lane.games")!);
+    expect(onContextMenu).toHaveBeenLastCalledWith(expect.anything(), { kind: "games" });
+  });
+});
+
 // View is [400, 1000) across 600 px (1 px/frame), starting at x = 100.
 function xForFrame(f: number): number {
   return 100 + (f - 400);
@@ -612,6 +724,8 @@ function sampleGames(): Game[] {
   return [
     {
       number: 1,
+      start_frame: null,
+      end_frame: null,
       rallies: [
         numberShots({
           ...newRally(1, 100),

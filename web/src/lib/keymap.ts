@@ -189,6 +189,8 @@ export type AnnotateAction =
   | { type: "done" }
   | { type: "undone" }
   | { type: "nextGame" }
+  | { type: "mergeGame"; game: number }
+  | { type: "deleteGame"; game: number }
   | { type: "addShot" }
   | { type: "shotClass"; value: "soft" | "hard" | "lob" | "overhead" }
   | { type: "contactKind"; value: "volley" | "bounce" }

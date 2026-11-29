@@ -67,6 +67,7 @@ function makeMatchDetail(match: Match, overrides: Partial<MatchDetail> = {}): Ma
     original_present: false,
     footage_dir: "/data/footage",
     source_video_path: null,
+    video_frames: null,
     games: [],
     tour: "ppa",
     franchise_match_id: null,

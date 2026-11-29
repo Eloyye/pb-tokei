@@ -1,6 +1,7 @@
 import type { MouseEvent } from "react";
 import type { Game, PlaySegment, Rally, RallyEntry } from "../api/client";
 import { rallyStartTarget, splitRallyReason } from "../lib/annotate";
+import { nextGameLabel, planNextGame } from "../lib/games";
 import type { AnnotateAction, SegmentAction } from "../lib/keymap";
 import { type PendingSegment, segmentSplitBlocker } from "../lib/segments";
 import type { OperatorWorkspace } from "../lib/workspaces";
@@ -9,6 +10,8 @@ export type ContextMenuTarget =
   | { kind: "rally"; game: number; rally: number }
   | { kind: "shot" | "gap"; game: number; rally: number; entry: number }
   | { kind: "segment"; segment: PlaySegment }
+  | { kind: "game"; game: number }
+  | { kind: "games" }
   | { kind: "lane" };
 
 export type OpenContextMenu = (event: MouseEvent<HTMLElement>, target: ContextMenuTarget) => void;
@@ -32,6 +35,8 @@ export const CONTEXT_MENU_LABELS: Record<ContextMenuTarget["kind"], string> = {
   shot: "Shot actions",
   gap: "Observation Gap actions",
   segment: "Play Segment actions",
+  game: "Game actions",
+  games: "Games lane actions",
   lane: "Timeline actions",
 };
 
@@ -41,6 +46,7 @@ export function contextMenuItems(
     workspace,
     hasVideo,
     frame,
+    lastFrame = null,
     games,
     rally,
     entry,
@@ -50,6 +56,8 @@ export function contextMenuItems(
     workspace: OperatorWorkspace;
     hasVideo: boolean;
     frame: number;
+    /** The video's last frame, when known. */
+    lastFrame?: number | null;
     games: readonly Game[];
     rally: Rally | undefined;
     entry: RallyEntry | undefined;
@@ -101,7 +109,37 @@ export function contextMenuItems(
     disabledReason: segmentOnly ?? options.reason,
   });
 
+  const nextGame = () => {
+    const plan = planNextGame(games, frame, lastFrame);
+    return annotate(
+      nextGameLabel(plan),
+      "Shift+Enter",
+      { type: "nextGame" },
+      noVideo ?? (plan.ok ? undefined : plan.reason),
+    );
+  };
+
   switch (target.kind) {
+    case "game": {
+      const game = games[target.game];
+      return [
+        nextGame(),
+        annotate(
+          "Merge into previous Game",
+          undefined,
+          { type: "mergeGame", game: target.game },
+          target.game === 0 ? `Game ${game?.number ?? 1} has no previous Game` : undefined,
+        ),
+        annotate(
+          "Delete Game",
+          undefined,
+          { type: "deleteGame", game: target.game },
+          game && game.rallies.length > 0 ? `Game ${game.number} still has Rallies` : undefined,
+        ),
+      ];
+    }
+    case "games":
+      return [nextGame()];
     case "rally":
       return [
         annotate(
