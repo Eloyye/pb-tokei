@@ -178,6 +178,7 @@ beforeEach(() => {
     tracked_segments: 0,
     progress: 0,
     spans: [],
+    queue: [],
     error: null,
     opposite_end_flip_y_ft: 2.0,
   });

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { Game, RallyEntry } from "../api/client";
+import type { Game, PlaySegment, RallyEntry } from "../api/client";
 import { annotateKeyAction, segmentKeyAction } from "../lib/keymap";
 import { newRally } from "../lib/rallyLog";
+import type { PendingSegment } from "../lib/segments";
 import { contextMenuItems, type ContextMenuTarget } from "./contextMenuItems";
 
 const targets: ContextMenuTarget[] = [
@@ -31,9 +32,13 @@ it.each(targets)("matches the displayed $kind shortcuts to the keymap", (target)
       games: [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
       rally,
       entry,
+      pending: { start: 5, camera_view: "main" },
+      selectedSegment: { start_frame: 10, end_frame: 40, camera_view: "main" },
     });
-    for (const { command, shortcut } of items) {
+    for (const { label, command, shortcut } of items) {
       if (command.kind !== "annotate" && command.kind !== "segment") continue;
+      // Keyboard Shift+O follows the pending/playhead segment, never the selected clip.
+      if (label === "End selected Play Segment at playhead") continue;
       // Un-Done deliberately has no key, so Enter stays one-way (#133; tested below).
       if (command.kind === "annotate" && command.action.type === "undone") continue;
       // Merging and deleting a Game are menu-only.
@@ -239,5 +244,226 @@ describe("Game menus (ADR 0017)", () => {
     ]);
     expect(items({ kind: "games" }, 700)[0]!.label).toBe("Start Game 3 at playhead");
     expect(items({ kind: "games" }, 700, false)[0]!.disabledReason).toBe("Load the video first");
+  });
+});
+
+describe("Timeline lane menu items", () => {
+  type Context = Parameters<typeof contextMenuItems>[1];
+  const segment: PlaySegment = { start_frame: 100, end_frame: 200, camera_view: "main" };
+  const pending: PendingSegment = { start: 300, camera_view: "sideline" };
+  const rally = { ...newRally(1, 100), end_frame: 250 };
+
+  const laneItems = (overrides: Partial<Context> = {}) =>
+    contextMenuItems(
+      { kind: "lane" },
+      {
+        workspace: "calibrate",
+        hasVideo: true,
+        frame: 350,
+        games: [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
+        rally: undefined,
+        entry: undefined,
+        ...overrides,
+      },
+    );
+
+  const itemByLabel = (label: string, overrides: Partial<Context> = {}) =>
+    laneItems(overrides).find((item) => item.label === label);
+
+  it("omits conditional end items when nothing is pending or selected", () => {
+    expect(laneItems().map((item) => item.label)).toEqual([
+      "Fit Rally",
+      "Fit video",
+      "Rally start at playhead",
+      "Play Segment start at playhead",
+    ]);
+  });
+
+  it("offers Play Segment start at playhead in Calibrate and explains when disabled", () => {
+    const enabled = itemByLabel("Play Segment start at playhead", { workspace: "calibrate" })!;
+    expect(enabled.shortcut).toBe("Shift+I");
+    expect(enabled.command).toEqual({ kind: "segment", action: { type: "markIn" } });
+    expect(enabled.disabledReason).toBeUndefined();
+
+    expect(
+      itemByLabel("Play Segment start at playhead", { workspace: "annotate" })!.disabledReason,
+    ).toBe("Available in Calibrate");
+    expect(
+      itemByLabel("Play Segment start at playhead", { workspace: "review" })!.disabledReason,
+    ).toBe("Available in Calibrate");
+    expect(
+      itemByLabel("Play Segment start at playhead", { workspace: "calibrate", hasVideo: false })!
+        .disabledReason,
+    ).toBe("Load the video first");
+  });
+
+  it("offers End pending Play Segment at playhead when a segment is pending", () => {
+    expect(itemByLabel("End pending Play Segment at playhead")).toBeUndefined();
+
+    const forward = itemByLabel("End pending Play Segment at playhead", { pending, frame: 350 })!;
+    expect(forward.shortcut).toBe("Shift+O");
+    expect(forward.command).toEqual({ kind: "segment", action: { type: "markOut" } });
+    expect(forward.disabledReason).toBeUndefined();
+
+    // Closing a pending Play Segment works backwards too (markOut uses min/max).
+    expect(
+      itemByLabel("End pending Play Segment at playhead", { pending, frame: 250 })!.disabledReason,
+    ).toBeUndefined();
+
+    expect(
+      itemByLabel("End pending Play Segment at playhead", { pending, workspace: "annotate" })!
+        .disabledReason,
+    ).toBe("Available in Calibrate");
+    expect(
+      itemByLabel("End pending Play Segment at playhead", { pending, workspace: "review" })!
+        .disabledReason,
+    ).toBe("Available in Calibrate");
+    expect(
+      itemByLabel("End pending Play Segment at playhead", { pending, hasVideo: false })!
+        .disabledReason,
+    ).toBe("Load the video first");
+  });
+
+  it("offers End selected Play Segment at playhead with start-frame and workspace guards", () => {
+    expect(itemByLabel("End selected Play Segment at playhead")).toBeUndefined();
+
+    const atStart = itemByLabel("End selected Play Segment at playhead", {
+      selectedSegment: segment,
+      frame: 100,
+    })!;
+    expect(atStart.shortcut).toBeUndefined();
+    expect(atStart.command).toEqual({
+      kind: "segment",
+      action: { type: "markOut" },
+      segment,
+    });
+    expect(atStart.disabledReason).toBeUndefined();
+
+    expect(
+      itemByLabel("End selected Play Segment at playhead", {
+        selectedSegment: segment,
+        frame: 250,
+      })!.disabledReason,
+    ).toBeUndefined();
+
+    expect(
+      itemByLabel("End selected Play Segment at playhead", {
+        selectedSegment: segment,
+        frame: 99,
+      })!.disabledReason,
+    ).toBe("Move the playhead to or after this Play Segment’s start");
+
+    expect(
+      itemByLabel("End selected Play Segment at playhead", {
+        selectedSegment: segment,
+        workspace: "annotate",
+        frame: 99,
+      })!.disabledReason,
+    ).toBe("Available in Calibrate");
+    expect(
+      itemByLabel("End selected Play Segment at playhead", {
+        selectedSegment: segment,
+        workspace: "review",
+      })!.disabledReason,
+    ).toBe("Available in Calibrate");
+    expect(
+      itemByLabel("End selected Play Segment at playhead", {
+        selectedSegment: segment,
+        hasVideo: false,
+        frame: 99,
+      })!.disabledReason,
+    ).toBe("Load the video first");
+  });
+
+  it("keeps End pending and End selected Play Segment distinct when both are active", () => {
+    const items = laneItems({ pending, selectedSegment: segment, frame: 250 });
+    const endPending = items.find((item) => item.label === "End pending Play Segment at playhead")!;
+    const endSelected = items.find(
+      (item) => item.label === "End selected Play Segment at playhead",
+    )!;
+    expect(endPending.command).toEqual({ kind: "segment", action: { type: "markOut" } });
+    expect(endSelected.command).toEqual({
+      kind: "segment",
+      action: { type: "markOut" },
+      segment,
+    });
+  });
+
+  it("offers End selected Rally at playhead with workspace, video, unframed and start guards", () => {
+    expect(
+      itemByLabel("End selected Rally at playhead", { workspace: "annotate" }),
+    ).toBeUndefined();
+
+    const enabled = itemByLabel("End selected Rally at playhead", {
+      workspace: "annotate",
+      rally,
+      frame: 100,
+    })!;
+    expect(enabled.shortcut).toBe("Shift+O");
+    expect(enabled.command).toEqual({ kind: "annotate", action: { type: "rallyEnd" } });
+    expect(enabled.disabledReason).toBeUndefined();
+
+    expect(
+      itemByLabel("End selected Rally at playhead", {
+        workspace: "annotate",
+        rally: newRally(1, 100),
+        frame: 200,
+      })!.disabledReason,
+    ).toBeUndefined();
+
+    expect(
+      itemByLabel("End selected Rally at playhead", {
+        workspace: "annotate",
+        rally,
+        frame: 99,
+      })!.disabledReason,
+    ).toBe("Move the playhead to or after this Rally’s start");
+
+    const unseen = newRally(1);
+    expect(
+      itemByLabel("End selected Rally at playhead", {
+        workspace: "annotate",
+        games: [{ number: 1, start_frame: null, end_frame: null, rallies: [unseen] }],
+        rally: unseen,
+        frame: 200,
+      })!.disabledReason,
+    ).toBe("Select a framed Rally first");
+
+    expect(
+      itemByLabel("End selected Rally at playhead", {
+        workspace: "calibrate",
+        rally,
+        frame: 99,
+      })!.disabledReason,
+    ).toBe("Available in Annotate");
+    expect(
+      itemByLabel("End selected Rally at playhead", {
+        workspace: "review",
+        rally,
+      })!.disabledReason,
+    ).toBe("Available in Annotate");
+    expect(
+      itemByLabel("End selected Rally at playhead", {
+        workspace: "annotate",
+        hasVideo: false,
+        rally,
+        frame: 99,
+      })!.disabledReason,
+    ).toBe("Load the video first");
+  });
+
+  it("guards Rally end at playhead on the Rally menu when playhead is before start", () => {
+    const end = contextMenuItems(
+      { kind: "rally", game: 0, rally: 0 },
+      {
+        workspace: "annotate",
+        hasVideo: true,
+        frame: 99,
+        games: [{ number: 1, start_frame: null, end_frame: null, rallies: [rally] }],
+        rally,
+        entry: undefined,
+      },
+    ).find((item) => item.label === "Rally end at playhead")!;
+    expect(end.disabledReason).toBe("Move the playhead to or after this Rally’s start");
   });
 });

@@ -4,17 +4,18 @@ import type {
   PlayerAnchor,
   PlayerTrackingFrameOut,
   PlayerTrackingOut,
+  PlaySegment,
+  ReorderTrackingIn,
   TeamEnd,
 } from "../api/client";
 import type { Point } from "../lib/calibrations";
 import { nearTeamKeyFor, playerInitialsMap, settledLabel, zoneShortLabel } from "../lib/players";
-import { VIEW_LABELS } from "../lib/segments";
 import { CourtDiagram, type CourtNavigation, type CourtPlayerDot } from "./CourtDiagram";
 import { CourtViewControls } from "./CourtViewControls";
+import { PlayerTrackingQueue } from "./PlayerTrackingQueue";
 
 /**
- * `Calibrate → Players` tab: tracking trigger/cancel with active device badge & per-segment
- * status, 4-Player checklist (Zone, Settled, certainty, selection), 1-click Swap A / Swap B /
+ * `Calibrate → Players` tab: Play Segment queue, 4-Player checklist (Zone, Settled, certainty, selection), 1-click Swap A / Swap B /
  * Swap ends controls, interactive Court diagram preview, and anchor / end-change lists.
  */
 export function PlayersPanel({
@@ -26,8 +27,12 @@ export function PlayersPanel({
   teamEnds,
   selectedPlayerId,
   onSelectPlayer,
+  queueBusy,
+  queueError,
+  onTrackAll,
   onTrack,
   onCancelTrack,
+  onReorderTrack,
   onSwapTeam,
   onSwapEnds,
   onMovePlayerOnCourt,
@@ -45,8 +50,12 @@ export function PlayersPanel({
   teamEnds: readonly TeamEnd[];
   selectedPlayerId: string | null;
   onSelectPlayer: (playerId: string) => void;
-  onTrack: () => void;
-  onCancelTrack: () => void;
+  queueBusy: boolean;
+  queueError: string | null;
+  onTrackAll: () => void;
+  onTrack: (segment: PlaySegment) => void;
+  onCancelTrack: (itemId: string) => void;
+  onReorderTrack: (itemId: string, order: ReorderTrackingIn) => void;
   onSwapTeam: (team: "a" | "b") => void;
   onSwapEnds: () => void;
   onMovePlayerOnCourt: (playerId: string, courtPoint: Point) => void;
@@ -81,73 +90,19 @@ export function PlayersPanel({
     };
   });
 
-  const isTracking = tracking?.status === "tracking";
-  const hasSegments = (tracking?.total_segments ?? 0) > 0;
-  const videoReady = match.video_status === "ready";
-  const deviceLabel = tracking?.device ? tracking.device.toUpperCase() : "CPU";
-
   return (
     <div className="panel-body players-panel">
-      <section className="cal-view players-status">
-        <h3>
-          Player Tracking
-          <span className="players-badges">
-            <span className="device-badge" title="Active PyTorch compute device">
-              {deviceLabel}
-            </span>
-            <span className={tracking?.status === "error" ? "flagged" : ""}>
-              {statusSummary(tracking)}
-            </span>
-          </span>
-        </h3>
-        {isTracking && tracking && (
-          <progress className="fetch-bar" value={tracking.progress} max={100} />
-        )}
-        {tracking?.status === "error" && tracking.error && (
-          <p className="fit-summary flagged">{tracking.error}</p>
-        )}
-        <div className="players-actions">
-          {isTracking ? (
-            <button type="button" className="button" onClick={onCancelTrack}>
-              Cancel
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="button primary"
-              disabled={!videoReady || !hasSegments}
-              title={
-                !videoReady
-                  ? "Download and convert footage first"
-                  : !hasSegments
-                    ? "Mark at least one Play Segment first"
-                    : "Run person detection and pose estimation (prioritises the segment under the playhead)"
-              }
-              onClick={onTrack}
-            >
-              {tracking?.status === "ready" ? "Re-check Tracking" : "Track Players"}
-            </button>
-          )}
-        </div>
-        {tracking && tracking.spans.length > 0 && (
-          <ul className="players-spans">
-            {tracking.spans.map((span) => (
-              <li key={`${span.start_frame}-${span.end_frame}`}>
-                <button
-                  type="button"
-                  title={`Seek to ${VIEW_LABELS[span.camera_view]} frame ${span.start_frame}`}
-                  onClick={() => onSeek(span.start_frame)}
-                >
-                  <span>
-                    {VIEW_LABELS[span.camera_view]} · {span.start_frame}–{span.end_frame}
-                  </span>
-                  <span className={`span-status ${span.status}`}>{span.status}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <PlayerTrackingQueue
+        matchId={match.id}
+        tracking={tracking}
+        busy={queueBusy}
+        error={queueError}
+        onTrackAll={onTrackAll}
+        onTrack={onTrack}
+        onCancel={onCancelTrack}
+        onReorder={onReorderTrack}
+        onSeek={onSeek}
+      />
 
       <section className="cal-view players-checklist">
         <h3>
@@ -320,22 +275,4 @@ export function PlayersPanel({
       </section>
     </div>
   );
-}
-
-function statusSummary(tracking: PlayerTrackingOut | null): string {
-  if (!tracking) return "loading…";
-  switch (tracking.status) {
-    case "no_video":
-      return "no video";
-    case "tracking":
-      return `tracking ${tracking.progress.toFixed(0)}%`;
-    case "ready":
-      return `${tracking.tracked_segments}/${tracking.total_segments} ready`;
-    case "error":
-      return "failed";
-    default:
-      return tracking.total_segments > 0
-        ? `${tracking.tracked_segments}/${tracking.total_segments} tracked`
-        : "no segments";
-  }
 }

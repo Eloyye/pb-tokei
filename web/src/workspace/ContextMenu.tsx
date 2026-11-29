@@ -7,7 +7,7 @@ interface Position {
   y: number;
 }
 
-function navigate(event: KeyboardEvent<HTMLDivElement>) {
+export function navigateMenu(event: KeyboardEvent) {
   const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
   const index = buttons.findIndex((button) => button === document.activeElement);
   const last = buttons.length - 1;
@@ -78,7 +78,7 @@ export function ContextMenu({
       role="menu"
       aria-label={label}
       tabIndex={-1}
-      onKeyDown={navigate}
+      onKeyDown={navigateMenu}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) onClose();
       }}

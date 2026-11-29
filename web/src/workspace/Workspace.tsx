@@ -157,7 +157,7 @@ import {
 import type { CourtNavigation } from "./CourtDiagram";
 import { type MonitorLanding, PlayerOverlay } from "./PlayerOverlay";
 import { PlayersPanel } from "./PlayersPanel";
-import { type InspectorForm, InspectorPanel, type InspectorTab } from "./Inspector";
+import { InspectorPanel, type InspectorTab, type RallyEditor } from "./Inspector";
 import { RalliesPanel } from "./RalliesPanel";
 import { CourtPanel } from "./SidePanels";
 import { Splitter } from "./Splitter";
@@ -315,7 +315,7 @@ export function Workspace({
   const deselectPlayer = calibrating ? undefined : () => setAnnotateSelectedPlayerId(null);
   const [showPlayerOverlay, setShowPlayerOverlay] = useState(true);
 
-  // Rally and Shot entry (#12): what is selected, the Inspector's tab, field cursor and form.
+  // Rally and Shot entry (#12): what is selected, the Inspector's tab, field cursor and editor.
   const roster = useMemo(() => rosterOf(match), [match]);
   const games = useMemo(() => recordingState.recording?.games ?? [], [recordingState.recording]);
   const [rallySelection, setRallySelection] = useState<Selection>(NO_SELECTION);
@@ -324,7 +324,16 @@ export function Workspace({
   const currentShot = selectedShot(games, current);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("shot");
   const [cursor, setCursor] = useState<Record<InspectorTab, number>>({ shot: 0, rally: 0 });
-  const [form, setForm] = useState<InspectorForm>(null);
+  const [editor, setEditor] = useState<RallyEditor | null>(null);
+  // The editor belongs to the selected Rally and its Inspector tab.
+  const changeRallySelection = (next: Selection) => {
+    if (next.game !== current.game || next.rally !== current.rally) setEditor(null);
+    setRallySelection(next);
+  };
+  const showInspectorTab = (tab: InspectorTab) => {
+    if (tab !== inspectorTab) setEditor(null);
+    setInspectorTab(tab);
+  };
   const stashRef = useRef<Stash>(new Map());
   const lastJumpedIssueIdRef = useRef<string | null>(null);
   const shotDeselectHintShownRef = useRef(false);
@@ -377,6 +386,7 @@ export function Workspace({
     teamEnds,
     cameraMotion.motion?.tracked_spans ?? 0,
     frame,
+    calibrating && calibrateTab === "players",
   );
   const unmappedRanges = cameraMotion.motion?.unmapped_ranges ?? [];
   const unmappedHere = unmappedRangeAt(unmappedRanges, frame);
@@ -525,13 +535,13 @@ export function Workspace({
         lastFrame,
       }),
     );
-    if (result) setRallySelection(result.selection);
+    if (result) changeRallySelection(result.selection);
     return result;
   };
 
   /** Moves the field cursor to a field, on the Inspector tab that owns it. */
   const focusField = (tab: InspectorTab, field: ShotField | RallyField) => {
-    setInspectorTab(tab);
+    showInspectorTab(tab);
     const index =
       tab === "shot"
         ? SHOT_FIELDS.indexOf(field as ShotField)
@@ -582,8 +592,7 @@ export function Workspace({
 
   /** Selects a Rally (its first Shot), fits the Timeline to it and seeks to its start. */
   const goToRally = (next: Selection) => {
-    setRallySelection(next);
-    setForm(null);
+    changeRallySelection(next);
     const rally = selectedRally(games, next);
     if (!rally) return;
     fitRally(rally);
@@ -594,7 +603,7 @@ export function Workspace({
 
   const didResume = useRef(false);
   const resumeAt = useEffectEvent((game: number, rally: number) => {
-    setInspectorTab("rally");
+    showInspectorTab("rally");
     goToRally({ game, rally, entry: null });
   });
   const loadedGames = recordingState.recording?.games;
@@ -620,22 +629,21 @@ export function Workspace({
 
   /** Selects a Shot or Observation Gap and seeks to a Shot's contact. */
   const goToEntry = (next: Selection) => {
-    setRallySelection(next);
+    changeRallySelection(next);
     const entry = selectedRally(games, next)?.entries[next.entry ?? -1];
     if (isShot(entry) && entry.contact_frame.value !== null)
       controls.seek(entry.contact_frame.value);
   };
 
-  /** Applies a deselection step, choosing the Inspector tab, form reset, and status hint. */
+  /** Applies a deselection step, choosing the Inspector tab and status hint. */
   const applyDeselect = (next: Selection) => {
     if (next.rally === current.rally && next.entry === current.entry) return;
-    setRallySelection(next);
+    changeRallySelection(next);
     if (next.rally === null) {
-      setForm(null);
       recording.notify("Rally deselected");
       return;
     }
-    setInspectorTab("rally");
+    showInspectorTab("rally");
     if (!isShot(selectedEntry(games, current))) {
       recording.notify("Observation Gap deselected");
       return;
@@ -656,12 +664,12 @@ export function Workspace({
   };
 
   /**
-   * `Esc`: closes Go-to popup or inline form first, then cancels Player placement (Annotate),
+   * `Esc`: closes Go-to popup or Rally editor first, then cancels Player placement (Annotate),
    * then steps selection Shot → Rally → none.
    */
   const handleEscape = () => {
     if (gotoOpen) return setGotoOpen(false);
-    if (form !== null) return setForm(null);
+    if (editor !== null) return setEditor(null);
     if (annotating && annotateSelectedPlayerId !== null) {
       setAnnotateSelectedPlayerId(null);
       recording.notify("Player placement cancelled");
@@ -673,9 +681,9 @@ export function Workspace({
   const jumpToIssue = (issue: RuleIssue) => {
     const index = ruleIssues.findIndex((i) => i.id === issue.id);
     lastJumpedIssueIdRef.current = issue.id;
-    setForm(null);
+    setEditor(null);
     if (issue.entryIndex !== null) {
-      setRallySelection({
+      changeRallySelection({
         game: issue.gameIndex,
         rally: issue.rallyIndex,
         entry: issue.entryIndex,
@@ -684,7 +692,7 @@ export function Workspace({
       focusField("shot", issue.field as ShotField);
     } else {
       const sameRally = current.game === issue.gameIndex && current.rally === issue.rallyIndex;
-      setRallySelection(
+      changeRallySelection(
         sameRally ? current : selectRally(games, issue.gameIndex, issue.rallyIndex),
       );
       const rally = games[issue.gameIndex]?.rallies[issue.rallyIndex];
@@ -798,7 +806,7 @@ export function Workspace({
         const canSplit = splitRallyReason(games, activeSelection, at) === undefined;
         const result = edit(splitRally);
         if (result && canSplit) {
-          setForm(null);
+          setEditor(null);
           focusField("rally", "frames");
         }
         return result;
@@ -806,19 +814,20 @@ export function Workspace({
       case "refereeCall":
         focusField("rally", "referee_call");
         return edit((c) => setRefereeCall(c, action.call));
-      case "rallyForm":
+      case "editScore":
         if (!selectedRally(games, activeSelection)) return recording.notify("Select a Rally first");
-        setRallySelection(activeSelection);
+        changeRallySelection(activeSelection);
         focusField("rally", "score");
-        return setForm("details");
+        return setEditor("score");
       case "challengeForm":
         if (!currentRally) return recording.notify("Select a Rally first");
         focusField("rally", "challenge");
-        return setForm("challenge");
+        return setEditor("challenge");
       case "unseenRally":
         focusField("rally", "score");
         return edit(insertUnseenRally);
       case "deleteRally":
+        setEditor(null);
         return edit(deleteRally);
       case "done": {
         const result = edit(markRallyDone);
@@ -854,7 +863,7 @@ export function Workspace({
         focusField("shot", "error");
         return edit((c) => setError(c, action.kind));
       case "gap":
-        setInspectorTab("shot");
+        showInspectorTab("shot");
         return edit((c) => toggleGap(c, action.parity));
       case "deleteEntry":
         return edit(deleteEntry);
@@ -874,7 +883,7 @@ export function Workspace({
       case "shot": {
         const next = nextShotSelection(games, current, action.direction);
         if (!next) return recording.notify(action.direction === 1 ? "Last Shot" : "First Shot");
-        setInspectorTab("shot");
+        showInspectorTab("shot");
         return goToEntry(next);
       }
       case "rally": {
@@ -911,7 +920,8 @@ export function Workspace({
       return result;
     });
 
-  // The keyboard follows the playhead and pending segment. A clip menu targets that clip.
+  // The keyboard and lane start/pending actions follow the playhead and pending segment;
+  // clip menu items and "End selected Play Segment" pass an explicit target clip.
   const runSegment = (action: SegmentAction, target?: PlaySegment) => {
     if (action.type === "split") {
       if (!calibrating) return recording.notify("Split Play Segment is available in Calibrate");
@@ -948,20 +958,22 @@ export function Workspace({
     switch (target.kind) {
       case "rally":
         selection = selectRally(games, target.game, target.rally);
-        setInspectorTab("rally");
-        setForm(null);
+        showInspectorTab("rally");
+        // The menu also replaces an open editor on the same Rally.
+        setEditor(null);
         break;
       case "shot":
       case "gap":
         selection = { game: target.game, rally: target.rally, entry: target.entry };
-        setInspectorTab("shot");
+        showInspectorTab("shot");
         break;
       case "game":
         selection = { game: target.game, rally: null, entry: null };
         break;
     }
-    if (selection) setRallySelection(selection);
-    setSegmentSelection(target.kind === "segment" ? target.segment : null);
+    if (selection) changeRallySelection(selection);
+    if (target.kind === "segment") setSegmentSelection(target.segment);
+    else if (target.kind !== "lane") setSegmentSelection(null);
     const trigger = event.currentTarget;
     setFocused(trigger.closest('[data-panel="rallies"]') ? "rallies" : "timeline");
     const { clientX: x, clientY: y } = event;
@@ -983,8 +995,7 @@ export function Workspace({
       case "annotate":
         return runAnnotate(command.action, frame, menu.selection);
       case "segment":
-        if (menu.target.kind === "segment") return runSegment(command.action, menu.target.segment);
-        return;
+        return runSegment(command.action, command.segment);
       case "fitRally":
         return fitRally();
       case "fitVideo":
@@ -1148,7 +1159,7 @@ export function Workspace({
     if (
       (event.key === " " || event.key === "Enter") &&
       event.target instanceof Element &&
-      event.target.closest("button[data-court-control]")
+      event.target.closest("button[data-court-control], .players-status button")
     ) {
       if (!event.repeat && keyAction(event, speed)?.type === "togglePlay") {
         spaceKey.current = "control";
@@ -1206,7 +1217,7 @@ export function Workspace({
       }
     }
     // Review does not run `annotateKeyAction`, so handle unmodified `Esc` here to match Annotate's
-    // form-close and Shot → Rally deselection.
+    // editor-close and Shot → Rally deselection.
     if (
       reviewing &&
       recordingState.recording &&
@@ -1504,8 +1515,12 @@ export function Workspace({
                   teamEnds={teamEnds}
                   selectedPlayerId={selectedPlayerId}
                   onSelectPlayer={setSelectedPlayerId}
-                  onTrack={() => playerTracking.startTracking(frame)}
+                  queueBusy={playerTracking.queueBusy}
+                  queueError={playerTracking.queueError}
+                  onTrackAll={() => playerTracking.startTracking({ priority_frame: frame })}
+                  onTrack={(playSegment) => playerTracking.startTracking({ segment: playSegment })}
                   onCancelTrack={playerTracking.cancelTracking}
+                  onReorderTrack={playerTracking.reorderTracking}
                   onSwapTeam={swapTeam}
                   onSwapEnds={swapEnds}
                   onMovePlayerOnCourt={movePlayerOnCourt}
@@ -1566,16 +1581,16 @@ export function Workspace({
               <InspectorPanel
                 focused={focused === "inspector"}
                 tab={inspectorTab}
-                onTabChange={setInspectorTab}
+                onTabChange={showInspectorTab}
                 games={games}
                 selection={current}
                 roster={roster}
                 frame={frame}
                 cursor={cursor}
                 onCursor={(tab, index) => setCursor((c) => ({ ...c, [tab]: index }))}
-                form={form}
-                onOpenForm={setForm}
-                onCloseForm={() => setForm(null)}
+                editor={editor}
+                onOpenEditor={setEditor}
+                onCloseEditor={(field) => setEditor((active) => (active === field ? null : active))}
                 onEdit={(edit) => annotateEdit(edit)}
                 onMoveContactHere={() => {
                   if (current.entry === null) return;
@@ -1608,7 +1623,7 @@ export function Workspace({
           issues={showRuleChecks ? ruleIssues : undefined}
           onSelectRally={selectOrToggleRally}
           onContextMenu={openMenu}
-          onSelectGame={(gi) => setRallySelection({ game: gi, rally: null, entry: null })}
+          onSelectGame={(gi) => changeRallySelection({ game: gi, rally: null, entry: null })}
           onAddUnseen={() => runAnnotate({ type: "unseenRally" })}
           onAddGame={() => runAnnotate({ type: "nextGame" })}
           onDeleteGame={(gi) => annotateEdit((c) => deleteGame(c, gi))}
@@ -1653,13 +1668,12 @@ export function Workspace({
             roster,
             onSelectRally: (gi, ri, mode) => {
               if (calibrating) {
-                setRallySelection({ game: gi, rally: ri, entry: null });
+                changeRallySelection({ game: gi, rally: ri, entry: null });
                 const start = games[gi]?.rallies[ri]?.start_frame;
                 if (start != null) controls.seek(start);
               } else if (mode === "edge-drag") {
-                setRallySelection(selectRally(games, gi, ri));
-                setInspectorTab("rally");
-                setForm(null);
+                changeRallySelection(selectRally(games, gi, ri));
+                showInspectorTab("rally");
               } else {
                 selectOrToggleRally(gi, ri);
               }
@@ -1673,7 +1687,7 @@ export function Workspace({
               if (next.entry === null) {
                 applyDeselect(next);
               } else {
-                setInspectorTab("shot");
+                showInspectorTab("shot");
                 goToEntry(next);
               }
             },
@@ -1735,6 +1749,8 @@ export function Workspace({
             games,
             rally: currentRally,
             entry: selectedEntry(games, current),
+            pending: recordingState.pending,
+            selectedSegment,
           })}
           onRun={runMenuCommand}
           onClose={closeMenu}

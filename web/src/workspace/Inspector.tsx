@@ -1,4 +1,13 @@
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ComponentPropsWithRef,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Challenge, Game, Rally, Ruling, Shot, WinnerSource } from "../api/client";
 import {
   type AnnotateContext,
@@ -7,10 +16,12 @@ import {
   cycleContactZone,
   cycleSettled,
   ERROR_LABELS,
+  INLINE_RALLY_FIELDS,
+  type InlineRallyField,
   markRallyInProgress,
   RALLY_FIELDS,
   REFEREE_CALL_LABELS,
-  type RallyDetails,
+  type RallyChoiceField,
   type RallyField,
   type Selection,
   SHOT_CLASS_LABELS,
@@ -21,7 +32,7 @@ import {
   setChallenge,
   setErrorPlayer,
   setHitter,
-  setRallyDetails,
+  setRallyField,
   switchHitterTeam,
   toggleFlag,
   ZONE_LABELS,
@@ -50,10 +61,11 @@ import {
   UNKNOWN,
   zoneForPoint,
 } from "../lib/rallyLog";
+import { navigateMenu } from "./ContextMenu";
 import { Panel } from "./Panel";
 
 export type InspectorTab = "shot" | "rally";
-export type InspectorForm = "details" | "challenge" | null;
+export type RallyEditor = InlineRallyField | "challenge";
 
 const WINNER_SOURCE_LABELS: Record<WinnerSource, string> = {
   challenge: "Challenge",
@@ -95,6 +107,7 @@ function Row({
   children,
   keys,
   issues,
+  triggerProps,
   readOnly = false,
 }: {
   label: string;
@@ -103,6 +116,10 @@ function Row({
   children: ReactNode;
   keys?: ReactNode;
   issues?: readonly RuleIssue[];
+  triggerProps?: Pick<
+    ComponentPropsWithRef<"button">,
+    "ref" | "onKeyDown" | "tabIndex" | "aria-haspopup" | "aria-expanded"
+  >;
   readOnly?: boolean;
 }) {
   return (
@@ -111,7 +128,13 @@ function Row({
         <span className="lbl">{label}</span>
       ) : (
         // The label's button covers the whole row (CSS), so clicking anywhere on it works.
-        <button type="button" className="lbl" aria-pressed={cursor} onClick={onClick}>
+        <button
+          type="button"
+          className="lbl"
+          aria-pressed={cursor}
+          onClick={onClick}
+          {...triggerProps}
+        >
           {label}
         </button>
       )}
@@ -140,9 +163,9 @@ export function InspectorPanel({
   frame,
   cursor,
   onCursor,
-  form,
-  onOpenForm,
-  onCloseForm,
+  editor,
+  onOpenEditor,
+  onCloseEditor,
   onEdit,
   onMoveContactHere,
   onSyncFromTracking,
@@ -159,9 +182,9 @@ export function InspectorPanel({
   frame: number;
   cursor: Record<InspectorTab, number>;
   onCursor: (tab: InspectorTab, index: number) => void;
-  form: InspectorForm;
-  onOpenForm: (form: Exclude<InspectorForm, null>) => void;
-  onCloseForm: () => void;
+  editor: RallyEditor | null;
+  onOpenEditor: (editor: RallyEditor) => void;
+  onCloseEditor: (editor: RallyEditor) => void;
   onEdit: (edit: (ctx: AnnotateContext) => AnnotateEdit) => void;
   onMoveContactHere: () => void;
   onSyncFromTracking: () => void;
@@ -256,14 +279,15 @@ export function InspectorPanel({
           </p>
         ) : (
           <RallyTab
+            key={`${selection.game}:${selection.rally}`}
             rally={rally}
             gameNumber={games[selection.game]?.number ?? 1}
             roster={roster}
             cursor={cursor.rally}
             onCursor={(i) => onCursor("rally", i)}
-            form={form}
-            onOpenForm={onOpenForm}
-            onCloseForm={onCloseForm}
+            editor={editor}
+            onOpenEditor={onOpenEditor}
+            onCloseEditor={onCloseEditor}
             onEdit={onEdit}
             onDeleteRally={onDeleteRally}
             issues={rallyIssues}
@@ -577,15 +601,22 @@ function ShotTab({
   );
 }
 
+function nextInlineEditor(field: InlineRallyField, event: KeyboardEvent) {
+  event.stopPropagation();
+  const next = INLINE_RALLY_FIELDS[INLINE_RALLY_FIELDS.indexOf(field) + (event.shiftKey ? -1 : 1)];
+  if (next) event.preventDefault();
+  return next;
+}
+
 function RallyTab({
   rally,
   gameNumber,
   roster,
   cursor,
   onCursor,
-  form,
-  onOpenForm,
-  onCloseForm,
+  editor,
+  onOpenEditor,
+  onCloseEditor,
   onEdit,
   onDeleteRally,
   issues,
@@ -597,31 +628,89 @@ function RallyTab({
   roster: Roster;
   cursor: number;
   onCursor: (index: number) => void;
-  form: InspectorForm;
-  onOpenForm: (form: Exclude<InspectorForm, null>) => void;
-  onCloseForm: () => void;
+  editor: RallyEditor | null;
+  onOpenEditor: (editor: RallyEditor) => void;
+  onCloseEditor: (editor: RallyEditor) => void;
   onEdit: (edit: (ctx: AnnotateContext) => AnnotateEdit) => void;
   onDeleteRally: () => void;
   issues: readonly RuleIssue[];
   shotIssues: readonly RuleIssue[];
   onSelectIssue?: (issue: RuleIssue) => void;
 }) {
+  const [invalidScore, setInvalidScore] = useState<{ rally: Rally; text: string } | null>(null);
+  // Deleting a Rally can leave the next Rally at the same selection index.
+  const scoreDraft = invalidScore?.rally === rally ? invalidScore.text : null;
+  if (invalidScore !== null && scoreDraft === null) setInvalidScore(null);
+  const triggers = useRef<Partial<Record<InlineRallyField, HTMLButtonElement>>>({});
   const at = rallyFieldIndex;
   const issuesFor = (field: RallyField) => issues.filter((i) => i.field === field);
+  const openEditor = (field: RallyEditor) => {
+    onCursor(at(field));
+    onOpenEditor(field);
+  };
+  const closeEditor = (field: InlineRallyField, restoreFocus: boolean) => {
+    onCloseEditor(field);
+    if (restoreFocus) triggers.current[field]?.focus();
+  };
   const row = (field: RallyField) => ({
     cursor: cursor === at(field),
     issues: issuesFor(field),
     onClick: () => {
-      onCursor(at(field));
-      if (
-        ["score", "serving_team_id", "server_id", "returner_id", "scoreboard_winner_id"].includes(
-          field,
-        )
-      ) {
-        onOpenForm("details");
-      } else if (field === "challenge") onOpenForm("challenge");
+      if (field === "challenge") openEditor("challenge");
+      else onCursor(at(field));
     },
   });
+  const inlineRow = (
+    field: InlineRallyField,
+  ): Pick<ComponentPropsWithRef<typeof Row>, "cursor" | "issues" | "onClick" | "triggerProps"> => ({
+    ...row(field),
+    onClick: () => openEditor(field),
+    triggerProps: {
+      ref: (button) => {
+        if (button) triggers.current[field] = button;
+        else delete triggers.current[field];
+      },
+      tabIndex: editor === field ? -1 : undefined,
+      "aria-haspopup": field === "score" ? undefined : "menu",
+      "aria-expanded": field === "score" ? undefined : editor === field,
+      onKeyDown: (event) => {
+        if (event.key === "Tab") {
+          const next = nextInlineEditor(field, event);
+          if (next) openEditor(next);
+        } else if (event.key === "Enter" || event.key === " ") {
+          event.stopPropagation();
+        }
+      },
+    },
+  });
+  const teamOptions = [roster.teamA, roster.teamB].map((id) => ({
+    id,
+    label: teamPlayers(roster, id)
+      .map((p) => p.name)
+      .join(" / "),
+  }));
+  const playerOptions = roster.players.map(({ id, name }) => ({ id, label: name }));
+  const choiceRow = (field: RallyChoiceField, label: string, display: ReactNode) => (
+    <Row label={label} {...inlineRow(field)}>
+      {display}
+      {editor === field && (
+        <RallyChoices
+          label={field === "winner_id" ? "Winner in play" : label}
+          value={field === "winner_id" ? manualWinner(rally) : rally[field].value}
+          options={field === "server_id" || field === "returner_id" ? playerOptions : teamOptions}
+          onChoose={(value) => {
+            onEdit((c) => setRallyField(c, { field, value }));
+            closeEditor(field, true);
+          }}
+          onClose={(restoreFocus) => closeEditor(field, restoreFocus)}
+          onTab={(event) => {
+            const next = nextInlineEditor(field, event);
+            if (next) openEditor(next);
+          }}
+        />
+      )}
+    </Row>
+  );
   const call = rally.referee_call.value;
   const winnerId = rally.winner_id.value;
   const winner = winnerId !== null && (
@@ -661,28 +750,50 @@ function RallyTab({
           {frames}
         </span>
       </Row>
-      <Row label="Score called" {...row("score")} keys={<Keys keys={["⇧S"]} />}>
-        <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
+      <Row label="Score called" {...inlineRow("score")} keys={<Keys keys={["⇧S"]} />}>
+        {editor === "score" ? (
+          <ScoreEditor
+            initial={scoreDraft ?? (rally.score.value === null ? "" : formatScore(rally.score))}
+            onSave={(value) => {
+              setInvalidScore(null);
+              onEdit((c) => setRallyField(c, { field: "score", value }));
+            }}
+            onInvalid={(text) => setInvalidScore({ rally, text })}
+            onCancel={() => {
+              setInvalidScore(null);
+              closeEditor("score", true);
+            }}
+            onClose={(restoreFocus) => closeEditor("score", restoreFocus)}
+            onTab={(event, save) => {
+              const next = nextInlineEditor("score", event);
+              if (next) {
+                save();
+                openEditor(next);
+              }
+            }}
+          />
+        ) : scoreDraft !== null ? (
+          <span className="val invalid-score" title="Invalid score">
+            {scoreDraft}
+          </span>
+        ) : (
+          <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
+        )}
       </Row>
-      <Row label="Serving Team" {...row("serving_team_id")} keys={<Keys keys={["⇧S"]} />}>
-        <FactValue fact={rally.serving_team_id} format={(id) => teamLabel(roster, id)} />
-      </Row>
-      <Row label="Server" {...row("server_id")} keys={<Keys keys={["⇧S"]} />}>
-        <FactValue fact={rally.server_id} format={(id) => playerLabel(roster, id)} />
-      </Row>
-      <Row label="Returner" {...row("returner_id")} keys={<Keys keys={["⇧S"]} />}>
-        <FactValue fact={rally.returner_id} format={(id) => playerLabel(roster, id)} />
-      </Row>
-      {form === "details" && (
-        <DetailsForm
-          rally={rally}
-          roster={roster}
-          onCancel={onCloseForm}
-          onSave={(details) => {
-            onEdit((c) => setRallyDetails(c, details));
-            onCloseForm();
-          }}
-        />
+      {choiceRow(
+        "serving_team_id",
+        "Serving Team",
+        <FactValue fact={rally.serving_team_id} format={(id) => teamLabel(roster, id)} />,
+      )}
+      {choiceRow(
+        "server_id",
+        "Server",
+        <FactValue fact={rally.server_id} format={(id) => playerLabel(roster, id)} />,
+      )}
+      {choiceRow(
+        "returner_id",
+        "Returner",
+        <FactValue fact={rally.returner_id} format={(id) => playerLabel(roster, id)} />,
       )}
       <Row
         label="Referee Call"
@@ -707,23 +818,23 @@ function RallyTab({
           <span className="val cert-observed">None</span>
         )}
       </Row>
-      {form === "challenge" && (
+      {editor === "challenge" && (
         <ChallengeForm
           challenge={rally.challenge}
           roster={roster}
-          onCancel={onCloseForm}
+          onCancel={() => onCloseEditor("challenge")}
           onSave={(challenge) => {
             onEdit((c) => setChallenge(c, challenge));
-            onCloseForm();
+            onCloseEditor("challenge");
           }}
         />
       )}
-      <Row label="Winner" {...row("winner_id")}>
-        <FactValue fact={rally.winner_id} format={() => winner} />
-      </Row>
-      <Row label="Scoreboard" {...row("scoreboard_winner_id")} keys={<Keys keys={["⇧S"]} />}>
-        <FactValue fact={rally.scoreboard_winner_id} format={(id) => teamLabel(roster, id)} />
-      </Row>
+      {choiceRow("winner_id", "Winner", <FactValue fact={rally.winner_id} format={() => winner} />)}
+      {choiceRow(
+        "scoreboard_winner_id",
+        "Scoreboard",
+        <FactValue fact={rally.scoreboard_winner_id} format={(id) => teamLabel(roster, id)} />,
+      )}
       <Row
         label="Status"
         {...row("status")}
@@ -824,116 +935,123 @@ function useAutofocus<T extends HTMLElement>() {
   return ref;
 }
 
-function DetailsForm({
-  rally,
-  roster,
+function ScoreEditor({
+  initial,
   onSave,
+  onInvalid,
   onCancel,
+  onClose,
+  onTab,
 }: {
-  rally: Rally;
-  roster: Roster;
-  onSave: (details: RallyDetails) => void;
+  initial: string;
+  onSave: (score: ReturnType<typeof parseScore>) => void;
+  onInvalid: (draft: string) => void;
   onCancel: () => void;
+  onClose: (restoreFocus: boolean) => void;
+  onTab: (event: KeyboardEvent<HTMLInputElement>, save: () => boolean) => void;
 }) {
-  const first = useAutofocus<HTMLInputElement>();
-  const [score, setScore] = useState(rally.score.value === null ? "" : formatScore(rally.score));
-  const [serving, setServing] = useState(rally.serving_team_id.value ?? "");
-  const [server, setServer] = useState(rally.server_id.value ?? "");
-  const [returner, setReturner] = useState(rally.returner_id.value ?? "");
-  const [scoreboard, setScoreboard] = useState(rally.scoreboard_winner_id.value ?? "");
-  const manualNow = manualWinner(rally) ?? "";
-  const [manual, setManual] = useState(manualNow);
-  const parsed = score.trim() === "" ? null : parseScore(score);
-  const invalid = score.trim() !== "" && parsed === null;
+  const input = useAutofocus<HTMLInputElement>();
+  const [draft, setDraft] = useState(initial);
+  const finished = useRef(false);
+  const score = parseScore(draft);
+  const invalid = draft.trim() !== "" && score === null;
   const save = () => {
-    if (invalid) return;
-    onSave({
-      score: edited(rally.score, parsed, eq),
-      serving_team_id: edited(rally.serving_team_id, serving || null, eq),
-      server_id: edited(rally.server_id, server || null, eq),
-      returner_id: edited(rally.returner_id, returner || null, eq),
-      scoreboard_winner_id: edited(rally.scoreboard_winner_id, scoreboard || null, eq),
-      manual_winner: manual || null,
-    });
+    if (finished.current) return false;
+    if (invalid) {
+      onInvalid(draft);
+      return false;
+    }
+    finished.current = true;
+    onSave(score);
+    return true;
   };
-  const teams = [roster.teamA, roster.teamB];
-  const teamOptions = teams.map((t) => (
-    <option key={t} value={t}>
-      {teamPlayers(roster, t)
-        .map((p) => p.name)
-        .join(" / ")}
-    </option>
-  ));
-  const playerOptions = roster.players.map((p) => (
-    <option key={p.id} value={p.id}>
-      {p.name}
-    </option>
-  ));
-  const formRef = useFormKeys(save, onCancel);
   return (
-    <form
-      className="insp-form"
-      aria-label="Rally details"
-      ref={formRef}
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault();
-        save();
+    <input
+      ref={input}
+      className="rally-score-editor"
+      aria-label="Score called"
+      aria-invalid={invalid}
+      placeholder="e.g. 4-2-1"
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        if (save() || invalid) onClose(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Tab") {
+          onTab(event, save);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          finished.current = true;
+          onCancel();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (save()) onClose(true);
+        }
+      }}
+    />
+  );
+}
+
+function RallyChoices({
+  label,
+  value,
+  options,
+  onChoose,
+  onClose,
+  onTab,
+}: {
+  label: string;
+  value: string | null;
+  options: readonly { id: string; label: string }[];
+  onChoose: (value: string | null) => void;
+  onClose: (restoreFocus: boolean) => void;
+  onTab: (event: KeyboardEvent) => void;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    (
+      menu?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ??
+      menu?.querySelector("button")
+    )?.focus();
+  }, []);
+  return (
+    <span
+      ref={ref}
+      className="rally-choices"
+      role="menu"
+      aria-label={label}
+      tabIndex={-1}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) onClose(false);
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Tab") onTab(event);
+        else if (event.key === "Escape") {
+          event.preventDefault();
+          onClose(true);
+        } else navigateMenu(event);
       }}
     >
-      <label>
-        Score called
-        <input
-          ref={first}
-          value={score}
-          placeholder="s-r-n, e.g. 4-2-1"
-          aria-invalid={invalid}
-          onChange={(event) => setScore(event.target.value)}
-        />
-      </label>
-      <label>
-        Serving Team
-        <select value={serving} onChange={(event) => setServing(event.target.value)}>
-          <option value="">Unknown</option>
-          {teamOptions}
-        </select>
-      </label>
-      <label>
-        Server
-        <select value={server} onChange={(event) => setServer(event.target.value)}>
-          <option value="">Unknown</option>
-          {playerOptions}
-        </select>
-      </label>
-      <label>
-        Returner
-        <select value={returner} onChange={(event) => setReturner(event.target.value)}>
-          <option value="">Unknown</option>
-          {playerOptions}
-        </select>
-      </label>
-      <label>
-        Scoreboard
-        <select value={scoreboard} onChange={(event) => setScoreboard(event.target.value)}>
-          <option value="">Unknown</option>
-          {teamOptions}
-        </select>
-      </label>
-      <label>
-        Winner in play
-        <select value={manual} onChange={(event) => setManual(event.target.value)}>
-          <option value="">None</option>
-          {teamOptions}
-        </select>
-      </label>
-      <div className="btns">
-        <button type="button" className="button" onClick={onCancel}>
-          Cancel <kbd>Esc</kbd>
+      {[{ id: null, label: "Unknown" }, ...options].map(({ id, label: name }) => (
+        <button
+          key={id ?? ""}
+          type="button"
+          role="menuitemradio"
+          aria-checked={value === id}
+          tabIndex={-1}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onChoose(id)}
+        >
+          {name}
         </button>
-        <button type="submit" className="button primary" disabled={invalid}>
-          Save <kbd>Enter</kbd>
-        </button>
-      </div>
-    </form>
+      ))}
+    </span>
   );
 }
 
