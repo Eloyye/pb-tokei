@@ -22,12 +22,22 @@ import {
   STAGE_LABELS,
 } from "./homeModel";
 import { MatchDateEdit } from "./MatchDateEdit";
-import { franchisesLabel, videoPill } from "./teams";
+import { franchisesLabel, isActiveFootageJob, videoPill } from "./teams";
 
 const RALLY_STATUS: Record<RallyStatus, string> = {
   done: "Done",
   in_progress: "In progress",
   empty: "Not started",
+};
+
+type StepState = "done" | "next" | "todo" | "busy" | "error";
+
+const STEP_STATE_LABELS: Record<StepState, string> = {
+  done: "Done",
+  next: "Next",
+  todo: "Not yet",
+  busy: "Fetching",
+  error: "Failed",
 };
 
 export function MatchDetailPane({ item, isContinue }: { item: HomeMatch; isContinue: boolean }) {
@@ -46,20 +56,25 @@ export function MatchDetailPane({ item, isContinue }: { item: HomeMatch; isConti
   const search = action.resume ? { resume: true as const } : {};
   const buttonLabel = (
     <>
-      {action.label}
-      {resume && <span className="mono home-action-rally">{resume.label}</span>}
-      <kbd aria-hidden="true">⏎</kbd>
-      {stage === "done" && <kbd aria-hidden="true">R</kbd>}
+      <span>
+        {action.label}
+        {action.resume && resume && <span className="home-action-rally"> · {resume.label}</span>}
+      </span>
+      <span className="home-action-keys">
+        <kbd aria-hidden="true">⏎</kbd>
+        {stage === "done" && <kbd aria-hidden="true">R</kbd>}
+      </span>
     </>
   );
 
   return (
-    <>
+    <div className="home-detail-body">
       <header className="home-detail-header">
-        <div>
+        <div className="home-detail-heading">
           {isContinue && <p className="home-continue-label">Continue where you left off</p>}
           <div className="home-match-meta">
             <span>{match.tournament}</span>
+            <span aria-hidden="true">·</span>
             <MatchDateEdit match={match} />
           </div>
           <h2 className="home-detail-teams">
@@ -82,8 +97,8 @@ export function MatchDetailPane({ item, isContinue }: { item: HomeMatch; isConti
           )}
         </div>
         <div className="home-detail-tags">
-          <span className="pill home-stage-tag" data-stage={stage}>
-            <span className="home-stage-dot" aria-hidden="true" /> {STAGE_LABELS[stage]}
+          <span className="home-stage-tag" data-stage={stage}>
+            {STAGE_LABELS[stage]}
           </span>
           <span
             className={`pill ${match.annotation_mode === "assisted" ? "pill-active" : "pill-none"}`}
@@ -101,20 +116,22 @@ export function MatchDetailPane({ item, isContinue }: { item: HomeMatch; isConti
       )}
       <div className="home-hero">
         <div className="home-video">
-          <MatchThumbnail
-            match={match}
-            action={action}
-            resume={resume}
-            loaded={detail.data !== undefined}
-          />
-          {match.video_status === "none" && !action.disabled && detail.data?.fix_command && (
-            <code className="home-fix-command" title="Run in a terminal">
-              {detail.data.fix_command}
-            </code>
-          )}
+          <div className="home-thumbnail-frame">
+            <MatchThumbnail
+              match={match}
+              action={action}
+              resume={resume}
+              loaded={detail.data !== undefined}
+            />
+            {match.video_status === "none" && !action.disabled && detail.data?.fix_command && (
+              <code className="home-fix-command" title="Or run this in a terminal">
+                {detail.data.fix_command}
+              </code>
+            )}
+          </div>
           <div className="home-actions">
             {action.disabled ? (
-              <button type="button" className="button primary" disabled>
+              <button type="button" className="home-primary" disabled>
                 {buttonLabel}
               </button>
             ) : (
@@ -122,7 +139,7 @@ export function MatchDetailPane({ item, isContinue }: { item: HomeMatch; isConti
                 to="/matches/$matchId/$workspace"
                 params={workspaceParams}
                 search={search}
-                className="button primary"
+                className="home-primary"
               >
                 {buttonLabel}
               </Link>
@@ -143,56 +160,30 @@ export function MatchDetailPane({ item, isContinue }: { item: HomeMatch; isConti
         </div>
 
         <div className="home-match-info">
-          <section>
-            <h3>Players</h3>
+          <section className="home-card">
+            <h3 className="home-card-title">Players</h3>
             {detail.data ? (
               <Players players={detail.data.players} />
             ) : (
-              detail.isPending && <p>Loading Players…</p>
+              detail.isPending && <p className="home-faint">Loading Players…</p>
             )}
           </section>
-          <section>
-            <h3>Pipeline</h3>
-            <ol className="home-info-rows">
-              {pipeline(match).map((step) => {
-                const state = step.stage === stage ? "next" : step.done ? "done" : "todo";
-                return (
-                  <li key={step.stage} className="home-pipeline-step" data-state={state}>
-                    <span>
-                      <span className="home-step-mark" aria-hidden="true">
-                        {step.done ? "✓" : "○"}
-                      </span>
-                      {step.label}
-                    </span>
-                    <span>{state === "next" ? "Next" : state === "done" ? "Done" : "Not yet"}</span>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-          <section>
-            <h3>
-              Operator time{" "}
-              <span className="mono">{formatActiveTime(match.operator_time.active_seconds)}</span>
-            </h3>
-            <dl className="home-info-rows">
-              {OPERATOR_WORKSPACES.map((workspace) => (
-                <div key={workspace}>
-                  <dt>{WORKSPACE_LABELS[workspace]}</dt>
-                  <dd className="mono">
-                    {formatActiveTime(match.operator_time[`${workspace}_seconds`])}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-          <Ratio match={match} />
+          <Pipeline item={item} />
+          <div className="home-card-pair">
+            <OperatorTime match={match} />
+            <Ratio match={match} />
+          </div>
         </div>
       </div>
 
-      <section className="home-games" aria-labelledby="home-games-heading">
+      <section className="home-card home-games" aria-labelledby="home-games-heading">
         <header>
-          <h3 id="home-games-heading">Games</h3>
+          <h3 id="home-games-heading" className="home-card-title">
+            Games
+          </h3>
+          <span className="mono home-faint">
+            {match.done_rallies} / {match.total_rallies} Rallies Done
+          </span>
           {games?.some((game) => game.rallies.length > 0) && (
             <div className="home-game-legend">
               {Object.entries(RALLY_STATUS).map(([status, label]) => (
@@ -211,9 +202,9 @@ export function MatchDetailPane({ item, isContinue }: { item: HomeMatch; isConti
           )}
         </header>
         {games && <GameStrips games={games} resumeLabel={resume?.label} />}
-        {detail.isPending && <p>Loading Games…</p>}
+        {detail.isPending && <p className="home-faint">Loading Games…</p>}
       </section>
-    </>
+    </div>
   );
 }
 
@@ -250,7 +241,8 @@ function MatchThumbnail({
       ) : (
         <CourtSketch />
       )}
-      <span className="home-thumb-tag">
+      <span className="home-thumb-shade" aria-hidden="true" />
+      <span className="home-thumb-tag mono">
         {ready
           ? "MAIN VIEW"
           : match.video_status === "not_converted"
@@ -260,17 +252,22 @@ function MatchThumbnail({
       {resume && (
         <span className="home-thumb-frame mono">
           {resume.label}
-          {frame !== null && ` · frame ${frame}`}
+          {frame !== null && <span> · frame {frame}</span>}
         </span>
       )}
-      {!ready && (
-        <span className="home-thumb-center">
-          <span className="home-thumb-action">{action.label}</span>
-          {action.disabled && (
+      <span className="home-thumb-center">
+        {action.disabled ? (
+          <span className="home-thumb-fetch">
+            <span>{action.label}</span>
             <progress max={100} value={jobPercent ?? undefined} aria-label={action.label} />
-          )}
-        </span>
-      )}
+          </span>
+        ) : (
+          <span className="home-thumb-action">
+            <PlayIcon />
+            {action.label}
+          </span>
+        )}
+      </span>
     </>
   );
   const className = `home-thumbnail${ready ? "" : " home-thumbnail-missing"}`;
@@ -288,32 +285,80 @@ function MatchThumbnail({
   );
 }
 
-function CourtSketch() {
+function PlayIcon() {
   return (
-    <svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true">
+      <path d="M3 1.5v11l9-5.5z" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** A broadcast-angle court in the app's court colors, standing in for a missing video frame. */
+function CourtSketch() {
+  // Court corners in a 160×90 frame; the near baseline is wider than the far one.
+  const far = { y: 24, l: 52, r: 108 };
+  const near = { y: 80, l: 18, r: 142 };
+  const at = (t: number) => ({
+    y: far.y + (near.y - far.y) * t,
+    l: far.l + (near.l - far.l) * t,
+    r: far.r + (near.r - far.r) * t,
+  });
+  const across = (t: number) => {
+    const p = at(t);
+    return `M${p.l} ${p.y}H${p.r}`;
+  };
+  const mid = (t: number) => {
+    const p = at(t);
+    return { x: (p.l + p.r) / 2, y: p.y };
+  };
+  // The Kitchen reaches 7 ft either side of the net on a 44 ft court.
+  const kitchenFar = 0.5 - 7 / 44;
+  const kitchenNear = 0.5 + 7 / 44;
+  const kf = at(kitchenFar);
+  const kn = at(kitchenNear);
+  const net = at(0.5);
+  return (
+    <svg
+      className="home-court-sketch"
+      viewBox="0 0 160 90"
+      preserveAspectRatio="xMidYMid slice"
+      aria-hidden="true"
+    >
       <rect width="160" height="90" fill="var(--surround)" />
-      <path d="M52 22H108L145 78H15Z" fill="var(--court)" />
-      <path d="M39.4 41.1H120.6L132.6 58.9H27.4Z" fill="var(--court-fc)" />
       <path
-        d="M52 22H108L145 78H15Z M39.4 41.1H120.6 M27.4 58.9H132.6 M80 22V41.1 M80 58.9V78"
-        fill="none"
+        d={`M${far.l} ${far.y}H${far.r}L${near.r} ${near.y}H${near.l}Z`}
+        fill="var(--court)"
         stroke="var(--court-line)"
         strokeWidth="0.6"
       />
-      <path d="M30 50H130" stroke="var(--court-line)" strokeWidth="1.4" />
+      <path
+        d={`M${kf.l} ${kf.y}L${kn.l} ${kn.y}H${kn.r}L${kf.r} ${kf.y}Z`}
+        fill="var(--court-fc)"
+      />
+      <path
+        d={`${across(kitchenFar)}${across(kitchenNear)}M${mid(0).x} ${mid(0).y}L${mid(kitchenFar).x} ${mid(kitchenFar).y}M${mid(kitchenNear).x} ${mid(kitchenNear).y}L${mid(1).x} ${mid(1).y}`}
+        stroke="var(--court-line)"
+        strokeWidth="0.5"
+        fill="none"
+      />
+      <path
+        d={`M${net.l - 3} ${net.y}H${net.r + 3}`}
+        stroke="var(--court-line)"
+        strokeWidth="1.4"
+        opacity="0.8"
+      />
     </svg>
   );
 }
 
 function Players({ players }: { players: MatchPlayer[] }) {
   return (
-    <ul className="home-info-rows">
+    <ul className="home-players">
       {players.map((player) => (
         <li key={player.id}>
-          <span>
-            <span className={`swatch team-${player.team}`} aria-hidden="true" /> {player.name}
-          </span>
-          <span className="mono" title={`${player.handedness}-handed`}>
+          <span className={`swatch team-${player.team}`} aria-hidden="true" />
+          <span className="home-player-name">{player.name}</span>
+          <span className="home-hand mono" title={`${player.handedness}-handed`}>
             {player.handedness === "left" ? "L" : "R"}
           </span>
         </li>
@@ -322,15 +367,101 @@ function Players({ players }: { players: MatchPlayer[] }) {
   );
 }
 
+function Pipeline({ item: { match, stage } }: { item: HomeMatch }) {
+  const fetching = isActiveFootageJob(match.footage_job?.state);
+  const failed = match.footage_job?.state === "error";
+  const percent = match.footage_job?.percent ?? null;
+  const steps = pipeline(match).map((step) => {
+    let state: StepState = step.done ? "done" : "todo";
+    if (step.stage === stage) state = "next";
+    if (step.stage === "video" && !step.done && fetching) state = "busy";
+    if (step.stage === "video" && !step.done && failed) state = "error";
+    return { ...step, state };
+  });
+  return (
+    <section className="home-card">
+      <h3 className="home-card-title">Pipeline</h3>
+      <div className="home-pipeline-bar" aria-hidden="true">
+        {steps.map((step) => (
+          <span key={step.stage} data-state={step.state}>
+            <span className="home-pipeline-segment">
+              {step.state === "busy" && percent !== null && (
+                <span style={{ width: `${percent}%` }} />
+              )}
+            </span>
+            {step.label}
+          </span>
+        ))}
+      </div>
+      <ol className="home-steps">
+        {steps.map((step) => (
+          <li key={step.stage} className="home-pipeline-step" data-state={step.state}>
+            <span className="home-step-mark" aria-hidden="true" />
+            {step.label}
+            <span className="home-step-state">{STEP_STATE_LABELS[step.state]}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function OperatorTime({ match }: { match: Match }) {
+  const time = match.operator_time;
+  const total = OPERATOR_WORKSPACES.reduce((sum, w) => sum + time[`${w}_seconds`], 0);
+  return (
+    <section className="home-card">
+      <h3 className="home-card-title home-card-stat">
+        Operator time <span className="mono home-big">{formatActiveTime(time.active_seconds)}</span>
+      </h3>
+      {total > 0 ? (
+        <span className="home-split" aria-hidden="true">
+          {OPERATOR_WORKSPACES.map((workspace) => (
+            <span
+              key={workspace}
+              data-workspace={workspace}
+              style={{ width: `${(time[`${workspace}_seconds`] / total) * 100}%` }}
+            />
+          ))}
+        </span>
+      ) : (
+        <span className="home-faint">No time yet</span>
+      )}
+      <dl className="home-split-legend">
+        {OPERATOR_WORKSPACES.map((workspace) => (
+          <div key={workspace}>
+            <dt>
+              <span className="home-split-key" data-workspace={workspace} aria-hidden="true" />
+              {WORKSPACE_LABELS[workspace]}
+            </dt>
+            <dd className="mono">{formatActiveTime(time[`${workspace}_seconds`])}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 function Ratio({ match }: { match: Match }) {
   const budget = match.annotation_mode === "assisted" ? match.assisted_ratio_budget : null;
   const ratio = match.operator_time_ratio;
   return (
-    <section>
-      <h3>
-        Ratio <span className={`mono ${ratioClassName(ratio, budget)}`}>{formatRatio(ratio)}</span>
+    <section className="home-card" title="Operator minutes ÷ full broadcast minutes">
+      <h3 className="home-card-title home-card-stat">
+        Ratio{" "}
+        <span className={`mono home-big ${ratioClassName(ratio, budget)}`}>
+          {formatRatio(ratio)}
+        </span>
       </h3>
-      <dl className="home-info-rows">
+      {budget !== null && (
+        <span className="home-budget" aria-hidden="true">
+          <span
+            data-over={ratio !== null && ratio > budget ? "" : undefined}
+            style={{ width: `${ratio === null ? 0 : Math.min(100, (ratio / budget) * 100)}%` }}
+          />
+        </span>
+      )}
+      <dl className="home-split-legend">
         <div>
           <dt>Budget</dt>
           <dd className={budget === null ? "" : "mono"}>
@@ -346,20 +477,19 @@ function Ratio({ match }: { match: Match }) {
           </dd>
         </div>
       </dl>
-      <p>Operator minutes ÷ full broadcast minutes</p>
     </section>
   );
 }
 
 function GameStrips({ games, resumeLabel }: { games: GameProgress[]; resumeLabel?: string }) {
-  if (games.length === 0) return <p>No Games entered yet.</p>;
+  if (games.length === 0) return <p className="home-faint">No Games entered yet.</p>;
   return (
     <ul className="home-game-list">
       {games.map((game) => {
         const done = game.rallies.filter((rally) => rally.status === "done").length;
         return (
           <li key={game.number}>
-            <span className="mono" aria-label={`Game ${game.number}`}>
+            <span className="mono home-game-name" aria-label={`Game ${game.number}`}>
               G{game.number}
             </span>
             <div className="home-rally-marks">
@@ -380,7 +510,10 @@ function GameStrips({ games, resumeLabel }: { games: GameProgress[]; resumeLabel
                 );
               })}
             </div>
-            <span className="mono" title={`${done} of ${game.rallies.length} Rallies Done`}>
+            <span
+              className="mono home-faint"
+              title={`${done} of ${game.rallies.length} Rallies Done`}
+            >
               {done}/{game.rallies.length}
             </span>
           </li>

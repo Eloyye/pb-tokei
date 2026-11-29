@@ -229,9 +229,9 @@ it("defaults to the latest unfinished work and links to the first unfinished Ral
   expect(await screen.findByText("Continue where you left off")).toBeTruthy();
   expect(matchRow("Resume One").getAttribute("aria-pressed")).toBe("true");
   expect(within(matchRow("Resume One")).getByTitle("Continue Match")).toBeTruthy();
-  const primary = await screen.findByRole("link", { name: "Resume G2 R2" });
+  const primary = await screen.findByRole("link", { name: "Resume · G2 R2" });
   expect(primary.getAttribute("href")).toBe("/matches/resume/annotate?resume=true");
-  expect(screen.getByText("G2 R2 · frame 1200")).toBeTruthy();
+  expect(screen.getByText("· frame 1200")).toBeTruthy();
   expect(screen.getByTitle("G2 R2 · Not started · Resume")).toBeTruthy();
   expect(screen.getByTitle("G2 R3 · In progress")).toBeTruthy();
   const video = screen

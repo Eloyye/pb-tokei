@@ -182,7 +182,12 @@ function Home({ matches }: { matches: Match[] }) {
               {visible.length}
             </span>
           </h1>
-          <Link to="/matches/new" className="button" title="New Match (N)" aria-label="New Match">
+          <Link
+            to="/matches/new"
+            className="home-ghost"
+            title="New Match (N)"
+            aria-label="New Match"
+          >
             + New
           </Link>
         </header>
@@ -192,7 +197,7 @@ function Home({ matches }: { matches: Match[] }) {
               ref={filterRef}
               type="search"
               aria-label="Filter Matches"
-              placeholder="Filter by name"
+              placeholder="Filter Matches"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
@@ -216,10 +221,10 @@ function Home({ matches }: { matches: Match[] }) {
                 type="button"
                 aria-pressed={stage === stageFilter}
                 data-stage={stage}
+                data-empty={counts[stage] === 0 || undefined}
                 title={`${STAGE_LABELS[stage]} (${index + 1})`}
                 onClick={() => setStageFilter(stage)}
               >
-                {stage !== "all" && <span className="home-stage-dot" aria-hidden="true" />}
                 {STAGE_LABELS[stage]} <span className="mono">{counts[stage]}</span>
               </button>
             ))}
@@ -267,8 +272,38 @@ function Home({ matches }: { matches: Match[] }) {
             isContinue={selectedId === continueId}
           />
         )}
+        <KeyHints />
       </section>
     </main>
+  );
+}
+
+function KeyHints() {
+  return (
+    <p className="home-keyhints" aria-hidden="true">
+      <span>
+        <kbd>J</kbd>
+        <kbd>K</kbd> move
+      </span>
+      <span>
+        <kbd>⏎</kbd> open
+      </span>
+      <span>
+        <kbd>E</kbd> edit
+      </span>
+      <span>
+        <kbd>R</kbd> report
+      </span>
+      <span>
+        <kbd>N</kbd> new
+      </span>
+      <span>
+        <kbd>/</kbd> filter
+      </span>
+      <span>
+        <kbd>1</kbd>–<kbd>6</kbd> Stage
+      </span>
+    </p>
   );
 }
 
@@ -303,11 +338,13 @@ function MatchRow({
         <span className="home-row-teams" title={teamsLabel(match)}>
           {match.team_a.join(" / ")} <span>vs</span> {match.team_b.join(" / ")}
         </span>
+        {isContinue ? (
+          <span className="home-continue-dot" aria-hidden="true" title="Continue Match" />
+        ) : (
+          <span />
+        )}
         <span className="home-row-progress mono" title={progress}>
-          {isContinue && (
-            <span className="home-continue-dot" aria-hidden="true" title="Continue Match" />
-          )}
-          {match.done_rallies}/{match.total_rallies}
+          {match.total_rallies > 0 && `${match.done_rallies}/${match.total_rallies}`}
         </span>
       </button>
     </li>
