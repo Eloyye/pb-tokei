@@ -374,6 +374,7 @@ export function Workspace({
     teamEnds,
     cameraMotion.motion?.tracked_spans ?? 0,
     frame,
+    calibrating && calibrateTab === "players",
   );
   const unmappedRanges = cameraMotion.motion?.unmapped_ranges ?? [];
   const unmappedHere = unmappedRangeAt(unmappedRanges, frame);
@@ -1138,7 +1139,7 @@ export function Workspace({
     if (
       (event.key === " " || event.key === "Enter") &&
       event.target instanceof Element &&
-      event.target.closest("button[data-court-control]")
+      event.target.closest("button[data-court-control], .players-status button")
     ) {
       if (!event.repeat && keyAction(event, speed)?.type === "togglePlay") {
         spaceKey.current = "control";
@@ -1494,8 +1495,12 @@ export function Workspace({
                   teamEnds={teamEnds}
                   selectedPlayerId={selectedPlayerId}
                   onSelectPlayer={setSelectedPlayerId}
-                  onTrack={() => playerTracking.startTracking(frame)}
+                  queueBusy={playerTracking.queueBusy}
+                  queueError={playerTracking.queueError}
+                  onTrackAll={() => playerTracking.startTracking({ priority_frame: frame })}
+                  onTrack={(playSegment) => playerTracking.startTracking({ segment: playSegment })}
                   onCancelTrack={playerTracking.cancelTracking}
+                  onReorderTrack={playerTracking.reorderTracking}
                   onSwapTeam={swapTeam}
                   onSwapEnds={swapEnds}
                   onMovePlayerOnCourt={movePlayerOnCourt}

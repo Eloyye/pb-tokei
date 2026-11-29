@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
@@ -16,6 +18,7 @@ from fastapi.testclient import TestClient
 from test_calibration import MAIN, SIDELINE
 
 from pb_tokei import main
+from pb_tokei.annotate import players
 from pb_tokei.annotate.app import create_app
 from pb_tokei.calibration import CourtMapping, Homography, Lens, fit_landmarks
 from pb_tokei.camera_motion import CalibrationSpan, CameraMotion, SpanMotion
@@ -163,6 +166,20 @@ class _FakeVisionBackend:
                 self._detections[min(i, len(self._detections) - 1)] for i in range(len(frames_bgr))
             ]
         return [() for _ in frames_bgr]
+
+
+class _BlockingVisionBackend(_FakeVisionBackend):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.batch_sizes: list[int] = []
+
+    def detect_batch(self, frames_bgr: Sequence[np.ndarray]) -> list[tuple[RawDetection, ...]]:
+        self.batch_sizes.append(len(frames_bgr))
+        self.started.set()
+        assert self.release.wait(timeout=15)
+        return super().detect_batch(frames_bgr)
 
 
 # --- Geometry, lens distortion, and non-player filtering ----------------------------------
@@ -943,99 +960,238 @@ def test_partial_layer1_decode_raises_and_is_not_cached(tmp_path: Path) -> None:
     assert not cache.has_layer1(video, seg)
 
 
-@pytest.mark.parametrize("split", [False, True], ids=["same-segments", "split-segment"])
-def test_player_tracking_cancel_stops_background_job(tmp_path: Path, split: bool) -> None:
-    db, match_id, _roster, _conv = _setup_api_match(tmp_path)
-    started = threading.Event()
-    release = threading.Event()
+def test_player_tracking_queue_orders_and_cancels_across_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match_id, _roster, video = _setup_api_match(tmp_path)
+    other_match = MatchId(new_id())
+    _write_dummy_video(video, n_frames=100)
+    with RallyLog.open(db) as log:
+        log.save_match(
+            replace(
+                log.load_match(match_id),
+                id=other_match,
+                play_segments=(
+                    PlaySegment(84, 89, CameraView.MAIN),
+                    PlaySegment(92, 99, CameraView.MAIN),
+                ),
+            )
+        )
+        log.replace_play_segments(
+            match_id,
+            [
+                PlaySegment(0, 68, CameraView.MAIN),
+                PlaySegment(71, 76, CameraView.MAIN),
+                PlaySegment(78, 82, CameraView.MAIN),
+            ],
+        )
 
-    class _SlowBackend(_FakeVisionBackend):
+    backend = _BlockingVisionBackend()
+    extracted: list[int] = []
+    extract = players.extract_segment_detections
+
+    def record_extract(video_path: Path, segment: PlaySegment, backend, **kwargs):
+        extracted.append(segment.start_frame)
+        return extract(video_path, segment, backend, **kwargs)
+
+    monkeypatch.setattr(players, "extract_segment_detections", record_extract)
+
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: backend)
+    own = f"/api/matches/{match_id}/player-tracking"
+    other = f"/api/matches/{other_match}/player-tracking"
+    first = {"start_frame": 0, "end_frame": 68, "camera_view": "main"}
+    last_own = {"start_frame": 78, "end_frame": 82, "camera_view": "main"}
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        try:
+            assert client.post(f"{own}/track", json={"segment": first}).status_code == 200
+            assert backend.started.wait(timeout=5)
+            assert client.post(f"{own}/track", json={"priority_frame": 80}).status_code == 200
+            assert client.post(f"{other}/track").status_code == 200
+            initial = client.get(own).json()
+            assert [item["start_frame"] for item in initial["queue"]] == [0, 78, 71, 84, 92]
+            assert [item["status"] for item in initial["queue"]] == ["running"] + ["queued"] * 4
+            running, own_last, _own_middle, other_first, other_last = [
+                item["id"] for item in initial["queue"]
+            ]
+
+            assert client.post(f"{own}/{running}/reorder", json={}).status_code == 409
+            assert (
+                client.post(f"{own}/{own_last}/reorder", json={"relative_to": running}).status_code
+                == 409
+            )
+            assert client.post(f"{other}/{running}/cancel").status_code == 404
+            assert client.post(f"{other}/{own_last}/reorder", json={}).status_code == 404
+            unchanged = client.post(
+                f"{own}/{own_last}/reorder", json={"relative_to": own_last}
+            ).json()
+            assert unchanged["queue"] == initial["queue"]
+            assert client.post(f"{other}/{other_last}/reorder", json={}).status_code == 200
+            moved = client.post(
+                f"{own}/{own_last}/reorder",
+                json={"relative_to": other_first, "placement": "after"},
+            ).json()
+            assert [item["start_frame"] for item in moved["queue"]] == [0, 92, 71, 84, 78]
+
+            cancelled = client.post(f"{other}/{other_first}/cancel").json()
+            assert [span["status"] for span in cancelled["spans"]] == ["cancelled", "queued"]
+            cancelling = client.post(f"{own}/{running}/cancel").json()
+            assert cancelling["spans"][0]["cancelling"]
+            assert [item["start_frame"] for item in cancelling["queue"]] == [0, 92, 71, 78]
+        finally:
+            backend.release.set()
+
+        own_result = client.post(f"{own}/track", json={"segment": last_own, "wait": True}).json()
+        assert [span["status"] for span in own_result["spans"]] == ["cancelled", "done", "done"]
+        assert [span["tracked"] for span in own_result["spans"]] == [False, True, True]
+        assert own_result["queue"] == []
+        assert [span["status"] for span in client.get(other).json()["spans"]] == [
+            "cancelled",
+            "done",
+        ]
+        assert extracted == [0, 92, 71, 78]
+        assert backend.batch_sizes[0] == 16
+        assert (
+            len(backend.batch_sizes) == 4
+        )  # The cancelled segment made only its first batch call.
+
+        retried = client.post(f"{own}/track", json={"segment": first, "wait": True}).json()
+        assert [span["status"] for span in retried["spans"]] == ["done", "done", "done"]
+        assert retried["spans"][0]["item_id"] != running
+
+    # A fresh server sees the cache without any in-memory item history.
+    fresh = create_app(
+        db, static_dir=static, player_backend_factory=lambda _pref: _FakeVisionBackend()
+    )
+    with TestClient(fresh, base_url=LOCAL) as client:
+        status = client.get(own).json()
+        assert status["queue"] == []
+        assert [(span["status"], span["item_id"]) for span in status["spans"]] == [
+            ("done", None)
+        ] * 3
+
+
+def test_player_tracking_requires_current_mapped_segments(tmp_path: Path) -> None:
+    db, match_id, _roster, video = _setup_api_match(tmp_path)
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db, static_dir=static, player_backend_factory=lambda _pref: _FakeVisionBackend()
+    )
+    match = f"/api/matches/{match_id}"
+    endpoint = f"{match}/player-tracking"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        segments = client.get(f"{match}/play-segments").json()
+        unmapped = {**segments[1], "camera_view": "sideline"}
+        assert client.put(f"{match}/play-segments", json=[segments[0], unmapped]).status_code == 200
+        before = client.get(endpoint).json()
+        assert [span["mapped"] for span in before["spans"]] == [True, False]
+        assert (
+            client.post(f"{endpoint}/track", headers={"Origin": "https://evil.test"}).status_code
+            == 403
+        )
+        assert client.post(f"{endpoint}/track", json={"segment": segments[1]}).status_code == 422
+        rejected = client.post(f"{endpoint}/track", json={"segment": unmapped})
+        assert rejected.status_code == 422
+        assert "working Calibration" in rejected.json()["detail"]
+        done = client.post(f"{endpoint}/track", json={"wait": True}).json()
+        assert [(span["mapped"], span["status"]) for span in done["spans"]] == [
+            (True, "done"),
+            (False, "pending"),
+        ]
+        video.unlink()
+        no_video = client.post(f"{endpoint}/track")
+        assert no_video.status_code == 422
+        assert "Download and convert footage first" in no_video.json()["detail"]
+
+
+def test_player_tracking_can_requeue_a_cancelling_segment(tmp_path: Path) -> None:
+    db, match_id, _roster, _video = _setup_api_match(tmp_path)
+    backend = _BlockingVisionBackend()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: backend)
+    endpoint = f"/api/matches/{match_id}/player-tracking"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        try:
+            assert client.post(f"{endpoint}/track").status_code == 200
+            assert backend.started.wait(timeout=5)
+            running_id = client.get(endpoint).json()["queue"][0]["id"]
+            cancelling = client.post(f"{endpoint}/{running_id}/cancel").json()
+            assert cancelling["spans"][0]["cancelling"]
+
+            retried = client.post(f"{endpoint}/track").json()
+            assert [(item["start_frame"], item["status"]) for item in retried["queue"]] == [
+                (20, "queued"),
+                (0, "queued"),
+            ]
+            retry_id = retried["spans"][0]["item_id"]
+            assert retry_id != running_id
+        finally:
+            backend.release.set()
+
+        complete = client.post(f"{endpoint}/track", json={"wait": True}).json()
+        assert complete["tracked_segments"] == 2
+        assert complete["spans"][0]["status"] == "done"
+        assert complete["spans"][0]["item_id"] == retry_id
+        assert len(backend.batch_sizes) == 3
+
+
+@pytest.mark.parametrize("split", [True, False], ids=["split", "change-camera-view"])
+def test_player_tracking_edit_cancels_only_the_changed_segment(tmp_path: Path, split: bool) -> None:
+    db, match_id, _roster, _video = _setup_api_match(tmp_path)
+    backend = _BlockingVisionBackend()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: backend)
+    match = f"/api/matches/{match_id}"
+    endpoint = f"{match}/player-tracking"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        try:
+            first, second = client.get(f"{match}/play-segments").json()
+            assert client.post(f"{endpoint}/track").status_code == 200
+            assert backend.started.wait(timeout=5)
+            changed = (
+                [{**first, "end_frame": 6}, {**first, "start_frame": 7}]
+                if split
+                else [{**first, "camera_view": "sideline"}]
+            )
+            assert client.put(f"{match}/play-segments", json=[*changed, second]).status_code == 200
+            status = client.get(endpoint).json()
+            assert [span["status"] for span in status["spans"]] == ["pending"] * len(changed) + [
+                "queued"
+            ]
+            assert [item["start_frame"] for item in status["queue"]] == [0, 20]
+        finally:
+            backend.release.set()
+
+        complete = client.post(f"{endpoint}/track", json={"wait": True}).json()
+        assert complete["tracked_segments"] == (3 if split else 1)
+        assert client.put(f"{match}/play-segments", json=[first, second]).status_code == 200
+        restored = client.get(endpoint).json()
+        assert [span["status"] for span in restored["spans"]] == ["pending", "done"]
+
+
+def test_player_tracking_continues_after_error_and_handles_http_404s(tmp_path: Path) -> None:
+    db, match_id, _roster, _conv = _setup_api_match(tmp_path)
+
+    class FailsFirstBatch(_FakeVisionBackend):
         def detect_batch(self, frames_bgr: Sequence[np.ndarray]) -> list[tuple[RawDetection, ...]]:
-            started.set()
-            release.wait(timeout=5.0)
-            return super().detect_batch(frames_bgr)
+            detections = super().detect_batch(frames_bgr)
+            if self.calls == len(frames_bgr):
+                raise PlayerTrackingError("Simulated GPU out-of-memory")
+            return detections
 
     static = tmp_path / "static"
     static.mkdir()
     (static / "index.html").write_text("<!doctype html>")
-    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: _SlowBackend())
-    client = TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL})
-
-    # Start background job and block inside the first segment's detect_batch.
-    res = client.post(f"/api/matches/{match_id}/player-tracking/track", json={}).json()
-    assert res["status"] == "tracking"
-    assert started.wait(timeout=2.0)
-
-    # Post /cancel FIRST, and only unblock detect_batch once the job's cancel flag is set.
-    service = app.state.rally_logs.current.players
-    job = service._jobs[match_id]
-
-    def release_after_cancel() -> None:
-        if job.cancel.wait(timeout=2.0):
-            release.set()
-
-    unblocker = threading.Thread(target=release_after_cancel, daemon=True)
-    unblocker.start()
-    cancelled = client.post(f"/api/matches/{match_id}/player-tracking/cancel").json()
-    unblocker.join(timeout=2.0)
-
-    assert cancelled["status"] == "idle"
-    assert cancelled["status"] != "ready"
-    assert cancelled["tracked_segments"] < cancelled["total_segments"]
-    assert cancelled["error"] is None
-
-    # Re-triggering waits for a superseded job to exit before running a fresh job.
-    started.clear()
-    release.clear()
-    res2 = client.post(f"/api/matches/{match_id}/player-tracking/track", json={}).json()
-    assert res2["status"] == "tracking"
-    assert started.wait(timeout=2.0)
-
-    running_job = service._jobs[match_id]
-    if split:
-        # The running job belongs to the old bounds. Neither half can use its results.
-        url = f"/api/matches/{match_id}/play-segments"
-        first, second = client.get(url).json()
-        halves = [{**first, "end_frame": 6}, {**first, "start_frame": 7}]
-        assert client.put(url, json=[*halves, second]).status_code == 200
-        status = client.get(f"/api/matches/{match_id}/player-tracking").json()
-        assert status["status"] == "idle"
-        assert [span["status"] for span in status["spans"]] == ["pending"] * 3
-    else:
-        running_job.cancel.set()
-
-    retracked: dict[str, object] = {}
-
-    def trigger_fresh() -> None:
-        retracked["body"] = client.post(
-            f"/api/matches/{match_id}/player-tracking/track",
-            json={"wait": True},
-        ).json()
-
-    retrigger_thread = threading.Thread(target=trigger_fresh, daemon=True)
-    retrigger_thread.start()
-    assert running_job.cancel.wait(timeout=2.0)
-    # Unblock both the winding-down cancelled job and the fresh job.
-    release.set()
-    retrigger_thread.join(timeout=5.0)
-    body = retracked.get("body")
-    assert isinstance(body, dict)
-    assert body["status"] == "ready"
-    assert body["tracked_segments"] == body["total_segments"] == (3 if split else 2)
-    assert body["error"] is None
-
-
-def test_player_tracking_service_error_status_and_http_404s(tmp_path: Path) -> None:
-    db, match_id, _roster, _conv = _setup_api_match(tmp_path)
-
-    class _FailingBackend(_FakeVisionBackend):
-        def detect_batch(self, frames_bgr: Sequence[np.ndarray]) -> list[tuple[RawDetection, ...]]:
-            raise PlayerTrackingError("Simulated GPU out-of-memory")
-
-    static = tmp_path / "static"
-    static.mkdir()
-    (static / "index.html").write_text("<!doctype html>")
-    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: _FailingBackend())
+    backend = FailsFirstBatch()
+    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: backend)
     client = TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL})
 
     failed = client.post(
@@ -1043,7 +1199,11 @@ def test_player_tracking_service_error_status_and_http_404s(tmp_path: Path) -> N
     ).json()
     assert failed["status"] == "error"
     assert "Simulated GPU out-of-memory" in (failed["error"] or "")
-    assert failed["tracked_segments"] == 0
+    assert failed["tracked_segments"] == 1
+    assert failed["queue"] == []
+    assert [span["status"] for span in failed["spans"]] == ["error", "done"]
+    assert "Simulated GPU out-of-memory" in failed["spans"][0]["error"]
+    assert failed["spans"][1]["tracked"]
 
     # Unknown match_id returns 404 across all Player Tracking endpoints.
     missing = uuid4()
@@ -1053,7 +1213,9 @@ def test_player_tracking_service_error_status_and_http_404s(tmp_path: Path) -> N
     assert client.put(f"/api/matches/{missing}/team-ends", json=[]).status_code == 404
     assert client.get(f"/api/matches/{missing}/player-tracking").status_code == 404
     assert client.post(f"/api/matches/{missing}/player-tracking/track", json={}).status_code == 404
-    assert client.post(f"/api/matches/{missing}/player-tracking/cancel").status_code == 404
+    assert (
+        client.post(f"/api/matches/{missing}/player-tracking/{uuid4()}/cancel").status_code == 404
+    )
     assert (
         client.get(
             f"/api/matches/{missing}/player-tracking/frames",
@@ -1061,6 +1223,80 @@ def test_player_tracking_service_error_status_and_http_404s(tmp_path: Path) -> N
         ).status_code
         == 404
     )
+
+
+def test_player_tracking_rally_log_switch_drains_old_worker(tmp_path: Path) -> None:
+    db, match_id, _roster, video = _setup_api_match(tmp_path)
+    next_dir = tmp_path / "next"
+    next_dir.mkdir()
+    next_db, next_match, _next_roster, _next_video = _setup_api_match(next_dir)
+    backend = _BlockingVisionBackend()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: backend)
+    old_log = app.state.rally_logs.current
+    segment = PlaySegment(0, 16, CameraView.MAIN)
+    waiting = PlaySegment(20, 36, CameraView.MAIN)
+    endpoint = f"/api/matches/{match_id}/player-tracking"
+
+    with (
+        TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client,
+        ThreadPoolExecutor() as executor,
+    ):
+        try:
+            assert client.post(f"{endpoint}/track").status_code == 200
+            assert backend.started.wait(timeout=5)
+            active = old_log.players._running
+            assert active is not None
+            switch = executor.submit(client.post, "/api/rally-log", json={"path": str(next_db)})
+            assert active.cancel.wait(timeout=5)
+            assert not switch.done()
+            assert app.state.rally_logs.current is old_log
+            status = client.get(endpoint).json()
+            assert status["spans"][0]["cancelling"]
+            assert status["spans"][1]["status"] == "cancelled"
+            assert client.post(f"{endpoint}/track").status_code == 409
+        finally:
+            backend.release.set()
+
+        assert switch.result(timeout=5).json()["path"] == str(next_db)
+        assert active.done.is_set()
+        assert not old_log.players.cache.has_layer1(video, segment)
+        assert not old_log.players.cache.has_layer1(video, waiting)
+        assert client.get(f"/api/matches/{next_match}/player-tracking").json()["queue"] == []
+
+
+def test_player_tracking_match_delete_cancels_its_items(tmp_path: Path) -> None:
+    db, match_id, _roster, video = _setup_api_match(tmp_path)
+    other_match = MatchId(new_id())
+    with RallyLog.open(db) as log:
+        log.save_match(replace(log.load_match(match_id), id=other_match, play_segments=()))
+    backend = _BlockingVisionBackend()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: backend)
+    match = f"/api/matches/{match_id}"
+    service = app.state.rally_logs.current.players
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        try:
+            assert client.post(f"{match}/player-tracking/track").status_code == 200
+            assert backend.started.wait(timeout=5)
+            active = service._running
+            assert active is not None
+            assert client.delete(match).status_code == 200
+            assert active.cancel.is_set()
+        finally:
+            backend.release.set()
+
+        assert active.done.wait(timeout=5)
+        assert client.get(f"/api/matches/{other_match}/player-tracking").json()["queue"] == []
+        assert (
+            service.tracked_segments(
+                video, [PlaySegment(0, 16, CameraView.MAIN), PlaySegment(20, 36, CameraView.MAIN)]
+            )
+            == 0
+        )
 
 
 def test_cli_track_command_runs_engine_and_handles_errors(

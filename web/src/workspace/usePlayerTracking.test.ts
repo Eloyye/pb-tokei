@@ -11,6 +11,7 @@ import {
   type PlayerTrackingFramesOut,
   type PlayerTrackingOut,
   type PlaySegment,
+  reorderPlayerTracking,
   type TeamEnd,
   trackPlayers,
 } from "../api/client";
@@ -24,10 +25,12 @@ vi.mock("../api/client", async (importActual) => ({
   getPlayerTracking: vi.fn<Client["getPlayerTracking"]>(),
   trackPlayers: vi.fn<Client["trackPlayers"]>(),
   cancelPlayerTracking: vi.fn<Client["cancelPlayerTracking"]>(),
+  reorderPlayerTracking: vi.fn<Client["reorderPlayerTracking"]>(),
   getPlayerTrackingFrames: vi.fn<Client["getPlayerTrackingFrames"]>(),
 }));
 
-const SEGMENTS: PlaySegment[] = [{ start_frame: 0, end_frame: 399, camera_view: "main" }];
+const SEGMENT: PlaySegment = { start_frame: 0, end_frame: 399, camera_view: "main" };
+const SEGMENTS = [SEGMENT];
 const CALIBRATIONS: Calibration[] = [
   {
     camera_view: "main",
@@ -41,6 +44,16 @@ const EMPTY_ANCHORS: PlayerAnchor[] = [];
 const EMPTY_ENDS: TeamEnd[] = [];
 const SAVED = { state: "saved" as const };
 
+const SPAN = {
+  ...SEGMENT,
+  tracked: false,
+  status: "pending" as const,
+  mapped: true,
+  item_id: null,
+  cancelling: false,
+  error: null,
+};
+
 const IDLE_STATUS: PlayerTrackingOut = {
   status: "idle",
   error: null,
@@ -49,18 +62,16 @@ const IDLE_STATUS: PlayerTrackingOut = {
   tracked_segments: 0,
   total_segments: 1,
   opposite_end_flip_y_ft: 2.0,
-  spans: [
-    { start_frame: 0, end_frame: 399, camera_view: "main", tracked: false, status: "pending" },
-  ],
+  spans: [SPAN],
+  queue: [],
 };
 
 const TRACKING_STATUS: PlayerTrackingOut = {
   ...IDLE_STATUS,
   status: "tracking",
   progress: 40,
-  spans: [
-    { start_frame: 0, end_frame: 399, camera_view: "main", tracked: false, status: "tracking" },
-  ],
+  spans: [{ ...SPAN, item_id: "item-1", status: "running" }],
+  queue: [{ ...SEGMENT, id: "item-1", match_id: "match-1", status: "running" }],
 };
 
 const READY_STATUS: PlayerTrackingOut = {
@@ -68,7 +79,7 @@ const READY_STATUS: PlayerTrackingOut = {
   status: "ready",
   progress: 100,
   tracked_segments: 1,
-  spans: [{ start_frame: 0, end_frame: 399, camera_view: "main", tracked: true, status: "done" }],
+  spans: [{ ...SPAN, tracked: true, status: "done" }],
 };
 
 function makeFramesWindow(start: number, end: number): PlayerTrackingFramesOut {
@@ -164,7 +175,7 @@ describe("usePlayerTracking", () => {
     const pending: PlayerTrackingOut = {
       ...IDLE_STATUS,
       total_segments: 2,
-      spans: halves.map((segment) => ({ ...segment, tracked: false, status: "pending" })),
+      spans: halves.map((segment) => ({ ...SPAN, ...segment })),
     };
     vi.mocked(getPlayerTracking).mockResolvedValueOnce(pending);
     rerender({ segments: halves, saveStatus: SAVED });
@@ -208,7 +219,7 @@ describe("usePlayerTracking", () => {
 
     // Explicit trigger passes priority_frame and enters polling mode.
     await act(async () => {
-      result.current.startTracking(25);
+      result.current.startTracking({ priority_frame: 25 });
       await Promise.resolve();
     });
     expect(trackPlayers).toHaveBeenCalledWith("match-1", { priority_frame: 25 });
@@ -253,10 +264,10 @@ describe("usePlayerTracking", () => {
     expect(result.current.status?.status).toBe("tracking");
 
     await act(async () => {
-      result.current.cancelTracking();
+      result.current.cancelTracking("item-1");
       await Promise.resolve();
     });
-    expect(cancelPlayerTracking).toHaveBeenCalledWith("match-1");
+    expect(cancelPlayerTracking).toHaveBeenCalledWith("match-1", "item-1");
     expect(result.current.status?.status).toBe("idle");
 
     const callsAfterCancel = vi.mocked(getPlayerTracking).mock.calls.length;
@@ -344,6 +355,48 @@ describe("usePlayerTracking", () => {
       await match2Status.promise;
     });
     expect(result.current.status?.device).toBe("cpu");
+  });
+
+  it("refreshes a visible idle queue and keeps an older poll from overwriting an action", async () => {
+    vi.useFakeTimers();
+    const oldPoll = deferred<PlayerTrackingOut>();
+    const updated: PlayerTrackingOut = {
+      ...IDLE_STATUS,
+      queue: [{ ...SEGMENT, id: "other", match_id: "match-2", status: "running" }],
+    };
+    vi.mocked(getPlayerTracking)
+      .mockResolvedValueOnce(IDLE_STATUS)
+      .mockResolvedValueOnce(updated)
+      .mockReturnValueOnce(oldPoll.promise);
+    vi.mocked(reorderPlayerTracking).mockRejectedValueOnce(new Error("Item is no longer waiting"));
+
+    const { result } = renderHook(() =>
+      usePlayerTracking(
+        "match-1",
+        true,
+        SAVED,
+        SEGMENTS,
+        CALIBRATIONS,
+        EMPTY_ANCHORS,
+        EMPTY_ENDS,
+        0,
+        10,
+        true,
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(result.current.status?.queue).toEqual(updated.queue);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => result.current.startTracking({ segment: SEGMENT }));
+    expect(trackPlayers).toHaveBeenCalledWith("match-1", { segment: SEGMENT });
+    await act(async () => oldPoll.resolve(updated));
+    expect(result.current.status).toEqual(TRACKING_STATUS);
+
+    await act(async () => result.current.reorderTracking("item-1", { placement: "before" }));
+    expect(reorderPlayerTracking).toHaveBeenCalledWith("match-1", "item-1", {
+      placement: "before",
+    });
+    expect(result.current.queueError).toBe("Item is no longer waiting");
   });
 
   describe("Player Tracking for a new Shot (cachedAt / trackingAt)", () => {

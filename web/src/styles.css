@@ -2024,15 +2024,43 @@ fieldset.transport-group {
   margin-top: 6px;
 }
 
-.players-spans {
-  margin-top: 6px !important;
+.players-status .players-spans {
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.tracking-queue-note {
+  display: block;
+}
+
+.players-spans .tracking-segment {
+  display: grid;
+  gap: 4px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+
+.tracking-segment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-inline: 6px;
+}
+
+.tracking-segment button[draggable="true"] {
+  cursor: grab;
+}
+
+.players-spans .tracking-segment.drop-target {
+  border-top-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .players-spans .span-status.done {
   color: var(--ok);
 }
 
-.players-spans .span-status.tracking {
+.players-spans .span-status.running {
   color: var(--accent);
 }
 
