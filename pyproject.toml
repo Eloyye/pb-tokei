@@ -1,6 +1,6 @@
 [project]
 name = "pb-tokei"
-version = "0.1.0"
+version = "0.2.0"
 description = "Statistics on pro doubles pickleball derived from broadcast footage"
 authors = [
     { name = "Eloy Ye", email = "yeluo.eloy@gmail.com" }
