@@ -815,6 +815,11 @@
   color: var(--dim);
 }
 
+.home-step-detail {
+  color: var(--faint);
+  font-size: 0.9em;
+}
+
 .home-step-state {
   margin-left: auto;
   color: var(--faint);

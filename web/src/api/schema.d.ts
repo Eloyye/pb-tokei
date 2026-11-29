@@ -1431,8 +1431,6 @@ export interface components {
       franchise_match_id: string | null;
       /** Games */
       games: components["schemas"]["GameProgress"][];
-      /** Has Calibration */
-      has_calibration: boolean;
       /**
        * Id
        * Format: uuid
@@ -1442,6 +1440,8 @@ export interface components {
       in_progress_rallies: number;
       /** Last Worked At */
       last_worked_at: string | null;
+      /** Mapped Segments */
+      mapped_segments: number;
       operator_time: components["schemas"]["OperatorTimeOut"];
       /** Operator Time Ratio */
       operator_time_ratio: number | null;
@@ -1474,6 +1474,8 @@ export interface components {
        * @default 0
        */
       total_rallies: number;
+      /** Total Segments */
+      total_segments: number;
       tour: components["schemas"]["Tour"];
       /** Tournament */
       tournament: string;
@@ -1482,6 +1484,8 @@ export interface components {
        * Format: uuid
        */
       tournament_id: string;
+      /** Tracked Segments */
+      tracked_segments: number;
       video_status: components["schemas"]["VideoStatus"];
     };
     /** MatchFilterOptions */
@@ -1515,8 +1519,6 @@ export interface components {
       franchise_a: string | null;
       /** Franchise B */
       franchise_b: string | null;
-      /** Has Calibration */
-      has_calibration: boolean;
       /**
        * Id
        * Format: uuid
@@ -1526,6 +1528,8 @@ export interface components {
       in_progress_rallies: number;
       /** Last Worked At */
       last_worked_at: string | null;
+      /** Mapped Segments */
+      mapped_segments: number;
       operator_time: components["schemas"]["OperatorTimeOut"];
       /** Operator Time Ratio */
       operator_time_ratio: number | null;
@@ -1540,6 +1544,8 @@ export interface components {
        * @default 0
        */
       total_rallies: number;
+      /** Total Segments */
+      total_segments: number;
       /** Tournament */
       tournament: string;
       /**
@@ -1547,6 +1553,8 @@ export interface components {
        * Format: uuid
        */
       tournament_id: string;
+      /** Tracked Segments */
+      tracked_segments: number;
       video_status: components["schemas"]["VideoStatus"];
     };
     /**

@@ -50,7 +50,9 @@ function makeMatch(id: string, overrides: Partial<Match> = {}): Match {
     done_rallies: 0,
     total_rallies: 0,
     in_progress_rallies: 0,
-    has_calibration: false,
+    total_segments: 0,
+    mapped_segments: 0,
+    tracked_segments: 0,
     reviewed: false,
     last_worked_at: null,
     ...overrides,
@@ -164,15 +166,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const ready = { video_status: "ready", has_calibration: true } as const;
+const calibrated = { total_segments: 14, mapped_segments: 14, tracked_segments: 14 } as const;
+const ready = { video_status: "ready", ...calibrated } as const;
 const complete = { done_rallies: 2, total_rallies: 2 };
 const working = { total_rallies: 2, in_progress_rallies: 1 };
 
 describe("Match Stage", () => {
   it.each([
-    [{ ...complete, has_calibration: true }, "video", "Fetch video", "annotate"],
+    [{ ...complete, ...calibrated }, "video", "Fetch video", "annotate"],
     [{ video_status: "not_converted" }, "video", "Convert video", "annotate"],
     [{ ...complete, video_status: "ready" }, "calibrate", "Calibrate", "calibrate"],
+    [{ ...ready, ...complete, mapped_segments: 9 }, "calibrate", "Calibrate", "calibrate"],
+    [{ ...ready, ...complete, tracked_segments: 10 }, "calibrate", "Calibrate", "calibrate"],
     [ready, "annotate", "Annotate", "annotate"],
     [{ ...ready, total_rallies: 2 }, "annotate", "Annotate", "annotate"],
     [{ ...ready, ...working }, "annotate", "Resume", "annotate"],
@@ -431,6 +436,14 @@ it("shows Match details and the mode-specific Operator Time Ratio", async () => 
   fireEvent.click(matchRow("Gold Player"));
   expect(screen.getByText("Men's Doubles")).toBeTruthy();
   expect(screen.getByText("No budget (Gold)")).toBeTruthy();
+});
+
+it("shows Calibrate's mapped and tracked Play Segments in the Pipeline", async () => {
+  mockMatches([makeMatch("m", { ...ready, tracked_segments: 10 })]);
+  renderList();
+  const step = (await screen.findByText("14/14 mapped · 10/14 tracked")).closest("li")!;
+  expect(step.textContent).toContain("Calibrate");
+  expect(step.getAttribute("data-state")).toBe("next");
 });
 
 it("offers New Match when the Rally Log has no Matches", async () => {

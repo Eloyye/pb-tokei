@@ -18,10 +18,28 @@ export const STAGE_LABELS: Record<StageFilter, string> = {
   done: "Done",
 };
 
+type CalibrateProgress = Pick<Match, "total_segments" | "mapped_segments" | "tracked_segments">;
+
+/** Calibrate is done once the Match has Play Segments and every one is mapped and tracked. */
+export function calibrateDone(match: CalibrateProgress): boolean {
+  const total = match.total_segments;
+  return total > 0 && match.mapped_segments === total && match.tracked_segments === total;
+}
+
+export function calibrateProgress(match: CalibrateProgress): string {
+  const total = match.total_segments;
+  return `${match.mapped_segments}/${total} mapped · ${match.tracked_segments}/${total} tracked`;
+}
+
 export function pipeline(match: Match) {
   const steps = [
     { stage: "video", label: "Video", done: match.video_status === "ready" },
-    { stage: "calibrate", label: "Calibrate", done: match.has_calibration },
+    {
+      stage: "calibrate",
+      label: "Calibrate",
+      done: calibrateDone(match),
+      detail: calibrateProgress(match),
+    },
     {
       stage: "annotate",
       label: "Annotate",

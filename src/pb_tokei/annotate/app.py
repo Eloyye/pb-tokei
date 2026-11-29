@@ -284,7 +284,10 @@ class MatchOut(BaseModel):
     done_rallies: int = 0
     total_rallies: int = 0
     in_progress_rallies: int
-    has_calibration: bool
+    # Calibrate is done once every Play Segment is both mapped and tracked.
+    total_segments: int
+    mapped_segments: int
+    tracked_segments: int
     reviewed: bool
     last_worked_at: datetime.datetime | None
 
@@ -294,6 +297,9 @@ class MatchOut(BaseModel):
         summary: MatchSummary,
         video_status: VideoStatus,
         footage_job: FootageJobSummaryOut | None = None,
+        *,
+        mapped_segments: int = 0,
+        tracked_segments: int = 0,
     ) -> MatchOut:
         return MatchOut(
             id=summary.id,
@@ -314,7 +320,9 @@ class MatchOut(BaseModel):
             done_rallies=summary.done_rallies,
             total_rallies=summary.total_rallies,
             in_progress_rallies=summary.in_progress_rallies,
-            has_calibration=summary.has_calibration,
+            total_segments=len(summary.play_segments),
+            mapped_segments=mapped_segments,
+            tracked_segments=tracked_segments,
             reviewed=summary.reviewed,
             last_worked_at=summary.last_worked_at,
         )
@@ -623,7 +631,23 @@ class _OpenRallyLog:
                     summary = replace(summary, source_video_frames=frames)
                     backfills.append(summary)
             job = self.footage.summary(summary.id, ready_url=video.ready_url)
-            views.append((MatchOut.from_summary(summary, video.status, job), video))
+            video_path = video.converted_path if video.status is VideoStatus.READY else None
+            views.append(
+                (
+                    MatchOut.from_summary(
+                        summary,
+                        video.status,
+                        job,
+                        mapped_segments=self.motion.mapped_segments(
+                            video_path, summary.play_segments, summary.calibrations
+                        ),
+                        tracked_segments=self.players.tracked_segments(
+                            video_path, summary.play_segments
+                        ),
+                    ),
+                    video,
+                )
+            )
 
         if backfills:
 

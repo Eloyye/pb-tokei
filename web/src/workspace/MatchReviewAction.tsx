@@ -1,13 +1,17 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type Game, getTabRallyLog, markMatchReviewed, type MatchDetail } from "../api/client";
 import { annotationComplete } from "../lib/rallyProgress";
+import { calibrateDone } from "../routes/homeModel";
 
 export function MatchReviewAction({
   match,
   games,
   saved,
 }: {
-  match: Pick<MatchDetail, "id" | "video_status" | "has_calibration" | "reviewed">;
+  match: Pick<
+    MatchDetail,
+    "id" | "video_status" | "total_segments" | "mapped_segments" | "tracked_segments" | "reviewed"
+  >;
   games: Game[];
   saved: boolean;
 }) {
@@ -23,7 +27,7 @@ export function MatchReviewAction({
       ]);
     },
   });
-  const ready = match.video_status === "ready" && match.has_calibration;
+  const ready = match.video_status === "ready" && calibrateDone(match);
   // Use the editor's Games so reopening a Rally is reflected before the API summary refreshes.
   const rallies = games.flatMap((game) => game.rallies);
   const allDone = annotationComplete(

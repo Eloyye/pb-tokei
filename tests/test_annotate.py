@@ -17,6 +17,12 @@ from pb_tokei.annotate.app import CalibrationOut, create_app
 from pb_tokei.annotate.frontend import source_hash, stamp_bundle
 from pb_tokei.annotate.motion import CameraMotionStatus
 from pb_tokei.camera_motion import default_cache_dir
+from pb_tokei.player_tracking import (
+    PlayerTrackingCache,
+    SegmentDetections,
+    default_player_cache_dir,
+    sample_frames_for_segment,
+)
 from pb_tokei.rally_log import (
     AnnotationMode,
     Calibration,
@@ -135,7 +141,9 @@ def test_lists_matches_with_roster_and_video_status(
             "done_rallies": 0,
             "total_rallies": 0,
             "in_progress_rallies": 0,
-            "has_calibration": False,
+            "total_segments": 0,
+            "mapped_segments": 0,
+            "tracked_segments": 0,
             "reviewed": False,
             "last_worked_at": None,
         },
@@ -159,7 +167,9 @@ def test_lists_matches_with_roster_and_video_status(
             "done_rallies": 0,
             "total_rallies": 0,
             "in_progress_rallies": 0,
-            "has_calibration": False,
+            "total_segments": 0,
+            "mapped_segments": 0,
+            "tracked_segments": 0,
             "reviewed": False,
             "last_worked_at": None,
         },
@@ -1503,7 +1513,7 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
     assert len(client.get(f"/api/matches/{match_id}/play-segments").json()) == 1
     listed = client.get("/api/matches").json()[0]
     assert (listed["done_rallies"], listed["total_rallies"]) == (1, 2)
-    assert listed["has_calibration"] is False
+    assert (listed["total_segments"], listed["mapped_segments"]) == (1, 0)
     assert "games" not in listed
     with RallyLog.open(db) as log:
         log.replace_calibrations(
@@ -1511,7 +1521,8 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
         )
     detail = client.get(f"/api/matches/{match_id}").json()
     assert (detail["done_rallies"], detail["total_rallies"]) == (1, 2)
-    assert detail["has_calibration"] is True
+    # Mapped now, but there is no video to track it from.
+    assert (detail["mapped_segments"], detail["tracked_segments"]) == (1, 0)
     assert detail["games"] == [
         {
             "number": 1,
@@ -1522,6 +1533,73 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
         },
         {"number": 2, "rallies": []},
     ]
+
+
+def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
+    client: TestClient, db: Path, tmp_path: Path
+) -> None:
+    match_id = add_match(db)
+    original = footage(tmp_path, converted=True)
+    set_video(db, match_id, original)
+    video = original.with_name("abc123.60fps.mp4")
+    main_seg = PlaySegment(0, 99, CameraView.MAIN)
+    side_seg = PlaySegment(200, 299, CameraView.SIDELINE)
+
+    def progress() -> tuple[int, int, int]:
+        [listed] = client.get("/api/matches").json()
+        detail = client.get(f"/api/matches/{match_id}").json()
+        counts = (listed["total_segments"], listed["mapped_segments"], listed["tracked_segments"])
+        assert counts == (
+            detail["total_segments"],
+            detail["mapped_segments"],
+            detail["tracked_segments"],
+        )
+        return counts
+
+    # A Calibration alone, with no Play Segments, calibrates nothing.
+    with RallyLog.open(db) as log:
+        log.replace_calibrations(
+            match_id, CameraView.MAIN, [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
+        )
+    assert progress() == (0, 0, 0)
+
+    # Partly mapped: the Sideline View's Calibration has too few Landmarks for a fit.
+    two = [Landmark.NEAR_KITCHEN_CENTRE, Landmark.FAR_KITCHEN_CENTRE]
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(match_id, [main_seg, side_seg])
+        log.replace_calibrations(
+            match_id,
+            CameraView.SIDELINE,
+            [Calibration(CameraView.SIDELINE, 200, 200, SIDELINE.placed(200, two))],
+        )
+    assert progress() == (2, 1, 0)
+
+    # All mapped, none tracked.
+    with RallyLog.open(db) as log:
+        log.replace_calibrations(
+            match_id,
+            CameraView.SIDELINE,
+            [Calibration(CameraView.SIDELINE, 200, 200, SIDELINE.placed(200))],
+        )
+    assert progress() == (2, 2, 0)
+
+    # Tracked once each Play Segment's Layer 1 cache exists; its contents are never read.
+    cache = PlayerTrackingCache(default_player_cache_dir(db))
+    for done, segment in enumerate([main_seg, side_seg], start=1):
+        cache.put_layer1(
+            video,
+            segment,
+            SegmentDetections(
+                start_frame=segment.start_frame,
+                end_frame=segment.end_frame,
+                stride=cache.stride,
+                detector_model=cache.detector_model,
+                pose_model=cache.pose_model,
+                sample_frames=sample_frames_for_segment(segment.start_frame, segment.end_frame),
+                detections={},
+            ),
+        )
+        assert progress() == (2, 2, done)
 
 
 def test_review_confirms_only_the_current_done_assisted_rallies(
