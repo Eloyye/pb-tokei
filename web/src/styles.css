@@ -1733,6 +1733,7 @@ fieldset.transport-group {
 
 .court-tracking-row {
   justify-content: space-between;
+  min-height: 23px;
 }
 
 .court-tracking-banner [role="alert"] {

@@ -368,6 +368,7 @@ export function Workspace({
   const anchors = recordingState.recording?.anchors ?? [];
   const teamEnds = recordingState.recording?.teamEnds ?? [];
   const videoReady = match.video_status === "ready";
+  const showingTrackingQueue = calibrating && calibrateTab === "players";
   const cameraMotion = useCameraMotion(
     match.id,
     videoReady,
@@ -387,14 +388,25 @@ export function Workspace({
     teamEnds,
     cameraMotion.motion?.tracked_spans ?? 0,
     frame,
-    (videoReady && segment !== undefined) || (calibrating && calibrateTab === "players"),
+    showingTrackingQueue,
   );
-  const trackingBanner = videoReady && segments !== null && (
+  const {
+    status: playheadTracking,
+    span: playheadSpan,
+    error: playheadTrackingError,
+  } = playerTracking.playhead;
+  const showTrackingBanner =
+    videoReady &&
+    segments !== null &&
+    playheadTracking?.status !== "no_video" &&
+    !(playheadSpan?.status === "done" && playheadSpan.mapped);
+  const trackingBanner = showTrackingBanner ? (
     <CourtTrackingBanner
       segment={segment}
-      tracking={playerTracking.status}
-      busy={playerTracking.queueBusy}
-      error={playerTracking.queueError}
+      tracking={playheadTracking}
+      span={playheadSpan}
+      busy={playerTracking.status === null || playerTracking.queueBusy}
+      error={showingTrackingQueue ? null : (playheadTrackingError ?? playheadSpan?.error ?? null)}
       onTrackNow={(playSegment) =>
         playerTracking.startTracking({ segment: playSegment, front: true })
       }
@@ -405,7 +417,7 @@ export function Workspace({
         if (!calibrating) onOpenCalibrate();
       }}
     />
-  );
+  ) : null;
   const unmappedRanges = cameraMotion.motion?.unmapped_ranges ?? [];
   const unmappedHere = unmappedRangeAt(unmappedRanges, frame);
   const calibration = segment && calibrationAt(calibrations, segment.camera_view, frame);

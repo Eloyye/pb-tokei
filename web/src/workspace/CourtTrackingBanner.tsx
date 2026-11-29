@@ -1,4 +1,4 @@
-import type { PlayerTrackingOut, PlaySegment } from "../api/client";
+import type { PlayerTrackingOut, PlayerTrackingSpanOut, PlaySegment } from "../api/client";
 
 function ordinal(position: number): string {
   const suffix =
@@ -11,6 +11,7 @@ function ordinal(position: number): string {
 export function CourtTrackingBanner({
   segment,
   tracking,
+  span,
   busy,
   error,
   onTrackNow,
@@ -19,18 +20,13 @@ export function CourtTrackingBanner({
 }: {
   segment: PlaySegment | undefined;
   tracking: PlayerTrackingOut | null;
+  span: PlayerTrackingSpanOut | undefined;
   busy: boolean;
   error: string | null;
   onTrackNow: (segment: PlaySegment) => void;
   onCancel: (itemId: string) => void;
   onCalibrate: () => void;
 }) {
-  const span = tracking?.spans.find(
-    (candidate) =>
-      candidate.start_frame === segment?.start_frame &&
-      candidate.end_frame === segment.end_frame &&
-      candidate.camera_view === segment.camera_view,
-  );
   const itemId = span?.item_id ?? null;
   const queued = span?.status === "queued";
   const running = span?.status === "running";
@@ -43,20 +39,18 @@ export function CourtTrackingBanner({
 
   let message: string;
   if (!segment) message = "Not live play";
-  else if (!tracking || !span || tracking.status === "no_video") return null;
+  else if (!tracking || !span) message = "Checking Player Tracking…";
   else if (span.cancelling) message = "Cancelling…";
   else if (running) message = `Tracking ${Math.round(tracking.progress)}%`;
   else if (queued) {
     message =
       position === 1 ? "Next up" : position > 1 ? `Queued (${ordinal(position)})` : "Queued";
   } else if (!span.mapped) message = "Calibrate this Play Segment first";
-  else if (span.tracked) return null;
   else message = "Players not tracked for this Play Segment";
 
   const canTrack =
     segment && span?.mapped && !span.tracked && !running && (!queued || position > 1);
   const canCalibrate = span && !span.mapped && !running && !queued;
-  const bannerError = span && (error ?? span.error);
 
   return (
     <div className="court-tracking-banner">
@@ -92,7 +86,7 @@ export function CourtTrackingBanner({
           )}
         </div>
       </div>
-      {bannerError && <div role="alert">{bannerError}</div>}
+      {error && <div role="alert">{error}</div>}
     </div>
   );
 }

@@ -37,6 +37,7 @@ const apiMocks = vi.hoisted(() => ({
   markMatchReviewed: vi.fn<(id: string, games: Game[], rallyLog: string | null) => Promise<void>>(),
   replaceGames: vi.fn<(id: string, games: Game[]) => Promise<Game[]>>(),
   getCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
+  trackCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
   getCameraMotionFrames: vi.fn<() => Promise<CameraMotionFramesOut>>(),
   getPlayerTracking: vi.fn<() => Promise<PlayerTrackingOut>>(),
   getPlayerTrackingFrames: vi.fn<() => Promise<PlayerTrackingFramesOut>>(),
@@ -60,6 +61,7 @@ vi.mock("../api/client", async (importOriginal) => {
     markMatchReviewed: apiMocks.markMatchReviewed,
     replaceGames: apiMocks.replaceGames,
     getCameraMotion: apiMocks.getCameraMotion,
+    trackCameraMotion: apiMocks.trackCameraMotion,
     getCameraMotionFrames: apiMocks.getCameraMotionFrames,
     getPlayerTracking: apiMocks.getPlayerTracking,
     getPlayerTrackingFrames: apiMocks.getPlayerTrackingFrames,
@@ -277,14 +279,16 @@ beforeEach(() => {
   apiMocks.getCalibrations.mockResolvedValue([]);
   apiMocks.getPlayerAnchors.mockResolvedValue([]);
   apiMocks.getTeamEnds.mockResolvedValue([]);
-  apiMocks.getCameraMotion.mockResolvedValue({
+  const motion: CameraMotionOut = {
     status: "ready",
     total_spans: 1,
     tracked_spans: 1,
     unmapped_ranges: [],
     spans: [],
     error: null,
-  });
+  };
+  apiMocks.getCameraMotion.mockResolvedValue(motion);
+  apiMocks.trackCameraMotion.mockResolvedValue(motion);
   apiMocks.getCameraMotionFrames.mockResolvedValue({
     start_frame: 0,
     end_frame: 0,
@@ -433,6 +437,50 @@ describe("Court Player Tracking banner", () => {
     );
   });
 
+  it.each([
+    { action: "Track now", status: pending, request: apiMocks.trackPlayers },
+    { action: "Cancel", status: nextUp, request: apiMocks.cancelPlayerTracking },
+  ])("keeps a $action error on the affected Play Segment", async ({ action, status, request }) => {
+    const first = { ...segment, end_frame: 0 };
+    const second = { ...segment, start_frame: 1 };
+    apiMocks.getPlaySegments.mockResolvedValue([first, second]);
+    apiMocks.getPlayerTracking.mockResolvedValue({
+      ...status,
+      total_segments: 2,
+      spans: [
+        { ...status.spans[0]!, ...first },
+        { ...span, ...second },
+      ],
+    });
+    request.mockRejectedValueOnce(new Error("Could not update this Play Segment"));
+    renderWorkspace("annotate", []);
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not update this Play Segment",
+    );
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(await screen.findByRole("button", { name: "Track now" })).toBeTruthy();
+    expect(screen.queryByText("Could not update this Play Segment")).toBeNull();
+
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not update this Play Segment",
+    );
+  });
+
+  it("shows the error once in the queue on Calibrate's Players tab", async () => {
+    apiMocks.getPlayerTracking.mockResolvedValue(pending);
+    apiMocks.trackPlayers.mockRejectedValueOnce(new Error("Could not queue this Play Segment"));
+    renderWorkspace("calibrate", []);
+    fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Track now" }));
+
+    const queue = screen.getByRole("region", { name: "Player Tracking" });
+    expect(await within(queue).findByText("Could not queue this Play Segment")).toBeTruthy();
+    expect(screen.getAllByText("Could not queue this Play Segment")).toHaveLength(1);
+  });
+
   it("shows Not live play without an action outside Play Segments", async () => {
     const nextSegment = { ...segment, start_frame: 1 };
     apiMocks.getPlaySegments.mockResolvedValue([nextSegment]);
@@ -454,6 +502,14 @@ describe("Court Player Tracking banner", () => {
 
   it("removes the banner on completion and renders live Players in Review", async () => {
     apiMocks.getPlayerTracking.mockResolvedValue(nextUp);
+    apiMocks.getCameraMotion.mockResolvedValue({
+      status: "idle",
+      total_spans: 1,
+      tracked_spans: 0,
+      unmapped_ranges: [],
+      spans: [],
+      error: null,
+    });
     const frames = liveTrackingFrames();
     apiMocks.getPlayerTrackingFrames.mockResolvedValue({
       start_frame: 0,
@@ -473,7 +529,29 @@ describe("Court Player Tracking banner", () => {
     await waitFor(() => expect(court.querySelector(".court-tracking-banner")).toBeNull(), {
       timeout: 2500,
     });
-    await waitFor(() => expect(court.querySelectorAll("[data-player-id]")).toHaveLength(4));
+    await waitFor(() =>
+      expect(court.querySelectorAll('[data-certainty="inferred"]')).toHaveLength(4),
+    );
+    expect(apiMocks.getCameraMotion).toHaveBeenCalledWith(MATCH.id);
+    expect(apiMocks.trackCameraMotion).not.toHaveBeenCalled();
+  });
+
+  it("offers anchoring guidance when a tracked Play Segment has no known positions", async () => {
+    apiMocks.getPlayerTracking.mockResolvedValue({
+      ...pending,
+      status: "ready",
+      progress: 100,
+      tracked_segments: 1,
+      spans: [{ ...span, status: "done", tracked: true }],
+    });
+    const { container } = renderWorkspace("annotate", []);
+    await waitFor(() => expect(apiMocks.getPlayerTrackingFrames).toHaveBeenCalled());
+    expect(container.querySelector(".court-tracking-banner")).toBeNull();
+    expect(
+      await screen.findByText(
+        "Anchor Players in Calibrate → Players, or drag a dot onto the court",
+      ),
+    ).toBeTruthy();
   });
 });
 

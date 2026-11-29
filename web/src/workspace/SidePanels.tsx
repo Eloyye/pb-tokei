@@ -185,11 +185,13 @@ export function CourtPanel({
           navigation={navigation}
           placementTarget={shot}
         />
-        {(shot || anyKnown) && (
+        {(shot || anyKnown || !trackingBanner) && (
           <div className="court-note">
             {shot
               ? "Click the court or Monitor to set the landing; drag a dot to fix this Shot's position"
-              : "Drag any Player dot to override position"}
+              : anyKnown
+                ? "Drag any Player dot to override position"
+                : "Anchor Players in Calibrate → Players, or drag a dot onto the court"}
           </div>
         )}
       </div>

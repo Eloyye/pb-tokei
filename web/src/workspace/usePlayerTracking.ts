@@ -8,6 +8,7 @@ import {
   type PlayerTrackingFrameOut,
   type PlayerTrackingFramesOut,
   type PlayerTrackingOut,
+  type PlayerTrackingSpanOut,
   type PlaySegment,
   reorderPlayerTracking,
   type ReorderTrackingIn,
@@ -16,12 +17,29 @@ import {
   type TrackPlayersIn,
 } from "../api/client";
 import type { SaveStatus } from "../lib/saveQueue";
+import { segmentAt } from "../lib/segments";
 
 const POLL_MS = 1000;
 export const PLAYER_WINDOW_SIZE = 300;
 
+type QueueActionTarget = { segment: PlaySegment } | { itemId: string } | null;
+
+function sameSegment(a: PlaySegment, b: PlaySegment): boolean {
+  return (
+    a.start_frame === b.start_frame &&
+    a.end_frame === b.end_frame &&
+    a.camera_view === b.camera_view
+  );
+}
+
 export interface PlayerTrackingState {
   status: PlayerTrackingOut | null;
+  playhead: {
+    /** Keeps the last status for the same recording segments while a save is pending. */
+    status: PlayerTrackingOut | null;
+    span: PlayerTrackingSpanOut | undefined;
+    error: string | null;
+  };
   frameData: PlayerTrackingFrameOut | undefined;
   startTracking: (options: Partial<TrackPlayersIn>) => void;
   cancelTracking: (itemId: string) => void;
@@ -42,8 +60,8 @@ export interface PlayerTrackingState {
 }
 
 /**
- * Watches the queue while it is visible or this Match has active work. Caches the windowed
- * detections and resolved Player positions, Zones, and Settled facts around the playhead.
+ * Watches the queue while it is visible, this Match has active work, or the Play Segment at the
+ * playhead is untracked. Caches windowed detections and resolved Player facts around the playhead.
  */
 export function usePlayerTracking(
   matchId: string,
@@ -65,21 +83,24 @@ export function usePlayerTracking(
   const windowsRef = useRef<Map<string, PlayerTrackingFramesOut>>(new Map());
   const mountedRef = useRef(true);
   const saved = saveStatus.state === "saved";
+  const canReadStatus = enabled || watchQueue;
   const statusScope = useMemo(
-    () =>
-      (enabled || watchQueue) && saved && segments
-        ? `${matchId}:${JSON.stringify(segments)}`
-        : null,
-    [matchId, enabled, watchQueue, saved, segments],
+    () => (canReadStatus && segments ? `${matchId}:${JSON.stringify(segments)}` : null),
+    [matchId, canReadStatus, segments],
   );
-  const status = statusScope && statusState?.scope === statusScope ? statusState.value : null;
+  const displayStatus = statusState?.scope === statusScope ? statusState.value : null;
+  const status = saved ? displayStatus : null;
+  const activeSegment = segments ? segmentAt(segments, frame) : undefined;
+  const activeSpan =
+    activeSegment && displayStatus?.spans.find((span) => sameSegment(span, activeSegment));
   const statusRequest = useMemo(
-    () => (statusScope === null ? null : { scope: statusScope }),
-    [statusScope],
+    () => (saved && statusScope !== null ? { scope: statusScope } : null),
+    [saved, statusScope],
   );
   const statusRequestRef = useRef(statusRequest);
   const [queueAction, setQueueAction] = useState<{
     request: NonNullable<typeof statusRequest>;
+    target: QueueActionTarget;
     busy: boolean;
     error: string | null;
   } | null>(null);
@@ -96,27 +117,36 @@ export function usePlayerTracking(
     };
   }, []);
 
+  // Status reads also refresh when the playhead changes segments or Camera Motion completes.
+  const statusRead = useMemo(
+    () => ({ request: statusRequest, activeSegment, trackedMotionSpans }),
+    [statusRequest, activeSegment, trackedMotionSpans],
+  );
   const refreshStatus = useCallback(async () => {
-    if (statusRequest === null) return;
+    const { request } = statusRead;
+    if (request === null) return;
     const action = queueActionRef.current;
-    if (action?.request === statusRequest && action.busy) return;
+    if (action?.request === request && action.busy) return;
     const read = ++statusReadRef.current;
     const next = await getPlayerTracking(matchId);
     if (
       mountedRef.current &&
-      statusRequestRef.current === statusRequest &&
+      statusRequestRef.current === request &&
       statusReadRef.current === read &&
       queueActionRef.current === action
     ) {
-      setStatusState({ scope: statusRequest.scope, value: next });
+      setStatusState({ scope: request.scope, value: next });
     }
-  }, [matchId, statusRequest]);
+  }, [matchId, statusRead]);
 
   useEffect(() => {
     void refreshStatus().catch(() => {});
   }, [refreshStatus]);
 
-  const pollQueue = watchQueue || status?.status === "tracking";
+  const pollQueue =
+    watchQueue ||
+    status?.status === "tracking" ||
+    (enabled && activeSegment !== undefined && (status === null || activeSpan?.tracked === false));
   useEffect(() => {
     if (!pollQueue || statusRequest === null) return;
     let cancelled = false;
@@ -139,14 +169,23 @@ export function usePlayerTracking(
   const trackedSegments = status?.tracked_segments ?? 0;
   const scope = useMemo(
     () =>
-      enabled && statusScope
+      enabled && saved && statusScope
         ? `${statusScope}:${trackedSegments}:${trackedMotionSpans}:${JSON.stringify({
             calibrations,
             anchors,
             teamEnds,
           })}`
         : null,
-    [enabled, statusScope, trackedSegments, trackedMotionSpans, calibrations, anchors, teamEnds],
+    [
+      enabled,
+      saved,
+      statusScope,
+      trackedSegments,
+      trackedMotionSpans,
+      calibrations,
+      anchors,
+      teamEnds,
+    ],
   );
   // An undo can restore the same cache key while requests for that key are still in flight.
   const windowScope = useMemo(
@@ -159,7 +198,6 @@ export function usePlayerTracking(
   }, [windowScope]);
 
   // Compute a stable frame window aligned to the active Play Segment.
-  const activeSegment = segments?.find((s) => frame >= s.start_frame && frame <= s.end_frame);
   let windowStart: number | null = null;
   let windowEnd: number | null = null;
   if (activeSegment && (trackedSegments > 0 || anchors.length > 0 || teamEnds.length > 0)) {
@@ -209,10 +247,10 @@ export function usePlayerTracking(
   }, [matchId, windowScope, windowStart, windowEnd, windowKey]);
 
   const mutateQueue = useCallback(
-    async (action: () => Promise<PlayerTrackingOut>) => {
+    async (target: QueueActionTarget, action: () => Promise<PlayerTrackingOut>) => {
       if (statusRequest === null || statusRequestRef.current !== statusRequest) return;
       if (queueActionRef.current?.request === statusRequest && queueActionRef.current.busy) return;
-      const pending = { request: statusRequest, busy: true, error: null };
+      const pending = { request: statusRequest, target, busy: true, error: null };
       queueActionRef.current = pending;
       setQueueAction(pending);
       let error: string | null = null;
@@ -225,7 +263,7 @@ export function usePlayerTracking(
         error = cause instanceof Error ? cause.message : "Could not update Player Tracking";
       } finally {
         if (queueActionRef.current === pending) {
-          const settled = { request: statusRequest, busy: false, error };
+          const settled = { ...pending, busy: false, error };
           queueActionRef.current = settled;
           if (mountedRef.current) setQueueAction(settled);
         }
@@ -235,11 +273,13 @@ export function usePlayerTracking(
   );
 
   const startTracking = (options: Partial<TrackPlayersIn>) =>
-    void mutateQueue(() => trackPlayers(matchId, options));
+    void mutateQueue(options.segment ? { segment: options.segment } : null, () =>
+      trackPlayers(matchId, options),
+    );
   const cancelTracking = (itemId: string) =>
-    void mutateQueue(() => cancelPlayerTracking(matchId, itemId));
+    void mutateQueue({ itemId }, () => cancelPlayerTracking(matchId, itemId));
   const reorderTracking = (itemId: string, order: ReorderTrackingIn) =>
-    void mutateQueue(() => reorderPlayerTracking(matchId, itemId, order));
+    void mutateQueue({ itemId }, () => reorderPlayerTracking(matchId, itemId, order));
 
   const loadedAt = useCallback((at: number): PlayerTrackingFrameOut | undefined => {
     const activeWindowScope = windowScopeRef.current;
@@ -289,8 +329,19 @@ export function usePlayerTracking(
       : undefined;
 
   const currentAction = queueAction?.request === statusRequest ? queueAction : null;
+  const target = currentAction?.target;
+  const actionMatchesPlayhead =
+    target &&
+    ("itemId" in target
+      ? target.itemId === activeSpan?.item_id
+      : activeSegment && sameSegment(target.segment, activeSegment));
   return {
     status,
+    playhead: {
+      status: displayStatus,
+      span: activeSpan,
+      error: actionMatchesPlayhead ? (currentAction?.error ?? null) : null,
+    },
     frameData,
     startTracking,
     cancelTracking,
