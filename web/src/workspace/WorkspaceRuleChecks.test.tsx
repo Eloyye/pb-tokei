@@ -364,6 +364,56 @@ function mockFullTimelineRuler(container: HTMLElement) {
   vi.spyOn(ruler, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ width: 1200 }));
 }
 
+it("shows selectable, read-only Rally and Shot lanes in Calibrate without the Issues lane", async () => {
+  const { container } = renderWorkspace("calibrate", sampleGames());
+  const video = loadVideoMetadata(container);
+  mockFullTimelineRuler(container);
+  const timeline = within(container.querySelector<HTMLElement>('[data-panel="timeline"]')!);
+  const clip = await timeline.findByTitle("Game 1 Rally 1: frames 100–300");
+  const shot = timeline.getByRole("button", { name: "Shot 2 at frame 150" });
+  expect(timeline.queryByText("Issues")).toBeNull();
+  expect(clip.querySelector(".seg-handle")).toBeNull();
+  expect(shot.title).toBe("Shot 2 at frame 150");
+  expect(shot.classList.contains("draggable")).toBe(false);
+
+  const initialTime = video.currentTime;
+  for (const [target, x] of [
+    [clip, 100],
+    [shot, 150],
+  ] as const) {
+    fireEvent.pointerDown(target, { pointerId: 1, clientX: x, clientY: 5 });
+    fireEvent.pointerMove(target, { pointerId: 1, clientX: x + 20, clientY: 5 });
+    fireEvent.pointerUp(target, { pointerId: 1, clientX: x + 20, clientY: 5 });
+    fireEvent.click(target, { detail: 1 });
+    expect(target.getAttribute("aria-pressed")).toBe("false");
+    expect(video.currentTime).toBe(initialTime);
+  }
+
+  fireEvent.pointerDown(clip, { pointerId: 1, clientX: 100, clientY: 5 });
+  fireEvent.pointerUp(clip, { pointerId: 1, clientX: 100, clientY: 5 });
+  fireEvent.click(clip, { detail: 1 });
+  expect(clip.getAttribute("aria-pressed")).toBe("true");
+  expect(video.currentTime).toBe(frameToSeekTime(100));
+
+  fireEvent.pointerDown(shot, { pointerId: 1, clientX: 150, clientY: 5 });
+  fireEvent.pointerUp(shot, { pointerId: 1, clientX: 150, clientY: 5 });
+  fireEvent.click(shot, { detail: 1 });
+  expect(shot.getAttribute("aria-pressed")).toBe("true");
+  expect(video.currentTime).toBe(frameToSeekTime(150));
+
+  for (const [target, action] of [
+    [clip, "Delete Rally"],
+    [shot, "Delete Shot"],
+  ] as const) {
+    fireEvent.contextMenu(target, { button: 2 });
+    const item = screen.getByRole("menuitem", { name: action });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.title).toBe("Available in Annotate");
+    fireEvent.keyDown(item, { key: "Escape" });
+  }
+  expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+});
+
 describe("Workspace live rule checks and F8 navigation", () => {
   it("cycles issues with F8 / Shift+F8 (including Unseen Rallies), updates live on edit & undo/redo, and never blocks Enter", async () => {
     const { container } = renderWorkspace("annotate", sampleGames());
