@@ -107,7 +107,7 @@ from pb_tokei.footage import (
     validate_cookies_from_browser,
     validate_url,
 )
-from pb_tokei.player_tracking import _prioritise_segments, default_player_cache_dir
+from pb_tokei.player_tracking import default_player_cache_dir, prioritise_segments
 from pb_tokei.player_vision import DevicePreference, VisionBackend
 from pb_tokei.rally_log import (
     ASSISTED_RATIO_BUDGET,
@@ -1673,7 +1673,7 @@ def create_app(
                 raise HTTPException(status_code=422, detail="Download and convert footage first")
             if opts.segment is None:
                 requested = [
-                    s for s in _prioritise_segments(segments, opts.priority_frame) if s in mapped
+                    s for s in prioritise_segments(segments, opts.priority_frame) if s in mapped
                 ]
             else:
                 selection = opts.segment

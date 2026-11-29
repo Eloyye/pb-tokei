@@ -55,7 +55,10 @@ export function PlayerTrackingQueue({
   const canTrack = (span: PlayerTrackingSpanOut) =>
     span.mapped &&
     videoReady &&
-    (span.status === "pending" || span.status === "error" || span.status === "cancelled");
+    (span.status === "pending" ||
+      span.status === "error" ||
+      span.status === "cancelled" ||
+      span.cancelling);
 
   const stopDrag = () => {
     setDragging(null);

@@ -161,7 +161,12 @@ class PlayerTrackingOut(BaseModel):
     status: PlayerTrackingStatus
     error: str | None
     device: DeviceKind | None
-    progress: float
+    progress: float = Field(
+        description=(
+            "Percent of samples processed for this Match's running item, or percent of its "
+            "Play Segments tracked when it has no running item."
+        )
+    )
     tracked_segments: int
     total_segments: int
     spans: list[PlayerTrackingSpanOut]
@@ -338,8 +343,13 @@ class PlayerTrackingService:
     ) -> PlayerTrackingOut:
         with self._lock:
             items = self._items.get(match_id, {})
-            active = [self._running] if self._running is not None else []
-            queue = [item.snapshot() for item in active + self._waiting]
+            queue = [item.snapshot() for item in self._waiting]
+            active = self._running
+            if active is not None:
+                latest = self._items.get(active.match_id, {}).get(active.segment)
+                # A retried segment gets a waiting item while the previous batch winds down.
+                if latest is None or latest is active:
+                    queue.insert(0, active.snapshot())
             running = None
             spans = []
             for segment in sorted(segments, key=lambda seg: seg.start_frame):
@@ -426,6 +436,7 @@ class PlayerTrackingService:
                     item is None
                     or item.video_path != video_path
                     or item.status not in _ACTIVE_STATES
+                    or item.cancel.is_set()
                 ):
                     if item is not None:
                         self._cancel_item(item)

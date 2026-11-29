@@ -1097,7 +1097,7 @@ class PlayerTrackingCache:
     ) -> MatchPlayerTracking:
         """Ensures Layer 1 is cached for all Play Segments (prioritising `priority_frame`),
         then runs Layer 2 court solve and caches it."""
-        ordered = _prioritise_segments(segments, priority_frame)
+        ordered = prioritise_segments(segments, priority_frame)
         missing = [seg for seg in ordered if not self.has_layer1(video_path, seg)]
         if missing:
             active_backend = (
@@ -1154,9 +1154,10 @@ class PlayerTrackingCache:
         )
 
 
-def _prioritise_segments(
+def prioritise_segments(
     segments: Sequence[PlaySegment], priority_frame: int | None
 ) -> list[PlaySegment]:
+    """Orders Play Segments by frame, with the playhead's Play Segment first when present."""
     ordered = sorted(segments, key=lambda s: s.start_frame)
     if priority_frame is None:
         return ordered

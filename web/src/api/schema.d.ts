@@ -1890,7 +1890,10 @@ export interface components {
        * @default 2
        */
       opposite_end_flip_y_ft: number;
-      /** Progress */
+      /**
+       * Progress
+       * @description Percent of samples processed for this Match's running item, or percent of its Play Segments tracked when it has no running item.
+       */
       progress: number;
       /** Queue */
       queue: components["schemas"]["TrackingItemOut"][];

@@ -45,19 +45,18 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
   };
   const onCancel = vi.fn<(id: string) => void>();
   const onReorder = vi.fn<(id: string, order: ReorderTrackingIn) => void>();
-  render(
-    <PlayerTrackingQueue
-      matchId="match-1"
-      tracking={tracking}
-      busy={false}
-      error={null}
-      onTrackAll={vi.fn<() => void>()}
-      onTrack={vi.fn<(segment: PlaySegment) => void>()}
-      onCancel={onCancel}
-      onReorder={onReorder}
-      onSeek={vi.fn<(frame: number) => void>()}
-    />,
-  );
+  const props = {
+    matchId: "match-1",
+    tracking,
+    busy: false,
+    error: null,
+    onTrackAll: vi.fn<() => void>(),
+    onTrack: vi.fn<(segment: PlaySegment) => void>(),
+    onCancel,
+    onReorder,
+    onSeek: vi.fn<(frame: number) => void>(),
+  };
+  const { rerender } = render(<PlayerTrackingQueue {...props} />);
 
   expect(screen.getByRole("progressbar").getAttribute("value")).toBe("30");
   expect(
@@ -90,12 +89,36 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
   fireEvent.dragStart(source, { dataTransfer: transfer });
   fireEvent.dragOver(target, { dataTransfer: transfer });
   fireEvent.drop(target, { dataTransfer: transfer });
+  fireEvent.dragStart(target, { dataTransfer: transfer });
+  fireEvent.dragOver(source, { dataTransfer: transfer });
+  fireEvent.drop(source, { dataTransfer: transfer });
   expect(onReorder.mock.calls).toEqual([
     ["second", { relative_to: "other", placement: "before" }],
     ["second", { relative_to: "first", placement: "after" }],
     ["first", { relative_to: null, placement: "before" }],
     ["first", { relative_to: "second", placement: "before" }],
+    ["second", { relative_to: "first", placement: "after" }],
   ]);
+
+  const cancelling = { ...tracking, spans: [{ ...running, cancelling: true }, first, second] };
+  rerender(<PlayerTrackingQueue {...props} tracking={cancelling} error="Queue changed" />);
+  expect(screen.getByRole("alert").textContent).toBe("Queue changed");
+  expect(screen.getByText("Cancelling")).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Cancel Main View · 50–59" }).disabled,
+  ).toBe(true);
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Track all untracked" }).disabled,
+  ).toBe(false);
+  rerender(<PlayerTrackingQueue {...props} tracking={cancelling} busy />);
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Track all untracked" }).disabled,
+  ).toBe(true);
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Move Main View · 10–19 to front" })
+      .disabled,
+  ).toBe(true);
+  expect(source.getAttribute("draggable")).toBe("false");
 });
 
 it("shows other Matches ahead of the first item for this Match", () => {
