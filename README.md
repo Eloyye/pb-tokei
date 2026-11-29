@@ -6,7 +6,7 @@
 
 Statistics on professional side-out-scored doubles pickleball (PPA, APP, MLP), derived from recorded broadcast footage, for understanding how pros win and lose rallies.
 
-![The annotation app's Calibrate workspace: the court template fitted over a video on the Monitor, the Landmark checklist on the right, and Play Segments on the Timeline](docs/images/annotation-app.png)
+![The annotation app's Home: the Match list on the left, and the Continue Match on the right with its Players, Pipeline, operator time and Game progress](docs/images/annotation-app.png)
 
 Create a Match in the local annotation app, fetch its broadcast, and annotate it Rally by Rally. Every Rally ends up in a Rally Log (a DuckDB file), and stats are derived from the Rally Log by rule. The words used throughout (Match, Rally, Play Segment, Calibration…) are defined in the [Glossary](GLOSSARY.md).
 
@@ -16,17 +16,21 @@ Works today:
 
 - **Footage**: download a broadcast with `yt-dlp` and convert it to constant 60 fps for frame-exact seeking.
 - **Matches**: set up a Match, with its Tournament, Teams and MLP Franchises, in the annotation app or from a Roster File.
-- **Annotation app**: list Matches and open each in a Premiere-style workspace with frame-by-frame playback, a zoomable Timeline and keyboard controls.
-- **Calibrate**: mark Play Segments and their Camera View, fit the court from up to 12 Landmarks, and follow Camera Motion through each Play Segment.
-- **Report** shows Team and Player stats for a Match, with 90% Wilson intervals and Shot breakdowns.
+- **Matches**: create, edit or delete a Match in the app. Players have handedness and gender, and each Match gets a date and a Discipline worked out from its Players.
+- **Home**: a Match list you can filter by Match Stage, beside the Continue Match: where you left off, what's next in its Pipeline, operator time and Game progress.
+- **Workspace**: a Premiere-style workspace (Calibrate, Annotate, Review) with frame-by-frame playback, a zoomable Timeline with draggable edges, context menus, and keyboard controls throughout.
+- **Calibrate**: mark and split Play Segments and their Camera View, fit the court from up to 12 Landmarks, and follow Camera Motion through each Play Segment.
+- **Annotate**: enter Rallies and Shots from the keyboard, set Shot landings by clicking the Monitor, split Rallies at the playhead, and place Players on a Court diagram fed by Player Tracking. Rule checks flag problems as you go, and operator time is tracked per Stage.
+- **Stats**: Derived facts and Shot Outcome rules turn the Rally Log into Team and Player stats with 90% Wilson intervals.
+- **Dashboard**: a Match report, Player and Team pages with Match filters, a Leaderboard, and Compare for two Players or two Teams.
 
 Progress by milestone:
 
 | Milestone | What it delivers | Status |
 |---|---|---|
 | [1: Ingest](https://github.com/Eloyye/pb-tokei/issues/3) | Footage download, 60 fps conversion, Match setup, the Rally Log | ✅ Done |
-| [2: Manual Gold Annotation](https://github.com/Eloyye/pb-tokei/issues/8) | Calibration, Play Segments, Player positions, Rally and Shot entry, rule checks | 🚧 In progress |
-| [3: Event Processing and the first dashboard page](https://github.com/Eloyye/pb-tokei/issues/15) | Derived facts, Shot Outcome rules, Team and Player stats, the Match report | Planned |
+| [2: Manual Gold Annotation](https://github.com/Eloyye/pb-tokei/issues/8) | Calibration, Play Segments, Player positions, Rally and Shot entry, rule checks | ✅ Done |
+| [3: Event Processing and the first dashboard page](https://github.com/Eloyye/pb-tokei/issues/15) | Derived facts, Shot Outcome rules, Team and Player stats, the Match report, the rest of the dashboard | 🚧 In progress |
 | [4: Benchmarks](https://github.com/Eloyye/pb-tokei/issues/21) | An annotated Gold Set and a benchmark harness | Planned |
 | [5: Assisted pre-fill](https://github.com/Eloyye/pb-tokei/issues/24) | Models that pre-fill the Rally Log for an operator to review | Planned |
 | [Later](https://github.com/Eloyye/pb-tokei/issues/31) | Ball tracking, Player movement, deferred decisions | Planned |
@@ -66,7 +70,7 @@ uv run pb-tokei annotate
 
 ## Usage
 
-Commands that read or write the Rally Log (`annotate`, `match add`, `match list`, `download --match`) take `--db <path>`. When `--db` is omitted, they use the last Rally Log opened in `annotate`, falling back to `./rally_log.duckdb`, and print `Rally Log: <path>` to stderr so writes never go somewhere unexpected. Pass `--db <path>` to `match add` when creating a new Rally Log.
+Commands that read or write the Rally Log (`annotate`, `match add`, `match list`, `match set-date`, `player set-gender`, `track`, `download --match`) take `--db <path>`. When `--db` is omitted, they use the last Rally Log opened in `annotate`, falling back to `./rally_log.duckdb`, and print `Rally Log: <path>` to stderr so writes never go somewhere unexpected. Pass `--db <path>` to `match add` when creating a new Rally Log.
 
 ### Footage
 
@@ -95,9 +99,17 @@ uv run pb-tokei match set-date <match-id> <YYYY-MM-DD> [--db <path>]
 uv run pb-tokei player set-gender <player-id-or-name> <male|female> [--db <path>]
 ```
 
+### Player Tracking
+
+The annotation app tracks Players on demand. To track all four Players across every calibrated Play Segment of a Match ahead of time and cache the results, run:
+
+```bash
+uv run pb-tokei track <match-id> [--db <path>] [--device auto|mps|cuda|cpu]
+```
+
 ### Annotation app
 
-A local web app for Chrome. It lists Matches and opens each in a Premiere-style workspace (Calibrate, Annotate, Review), with the Match's 60 fps video, a Timeline and keyboard playback:
+A local web app for Chrome. Home lists Matches and puts the one you were last working on first, as the Continue Match. Each Match opens in a Premiere-style workspace (Calibrate, Annotate, Review), with the Match's 60 fps video, a Timeline and keyboard playback:
 
 ```bash
 uv run pb-tokei annotate [--db <path>] [--port 8000] [--no-browser]
@@ -105,13 +117,15 @@ uv run pb-tokei annotate [--db <path>] [--port 8000] [--no-browser]
 
 The app serves on `127.0.0.1` only, opens your browser, and shows the open Rally Log's filename in the header (full path on hover). `annotate` remembers the Rally Log it opens, and relative video paths are resolved relative to the Rally Log's directory ([ADR 0007](docs/adr/0007-relative-video-paths-follow-the-rally-log.md)), so `uv run pb-tokei annotate` reopens it from any directory with its videos playing. If a Match has no playable video, you can fetch and convert it from the app — or run the equivalent terminal command shown underneath ([ADR 0009](docs/adr/0009-the-annotation-app-may-fetch-footage.md)).
 
-Click the Rally Log's name in the header to switch Rally Log without restarting: pick one of the last 10 opened (missing files are listed but greyed out), type a path and **Open**, or type a path and **New Rally Log** to make an empty one there (`.duckdb` is added if missing). The Match list has a **New Match** button. A relative path starts from the open Rally Log's folder. Unsaved edits are saved before the switch, which is refused while a save is failing. The app then goes Home on the new Rally Log and remembers it as the last one. When `annotate` finds no Rally Log at all (no `--db`, nothing remembered, no `./rally_log.duckdb`), it starts anyway and opens this picker. A `--db` path that doesn't exist is still an error.
+Click the Rally Log's name in the header to switch Rally Log without restarting: pick one of the last 10 opened (missing files are listed but greyed out), type a path and **Open**, or type a path and **New Rally Log** to make an empty one there (`.duckdb` is added if missing). Home has a **New Match** button, and **Edit** on a Match changes or deletes its set-up. A relative path starts from the open Rally Log's folder. Unsaved edits are saved before the switch, which is refused while a save is failing. The app then goes Home on the new Rally Log and remembers it as the last one. When `annotate` finds no Rally Log at all (no `--db`, nothing remembered, no `./rally_log.duckdb`), it starts anyway and opens this picker. A `--db` path that doesn't exist is still an error.
 
 The server has one Rally Log open at a time ([ADR 0008](docs/adr/0008-one-rally-log-per-annotation-server.md)). Other tabs still on the old Rally Log can't save to it any more. Their header shows **Rally Log switched elsewhere: reload**.
 
 Press `?` in the app for every key that works. The full layout and keymap, including planned keys, are in [docs/annotation-ui.md](docs/annotation-ui.md).
 
-### Match report
+### Match report and dashboard
+
+![The Match report: Game scores, and Serve & Return and Third Shot stats for both Teams and all four Players, with 90% interval bars](docs/images/match-report.png)
 
 Open **Report** from Home or a Match to see Team and Player stats for the whole Match. **Break down by** selects a Shot breakdown and keeps it in the URL. The report reflects the saved Rally Log each time it opens.
 
@@ -122,19 +136,15 @@ uv run pb-tokei demo-match
 uv run pb-tokei annotate --db demo-match.duckdb
 ```
 
-Open **Players** or **Teams** in the top bar for profiles, stats and Match history across the
-Rally Log. **Leaderboard** ranks Players or Teams on one stat across selected Matches.
-**Compare** puts two Players or two Teams side by side and marks the rates whose 90% intervals
-don't overlap as **Clearly different**. Run
-`uv run pb-tokei demo-match --many` to try the dashboard with four synthetic Matches, including
-an MLP Franchise Match and a Match with no Rallies. Lower the Leaderboard's minimum attempts
-to see rankings from this small sample.
+Open **Players** or **Teams** in the top bar for profiles, stats and Match history across the Rally Log, filtered by Tournament, Tour, Discipline and date range. **Leaderboard** ranks Players or Teams on one stat across selected Matches. **Compare** puts two Players or two Teams side by side and marks the rates whose 90% intervals don't overlap as **Clearly different**. Run `uv run pb-tokei demo-match --many` to try the dashboard with four synthetic Matches, including an MLP Franchise Match and a Match with no Rallies. Lower the Leaderboard's minimum attempts to see rankings from this small sample.
 
 ## Project layout
 
 ```
-src/pb_tokei/      the Python package: CLI, Rally Log, footage, Calibration, Camera Motion
+src/pb_tokei/      the Python package: CLI, Rally Log, footage, Calibration, Camera Motion, Player Tracking
+  events/          Derived facts, Shot Outcome rules and stats
   annotate/        the annotation app's API server (it also serves the built front end)
+  rally_log/       the Rally Log's DuckDB schema and queries
 web/               the annotation app's front end (React, TypeScript, Vite, Bun)
 tests/             pytest suite
 docs/

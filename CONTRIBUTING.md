@@ -73,11 +73,18 @@ CI fails if the committed types don't match the FastAPI schema.
 - Keep each pull request to one issue, and link it (`Closes #N`).
 - Pull requests from branches of this repository get an automated Claude review covering correctness, security, maintainability and tests. Pull requests from forks don't, because the workflow needs a repository secret.
 
-## The README screenshot
+## The README screenshots
 
-`docs/images/annotation-app.png` is the Calibrate workspace at 1440×900, on a synthetic court clip, never broadcast footage. To retake it after a UI change:
+`docs/images/annotation-app.png` (Home) and `docs/images/match-report.png` (the Match report) are 1440×900 captures of the synthetic demo Rally Log, never broadcast footage. To retake them after a UI change:
 
-1. Draw a short clip of court lines with OpenCV.
-2. Set up a throwaway Match in a scratch Rally Log, with the clip as its video.
-3. Place a few Landmarks.
-4. Take the screenshot in Chrome.
+1. Write the demo Rally Log with `uv run pb-tokei demo-match --many --db <scratch>/demo.duckdb`.
+2. Start the app on it with `PB_TOKEI_STATE_DIR=<scratch>/state uv run pb-tokei annotate --db <scratch>/demo.duckdb --no-browser`, so your remembered Rally Log isn't replaced.
+3. Capture each page with headless Chrome, for example:
+
+   ```bash
+   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
+     --window-size=1440,900 --virtual-time-budget=8000 \
+     --screenshot=docs/images/annotation-app.png http://127.0.0.1:8000/
+   ```
+
+   For the report, use `http://127.0.0.1:8000/matches/<match-id>/report` with the demo Match that has three Games.
