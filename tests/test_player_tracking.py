@@ -1073,6 +1073,46 @@ def test_player_tracking_queue_orders_and_cancels_across_matches(
         ] * 3
 
 
+def test_track_now_moves_new_and_waiting_segments_ahead_of_waiting_work(tmp_path: Path) -> None:
+    db, match_id, _roster, _video = _setup_api_match(tmp_path)
+    backend = _BlockingVisionBackend()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, player_backend_factory=lambda _pref: backend)
+    match = f"/api/matches/{match_id}"
+    endpoint = f"{match}/player-tracking"
+    running, waiting, urgent = [
+        {"start_frame": start, "end_frame": start + 7, "camera_view": "main"}
+        for start in (0, 10, 20)
+    ]
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        try:
+            assert client.put(f"{match}/play-segments", json=[running, waiting, urgent]).is_success
+            assert client.post(f"{endpoint}/track", json={"segment": running}).is_success
+            assert backend.started.wait(timeout=5)
+            initial = client.post(f"{endpoint}/track", json={"segment": waiting}).json()["queue"]
+
+            enqueued = client.post(
+                f"{endpoint}/track", json={"segment": urgent, "front": True}
+            ).json()["queue"]
+            assert [item["start_frame"] for item in enqueued] == [0, 20, 10]
+            assert enqueued[0] == initial[0] and enqueued[0]["status"] == "running"
+
+            promoted = client.post(
+                f"{endpoint}/track", json={"segment": waiting, "front": True}
+            ).json()["queue"]
+            assert promoted == [initial[0], initial[1], enqueued[1]]
+            assert (
+                client.post(f"{endpoint}/track", json={"segment": running, "front": True}).json()[
+                    "queue"
+                ]
+                == promoted
+            )
+        finally:
+            backend.release.set()
+
+
 def test_player_tracking_requires_current_mapped_segments(tmp_path: Path) -> None:
     db, match_id, _roster, video = _setup_api_match(tmp_path)
     static = tmp_path / "static"

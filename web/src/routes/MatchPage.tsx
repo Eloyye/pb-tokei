@@ -25,6 +25,7 @@ function AnnotationPage({
   resume: boolean;
 }) {
   const match = useQuery({ queryKey: ["matches", matchId], queryFn: () => getMatch(matchId) });
+  const navigate = route.useNavigate();
 
   if (match.isPending) return <p className="notice">Loading Match…</p>;
   if (match.isError) return <p className="notice error">{match.error.message}</p>;
@@ -39,6 +40,12 @@ function AnnotationPage({
       match={match.data}
       workspace={workspace}
       resume={resume}
+      onOpenCalibrate={() =>
+        void navigate({
+          to: "/matches/$matchId/$workspace",
+          params: { matchId, workspace: "calibrate" },
+        })
+      }
     />
   );
 }

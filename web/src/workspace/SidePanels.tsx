@@ -41,6 +41,7 @@ export function CourtPanel({
   slot = "side",
   navigation,
   swapButton,
+  trackingBanner,
 }: {
   match: MatchDetail;
   focused: boolean;
@@ -63,6 +64,7 @@ export function CourtPanel({
   slot?: CourtSlot;
   navigation?: CourtNavigation;
   swapButton?: ReactNode;
+  trackingBanner?: ReactNode;
 }) {
   const initials = useMemo(() => playerInitialsMap(match.players), [match.players]);
   const trackedById = useMemo(
@@ -165,6 +167,7 @@ export function CourtPanel({
       }
     >
       <div className="court-wrap">
+        {trackingBanner}
         <CourtDiagram
           nearTeam={nearLabel}
           farTeam={farLabel}
@@ -182,13 +185,13 @@ export function CourtPanel({
           navigation={navigation}
           placementTarget={shot}
         />
-        <div className="court-note">
-          {shot
-            ? "Click the court or Monitor to set the landing; drag a dot to fix this Shot's position"
-            : anyKnown
-              ? "Drag any Player dot to override position"
-              : "Track and anchor Players in Calibrate → Players, or drag dots onto the court"}
-        </div>
+        {(shot || anyKnown) && (
+          <div className="court-note">
+            {shot
+              ? "Click the court or Monitor to set the landing; drag a dot to fix this Shot's position"
+              : "Drag any Player dot to override position"}
+          </div>
+        )}
       </div>
     </Panel>
   );

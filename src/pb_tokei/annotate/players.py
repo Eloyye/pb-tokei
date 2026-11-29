@@ -116,6 +116,9 @@ class TrackPlayersIn(BaseModel):
 
     segment: TrackingSegment | None = None
     priority_frame: int | None = Field(default=None, ge=0)
+    front: bool = Field(
+        default=False, description="Put the requested work first in the waiting queue."
+    )
     device: DevicePreference = "auto"
     wait: bool = False
 
@@ -421,14 +424,15 @@ class PlayerTrackingService:
         segments: Sequence[PlaySegment],
         *,
         device: DevicePreference,
+        front: bool = False,
     ) -> list[threading.Event]:
-        """Appends missing segments in order, reusing the ticket for active duplicates."""
+        """Queues segments in order, reusing the ticket for active duplicates."""
         with self._lock:
             if self._closed:
                 raise RuntimeError("Player Tracking queue is closed")
             items = self._items.setdefault(match_id, {})
             done = []
-            for segment in segments:
+            for segment in reversed(segments) if front else segments:
                 if self._cache.has_layer1(video_path, segment):
                     continue
                 item = items.get(segment)
@@ -443,6 +447,9 @@ class PlayerTrackingService:
                     item = _TrackingItem(match_id, video_path, segment, device)
                     items[segment] = item
                     self._waiting.append(item)
+                if front and item.status is TrackingItemState.QUEUED:
+                    self._waiting.remove(item)
+                    self._waiting.insert(0, item)
                 done.append(item.done)
             if self._waiting and self._worker is None:
                 self._worker = threading.Thread(target=self._run_queue, daemon=True)

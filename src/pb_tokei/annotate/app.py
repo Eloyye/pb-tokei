@@ -1664,7 +1664,7 @@ def create_app(
         rally_log: OpenLog,
         body: Annotated[TrackPlayersIn | None, Body()] = None,
     ) -> PlayerTrackingOut:
-        """Appends a single Play Segment or all untracked, mapped Play Segments."""
+        """Queues a single Play Segment or all untracked, mapped Play Segments."""
         opts = TrackPlayersIn() if body is None else body
         with match_write_lock:
             mid, video_path, segments, calibrations = rally_log.motion_inputs(match_id)
@@ -1695,7 +1695,9 @@ def create_app(
                     )
                 requested = [segment]
             try:
-                events = rally_log.players.enqueue(mid, video_path, requested, device=opts.device)
+                events = rally_log.players.enqueue(
+                    mid, video_path, requested, device=opts.device, front=opts.front
+                )
             except RuntimeError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
         if opts.wait:

@@ -52,6 +52,7 @@ export function CalibrationPanel({
   activeTab = "landmarks",
   onTabChange,
   playersPanel,
+  trackingBanner,
 }: {
   focused: boolean;
   frame: number;
@@ -87,6 +88,7 @@ export function CalibrationPanel({
   onTabChange?: (tab: CalibrateTab) => void;
   /** Content rendered when the `Players` tab is active. */
   playersPanel?: ReactNode;
+  trackingBanner?: ReactNode;
 }) {
   const fit = calibration && currentFit(fits, calibration);
   const counts = landmarkCounts(calibration);
@@ -142,6 +144,7 @@ export function CalibrationPanel({
   if (activeTab === "players" && playersPanel) {
     return (
       <Panel id="calibration" focused={focused} tabs={tabs}>
+        {trackingBanner}
         {playersPanel}
       </Panel>
     );
@@ -149,6 +152,7 @@ export function CalibrationPanel({
 
   return (
     <Panel id="calibration" focused={focused} tabs={tabs}>
+      {trackingBanner}
       <div className="panel-body calibration-panel">
         {segment ? (
           <section className="cal-current">

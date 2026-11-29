@@ -634,6 +634,7 @@ export async function trackPlayers(
   const payload: TrackPlayersIn = {
     segment: body?.segment ?? null,
     priority_frame: body?.priority_frame ?? null,
+    front: body?.front ?? false,
     device: body?.device ?? "auto",
     wait: body?.wait ?? false,
   };
