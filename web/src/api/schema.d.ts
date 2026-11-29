@@ -364,30 +364,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Get Player Tracking */
+    /**
+     * Get Player Tracking
+     * @description Returns Match segment states and the ordered server-wide active queue.
+     */
     get: operations["getPlayerTracking"];
     put?: never;
     post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/api/matches/{match_id}/player-tracking/cancel": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Cancel Player Tracking
-     * @description Cancels an active background Player Tracking job.
-     */
-    post: operations["cancelPlayerTracking"];
     delete?: never;
     options?: never;
     head?: never;
@@ -425,9 +408,49 @@ export interface paths {
     put?: never;
     /**
      * Track Players
-     * @description Explicitly triggers background Player Tracking, prioritising the playhead segment.
+     * @description Appends a single Play Segment or all untracked, mapped Play Segments.
      */
     post: operations["trackPlayers"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/player-tracking/{item_id}/cancel": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel Player Tracking
+     * @description Cancels one waiting or running queue item.
+     */
+    post: operations["cancelPlayerTracking"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/player-tracking/{item_id}/reorder": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reorder Player Tracking
+     * @description Moves one waiting item relative to the server-wide queue.
+     */
+    post: operations["reorderPlayerTracking"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1431,8 +1454,6 @@ export interface components {
       franchise_match_id: string | null;
       /** Games */
       games: components["schemas"]["GameProgress"][];
-      /** Has Calibration */
-      has_calibration: boolean;
       /**
        * Id
        * Format: uuid
@@ -1442,6 +1463,8 @@ export interface components {
       in_progress_rallies: number;
       /** Last Worked At */
       last_worked_at: string | null;
+      /** Mapped Segments */
+      mapped_segments: number;
       operator_time: components["schemas"]["OperatorTimeOut"];
       /** Operator Time Ratio */
       operator_time_ratio: number | null;
@@ -1474,6 +1497,8 @@ export interface components {
        * @default 0
        */
       total_rallies: number;
+      /** Total Segments */
+      total_segments: number;
       tour: components["schemas"]["Tour"];
       /** Tournament */
       tournament: string;
@@ -1482,6 +1507,8 @@ export interface components {
        * Format: uuid
        */
       tournament_id: string;
+      /** Tracked Segments */
+      tracked_segments: number;
       video_status: components["schemas"]["VideoStatus"];
     };
     /** MatchFilterOptions */
@@ -1515,8 +1542,6 @@ export interface components {
       franchise_a: string | null;
       /** Franchise B */
       franchise_b: string | null;
-      /** Has Calibration */
-      has_calibration: boolean;
       /**
        * Id
        * Format: uuid
@@ -1526,6 +1551,8 @@ export interface components {
       in_progress_rallies: number;
       /** Last Worked At */
       last_worked_at: string | null;
+      /** Mapped Segments */
+      mapped_segments: number;
       operator_time: components["schemas"]["OperatorTimeOut"];
       /** Operator Time Ratio */
       operator_time_ratio: number | null;
@@ -1540,6 +1567,8 @@ export interface components {
        * @default 0
        */
       total_rallies: number;
+      /** Total Segments */
+      total_segments: number;
       /** Tournament */
       tournament: string;
       /**
@@ -1547,6 +1576,8 @@ export interface components {
        * Format: uuid
        */
       tournament_id: string;
+      /** Tracked Segments */
+      tracked_segments: number;
       video_status: components["schemas"]["VideoStatus"];
     };
     /**
@@ -1859,8 +1890,13 @@ export interface components {
        * @default 2
        */
       opposite_end_flip_y_ft: number;
-      /** Progress */
+      /**
+       * Progress
+       * @description Percent of samples processed for this Match's running item, or percent of its Play Segments tracked when it has no running item.
+       */
       progress: number;
+      /** Queue */
+      queue: components["schemas"]["TrackingItemOut"][];
       /** Spans */
       spans: components["schemas"]["PlayerTrackingSpanOut"][];
       status: components["schemas"]["PlayerTrackingStatus"];
@@ -1875,15 +1911,20 @@ export interface components {
      */
     PlayerTrackingSpanOut: {
       camera_view: components["schemas"]["CameraView"];
+      /** Cancelling */
+      cancelling: boolean;
       /** End Frame */
       end_frame: number;
+      /** Error */
+      error: string | null;
+      /** Item Id */
+      item_id: string | null;
+      /** Mapped */
+      mapped: boolean;
       /** Start Frame */
       start_frame: number;
-      /**
-       * Status
-       * @enum {string}
-       */
-      status: "pending" | "tracking" | "done";
+      /** Status */
+      status: components["schemas"]["TrackingItemState"] | "pending";
       /** Tracked */
       tracked: boolean;
     };
@@ -1954,6 +1995,20 @@ export interface components {
      * @enum {string}
      */
     RefereeCall: "point" | "second_server" | "side_out";
+    /**
+     * ReorderTrackingIn
+     * @description Places a waiting item before or after another waiting item, or at the front.
+     */
+    ReorderTrackingIn: {
+      /**
+       * Placement
+       * @default before
+       * @enum {string}
+       */
+      placement: "before" | "after";
+      /** Relative To */
+      relative_to?: string | null;
+    };
     /** ReplacePlayerIn */
     ReplacePlayerIn: {
       /**
@@ -2360,7 +2415,7 @@ export interface components {
     };
     /**
      * TrackPlayersIn
-     * @description Optional parameters for triggering background Player Tracking.
+     * @description Enqueues one Play Segment, or all mapped Play Segments when segment is omitted.
      */
     TrackPlayersIn: {
       /**
@@ -2371,6 +2426,7 @@ export interface components {
       device: "auto" | "cuda" | "mps" | "cpu";
       /** Priority Frame */
       priority_frame?: number | null;
+      segment?: components["schemas"]["TrackingSegment"] | null;
       /**
        * Wait
        * @default false
@@ -2403,6 +2459,38 @@ export interface components {
       settled: boolean | null;
       settled_certainty: components["schemas"]["Certainty"];
       zone: components["schemas"]["Zone"] | null;
+    };
+    /** TrackingItemOut */
+    TrackingItemOut: {
+      camera_view: components["schemas"]["CameraView"];
+      /** End Frame */
+      end_frame: number;
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string;
+      /**
+       * Match Id
+       * Format: uuid
+       */
+      match_id: string;
+      /** Start Frame */
+      start_frame: number;
+      status: components["schemas"]["TrackingItemState"];
+    };
+    /**
+     * TrackingItemState
+     * @enum {string}
+     */
+    TrackingItemState: "queued" | "running" | "done" | "error" | "cancelled";
+    /** TrackingSegment */
+    TrackingSegment: {
+      camera_view: components["schemas"]["CameraView"];
+      /** End Frame */
+      end_frame: number;
+      /** Start Frame */
+      start_frame: number;
     };
     /**
      * UnmappedRangeOut
@@ -3308,37 +3396,6 @@ export interface operations {
       };
     };
   };
-  cancelPlayerTracking: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        match_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["PlayerTrackingOut"];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["HTTPValidationError"];
-        };
-      };
-    };
-  };
   getPlayerTrackingFrames: {
     parameters: {
       query: {
@@ -3385,6 +3442,74 @@ export interface operations {
     requestBody?: {
       content: {
         "application/json": components["schemas"]["TrackPlayersIn"] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PlayerTrackingOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  cancelPlayerTracking: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PlayerTrackingOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  reorderPlayerTracking: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReorderTrackingIn"];
       };
     };
     responses: {

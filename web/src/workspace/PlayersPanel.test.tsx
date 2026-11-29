@@ -6,6 +6,7 @@ import type {
   PlayerAnchor,
   PlayerTrackingFrameOut,
   PlayerTrackingOut,
+  ReorderTrackingIn,
   TeamEnd,
 } from "../api/client";
 import { CourtDiagram } from "./CourtDiagram";
@@ -40,7 +41,9 @@ const MATCH: MatchDetail = {
   done_rallies: 0,
   total_rallies: 0,
   games: [],
-  has_calibration: false,
+  total_segments: 0,
+  mapped_segments: 0,
+  tracked_segments: 0,
   in_progress_rallies: 0,
   last_worked_at: null,
   reviewed: false,
@@ -201,7 +204,7 @@ function setupLayerRect(layer: HTMLElement) {
 describe("PlayersPanel", () => {
   it("renders device badge, tracking controls, 4-Player checklist, swap buttons, and anchor/end lists", () => {
     const onTrack = vi.fn<() => void>();
-    const onCancel = vi.fn<() => void>();
+    const onTrackAll = vi.fn<() => void>();
     const onSwapTeam = vi.fn<(team: "a" | "b") => void>();
     const onSwapEnds = vi.fn<() => void>();
     const onSeek = vi.fn<(frame: number) => void>();
@@ -215,6 +218,7 @@ describe("PlayersPanel", () => {
       tracked_segments: 0,
       total_segments: 1,
       opposite_end_flip_y_ft: 2.0,
+      queue: [],
       spans: [
         {
           start_frame: 26,
@@ -222,6 +226,10 @@ describe("PlayersPanel", () => {
           camera_view: "main",
           tracked: false,
           status: "pending",
+          mapped: true,
+          item_id: null,
+          cancelling: false,
+          error: null,
         },
       ],
     };
@@ -240,8 +248,12 @@ describe("PlayersPanel", () => {
         teamEnds={ends}
         selectedPlayerId="p-a1"
         onSelectPlayer={vi.fn<(playerId: string) => void>()}
+        queueBusy={false}
+        queueError={null}
+        onTrackAll={onTrackAll}
         onTrack={onTrack}
-        onCancelTrack={onCancel}
+        onCancelTrack={vi.fn<(id: string) => void>()}
+        onReorderTrack={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
         onSwapTeam={onSwapTeam}
         onSwapEnds={onSwapEnds}
         onMovePlayerOnCourt={vi.fn<(playerId: string, pt: { x: number; y: number }) => void>()}
@@ -257,8 +269,10 @@ describe("PlayersPanel", () => {
     expect(screen.getByText("Settled")).toBeTruthy();
     expect(screen.getAllByText("Unknown").length).toBeGreaterThanOrEqual(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Track Players" }));
-    expect(onTrack).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
+    expect(onTrackAll).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Track Main View · 26–2465" }));
+    expect(onTrack).toHaveBeenCalledWith({ camera_view: "main", start_frame: 26, end_frame: 2465 });
 
     fireEvent.click(screen.getByRole("button", { name: /Swap A/i }));
     expect(onSwapTeam).toHaveBeenCalledWith("a");

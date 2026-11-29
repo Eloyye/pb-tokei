@@ -92,7 +92,9 @@ const MATCH: MatchDetail = {
   done_rallies: 0,
   total_rallies: 1,
   games: [],
-  has_calibration: true,
+  total_segments: 1,
+  mapped_segments: 1,
+  tracked_segments: 1,
   in_progress_rallies: 1,
   last_worked_at: null,
   reviewed: false,
@@ -286,6 +288,7 @@ beforeEach(() => {
     tracked_segments: 1,
     progress: 100,
     spans: [],
+    queue: [],
     error: null,
     opposite_end_flip_y_ft: 2.0,
   });
@@ -440,7 +443,7 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(screen.getByText("Shot deselected")).toBeTruthy();
   });
 
-  it("Esc closes an inline form first, then steps from Shot to Rally to nothing", async () => {
+  it("Esc closes the Score editor first, then steps from Shot to Rally to nothing", async () => {
     const { container } = renderAnnotateWorkspace();
     const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
     const rallyRow = await within(rallyList).findByRole("button", { name: /R1/ });
@@ -449,16 +452,17 @@ describe("Workspace Shot and Rally deselection", () => {
       "Shot 1 · contact 00:00:02:00",
     );
 
-    // Open Rally details form with Shift+S; Esc only closes the form, preserving Shot selection.
+    // Esc in the inline Score editor preserves Shot selection.
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    expect(screen.getByRole("form", { name: "Rally details" })).toBeTruthy();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("form", { name: "Rally details" })).toBeNull();
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    expect(document.activeElement).toBe(score);
+    fireEvent.keyDown(score, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
     );
 
-    // First Esc with no form open deselects the Shot and switches to the Rally tab.
+    // First Esc with no editor open deselects the Shot and switches to the Rally tab.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector(".court-mode")?.textContent).toBe("Live · 00:00:02:00");
     expect(screen.getByRole("tab", { name: "Rally" }).getAttribute("aria-selected")).toBe("true");
@@ -469,6 +473,144 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(rallyRow.getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByText("Rally deselected")).toBeTruthy();
     expect(screen.getByText(/No Rally selected/)).toBeTruthy();
+  });
+
+  it("Tabs through the inline Rally editors and undoes each changed field separately", async () => {
+    const games = sampleGames();
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    expect(document.activeElement).toBe(score);
+    fireEvent.change(score, { target: { value: "4-2-1" } });
+    fireEvent.keyDown(score, { key: "Tab" });
+    const serving = screen.getByRole("menu", { name: "Serving Team" });
+    expect(serving.contains(document.activeElement)).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const afterScore = apiMocks.replaceGames.mock.lastCall![1];
+    expect(afterScore[0]!.rallies[0]!.score).toEqual(
+      observed({ serving: 4, receiving: 2, server_number: 1 }),
+    );
+
+    const team = within(serving).getByRole("menuitemradio", { name: "Cara Lee / Dan Kim" });
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    expect(document.activeElement).toBe(team);
+    fireEvent.click(team);
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.serving_team_id).toEqual(
+      observed("B"),
+    );
+
+    for (const name of ["Server", "Returner", "Winner in play", "Scoreboard"]) {
+      fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+      expect(screen.getByRole("menu", { name }).contains(document.activeElement)).toBe(true);
+    }
+    fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+    expect(
+      screen.getByRole("menu", { name: "Winner in play" }).contains(document.activeElement),
+    ).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Winner" }));
+
+    fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+    await waitFor(() =>
+      expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, afterScore),
+    );
+    fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
+  });
+
+  it("refocuses an invalid score with Shift+S after blur, and drops the draft on Rally selection", async () => {
+    const games = sampleGames();
+    games[0]!.rallies.push({
+      ...newRally(2),
+      score: observed({ serving: 8, receiving: 3, server_number: 1 }),
+    });
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    const openScore = () => {
+      fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+      return within(container).getByRole<HTMLInputElement>("textbox", { name: "Score called" });
+    };
+
+    const score = openScore();
+    fireEvent.change(score, { target: { value: "invalid" } });
+    fireEvent.blur(score);
+    expect(screen.getByTitle("Invalid score").textContent).toBe("invalid");
+    const reopened = openScore();
+    expect(document.activeElement).toBe(reopened);
+    expect(reopened.value).toBe("invalid");
+
+    fireEvent.keyDown(reopened, { key: "Tab" });
+    expect(screen.getByRole("menu", { name: "Serving Team" })).toBeTruthy();
+    expect(screen.getByTitle("Invalid score").textContent).toBe("invalid");
+    fireEvent.click(list.getByRole("button", { name: /R2/ }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByTitle("Invalid score")).toBeNull();
+    expect(openScore().value).toBe("8-3-1");
+    expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+  });
+
+  it("closes a dropdown when switching Inspector tabs", async () => {
+    const { container } = renderAnnotateWorkspace();
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
+    fireEvent.click(screen.getByRole("button", { name: "Server" }));
+    expect(screen.getByRole("menu", { name: "Server" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Shot" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
+    expect(screen.getByRole("button", { name: "Server" }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it.each([
+    {
+      method: "Shift+Backspace",
+      remove: () =>
+        fireEvent.keyDown(window, { key: "Backspace", code: "Backspace", shiftKey: true }),
+    },
+    {
+      method: "the Delete button with a dropdown open",
+      remove: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Server" }));
+        expect(screen.getByRole("menu", { name: "Server" })).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      },
+    },
+  ])("drops the previous Rally's draft when deleted with $method", async ({ remove }) => {
+    const games = sampleGames();
+    games[0]!.rallies.push({
+      ...newRally(2),
+      score: observed({ serving: 8, receiving: 3, server_number: 1 }),
+    });
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    fireEvent.change(score, { target: { value: "invalid" } });
+    fireEvent.blur(score);
+    expect(screen.getByTitle("Invalid score").textContent).toBe("invalid");
+
+    remove();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    expect(list.queryByRole("button", { name: /R2/ })).toBeNull();
+    expect(screen.queryByTitle("Invalid score")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Score called" }).value).toBe(
+      "8-3-1",
+    );
   });
 
   it("clicking the selected Rally row or Timeline clip deselects both Rally and Shot, and Shift+I starts a new Rally", async () => {
@@ -585,7 +727,7 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(screen.getByText("Shot deselected: Court shows live tracking (Esc)")).toBeTruthy();
   });
 
-  it("handles Esc in Review mode (closes form first, steps Shot → Rally, ignores repeat/modifiers)", async () => {
+  it("handles Esc in Review mode (closes editor first, steps Shot → Rally, ignores repeat/modifiers)", async () => {
     const { container } = renderWorkspace("review");
     const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
     const rallyRow = await within(rallyList).findByRole("button", { name: /R1/ });
@@ -606,17 +748,18 @@ describe("Workspace Shot and Rally deselection", () => {
       "Shot 1 · contact 00:00:02:00",
     );
 
-    // Open Rally details form via the Rally tab; Esc closes only the form, keeping Shot 1 selected.
+    // Esc in the Score editor keeps Shot 1 selected in Review too.
     fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
     fireEvent.click(screen.getByRole("button", { name: "Score called" }));
-    expect(screen.getByRole("form", { name: "Rally details" })).toBeTruthy();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("form", { name: "Rally details" })).toBeNull();
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    expect(document.activeElement).toBe(score);
+    fireEvent.keyDown(score, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
     );
 
-    // First Esc with no form open deselects Shot 1 (keeps Rally 1).
+    // First Esc with no editor open deselects Shot 1 (keeps Rally 1).
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector(".court-mode")?.textContent).toBe("Live · 00:00:02:00");
     expect(rallyRow.getAttribute("aria-pressed")).toBe("true");
@@ -1002,13 +1145,12 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
     expect(screen.queryByLabelText(/Go to a frame number/)).toBeNull();
     expect(layer.classList.contains("placing")).toBe(true);
 
-    // Open inline form (Shift+S): Esc closes only the form; next Esc clears selected Player
+    // Esc closes the Score editor first, then clears the selected Player
     // (preserving Shot 1!); next Esc deselects Shot 1; final Esc deselects Rally 1.
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    expect(screen.getByRole("form", { name: "Rally details" })).toBeTruthy();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("form", { name: "Rally details" })).toBeNull();
+    const score = screen.getByRole("textbox", { name: "Score called" });
+    fireEvent.keyDown(score, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
     expect(layer.classList.contains("placing")).toBe(true);
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
@@ -1091,7 +1233,7 @@ const rallyActions: [string, string?, string?][] = [
   ["Delete Rally", "Shift+Backspace"],
   ["Mark Done", "Enter"],
   ["Fit Rally"],
-  ["Rally details", "Shift+S"],
+  ["Edit Score called", "Shift+S"],
 ];
 
 describe("Workspace context menus", () => {
@@ -1112,9 +1254,9 @@ describe("Workspace context menus", () => {
     const first = menu.getByRole("menuitem", { name: "Rally start at playhead" });
     expect(document.activeElement).toBe(first);
     fireEvent.keyDown(first, { key: "End" });
-    const details = menu.getByRole("menuitem", { name: "Rally details" });
-    expect(document.activeElement).toBe(details);
-    fireEvent.keyDown(details, { key: "Escape" });
+    const score = menu.getByRole("menuitem", { name: "Edit Score called" });
+    expect(document.activeElement).toBe(score);
+    fireEvent.keyDown(score, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(clip);
     expect(clip.getAttribute("aria-pressed")).toBe("true");
@@ -1235,6 +1377,8 @@ describe("Workspace context menus", () => {
         ["Fit Rally"],
         ["Fit video"],
         ["Rally start at playhead", "Shift+I"],
+        ["End selected Rally at playhead", "Shift+O"],
+        ["Play Segment start at playhead", "Shift+I"],
       ]);
       expect(
         laneMenu.getByRole("menuitem", { name: "Fit Rally" }).getAttribute("aria-disabled"),
@@ -1245,10 +1389,91 @@ describe("Workspace context menus", () => {
       expect(laneMenu.getByRole("menuitem", { name: "Rally start at playhead" }).title).toBe(
         workspace === "annotate" ? "" : "Available in Annotate",
       );
+      expect(laneMenu.getByRole("menuitem", { name: "End selected Rally at playhead" }).title).toBe(
+        workspace === "annotate"
+          ? "Move the playhead to or after this Rally’s start"
+          : "Available in Annotate",
+      );
+      expect(laneMenu.getByRole("menuitem", { name: "Play Segment start at playhead" }).title).toBe(
+        workspace === "calibrate" ? "" : "Available in Calibrate",
+      );
       expect(row.getAttribute("aria-pressed")).toBe("true");
       expect(video.currentTime).toBe(playhead);
     },
   );
+
+  it("un-Dones a Done Rally from its context menu, keeps it selected, and undoes with ⌘Z", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.status = "done";
+    games[0]!.rallies.push(newRally(2));
+    renderAnnotateWorkspace(games);
+    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const menu = openContextMenu(clip, "Rally actions");
+    expectMenuItems(
+      menu,
+      rallyActions.map((item) => (item[0] === "Mark Done" ? ["Mark In progress"] : item)),
+    );
+    fireEvent.click(menu.getByRole("menuitem", { name: "Mark In progress" }));
+    expect(screen.getByText("G1 R1 In progress")).toBeTruthy();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const saved = apiMocks.replaceGames.mock.lastCall![1];
+    expect(saved[0]!.rallies[0]!.status).toBe("in_progress");
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+
+    expectMenuItems(openContextMenu(clip, "Rally actions"), rallyActions);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
+  });
+
+  it("un-Dones the right-clicked Done Rally row, not the selected Rally", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.status = "done";
+    games[0]!.rallies.push(newRally(2));
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    const r2 = await list.findByRole("button", { name: /R2/ });
+    fireEvent.click(r2);
+    expect(r2.getAttribute("aria-pressed")).toBe("true");
+
+    const menu = openContextMenu(list.getByRole("button", { name: /R1/ }), "Rally actions");
+    fireEvent.click(menu.getByRole("menuitem", { name: "Mark In progress" }));
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    const saved = apiMocks.replaceGames.mock.lastCall![1];
+    expect(saved[0]!.rallies[0]!.status).toBe("in_progress");
+    expect(saved[0]!.rallies[1]).toEqual(games[0]!.rallies[1]);
+  });
+
+  it("un-Dones a Done Rally by clicking its Inspector Status row; Enter only marks Done", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.status = "done";
+    games[0]!.rallies.push(newRally(2));
+    renderAnnotateWorkspace(games);
+    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    fireEvent.click(clip);
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+
+    // Enter on a Done Rally leaves it Done and moves on.
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.status).toBe("done");
+    expect(clip.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(clip);
+    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.status).toBe("in_progress");
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("● In progress")).toBeTruthy();
+
+    // Clicking Status on a Rally that is not Done only moves the field cursor: no edit, no message.
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
+    await act(async () => {});
+    expect(screen.getByText("● In progress")).toBeTruthy();
+    expect(screen.queryByText(/is not Done/)).toBeNull();
+    expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2);
+  });
 
   it("deletes the right-clicked Shot with the same save, status and undo as Backspace", async () => {
     const games = sampleGames();
@@ -1547,6 +1772,87 @@ describe("Workspace context menus", () => {
     ).toBeTruthy();
     expect(apiMocks.replaceGames).not.toHaveBeenCalled();
     expect(apiMocks.replacePlaySegments).not.toHaveBeenCalled();
+  });
+
+  it("starts and closes a pending Play Segment and ends a selected Play Segment from the lane menu", async () => {
+    const first: PlaySegment = { start_frame: 100, end_frame: 200, camera_view: "main" };
+    apiMocks.getPlaySegments.mockResolvedValue([first]);
+    const { container } = renderWorkspace("calibrate");
+    const lane = container.querySelector<HTMLElement>(".lane.segments")!;
+    const clip = await screen.findByRole("button", {
+      name: "Main View Play Segment, frames 100–200",
+    });
+
+    // Step playhead to frame 300 (outside any segment) and start a pending Play Segment via lane menu.
+    for (let step = 0; step < 5; step++) {
+      fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    }
+    const startMenu = openContextMenu(lane, "Timeline actions");
+    fireEvent.click(startMenu.getByRole("menuitem", { name: "Play Segment start at playhead" }));
+    expect(
+      screen.getByText("Main View Play Segment from frame 300: Shift+O on its last frame"),
+    ).toBeTruthy();
+    expect(container.querySelector(".seg.pending")).toBeTruthy();
+    expect(apiMocks.replacePlaySegments).not.toHaveBeenCalled();
+
+    // Select the earlier clip via its context menu without moving the playhead (still at 300),
+    // dismiss, then open the lane menu: both End pending and End selected appear and keep selection.
+    openContextMenu(clip, "Play Segment actions");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+
+    // Step back to frame 240 (after first.start_frame 100, before pending.start 300).
+    fireEvent.keyDown(window, { key: "ArrowLeft", shiftKey: true });
+    const bothMenu = openContextMenu(lane, "Timeline actions");
+    expect(clip.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      bothMenu.getByRole("menuitem", { name: "End pending Play Segment at playhead" }),
+    ).toBeTruthy();
+    fireEvent.click(
+      bothMenu.getByRole("menuitem", { name: "End selected Play Segment at playhead" }),
+    );
+    await waitFor(() =>
+      expect(apiMocks.replacePlaySegments).toHaveBeenCalledExactlyOnceWith(MATCH.id, [
+        { start_frame: 100, end_frame: 240, camera_view: "main" },
+      ]),
+    );
+    // The pending Play Segment is still active; step to 420 and end it from the lane menu.
+    expect(container.querySelector(".seg.pending")).toBeTruthy();
+    for (let step = 0; step < 3; step++) {
+      fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    }
+    const pendingMenu = openContextMenu(lane, "Timeline actions");
+    fireEvent.click(
+      pendingMenu.getByRole("menuitem", { name: "End pending Play Segment at playhead" }),
+    );
+    await waitFor(() =>
+      expect(apiMocks.replacePlaySegments).toHaveBeenLastCalledWith(MATCH.id, [
+        { start_frame: 100, end_frame: 240, camera_view: "main" },
+        { start_frame: 300, end_frame: 420, camera_view: "main" },
+      ]),
+    );
+    expect(container.querySelector(".seg.pending")).toBeNull();
+  });
+
+  it("ends the selected Rally from the empty lane menu in Annotate", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.end_frame = null;
+    const { container } = renderAnnotateWorkspace(games);
+    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–open");
+    const lane = container.querySelector<HTMLElement>(".lane.rallies")!;
+
+    // Select Rally 1 (seeks to Shot 1 at frame 120) and step +120 frames to 240.
+    fireEvent.click(clip);
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+
+    const menu = openContextMenu(lane, "Timeline actions");
+    const endRally = menu.getByRole("menuitem", { name: "End selected Rally at playhead" });
+    expect(endRally.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(endRally);
+    expect(screen.getByText("G1 R1: frames 100–240")).toBeTruthy();
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.end_frame).toBe(240);
   });
 });
 

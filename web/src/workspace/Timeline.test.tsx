@@ -196,12 +196,13 @@ describe("Timeline wheel input", () => {
 
 function renderRallies(selection = NO_SELECTION) {
   const onSelectRally = vi.fn<TimelineRallies["onSelectRally"]>();
-  const onMoveRallyEdge = vi.fn<TimelineRallies["onMoveRallyEdge"]>();
+  const onMoveRallyEdge = vi.fn<NonNullable<TimelineRallies["onMoveRallyEdge"]>>();
   const onSelectEntry = vi.fn<TimelineRallies["onSelectEntry"]>();
-  const onMoveContact = vi.fn<TimelineRallies["onMoveContact"]>();
+  const onMoveContact = vi.fn<NonNullable<TimelineRallies["onMoveContact"]>>();
   const log: TimelineRallies = {
     roster: ROSTER,
     selection,
+    issues: [],
     games: [
       {
         number: 1,
@@ -220,7 +221,7 @@ function renderRallies(selection = NO_SELECTION) {
     onMoveRallyEdge,
     onSelectEntry,
     onMoveContact,
-    onFitRally: vi.fn<TimelineRallies["onFitRally"]>(),
+    onFitRally: vi.fn<NonNullable<TimelineRallies["onFitRally"]>>(),
   };
   const timeline = renderTimeline(undefined, { rallyLog: log });
   const clip = screen.getByTitle("Game 1 Rally 1: frames 450–600");
@@ -475,7 +476,7 @@ function renderInteractiveTimeline(initialSelection: Selection = { game: 0, rall
   const games = sampleGames();
   const onSelectEntry = vi.fn<TimelineRallies["onSelectEntry"]>();
   const onSelectRally = vi.fn<TimelineRallies["onSelectRally"]>();
-  const onMoveContact = vi.fn<TimelineRallies["onMoveContact"]>();
+  const onMoveContact = vi.fn<NonNullable<TimelineRallies["onMoveContact"]>>();
 
   function Harness() {
     const [view, setView] = useState({ start: 0, end: 1000 });
@@ -502,7 +503,7 @@ function renderInteractiveTimeline(initialSelection: Selection = { game: 0, rall
             onSelectRally(gi, ri, mode);
             setSelection((cur) => toggleRally(games, cur, gi, ri));
           },
-          onMoveRallyEdge: vi.fn<TimelineRallies["onMoveRallyEdge"]>(),
+          onMoveRallyEdge: vi.fn<NonNullable<TimelineRallies["onMoveRallyEdge"]>>(),
           onSelectEntry: (gi, ri, ei) => {
             onSelectEntry(gi, ri, ei);
             setSelection((cur) => toggleShot(cur, gi, ri, ei));

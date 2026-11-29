@@ -153,6 +153,42 @@ class CameraMotionService:
     def cache(self) -> CameraMotionCache:
         return self._cache
 
+    def mapped_segments(
+        self,
+        video_path: Path | None,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+    ) -> int:
+        """Counts Play Segments fully covered by Calibrations with working fits."""
+        return len(self.mapped_play_segments(video_path, segments, calibrations))
+
+    def mapped_play_segments(
+        self,
+        video_path: Path | None,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+    ) -> set[PlaySegment]:
+        """Play Segments covered by working fits, using cached Landmark registrations only."""
+        reg_map = self._cache.landmark_frame_to_ref(
+            video_path, segments, calibrations, cached_only=True
+        )
+        fits: dict[tuple[CameraView, int], bool] = {}
+
+        def fits_court(cal: Calibration) -> bool:
+            key = (cal.camera_view, cal.effective_from_frame)
+            if key not in fits:
+                fits[key] = assess(cal, frame_to_ref=reg_map.get(key)).homography is not None
+            return fits[key]
+
+        mapped = set()
+        for segment in segments:
+            spans = calibration_spans([segment], calibrations)
+            covered = sum(span.frame_count for span in spans)
+            length = segment.end_frame - segment.start_frame + 1
+            if covered == length and all(fits_court(s.calibration) for s in spans):
+                mapped.add(segment)
+        return mapped
+
     def status(
         self,
         match_id: MatchId,

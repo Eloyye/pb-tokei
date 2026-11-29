@@ -913,7 +913,6 @@ class RallyLog:
                 fa.name, fb.name,
                 m.source_video_url, m.source_video_id, m.source_video_path, m.franchise_match_id,
                 COALESCE(rc.done, 0), COALESCE(rc.total, 0), COALESCE(rc.in_progress, 0),
-                EXISTS (SELECT 1 FROM calibrations c WHERE c.match_id = m.id),
                 m.reviewed, ot.last_worked_at
             FROM matches m
             JOIN tournaments t ON t.id = m.tournament_id
@@ -944,6 +943,9 @@ class RallyLog:
             """,
             *params,
         )
+        ids = [MatchId(row[0]) for row in rows]
+        segments = self._load_play_segments_of(ids)
+        calibrations = self._load_calibrations_of(ids)
         return [
             MatchSummary(
                 id=MatchId(id_),
@@ -966,7 +968,8 @@ class RallyLog:
                 done_rallies=done,
                 total_rallies=total,
                 in_progress_rallies=in_progress,
-                has_calibration=has_calibration,
+                play_segments=segments.get(MatchId(id_), ()),
+                calibrations=calibrations.get(MatchId(id_), ()),
                 reviewed=reviewed,
                 last_worked_at=None if last_worked is None else last_worked.replace(tzinfo=UTC),
             )
@@ -997,7 +1000,6 @@ class RallyLog:
                 done,
                 total,
                 in_progress,
-                has_calibration,
                 reviewed,
                 last_worked,
             ) in rows
@@ -1287,12 +1289,22 @@ class RallyLog:
             raise MatchNotFound(match_id)
 
     def _load_play_segments(self, match_id: MatchId) -> tuple[PlaySegment, ...]:
-        return tuple(
-            PlaySegment(start, end, CameraView(view))
-            for _, start, end, view in self._all(
-                "SELECT * FROM play_segments WHERE match_id = ? ORDER BY start_frame", match_id
-            )
-        )
+        return self._load_play_segments_of([match_id]).get(match_id, ())
+
+    def _load_play_segments_of(
+        self, match_ids: Sequence[MatchId]
+    ) -> dict[MatchId, tuple[PlaySegment, ...]]:
+        """Each listed Match's Play Segments in frame order; Matches with none are left out."""
+        if not match_ids:
+            return {}
+        out: dict[MatchId, list[PlaySegment]] = defaultdict(list)
+        for match_id, start, end, view in self._all(
+            "SELECT match_id, start_frame, end_frame, camera_view FROM play_segments "
+            "WHERE match_id IN (SELECT unnest(?::UUID[])) ORDER BY match_id, start_frame",
+            list(match_ids),
+        ):
+            out[MatchId(match_id)].append(PlaySegment(start, end, CameraView(view)))
+        return {match_id: tuple(segments) for match_id, segments in out.items()}
 
     def _insert_play_segments(self, match_id: MatchId, segments: Sequence[PlaySegment]) -> None:
         self._many(
@@ -1301,33 +1313,49 @@ class RallyLog:
         )
 
     def _load_calibrations(self, match_id: MatchId) -> tuple[Calibration, ...]:
-        points: dict[tuple[str, int], dict[Landmark, PlacedLandmark]] = defaultdict(dict)
-        not_visible: dict[tuple[str, int], set[Landmark]] = defaultdict(set)
-        for _, view, effective, landmark, status, x, y, frame in self._all(
+        return self._load_calibrations_of([match_id]).get(match_id, ())
+
+    def _load_calibrations_of(
+        self, match_ids: Sequence[MatchId]
+    ) -> dict[MatchId, tuple[Calibration, ...]]:
+        """Each listed Match's Calibrations, by Camera View then effective-from frame; Matches
+        with none are left out."""
+        if not match_ids:
+            return {}
+        ids = list(match_ids)
+        key = tuple[MatchId, str, int]
+        points: dict[key, dict[Landmark, PlacedLandmark]] = defaultdict(dict)
+        not_visible: dict[key, set[Landmark]] = defaultdict(set)
+        for match_id, view, effective, landmark, status, x, y, frame in self._all(
             "SELECT match_id, camera_view, effective_from_frame, landmark, "
             "status, image_x, image_y, frame "
-            "FROM calibration_landmarks WHERE match_id = ?",
-            match_id,
+            "FROM calibration_landmarks WHERE match_id IN (SELECT unnest(?::UUID[]))",
+            ids,
         ):
             lm = Landmark(landmark)
+            k = (MatchId(match_id), view, effective)
             if status == "not_visible":
-                not_visible[view, effective].add(lm)
+                not_visible[k].add(lm)
             else:
-                points[view, effective][lm] = PlacedLandmark(x, y, frame)
-        return tuple(
-            Calibration(
-                CameraView(view),
-                effective,
-                reference,
-                points[view, effective],
-                frozenset(not_visible[view, effective]),
+                points[k][lm] = PlacedLandmark(x, y, frame)
+        out: dict[MatchId, list[Calibration]] = defaultdict(list)
+        for match_id, view, effective, reference in self._all(
+            "SELECT match_id, camera_view, effective_from_frame, reference_frame "
+            "FROM calibrations WHERE match_id IN (SELECT unnest(?::UUID[])) "
+            "ORDER BY match_id, camera_view, effective_from_frame",
+            ids,
+        ):
+            k = (MatchId(match_id), view, effective)
+            out[MatchId(match_id)].append(
+                Calibration(
+                    CameraView(view),
+                    effective,
+                    reference,
+                    points[k],
+                    frozenset(not_visible[k]),
+                )
             )
-            for _, view, effective, reference in self._all(
-                "SELECT * FROM calibrations WHERE match_id = ? "
-                "ORDER BY camera_view, effective_from_frame",
-                match_id,
-            )
-        )
+        return {match_id: tuple(calibrations) for match_id, calibrations in out.items()}
 
     def _insert_calibrations(self, match_id: MatchId, calibrations: Sequence[Calibration]) -> None:
         rows, landmark_rows = [], []

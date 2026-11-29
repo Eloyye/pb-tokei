@@ -1,0 +1,258 @@
+import { useState } from "react";
+import type {
+  PlayerTrackingOut,
+  PlayerTrackingSpanOut,
+  PlaySegment,
+  ReorderTrackingIn,
+} from "../api/client";
+import { VIEW_LABELS } from "../lib/segments";
+
+const STATUS_LABELS = {
+  pending: "Untracked",
+  queued: "Queued",
+  running: "Running",
+  done: "Done",
+  error: "Error",
+  cancelled: "Cancelled",
+} satisfies Record<PlayerTrackingSpanOut["status"], string>;
+
+export function PlayerTrackingQueue({
+  matchId,
+  tracking,
+  busy,
+  error,
+  onTrackAll,
+  onTrack,
+  onCancel,
+  onReorder,
+  onSeek,
+}: {
+  matchId: string;
+  tracking: PlayerTrackingOut | null;
+  busy: boolean;
+  error: string | null;
+  onTrackAll: () => void;
+  onTrack: (segment: PlaySegment) => void;
+  onCancel: (id: string) => void;
+  onReorder: (id: string, order: ReorderTrackingIn) => void;
+  onSeek: (frame: number) => void;
+}) {
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const queue = tracking?.queue ?? [];
+  const queueIndex = new Map(queue.map((item, index) => [item.id, index]));
+  const waiting = queue.filter((item) => item.status === "queued").map((item) => item.id);
+  const spans = (tracking?.spans ?? []).toSorted(
+    (a, b) =>
+      (queueIndex.get(a.item_id ?? "") ?? queue.length) -
+      (queueIndex.get(b.item_id ?? "") ?? queue.length),
+  );
+  const firstMatchItem = queue.findIndex((item) => item.match_id === matchId);
+  const otherMatchesAhead = firstMatchItem === -1 ? queue.length : firstMatchItem;
+  const runningHere = spans.some((span) => span.status === "running");
+  const videoReady = tracking !== null && tracking.status !== "no_video";
+
+  const canTrack = (span: PlayerTrackingSpanOut) =>
+    span.mapped &&
+    videoReady &&
+    (span.status === "pending" ||
+      span.status === "error" ||
+      span.status === "cancelled" ||
+      span.cancelling);
+
+  const stopDrag = () => {
+    setDragging(null);
+    setDropTarget(null);
+  };
+
+  return (
+    <section className="cal-view players-status" aria-label="Player Tracking">
+      <h3>
+        Player Tracking
+        <span className="players-badges">
+          {tracking?.device && (
+            <span className="device-badge" title="PyTorch compute device">
+              {tracking.device.toUpperCase()}
+            </span>
+          )}
+          <span>
+            {tracking
+              ? `${tracking.tracked_segments}/${tracking.total_segments} tracked`
+              : "loading…"}
+          </span>
+        </span>
+      </h3>
+      {runningHere && tracking && (
+        <progress
+          aria-label="Running Play Segment progress"
+          className="fetch-bar"
+          value={tracking.progress}
+          max={100}
+        />
+      )}
+      {error && (
+        <p className="fit-summary flagged" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="players-actions">
+        <button
+          type="button"
+          className="button primary"
+          disabled={busy || !spans.some(canTrack)}
+          onClick={onTrackAll}
+        >
+          Track all untracked
+        </button>
+      </div>
+      {otherMatchesAhead > 0 && (
+        <output className="fit-summary tracking-queue-note">
+          {otherMatchesAhead === 1
+            ? "1 item from another Match ahead"
+            : `${otherMatchesAhead} items from other Matches ahead`}
+        </output>
+      )}
+      {tracking && spans.length === 0 && <p className="empty">No Play Segments</p>}
+      {spans.length > 0 && (
+        <ul className="players-spans" aria-label="Play Segments">
+          {spans.map((span) => {
+            const id = span.item_id;
+            const position = id === null ? -1 : waiting.indexOf(id);
+            const movable = id !== null && position >= 0 && !busy;
+            const canDrop =
+              movable && dragging !== null && dragging !== id && waiting.includes(dragging);
+            const label = `${VIEW_LABELS[span.camera_view]} · ${span.start_frame}–${span.end_frame}`;
+            const trackReason = !videoReady
+              ? "Download and convert footage first"
+              : span.mapped
+                ? undefined
+                : "Needs a working Calibration";
+            return (
+              <li
+                key={span.start_frame}
+                className={`tracking-segment ${dropTarget === id && canDrop ? "drop-target" : ""}`}
+              >
+                <button
+                  type="button"
+                  draggable={movable}
+                  title={movable ? `Seek or drag to reorder ${label}` : `Seek to ${label}`}
+                  onClick={() => onSeek(span.start_frame)}
+                  onDragOver={(event) => {
+                    if (!canDrop) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "move";
+                    setDropTarget(id);
+                  }}
+                  onDragLeave={(event) => {
+                    if (
+                      !(event.relatedTarget instanceof Node) ||
+                      !event.currentTarget.contains(event.relatedTarget)
+                    ) {
+                      setDropTarget(null);
+                    }
+                  }}
+                  onDrop={(event) => {
+                    if (!canDrop) return;
+                    event.preventDefault();
+                    onReorder(dragging, {
+                      relative_to: id,
+                      placement: waiting.indexOf(dragging) < position ? "after" : "before",
+                    });
+                    stopDrag();
+                  }}
+                  onDragStart={(event) => {
+                    if (!movable) return;
+                    event.dataTransfer.setData("text/plain", id);
+                    event.dataTransfer.effectAllowed = "move";
+                    setDragging(id);
+                  }}
+                  onDragEnd={stopDrag}
+                >
+                  <span>{label}</span>
+                  <span className={`span-status ${span.status}`}>
+                    {span.cancelling ? "Cancelling" : STATUS_LABELS[span.status]}
+                    {position >= 0 && ` #${position + 1}`}
+                  </span>
+                </button>
+                <div className="tracking-segment-actions">
+                  {id !== null && (span.status === "queued" || span.status === "running") ? (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy || span.cancelling}
+                      aria-label={`Cancel ${label}`}
+                      onClick={() => onCancel(id)}
+                    >
+                      × Cancel
+                    </button>
+                  ) : (
+                    span.status !== "done" && (
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy || !canTrack(span)}
+                        aria-label={`Track ${label}`}
+                        title={trackReason}
+                        onClick={() =>
+                          onTrack({
+                            start_frame: span.start_frame,
+                            end_frame: span.end_frame,
+                            camera_view: span.camera_view,
+                          })
+                        }
+                      >
+                        + Track
+                      </button>
+                    )
+                  )}
+                  {id !== null && position >= 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy || position === 0}
+                        aria-label={`Move ${label} up`}
+                        title="Move up"
+                        onClick={() =>
+                          onReorder(id, { relative_to: waiting[position - 1], placement: "before" })
+                        }
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy || position === waiting.length - 1}
+                        aria-label={`Move ${label} down`}
+                        title="Move down"
+                        onClick={() =>
+                          onReorder(id, { relative_to: waiting[position + 1], placement: "after" })
+                        }
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy || position === 0}
+                        aria-label={`Move ${label} to front`}
+                        onClick={() => onReorder(id, { relative_to: null, placement: "before" })}
+                      >
+                        Move to front
+                      </button>
+                    </>
+                  )}
+                </div>
+                {span.error && <p className="fit-summary flagged">{span.error}</p>}
+                {span.status !== "done" &&
+                  span.status !== "queued" &&
+                  span.status !== "running" &&
+                  trackReason && <p className="fit-summary">{trackReason}</p>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}

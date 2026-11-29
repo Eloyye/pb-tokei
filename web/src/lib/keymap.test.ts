@@ -243,7 +243,7 @@ describe("annotateKeyAction", () => {
       type: "refereeCall",
       call: "side_out",
     });
-    expect(annotateKeyAction(shift("KeyS"))).toEqual({ type: "rallyForm" });
+    expect(annotateKeyAction(shift("KeyS"))).toEqual({ type: "editScore" });
     expect(annotateKeyAction(shift("KeyC"))).toEqual({ type: "challengeForm" });
     expect(annotateKeyAction(shift("KeyU"))).toEqual({ type: "unseenRally" });
     expect(annotateKeyAction(shift("KeyH"))).toEqual({ type: "switchTeam" });

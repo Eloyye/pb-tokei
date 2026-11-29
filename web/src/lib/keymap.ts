@@ -182,11 +182,12 @@ export type AnnotateAction =
   | { type: "rallyEnd" }
   | { type: "splitRally" }
   | { type: "refereeCall"; call: "point" | "second_server" | "side_out" }
-  | { type: "rallyForm" }
+  | { type: "editScore" }
   | { type: "challengeForm" }
   | { type: "unseenRally" }
   | { type: "deleteRally" }
   | { type: "done" }
+  | { type: "undone" }
   | { type: "nextGame" }
   | { type: "addShot" }
   | { type: "shotClass"; value: "soft" | "hard" | "lob" | "overhead" }
@@ -237,7 +238,7 @@ export function annotateKeyAction(event: KeyInput): AnnotateAction | null {
       case "KeyX":
         return { type: "refereeCall", call: "side_out" };
       case "KeyS":
-        return { type: "rallyForm" };
+        return { type: "editScore" };
       case "KeyC":
         return { type: "challengeForm" };
       case "KeyU":

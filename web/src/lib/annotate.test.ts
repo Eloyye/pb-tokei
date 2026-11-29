@@ -3,6 +3,7 @@ import type { Game, Rally, Shot, ShotPosition } from "../api/client";
 import {
   type AnnotateContext,
   type AnnotateEdit,
+  type RallyFieldEdit,
   addShot,
   cycleCertainty,
   deleteEntry,
@@ -11,6 +12,7 @@ import {
   deselectSelection,
   insertUnseenRally,
   markRallyDone,
+  markRallyInProgress,
   markRallyEnd,
   markRallyStart,
   moveContact,
@@ -24,7 +26,7 @@ import {
   selectedShot,
   setError,
   setLanding,
-  setRallyDetails,
+  setRallyField,
   setRallyEdge,
   setRefereeCall,
   splitRally,
@@ -69,6 +71,61 @@ function shotAt(edit: AnnotateEdit, index: number): Shot {
   if (entry?.type !== "shot") throw new Error(`entry ${index} isn't a Shot`);
   return entry;
 }
+
+describe("editing Rally fields", () => {
+  const score = { serving: 0, receiving: 0, server_number: 2 } as const;
+  const selection = { game: 0, rally: 0, entry: null };
+
+  const withRally = (facts: Partial<Rally> = {}) =>
+    ctx([{ number: 1, rallies: [{ ...newRally(1), ...facts }] }], selection);
+
+  it("keeps an Inferred Score when it is re-entered, and confirms an Inferred dropdown choice", () => {
+    const context = withRally({ score: inferred(score), serving_team_id: inferred("A") });
+    const unchanged = setRallyField(context, { field: "score", value: { ...score } });
+    expect(unchanged.games).toBe(context.games);
+
+    const confirmed = setRallyField(context, { field: "serving_team_id", value: "A" });
+    expect(selectedRally(confirmed.games, selection)).toMatchObject({
+      score: inferred(score),
+      serving_team_id: observed("A"),
+    });
+  });
+
+  it.each<{ facts: Partial<Rally>; change: RallyFieldEdit }>([
+    {
+      facts: { scoreboard_winner_id: observed("A") },
+      change: { field: "scoreboard_winner_id", value: "A" },
+    },
+    {
+      facts: { winner_id: observed("A"), winner_source: "play" },
+      change: { field: "winner_id", value: "A" },
+    },
+    {
+      facts: { winner_id: inferred("A"), winner_source: "play" },
+      change: { field: "winner_id", value: null },
+    },
+    {
+      facts: { winner_id: inferred("A"), winner_source: "referee_call" },
+      change: { field: "winner_id", value: null },
+    },
+    {
+      facts: { winner_id: observed("A"), winner_source: "challenge" },
+      change: { field: "winner_id", value: null },
+    },
+  ])("keeps the same Games for a no-op edit ($facts, $change)", ({ facts, change }) => {
+    const context = withRally(facts);
+    expect(setRallyField(context, change).games).toBe(context.games);
+  });
+
+  it("clears an Observed winner in play and its source", () => {
+    const context = withRally({ winner_id: observed("A"), winner_source: "play" });
+    const cleared = setRallyField(context, { field: "winner_id", value: null });
+    expect(selectedRally(cleared.games, selection)).toMatchObject({
+      winner_id: UNKNOWN,
+      winner_source: null,
+    });
+  });
+});
 
 describe("framing Rallies", () => {
   it("Shift+I starts Game 1's Rally 1 open-ended at 0-0-2 and Shift+O closes it", () => {
@@ -167,6 +224,49 @@ describe("framing Rallies", () => {
     const last = markRallyDone(ctx(done.games, done.selection));
     expect(last.selection.rally).toBe(1);
     expect(last.message).toMatch(/Space plays on/);
+  });
+
+  it("Enter on a Done Rally leaves it Done and moves on", () => {
+    const edit = run([
+      [100, markRallyStart],
+      [400, markRallyEnd],
+      [600, markRallyStart],
+      [900, markRallyEnd],
+    ]);
+    const first = { game: 0, rally: 0, entry: null };
+    const done = markRallyDone(ctx(edit.games, first));
+    const again = markRallyDone(ctx(done.games, first));
+    expect(again.games[0]!.rallies[0]!.status).toBe("done");
+    expect(again.selection.rally).toBe(1);
+  });
+
+  it("un-Done returns a Done Rally to In progress and keeps it selected", () => {
+    const edit = run([
+      [100, markRallyStart],
+      [400, markRallyEnd],
+      [600, markRallyStart],
+      [900, markRallyEnd],
+    ]);
+    const first = { game: 0, rally: 0, entry: null };
+    const done = markRallyDone(ctx(edit.games, first));
+    const before = structuredClone(done.games);
+    const undone = markRallyInProgress(ctx(done.games, first));
+    expect(undone.games[0]!.rallies[0]!.status).toBe("in_progress");
+    expect(undone.games[0]!.rallies[1]).toBe(done.games[0]!.rallies[1]);
+    expect(undone.selection).toEqual(first);
+    expect(undone.message).toBe("G1 R1 In progress");
+    expect(done.games).toEqual(before);
+
+    // An empty Rally that was marked Done still comes back In progress, never Empty.
+    const empty = markRallyDone(ctx([{ number: 1, rallies: [newRally(1)] }], first));
+    expect(markRallyInProgress(ctx(empty.games, first)).games[0]!.rallies[0]!.status).toBe(
+      "in_progress",
+    );
+
+    const notDone = markRallyInProgress(ctx(undone.games, first));
+    expect(notDone.games).toBe(undone.games);
+    expect(notDone.message).toMatch(/is not Done/);
+    expect(markRallyInProgress(ctx(edit.games, NO_SELECTION)).message).toMatch(/Select a Rally/);
   });
 
   it("navigates Rallies across Games and Shots within a Rally", () => {
@@ -1016,14 +1116,9 @@ describe("Shot entry", () => {
     const deleted = deleteEntry(ctx(base.games, base.selection));
     expect(selectedRally(deleted.games, deleted.selection)!.winner_id).toEqual(UNKNOWN);
 
-    const rally = selectedRally(base.games, base.selection)!;
-    const byHand = setRallyDetails(ctx(base.games, base.selection), {
-      score: rally.score,
-      serving_team_id: rally.serving_team_id,
-      server_id: rally.server_id,
-      returner_id: rally.returner_id,
-      scoreboard_winner_id: rally.scoreboard_winner_id,
-      manual_winner: "A",
+    const byHand = setRallyField(ctx(base.games, base.selection), {
+      field: "winner_id",
+      value: "A",
     });
     const cleared = setError(ctx(byHand.games, byHand.selection), null);
     expect(selectedRally(cleared.games, cleared.selection)!.winner_id).toEqual(observed("A"));
