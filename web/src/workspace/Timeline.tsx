@@ -477,6 +477,7 @@ export function Timeline({
       contactIsEditable: boolean,
     ) => {
       const drag = activeDrag.current;
+      // Switching to Calibrate can revoke Shot editing while a contact is being dragged.
       if (drag?.kind === "pin" && !contactIsEditable) {
         activeDrag.current = null;
         setPinPreview(undefined);

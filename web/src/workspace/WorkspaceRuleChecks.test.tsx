@@ -365,21 +365,26 @@ function mockFullTimelineRuler(container: HTMLElement) {
 }
 
 it("shows selectable, read-only Rally and Shot lanes in Calibrate without the Issues lane", async () => {
-  const { container } = renderWorkspace("calibrate", sampleGames());
+  const games = sampleGames();
+  games[0]!.rallies[0]!.entries.splice(1, 0, { type: "gap", missing: "odd" });
+  const { container } = renderWorkspace("calibrate", games);
   const video = loadVideoMetadata(container);
   mockFullTimelineRuler(container);
   const timeline = within(container.querySelector<HTMLElement>('[data-panel="timeline"]')!);
   const clip = await timeline.findByTitle("Game 1 Rally 1: frames 100–300");
   const shot = timeline.getByRole("button", { name: "Shot 2 at frame 150" });
+  const gap = timeline.getByRole("button", { name: "odd gap" });
   expect(timeline.queryByText("Issues")).toBeNull();
   expect(clip.querySelector(".seg-handle")).toBeNull();
   expect(shot.title).toBe("Shot 2 at frame 150");
   expect(shot.classList.contains("draggable")).toBe(false);
+  expect(gap.title).toBe("An odd number of Shots unseen");
 
   const initialTime = video.currentTime;
   for (const [target, x] of [
     [clip, 100],
     [shot, 150],
+    [gap, 130],
   ] as const) {
     fireEvent.pointerDown(target, { pointerId: 1, clientX: x, clientY: 5 });
     fireEvent.pointerMove(target, { pointerId: 1, clientX: x + 20, clientY: 5 });
@@ -401,9 +406,16 @@ it("shows selectable, read-only Rally and Shot lanes in Calibrate without the Is
   expect(shot.getAttribute("aria-pressed")).toBe("true");
   expect(video.currentTime).toBe(frameToSeekTime(150));
 
+  fireEvent.pointerDown(gap, { pointerId: 1, clientX: 130, clientY: 5 });
+  fireEvent.pointerUp(gap, { pointerId: 1, clientX: 130, clientY: 5 });
+  fireEvent.click(gap, { detail: 1 });
+  expect(gap.getAttribute("aria-pressed")).toBe("true");
+  expect(video.currentTime).toBe(frameToSeekTime(150));
+
   for (const [target, action] of [
     [clip, "Delete Rally"],
     [shot, "Delete Shot"],
+    [gap, "Delete Observation Gap"],
   ] as const) {
     fireEvent.contextMenu(target, { button: 2 });
     const item = screen.getByRole("menuitem", { name: action });
@@ -599,6 +611,41 @@ describe("Workspace live rule checks and F8 navigation", () => {
 });
 
 describe("Workspace Timeline edge edits", () => {
+  it("clears a Rally edge preview when switching to Calibrate during a drag", async () => {
+    const { container, setWorkspace } = renderWorkspace("annotate", sampleGames());
+    const video = loadVideoMetadata(container);
+    mockFullTimelineRuler(container);
+    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const handle = clip.querySelector(".seg-handle.end")!;
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 301 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 350 });
+    expect(clip.title).toBe("Game 1 Rally 1: frames 100–350");
+    expect(video.currentTime).toBe(frameToSeekTime(350));
+
+    setWorkspace("calibrate");
+    expect(clip.title).toBe("Game 1 Rally 1: frames 100–300");
+    expect(clip.querySelector(".seg-handle")).toBeNull();
+    expect(video.currentTime).toBe(frameToSeekTime(0));
+    fireEvent.pointerUp(clip, { pointerId: 1, clientX: 350 });
+    expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+  });
+
+  it("clears a Shot contact preview when switching to Calibrate during a drag", async () => {
+    const { container, setWorkspace } = renderWorkspace("annotate", sampleGames());
+    loadVideoMetadata(container);
+    mockFullTimelineRuler(container);
+    const shot = await screen.findByRole("button", { name: "Shot 2 at frame 150" });
+    fireEvent.pointerDown(shot, { pointerId: 1, clientX: 150 });
+    fireEvent.pointerMove(shot, { pointerId: 1, clientX: 170 });
+    expect(screen.getByRole("button", { name: "Shot 2 at frame 170" })).toBe(shot);
+
+    setWorkspace("calibrate");
+    expect(screen.getByRole("button", { name: "Shot 2 at frame 150" })).toBe(shot);
+    fireEvent.pointerUp(shot, { pointerId: 1, clientX: 170 });
+    expect(shot.getAttribute("aria-pressed")).toBe("false");
+    expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+  });
+
   it.each(["annotate", "review"] as const)(
     "renders and commits Play Segment edges in %s",
     async (workspace) => {
