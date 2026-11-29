@@ -62,6 +62,7 @@ import {
   zoneForPoint,
 } from "../lib/rallyLog";
 import { navigateMenu } from "./ContextMenu";
+import { HelpTip } from "./HelpTip";
 import { Panel } from "./Panel";
 
 export type InspectorTab = "shot" | "rally";
@@ -76,8 +77,6 @@ const WINNER_SOURCE_LABELS: Record<WinnerSource, string> = {
 };
 
 const CALL_PRESETS = ["Out", "In", "Kitchen fault", "Fault on serve"];
-
-const CHECKLIST_KEY = "pb-tokei:soft-hard-checklist";
 
 /** A fact shown by how we know it: Observed plain, Inferred italic with `inf`, Unknown dashed. */
 export function FactValue<T>({ fact, format }: { fact: Fact<T>; format: (value: T) => ReactNode }) {
@@ -102,6 +101,7 @@ function Keys({ keys, lit = [] }: { keys: string[]; lit?: string[] }) {
 
 function Row({
   label,
+  help,
   cursor,
   onClick,
   children,
@@ -111,6 +111,7 @@ function Row({
   readOnly = false,
 }: {
   label: string;
+  help?: ReactNode;
   cursor: boolean;
   onClick?: () => void;
   children: ReactNode;
@@ -124,20 +125,23 @@ function Row({
 }) {
   return (
     <div className={`insp-row ${cursor ? "cursor" : ""} ${readOnly ? "ro" : ""}`}>
-      {readOnly ? (
-        <span className="lbl">{label}</span>
-      ) : (
-        // The label's button covers the whole row (CSS), so clicking anywhere on it works.
-        <button
-          type="button"
-          className="lbl"
-          aria-pressed={cursor}
-          onClick={onClick}
-          {...triggerProps}
-        >
-          {label}
-        </button>
-      )}
+      <span className="lbl-cell">
+        {readOnly ? (
+          <span className="lbl">{label}</span>
+        ) : (
+          // The label's button covers the whole row (CSS), so clicking anywhere on it works.
+          <button
+            type="button"
+            className="lbl"
+            aria-pressed={cursor}
+            onClick={onClick}
+            {...triggerProps}
+          >
+            {label}
+          </button>
+        )}
+        {help}
+      </span>
       <span>{children}</span>
       {keys ?? <span />}
       {issues?.map((issue) => (
@@ -346,13 +350,6 @@ function ShotTab({
   onSyncFromTracking: () => void;
   issues: readonly RuleIssue[];
 }) {
-  const [checklistOpen, setChecklistOpen] = useState(() => {
-    try {
-      return localStorage.getItem(CHECKLIST_KEY) !== "closed";
-    } catch {
-      return true;
-    }
-  });
   const contact = shot.contact_frame.value;
   const number = shot.shot_number.value;
   const at = shotFieldIndex;
@@ -415,6 +412,17 @@ function ShotTab({
       </Row>
       <Row
         label="Shot Class"
+        help={
+          <HelpTip label="Shot Class help" title="Soft or Hard?">
+            <p>
+              <b>Soft:</b> descending as it crosses the net and landing (or, for a Volley, would
+              land) in the opponent's Frontcourt.
+            </p>
+            <p>
+              <b>Hard:</b> anything else that isn't a Lob or Overhead.
+            </p>
+          </HelpTip>
+        }
         {...row("shot_class")}
         onClick={click("shot_class")}
         keys={
@@ -430,28 +438,6 @@ function ShotTab({
       >
         <FactValue fact={shot.shot_class} format={(v) => SHOT_CLASS_LABELS[v]} />
       </Row>
-      <details
-        className="checklist"
-        open={checklistOpen}
-        onToggle={(event) => {
-          const open = event.currentTarget.open;
-          setChecklistOpen(open);
-          try {
-            localStorage.setItem(CHECKLIST_KEY, open ? "open" : "closed");
-          } catch {
-            // Remembering is a convenience only.
-          }
-        }}
-      >
-        <summary>Soft or Hard?</summary>
-        <div>
-          <b>Soft:</b> descending as it crosses the net and landing (or, for a Volley, would land)
-          in the opponent's Frontcourt.
-        </div>
-        <div>
-          <b>Hard:</b> anything else that isn't a Lob or Overhead.
-        </div>
-      </details>
       <Row
         label="Contact Kind"
         {...row("contact_kind")}

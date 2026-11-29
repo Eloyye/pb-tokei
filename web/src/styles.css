@@ -3372,7 +3372,15 @@ fieldset.transport-group {
   position: relative;
 }
 
+.insp-row .lbl-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .insp-row .lbl {
+  min-width: 0;
   overflow: hidden;
   padding: 0;
   border: 0;
@@ -3395,7 +3403,8 @@ fieldset.transport-group {
 .insp-row select,
 .rally-score-editor,
 .rally-choices,
-.insp-row .keys {
+.insp-row .keys,
+.insp-row .help-tip-btn {
   position: relative;
   z-index: 1;
 }
@@ -3470,26 +3479,68 @@ fieldset.transport-group {
   color: var(--faint);
 }
 
-.checklist {
-  margin: 2px 10px 6px;
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  background: var(--app);
+.help-tip-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--faint);
+  font: 600 9px/1 var(--ui);
+  cursor: pointer;
+}
+
+.help-tip-btn:hover,
+.help-tip-btn:focus-visible,
+.help-tip-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.help-tip-popover {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  z-index: 10;
+  margin: 0;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 12px));
+  max-height: calc(100dvh - 12px);
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: var(--header);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 55%);
   color: var(--dim);
   font-size: 11px;
   line-height: 1.5;
 }
 
-.checklist summary {
+.help-tip-title {
+  margin-bottom: 4px;
   color: var(--faint);
   font-size: 10px;
+  font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  cursor: pointer;
 }
 
-.checklist b {
+.help-tip-body p {
+  margin: 0;
+}
+
+.help-tip-body p + p {
+  margin-top: 4px;
+}
+
+.help-tip-body b {
   color: var(--text);
   font-weight: 600;
 }
