@@ -316,7 +316,7 @@ function nextServeWinner(roster: Roster, rally: Rally, next: Rally | undefined):
 }
 
 /**
- * A winner the operator entered by hand as seen in play (Rally details): Observed, from `play`.
+ * A winner the operator entered by hand as seen in play: Observed, from `play`.
  * A winner worked out from an Error is stored Inferred instead, so it is recomputed every time and
  * goes away with its Error.
  */

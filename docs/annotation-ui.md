@@ -175,15 +175,16 @@ Each row has three parts: label, value, then key hints on the right. A key hint 
 **Rally tab**
 
 - Frames (`Shift+I` / `Shift+O`)
-- Score called, Serving Team, Server, Returner (pre-filled from side-out logic; `Shift+S` opens an inline form for them, the scoreboard reading and a winner seen in play)
+- Score called, Serving Team, Server and Returner are pre-filled from side-out logic. Click Score called or press `Shift+S` to edit it inline. `Enter` or leaving the field saves, `Esc` cancels, and invalid input stays red without saving.
+- Click Serving Team, Server, Returner, Winner or Scoreboard to open its dropdown. Choosing a value, including **Unknown**, saves immediately as one undo step. `Tab` / `Shift+Tab` move between these editors, including Score called.
 - Referee Call (`Shift+P` / `Shift+2` / `Shift+X`; the same key again clears it)
 - Challenge (`Shift+C` opens an inline form: challenger, original call from presets or free text, ruling, and Clear Challenge)
-- Winner, with its source: Challenge, Referee Call, scoreboard, next Serve, or seen in play. Seen in play is either a winner entered by hand in the Rally details form (Observed) or one Inferred from the last Shot's Error, which is recomputed and goes away with the Error
+- Winner, with its source: Challenge, Referee Call, scoreboard, next Serve, or seen in play. Seen in play is either a winner entered by hand from the Winner row (Observed) or one Inferred from the last Shot's Error, which is recomputed and goes away with the Error
 - Scoreboard reading (stored apart from the winner, ADR 0013)
 - Status
 - Shot issues in this Rally (#13): clickable rows (`Shot <N|?>: <message>`) that select the Shot, seek to its contact frame, switch to the Shot tab, and focus the offending field
 
-In a form, `Enter` saves and `Esc` cancels; other shortcuts are off while a field has focus.
+In the Challenge form, `Enter` saves and `Esc` cancels. Other shortcuts are off while an editor has focus.
 
 **Field cursor.** The last field set keeps focus (blue row highlight). `Tab` / `Shift+Tab` move it. `C` acts on it. No other key depends on the cursor.
 
@@ -213,7 +214,7 @@ Rallies are grouped by Game. Each row shows:
 
 The panel header shows Done out of total, with **+ Unseen** (`Shift+U`) and **+ Game** (`Shift+Enter`). Clicking a row, or `PgUp`/`PgDn`, moves to that Rally, selects its first Shot and fits the timeline to it. Clicking the selected Rally's row again deselects the Rally and any Shot. Clicking a Game's header makes it the active Game; an empty Game can be deleted from its header.
 
-Right-click a row to select its Rally and open the same menu as a Rally clip without moving the playhead. The menu includes Rally start and end, Split Rally at playhead, Insert Unseen Rally after, Delete Rally, Mark Done (Mark In progress on a Done Rally), Fit Rally, and Rally details. Hover a disabled action to see why it is unavailable.
+Right-click a row to select its Rally and open the same menu as a Rally clip without moving the playhead. The menu includes Rally start and end, Split Rally at playhead, Insert Unseen Rally after, Delete Rally, Mark Done (Mark In progress on a Done Rally), Fit Rally, and Edit Score called. Hover a disabled action to see why it is unavailable.
 
 Status rules (stored on `rallies.status`, ADR 0013):
 
@@ -325,7 +326,7 @@ This is the Annotate and Review keymap. **Today** marks the inputs that work in 
 | Move field cursor | `Tab` / `Shift+Tab` | ✓ (in Calibrate, `Tab` skips to the next Landmark) |
 | Rally start / end at playhead (starts a new open-ended Rally when none is selected or past its end) | `Shift+I` / `Shift+O` | ✓ (in Calibrate: Play Segment start / end) |
 | Split Rally at playhead (`start < T ≤ end`) | `⌘K`, `Ctrl+K`, or the Rally clip / row menu | ✓ in Annotate (in Calibrate: Split Play Segment) |
-| Rally details form (score, Serving Team, Server, Returner, scoreboard, winner in play) | `Shift+S` | ✓ |
+| Edit Score called inline | `Shift+S` | ✓ |
 | Insert an Unseen Rally after this one | `Shift+U` | ✓ |
 | Delete the Rally | `Shift+Backspace` | ✓ |
 | Start the next Game | `Shift+Enter` | ✓ |

@@ -125,7 +125,7 @@ export function contextMenuItems(
           ? annotate("Mark In progress", undefined, { type: "undone" })
           : annotate("Mark Done", "Enter", { type: "done" }),
         fitRally,
-        annotate("Rally details", "Shift+S", { type: "rallyForm" }),
+        annotate("Edit Score called", "Shift+S", { type: "editScore" }),
       ];
     case "shot":
       return [
