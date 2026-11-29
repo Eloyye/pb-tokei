@@ -13,7 +13,7 @@ import { frameToSeekTime } from "../lib/frames";
 import { formatActiveTime, formatRatio, ratioClassName } from "../lib/operatorTime";
 import { findResumeRally } from "../lib/rallyProgress";
 import { OPERATOR_WORKSPACES, WORKSPACE_LABELS } from "../lib/workspaces";
-import { disciplineLabel } from "./discipline";
+import { disciplineLabel, genderLabel } from "./discipline";
 import {
   type HomeMatch,
   pipeline,
@@ -351,18 +351,37 @@ function CourtSketch() {
   );
 }
 
+const GENDER_SYMBOLS = { male: "♂", female: "♀", unknown: "?" };
+
 function Players({ players }: { players: MatchPlayer[] }) {
   return (
     <ul className="home-players">
-      {players.map((player) => (
-        <li key={player.id}>
-          <span className={`swatch team-${player.team}`} aria-hidden="true" />
-          <span className="home-player-name">{player.name}</span>
-          <span className="home-hand mono" title={`${player.handedness}-handed`}>
-            {player.handedness === "left" ? "L" : "R"}
-          </span>
-        </li>
-      ))}
+      {players.map((player) => {
+        const gender = player.gender ?? "unknown";
+        const label = gender === "unknown" ? "Gender unknown" : genderLabel(gender);
+        return (
+          <li key={player.id}>
+            <span className={`swatch team-${player.team}`} aria-hidden="true" />
+            <span className="home-player-identity">
+              <span className="home-player-name">{player.name}</span>
+              {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- Label the text glyph as a single icon. */}
+              <span
+                className="home-player-gender"
+                data-gender={gender}
+                role="img"
+                aria-label={label}
+                title={label}
+              >
+                {GENDER_SYMBOLS[gender]}
+              </span>
+              {/* oxlint-enable jsx-a11y/prefer-tag-over-role */}
+            </span>
+            <span className="home-hand mono" title={`${player.handedness}-handed`}>
+              {player.handedness === "left" ? "L" : "R"}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

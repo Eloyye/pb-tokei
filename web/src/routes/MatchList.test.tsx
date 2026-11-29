@@ -197,6 +197,31 @@ describe("Match Stage", () => {
   );
 });
 
+it("shows gender symbols with accessible labels and tooltips in the Players card", async () => {
+  const match = makeMatch("match", { discipline: null });
+  const detail = makeMatchDetail(match);
+  detail.players[2]!.gender = null;
+  mockMatches([match]);
+  vi.mocked(getMatch).mockResolvedValueOnce(detail);
+  renderList();
+
+  const cases = [
+    ["Anna Bright", "Female", "♀"],
+    ["Ben Johns", "Male", "♂"],
+    ["Cara Lee", "Gender unknown", "?"],
+    ["Dan Kim", "Male", "♂"],
+  ] as const;
+  for (const [name, label, symbol] of cases) {
+    const playerName = await screen.findByText(name);
+    const row = playerName.closest("li");
+    expect(row).not.toBeNull();
+    const badge = within(row!).getByRole("img", { name: label });
+    expect(badge.textContent).toBe(symbol);
+    expect(badge.getAttribute("title")).toBe(label);
+  }
+  expect(within(matchRow("Anna Bright")).queryByRole("img", { name: "Female" })).toBeNull();
+});
+
 it("defaults to the latest unfinished work and links to the first unfinished Rally in order", async () => {
   const newest = makeMatch("new", { team_a: ["New One", "New Two"], date: "2026-04-30" });
   const done = makeMatch("done", { ...ready, ...complete, last_worked_at: "2026-05-03T12:00:00Z" });

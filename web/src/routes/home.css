@@ -716,12 +716,35 @@
   min-width: 0;
 }
 
-.home-player-name {
+.home-player-identity {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
+}
+
+.home-player-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.home-player-gender {
+  flex: none;
+  font-weight: 600;
+}
+
+.home-player-gender[data-gender="male"] {
+  color: var(--gender-m);
+}
+
+.home-player-gender[data-gender="female"] {
+  color: var(--gender-w);
+}
+
+.home-player-gender[data-gender="unknown"] {
+  color: var(--gender-unknown);
 }
 
 .home-hand {
