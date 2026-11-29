@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   centreOn,
+  edgeSnapTargets,
   followFrame,
   frameAt,
   fullView,
@@ -9,6 +10,8 @@ import {
   panView,
   reconcileView,
   rulerTicks,
+  SNAP_THRESHOLD_PX,
+  snapEdgeFrame,
   toPercent,
   type WheelAxisLock,
   wheelToView,
@@ -322,5 +325,155 @@ describe("fitRange", () => {
     expect(fitRange(1000, 1099, 10000)).toEqual({ start: 992, end: 1108 });
     expect(fitRange(0, 99, 10000)).toEqual({ start: 0, end: 116 });
     expect(fitRange(9900, 9999, 10000)).toEqual({ start: 9884, end: 10000 });
+  });
+});
+
+describe("snapEdgeFrame", () => {
+  it.each([
+    { label: "zoomed out (0.1 px/frame)", pxPerFrame: 0.1, inside: 620, outside: 619 },
+    { label: "1 px/frame", pxPerFrame: 1, inside: 692, outside: 691 },
+    { label: "zoomed in (20 px/frame)", pxPerFrame: 20, inside: 699.6, outside: 699.5 },
+  ])("enforces the 8 px screen threshold at $label", ({ pxPerFrame, inside, outside }) => {
+    const targets = [{ frame: 700, guideFrame: 700 }];
+    expect(SNAP_THRESHOLD_PX).toBe(8);
+    expect(snapEdgeFrame(inside, targets, pxPerFrame)).toEqual({ frame: 700, guideFrame: 700 });
+    expect(snapEdgeFrame(outside, targets, pxPerFrame)).toEqual({
+      frame: Math.floor(outside),
+      guideFrame: null,
+    });
+  });
+
+  it("picks the nearest target when multiple targets are within the threshold", () => {
+    const targets = [
+      { frame: 700, guideFrame: 700 },
+      { frame: 706, guideFrame: 706 },
+    ];
+    expect(snapEdgeFrame(702, targets, 1)).toEqual({ frame: 700, guideFrame: 700 });
+    expect(snapEdgeFrame(704, targets, 1)).toEqual({ frame: 706, guideFrame: 706 });
+  });
+
+  it("snaps a touching-neighbour target to next.start - 1 with the guide on next.start", () => {
+    const targets = [{ frame: 699, guideFrame: 700 }];
+    expect(snapEdgeFrame(695, targets, 1)).toEqual({ frame: 699, guideFrame: 700 });
+    expect(snapEdgeFrame(700, targets, 20)).toEqual({ frame: 699, guideFrame: 700 });
+  });
+
+  it("turns snapping off when disabled (Alt override)", () => {
+    const targets = [{ frame: 700, guideFrame: 700 }];
+    expect(snapEdgeFrame(698, targets, 1, { disabled: true })).toEqual({
+      frame: 698,
+      guideFrame: null,
+    });
+    expect(snapEdgeFrame(699.8, targets, 20, { disabled: true, fallbackFrame: 699 })).toEqual({
+      frame: 699,
+      guideFrame: null,
+    });
+  });
+
+  it("ignores targets outside the legal bounds and disables snapping when bounds is null", () => {
+    const targets = [
+      { frame: 699, guideFrame: 700 },
+      { frame: 700, guideFrame: 700 },
+    ];
+    expect(snapEdgeFrame(700, targets, 1, { bounds: { min: 450, max: 699 } })).toEqual({
+      frame: 699,
+      guideFrame: 700,
+    });
+    expect(
+      snapEdgeFrame(448, [{ frame: 445, guideFrame: 445 }], 1, { bounds: { min: 450, max: 699 } }),
+    ).toEqual({
+      frame: 448,
+      guideFrame: null,
+    });
+    expect(snapEdgeFrame(700, targets, 1, { bounds: null })).toEqual({
+      frame: 700,
+      guideFrame: null,
+    });
+  });
+
+  it("does not snap when pixels-per-frame is non-positive or there are no targets", () => {
+    expect(snapEdgeFrame(700, [{ frame: 700, guideFrame: 700 }], 0)).toEqual({
+      frame: 700,
+      guideFrame: null,
+    });
+    expect(snapEdgeFrame(700, [], 1)).toEqual({ frame: 700, guideFrame: null });
+  });
+});
+
+describe("edgeSnapTargets", () => {
+  const sources = {
+    segments: [
+      { start: 100, end: 200 },
+      { start: 300, end: 750 },
+      { start: 800, end: 900 },
+    ],
+    rallies: [
+      { start: 320, end: 420 },
+      { start: 450, end: 600 },
+      { start: 700, end: null },
+    ],
+    games: [
+      { start: 320, end: 620 },
+      { start: 700, end: 880 },
+    ],
+    playhead: 650,
+  };
+
+  it("uses next.start - 1 when dragging a Rally end toward the next Rally (even if open-ended)", () => {
+    const targets = edgeSnapTargets({ lane: "rally", index: 1, edge: "end" }, sources);
+    expect(targets).toContainEqual({ frame: 699, guideFrame: 700 });
+    // Excludes the dragged Rally's own edges and earlier Rallies.
+    expect(targets).not.toContainEqual({ frame: 449, guideFrame: 450 });
+    expect(targets).not.toContainEqual({ frame: 600, guideFrame: 601 });
+    expect(targets).not.toContainEqual({ frame: 420, guideFrame: 421 });
+    // Includes cross-lane Play Segment edges, Game edges, and the playhead,
+    // aligned so the dragged right edge (frame + 1) lands directly on guideFrame.
+    expect(targets).toContainEqual({ frame: 299, guideFrame: 300 });
+    expect(targets).toContainEqual({ frame: 750, guideFrame: 751 });
+    expect(targets).toContainEqual({ frame: 620, guideFrame: 621 });
+    expect(targets).toContainEqual({ frame: 880, guideFrame: 881 });
+    expect(targets).toContainEqual({ frame: 649, guideFrame: 650 });
+  });
+
+  it("uses prev.end + 1 when dragging a Rally start toward the previous Rally", () => {
+    const targets = edgeSnapTargets({ lane: "rally", index: 1, edge: "start" }, sources);
+    expect(targets).toContainEqual({ frame: 421, guideFrame: 421 });
+    expect(targets).not.toContainEqual({ frame: 699, guideFrame: 700 });
+    // Cross-lane end edges and the playhead align the dragged start directly onto guideFrame.
+    expect(targets).toContainEqual({ frame: 300, guideFrame: 300 });
+    expect(targets).toContainEqual({ frame: 751, guideFrame: 751 });
+    expect(targets).toContainEqual({ frame: 650, guideFrame: 650 });
+  });
+
+  it("applies touching-neighbour rules symmetrically to Play Segments and Games", () => {
+    const segEnd = edgeSnapTargets({ lane: "segment", index: 1, edge: "end" }, sources);
+    expect(segEnd).toContainEqual({ frame: 799, guideFrame: 800 });
+    expect(segEnd).toContainEqual({ frame: 600, guideFrame: 601 });
+    expect(segEnd).toContainEqual({ frame: 699, guideFrame: 700 });
+    expect(segEnd).toContainEqual({ frame: 649, guideFrame: 650 });
+
+    const segStart = edgeSnapTargets({ lane: "segment", index: 1, edge: "start" }, sources);
+    expect(segStart).toContainEqual({ frame: 201, guideFrame: 201 });
+    expect(segStart).toContainEqual({ frame: 601, guideFrame: 601 });
+    expect(segStart).toContainEqual({ frame: 650, guideFrame: 650 });
+
+    const gameEnd = edgeSnapTargets({ lane: "game", index: 0, edge: "end" }, sources);
+    expect(gameEnd).toContainEqual({ frame: 699, guideFrame: 700 });
+
+    const gameStart = edgeSnapTargets({ lane: "game", index: 1, edge: "start" }, sources);
+    expect(gameStart).toContainEqual({ frame: 621, guideFrame: 621 });
+  });
+
+  it("never emits a negative touching-neighbour frame", () => {
+    const targets = edgeSnapTargets(
+      { lane: "segment", index: 0, edge: "end" },
+      {
+        segments: [
+          { start: 0, end: 10 },
+          { start: 0, end: 20 },
+        ],
+      },
+    );
+    expect(targets).toEqual([]);
   });
 });

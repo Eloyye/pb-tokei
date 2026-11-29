@@ -8,18 +8,34 @@ import {
   useState,
 } from "react";
 import type { Game, PlaySegment, Rally, UnmappedRangeOut } from "../api/client";
-import { moveRallyEdge, type RallyEdge, type Selection, withRallyEdge } from "../lib/annotate";
+import {
+  moveRallyEdge,
+  rallyEdgeBounds,
+  type RallyEdge,
+  type Selection,
+  withRallyEdge,
+} from "../lib/annotate";
 import { formatScore, type Roster, teamKey, teamOf } from "../lib/rallyLog";
 import { type RuleIssue, timelineIssueMarkers } from "../lib/ruleChecks";
 import { clampFrame, formatTimecode } from "../lib/frames";
-import { describe, moveEdge, type PendingSegment, VIEW_LABELS } from "../lib/segments";
+import {
+  describe,
+  moveEdge,
+  type PendingSegment,
+  segmentEdgeBounds,
+  VIEW_LABELS,
+} from "../lib/segments";
 import {
   centreOn,
+  edgeSnapTargets,
   type FrameRange,
   frameAt,
   fullView,
   panView,
   rulerTicks,
+  snapEdgeFrame,
+  type SnapTarget,
+  type TimelineSpan,
   toPercent,
   type WheelAxisLock,
   wheelToView,
@@ -43,6 +59,19 @@ type EdgeTarget =
   | { kind: "segment"; start: number }
   | { kind: "rally"; game: number; rally: number };
 
+type EdgeSnapContext =
+  | {
+      kind: "segment";
+      targets: SnapTarget[];
+      bounds: { min: number; max: number } | null;
+      segmentIndex: number;
+    }
+  | {
+      kind: "rally";
+      targets: SnapTarget[];
+      bounds: { min: number; max: number } | null;
+    };
+
 interface EdgeDrag {
   kind: "edge";
   target: EdgeTarget;
@@ -52,8 +81,85 @@ interface EdgeDrag {
   frame: number;
   originX: number;
   originView: FrameRange;
-  /** The frame under the pointer, or null until the drag starts. */
+  /** The un-snapped frame under the pointer, or null until the drag starts. */
   pointerFrame: number | null;
+  /** Snap targets and legal bounds precomputed when the edge drag started. */
+  snap: EdgeSnapContext;
+  /** Whether ⌥/Alt is currently held to bypass snapping. */
+  altKey: boolean;
+  /** Visual frame of the snapped edge or playhead for the vertical guide line, or null. */
+  snapGuide: number | null;
+  /** Last frame sent to `onPreviewEdge`. */
+  previewFrame: number | null;
+  /** Last clamp reason sent to `onPreviewEdge`. */
+  reason: string | null;
+}
+
+function clampBounds(
+  bounds: { min: number; max: number } | null,
+  maxFrame: number,
+): { min: number; max: number } | null {
+  if (!bounds) return null;
+  const min = Math.max(0, bounds.min);
+  const max = Math.min(maxFrame, bounds.max);
+  return min <= max ? { min, max } : null;
+}
+
+function edgeSnapContext(
+  target: EdgeTarget,
+  edge: RallyEdge,
+  segments: PlaySegment[] | null,
+  games: readonly Game[] | undefined,
+  playhead: number,
+  totalFrames: number,
+): EdgeSnapContext | null {
+  const maxFrame = Math.max(0, totalFrames - 1);
+  const segmentSpans: TimelineSpan[] | undefined = segments?.map((s) => ({
+    start: s.start_frame,
+    end: s.end_frame,
+  }));
+  const rallySpans: TimelineSpan[] | undefined = games ? [] : undefined;
+  let draggedRallyIndex = -1;
+  if (games && rallySpans) {
+    for (let gi = 0; gi < games.length; gi++) {
+      const rallies = games[gi]!.rallies;
+      for (let ri = 0; ri < rallies.length; ri++) {
+        const rally = rallies[ri]!;
+        if (rally.start_frame === null) continue;
+        if (target.kind === "rally" && gi === target.game && ri === target.rally) {
+          draggedRallyIndex = rallySpans.length;
+        }
+        rallySpans.push({ start: rally.start_frame, end: rally.end_frame });
+      }
+    }
+  }
+  const sources = {
+    segments: segmentSpans,
+    rallies: rallySpans,
+    playhead: totalFrames > 0 ? playhead : null,
+  };
+
+  if (target.kind === "segment") {
+    if (!segments) return null;
+    const segmentIndex = segments.findIndex((s) => s.start_frame === target.start);
+    if (segmentIndex < 0) return null;
+    return {
+      kind: "segment",
+      targets: edgeSnapTargets({ lane: "segment", index: segmentIndex, edge }, sources),
+      bounds: clampBounds(segmentEdgeBounds(segments, target.start, edge), maxFrame),
+      segmentIndex,
+    };
+  }
+
+  if (!games || draggedRallyIndex < 0) return null;
+  return {
+    kind: "rally",
+    targets: edgeSnapTargets({ lane: "rally", index: draggedRallyIndex, edge }, sources),
+    bounds: clampBounds(
+      rallyEdgeBounds(games, { game: target.game, rally: target.rally, entry: null }, edge),
+      maxFrame,
+    ),
+  };
 }
 
 interface PinDrag {
@@ -178,22 +284,38 @@ export function Timeline({
     return true;
   };
 
-  const applyDrag = (clientX: number, nextView: FrameRange, rect: DOMRect, fromWheel = false) => {
+  const applyDrag = (
+    clientX: number,
+    nextView: FrameRange,
+    rect: DOMRect,
+    fromWheel = false,
+    altKey?: boolean,
+  ) => {
     const drag = activeDrag.current;
     if (!drag || drag.kind === "pan" || drag.kind === "selection" || rect.width <= 0) return;
-    const target = clampFrame(frameAt(nextView, (clientX - rect.left) / rect.width), totalFrames);
+    const fraction = (clientX - rect.left) / rect.width;
+    const rawFrame = nextView.start + fraction * (nextView.end - nextView.start);
+    const target = clampFrame(frameAt(nextView, fraction), totalFrames);
     if (drag.kind === "edge") {
-      activeDrag.current = { ...drag, clientX };
+      const nextAltKey = altKey ?? drag.altKey;
+      activeDrag.current = { ...drag, clientX, altKey: nextAltKey };
       const starting = drag.pointerFrame === null;
       if (
-        target === drag.pointerFrame ||
-        (starting &&
-          Math.abs(clientX - drag.originX) < DRAG_THRESHOLD_PX &&
-          nextView === drag.originView)
+        starting &&
+        Math.abs(clientX - drag.originX) < DRAG_THRESHOLD_PX &&
+        nextView === drag.originView
       )
         return;
 
-      let reached = target;
+      const span = nextView.end - nextView.start;
+      const pixelsPerFrame = span > 0 ? rect.width / span : 0;
+      const snapped = snapEdgeFrame(rawFrame, drag.snap.targets, pixelsPerFrame, {
+        disabled: nextAltKey,
+        fallbackFrame: target,
+        bounds: drag.snap.bounds,
+      });
+
+      let reached = snapped.frame;
       let reason: string | null = null;
       if (drag.target.kind === "rally") {
         if (!rallyLog) return;
@@ -202,7 +324,7 @@ export function Timeline({
           rallyLog.games,
           { game, rally, entry: null },
           drag.edge,
-          target,
+          snapped.frame,
         );
         if (result.frame === null) return;
         reached = result.frame;
@@ -210,11 +332,37 @@ export function Timeline({
         if (starting && (game !== rallyLog.selection.game || rally !== rallyLog.selection.rally)) {
           rallyLog.onSelectRally(game, rally, "edge-drag");
         }
+      } else if (drag.snap.kind === "segment" && segments) {
+        const moved = moveEdge(segments, null, drag.target.start, drag.edge, snapped.frame);
+        const seg = moved.segments[drag.snap.segmentIndex];
+        if (seg) reached = drag.edge === "start" ? seg.start_frame : seg.end_frame;
       }
-      const next = { ...drag, clientX, frame: reached, pointerFrame: target };
+
+      const snapGuide =
+        snapped.guideFrame !== null && reached === snapped.frame ? snapped.guideFrame : null;
+      const previewFrame = snapGuide !== null ? reached : target;
+      const unchanged =
+        !starting &&
+        target === drag.pointerFrame &&
+        reached === drag.frame &&
+        snapGuide === drag.snapGuide &&
+        reason === drag.reason &&
+        previewFrame === drag.previewFrame;
+      if (unchanged) return;
+
+      const next: TimelineDrag = {
+        ...drag,
+        clientX,
+        altKey: nextAltKey,
+        frame: reached,
+        pointerFrame: target,
+        snapGuide,
+        previewFrame,
+        reason,
+      };
       activeDrag.current = next;
-      if (starting || reached !== drag.frame) setEdgePreview(next);
-      onPreviewEdge(target, reason);
+      if (starting || reached !== drag.frame || snapGuide !== drag.snapGuide) setEdgePreview(next);
+      onPreviewEdge(previewFrame, reason);
       return;
     }
 
@@ -270,7 +418,7 @@ export function Timeline({
       return;
     }
     const rect = rulerRef.current?.getBoundingClientRect();
-    if (rect) applyDrag(event.clientX, currentView(), rect);
+    if (rect) applyDrag(event.clientX, currentView(), rect, false, event.altKey);
   };
 
   const startPinDrag = (
@@ -404,6 +552,8 @@ export function Timeline({
         onPointerDown={(event) => {
           const source = target.kind === "segment" ? segments : rallyEdgeSource;
           if (!source || event.button !== 0 || event.ctrlKey || activeDrag.current) return;
+          const snap = edgeSnapContext(target, edge, segments, games, frame, totalFrames);
+          if (!snap) return;
           event.stopPropagation();
           event.currentTarget.setPointerCapture(event.pointerId);
           activeDrag.current = {
@@ -417,6 +567,11 @@ export function Timeline({
             originX: event.clientX,
             originView: currentView(),
             pointerFrame: null,
+            snap,
+            altKey: event.altKey,
+            snapGuide: null,
+            previewFrame: null,
+            reason: null,
           };
         }}
         onPointerMove={moveDrag}
@@ -458,7 +613,7 @@ export function Timeline({
     wheelLock.current = lock;
     if (!queueViewChange(next)) return;
     const drag = activeDrag.current;
-    if (drag) applyDrag(drag.clientX, next, rect, true);
+    if (drag) applyDrag(drag.clientX, next, rect, true, event.altKey);
   });
 
   useEffect(() => {
@@ -467,6 +622,26 @@ export function Timeline({
     const listener = (event: WheelEvent) => onWheel(event, body.clientHeight);
     body.addEventListener("wheel", listener, { passive: false });
     return () => body.removeEventListener("wheel", listener);
+  }, []);
+
+  const onAltKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Alt") return;
+    const drag = activeDrag.current;
+    if (drag?.kind !== "edge") return;
+    const altKey = event.type === "keydown";
+    if (drag.altKey === altKey) return;
+    const rect = rulerRef.current?.getBoundingClientRect();
+    if (rect) applyDrag(drag.clientX, currentView(), rect, false, altKey);
+  });
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onAltKey(event);
+    window.addEventListener("keydown", listener);
+    window.addEventListener("keyup", listener);
+    return () => {
+      window.removeEventListener("keydown", listener);
+      window.removeEventListener("keyup", listener);
+    };
   }, []);
 
   const syncDrag = useEffectEvent(
@@ -498,6 +673,14 @@ export function Timeline({
     () => syncDrag(view, rallyEdgeSource, segments, canMoveContact),
     [view, rallyEdgeSource, segments, canMoveContact],
   );
+
+  const snapGuide =
+    edgePreview &&
+    edgePreview.snapGuide !== null &&
+    edgePreview.snapGuide >= view.start &&
+    edgePreview.snapGuide <= view.end
+      ? edgePreview.snapGuide
+      : null;
 
   return (
     <Panel
@@ -714,6 +897,9 @@ export function Timeline({
         />
         <div className="playhead-layer" aria-hidden>
           {hasVideo && <div className="playhead" style={{ left: `${toPercent(view, frame)}%` }} />}
+          {snapGuide !== null && (
+            <div className="snap-guide" style={{ left: `${toPercent(view, snapGuide)}%` }} />
+          )}
         </div>
       </div>
     </Panel>

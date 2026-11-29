@@ -18,7 +18,11 @@ type Playback = Pick<TimelineProps, "frame" | "playing">;
 
 function renderTimeline(
   playback: Playback = { frame: 800, playing: false },
-  { rallyLog, totalFrames = 3000 }: Partial<Pick<TimelineProps, "rallyLog" | "totalFrames">> = {},
+  {
+    rallyLog,
+    totalFrames = 3000,
+    segments = SEGMENTS,
+  }: Partial<Pick<TimelineProps, "rallyLog" | "totalFrames" | "segments">> = {},
 ) {
   const onViewChange = vi.fn<TimelineProps["onViewChange"]>();
   const onPanningChange = vi.fn<NonNullable<TimelineProps["onPanningChange"]>>();
@@ -44,7 +48,7 @@ function renderTimeline(
         onSeek={onSeek}
         onZoom={onZoom}
         focused={false}
-        segments={SEGMENTS}
+        segments={segments}
         onSelectSegment={onSelectSegment}
         pending={null}
         onMoveEdge={onMoveEdge}
@@ -194,7 +198,10 @@ describe("Timeline wheel input", () => {
   );
 });
 
-function renderRallies(selection = NO_SELECTION) {
+function renderRallies(
+  selection = NO_SELECTION,
+  { playback, segments }: { playback?: Playback; segments?: PlaySegment[] } = {},
+) {
   const onSelectRally = vi.fn<TimelineRallies["onSelectRally"]>();
   const onMoveRallyEdge = vi.fn<NonNullable<TimelineRallies["onMoveRallyEdge"]>>();
   const onSelectEntry = vi.fn<TimelineRallies["onSelectEntry"]>();
@@ -223,7 +230,7 @@ function renderRallies(selection = NO_SELECTION) {
     onMoveContact,
     onFitRally: vi.fn<NonNullable<TimelineRallies["onFitRally"]>>(),
   };
-  const timeline = renderTimeline(undefined, { rallyLog: log });
+  const timeline = renderTimeline(playback, { rallyLog: log, segments });
   const clip = screen.getByTitle("Game 1 Rally 1: frames 450–600");
   return { ...timeline, clip, onSelectRally, onMoveRallyEdge, onSelectEntry, onMoveContact };
 }
@@ -450,6 +457,154 @@ describe("Timeline Rally edge drags", () => {
     expect(open.querySelector(".seg-handle.start")).toBeTruthy();
     expect(open.querySelector(".seg-handle.end")).toBeNull();
     expect(container.querySelectorAll(".clip")).toHaveLength(2);
+  });
+});
+
+// View is [400, 1000) across 600 px (1 px/frame), starting at x = 100.
+function xForFrame(f: number): number {
+  return 100 + (f - 400);
+}
+
+describe("Timeline edge snapping", () => {
+  it("snaps a Rally end to next.start_frame - 1 with a guide line on next.start_frame", () => {
+    const { clip, container, onMoveRallyEdge, onPreviewEdge } = renderRallies();
+    const handle = clip.querySelector(".seg-handle.end")!;
+
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: xForFrame(601) });
+    // 5 px before Rally 2's start (frame 700).
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: xForFrame(695) });
+
+    const guide = container.querySelector<HTMLElement>(".snap-guide");
+    expect(guide).not.toBeNull();
+    expect(Number.parseFloat(guide!.style.left)).toBeCloseTo(50);
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(699, null);
+
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: xForFrame(695) });
+    expect(container.querySelector(".snap-guide")).toBeNull();
+    expect(onMoveRallyEdge).toHaveBeenCalledExactlyOnceWith(0, 0, "end", 699);
+  });
+
+  it("snaps a Rally start to prev.end_frame + 1 with a guide line at the touching seam", () => {
+    const { container, onMoveRallyEdge } = renderRallies();
+    const rally2 = screen.getByTitle("Game 1 Rally 2: frames 700–open");
+    const handle = rally2.querySelector(".seg-handle.start")!;
+
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: xForFrame(700) });
+    // 4 px right of Rally 1's visual end edge (frame 601).
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: xForFrame(605) });
+
+    const guide = container.querySelector<HTMLElement>(".snap-guide");
+    expect(guide).not.toBeNull();
+    expect(Number.parseFloat(guide!.style.left)).toBeCloseTo((201 / 600) * 100);
+
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: xForFrame(605) });
+    expect(onMoveRallyEdge).toHaveBeenCalledExactlyOnceWith(0, 1, "start", 601);
+  });
+
+  it("snaps a Rally edge to a Play Segment edge and to the playhead", () => {
+    const { clip, container, onMoveRallyEdge, onPreviewEdge } = renderRallies(NO_SELECTION, {
+      playback: { frame: 640, playing: false },
+      segments: [{ start_frame: 420, end_frame: 680, camera_view: "main" }],
+    });
+    const endHandle = clip.querySelector(".seg-handle.end")!;
+
+    fireEvent.pointerDown(endHandle, { pointerId: 1, clientX: xForFrame(601) });
+    // Within 8 px of the playhead at frame 640: right edge (639 + 1) lands flush on the playhead.
+    fireEvent.pointerMove(endHandle, { pointerId: 1, clientX: xForFrame(635) });
+    expect(
+      Number.parseFloat(container.querySelector<HTMLElement>(".snap-guide")!.style.left),
+    ).toBeCloseTo((240 / 600) * 100);
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(639, null);
+
+    // Move within 8 px of the Play Segment's end (frame 680, visual right edge 681).
+    fireEvent.pointerMove(endHandle, { pointerId: 1, clientX: xForFrame(676) });
+    expect(
+      Number.parseFloat(container.querySelector<HTMLElement>(".snap-guide")!.style.left),
+    ).toBeCloseTo((281 / 600) * 100);
+
+    fireEvent.pointerUp(endHandle, { pointerId: 1, clientX: xForFrame(676) });
+    expect(onMoveRallyEdge).toHaveBeenCalledExactlyOnceWith(0, 0, "end", 680);
+  });
+
+  it("snaps Play Segment edges to Rally edges, neighbouring Play Segments, and the playhead", () => {
+    const { container, onMoveEdge } = renderRallies(NO_SELECTION, {
+      playback: { frame: 740, playing: false },
+      segments: [
+        { start_frame: 420, end_frame: 500, camera_view: "main" },
+        { start_frame: 820, end_frame: 900, camera_view: "sideline" },
+      ],
+    });
+    const firstEndHandle = container.querySelectorAll<HTMLElement>(".seg .seg-handle.end")[0]!;
+
+    fireEvent.pointerDown(firstEndHandle, { pointerId: 1, clientX: xForFrame(501) });
+    // Snap to Rally 1's end (frame 600, visual edge 601).
+    fireEvent.pointerMove(firstEndHandle, { pointerId: 1, clientX: xForFrame(596) });
+    expect(
+      Number.parseFloat(container.querySelector<HTMLElement>(".snap-guide")!.style.left),
+    ).toBeCloseTo((201 / 600) * 100);
+    // Snap to the playhead (frame 740).
+    fireEvent.pointerMove(firstEndHandle, { pointerId: 1, clientX: xForFrame(744) });
+    expect(
+      Number.parseFloat(container.querySelector<HTMLElement>(".snap-guide")!.style.left),
+    ).toBeCloseTo((340 / 600) * 100);
+    // Snap to the next Play Segment's start - 1 (frame 819, guide on 820).
+    fireEvent.pointerMove(firstEndHandle, { pointerId: 1, clientX: xForFrame(815) });
+    expect(
+      Number.parseFloat(container.querySelector<HTMLElement>(".snap-guide")!.style.left),
+    ).toBeCloseTo((420 / 600) * 100);
+
+    fireEvent.pointerUp(firstEndHandle, { pointerId: 1, clientX: xForFrame(815) });
+    expect(container.querySelector(".snap-guide")).toBeNull();
+    expect(onMoveEdge).toHaveBeenCalledExactlyOnceWith(420, "end", 819);
+  });
+
+  it("turns snapping off while Alt is held and reacts immediately to Alt keydown/keyup mid-drag", () => {
+    const { clip, container, onMoveRallyEdge, onPreviewEdge } = renderRallies();
+    const handle = clip.querySelector(".seg-handle.end")!;
+
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: xForFrame(601) });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: xForFrame(695) });
+    expect(container.querySelector(".snap-guide")).not.toBeNull();
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(699, null);
+
+    // Other modifier keys leave snapping unchanged.
+    fireEvent.keyDown(window, { key: "Shift" });
+    expect(container.querySelector(".snap-guide")).not.toBeNull();
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(699, null);
+
+    // Pressing Alt mid-drag immediately unsnaps without moving the pointer.
+    fireEvent.keyDown(window, { key: "Alt" });
+    expect(container.querySelector(".snap-guide")).toBeNull();
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(695, null);
+
+    // Releasing Alt mid-drag immediately re-snaps without moving the pointer.
+    fireEvent.keyUp(window, { key: "Alt" });
+    expect(container.querySelector(".snap-guide")).not.toBeNull();
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(699, null);
+
+    // Moving while Alt is held stays unsnapped and commits the un-snapped frame.
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: xForFrame(696), altKey: true });
+    expect(container.querySelector(".snap-guide")).toBeNull();
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(696, null);
+
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: xForFrame(696), altKey: true });
+    expect(onMoveRallyEdge).toHaveBeenCalledExactlyOnceWith(0, 0, "end", 696);
+  });
+
+  it("does not snap to targets blocked by Rally Shot limits", () => {
+    const { clip, container, onMoveRallyEdge, onPreviewEdge } = renderRallies(NO_SELECTION, {
+      playback: { frame: 546, playing: false },
+    });
+    const handle = clip.querySelector(".seg-handle.end")!;
+
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: xForFrame(601) });
+    // Shot 2 is at frame 550; playhead at 546 is unreachable and must not produce a snap guide.
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: xForFrame(548) });
+    expect(container.querySelector(".snap-guide")).toBeNull();
+    expect(onPreviewEdge).toHaveBeenLastCalledWith(548, "Stopped at Shot 2's contact (frame 550)");
+
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: xForFrame(548) });
+    expect(onMoveRallyEdge).toHaveBeenCalledExactlyOnceWith(0, 0, "end", 550);
   });
 });
 

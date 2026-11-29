@@ -43,9 +43,13 @@ const GROUPS: [string, [string[], string][]][] = [
       [["Esc"], "Close the context menu"],
       [
         ["Drag Rally edge"],
-        "Move its start or end in Annotate and Review. Open-ended Rallies have a start handle",
+        "Move its start or end in Annotate and Review; snaps to nearby edges and the playhead. Open-ended Rallies have a start handle",
       ],
-      [["Drag Play Segment edge"], "Move its start or end in any workspace"],
+      [
+        ["Drag Play Segment edge"],
+        "Move its start or end in any workspace; snaps to nearby edges and the playhead",
+      ],
+      [["⌥ + drag edge"], "Turn snapping off while dragging a Rally or Play Segment edge"],
       [["⌘Z", "⇧⌘Z"], "Undo / redo a Timeline edit in any workspace"],
     ],
   ],

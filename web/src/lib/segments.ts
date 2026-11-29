@@ -128,6 +128,21 @@ function closePending(
   };
 }
 
+/** Legal inclusive frame bounds `[min, max]` for dragging one edge of a Play Segment. */
+export function segmentEdgeBounds(
+  segments: PlaySegment[],
+  segmentStart: number,
+  edge: "start" | "end",
+): { min: number; max: number } | null {
+  const segment = segments.find((s) => s.start_frame === segmentStart);
+  if (!segment) return null;
+  const others = segments.filter((s) => s !== segment);
+  const { low, high } = room(others, segment.start_frame);
+  return edge === "start"
+    ? { min: low, max: segment.end_frame }
+    : { min: segment.start_frame, max: high };
+}
+
 /**
  * Moves one edge of the segment starting at `segmentStart` to `frame`, stopping at its
  * neighbours and at its other edge.
