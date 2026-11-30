@@ -165,6 +165,13 @@ function onFirstShot(): AnnotateEdit {
   return { ...state, selection: { game: 0, rally: 0, entry: 0 } as Selection };
 }
 
+/** Clicks like a browser: mousedown moves focus (unless prevented), then click. */
+function clickLikeBrowser(element: HTMLElement) {
+  // jsdom's focus() fires the focusout React's onBlur listens to.
+  if (fireEvent.mouseDown(element)) element.focus();
+  fireEvent.click(element);
+}
+
 describe("InspectorPanel", () => {
   it("shows the Shot's facts by certainty, positions and a Derived preview", () => {
     render(<InspectorHarness initial={onFirstShot()} />);
@@ -301,6 +308,37 @@ describe("InspectorPanel", () => {
       expect(screen.queryByRole("menu")).toBeNull();
     },
   );
+
+  it.each(["Serving Team", "Server", "Returner", "Winner", "Scoreboard"])(
+    "%s collapses its open dropdown when its row is clicked again",
+    (label) => {
+      const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+      render(<InspectorHarness initial={initial} tab="rally" />);
+      const trigger = screen.getByRole("button", { name: label });
+      const menuName = label === "Winner" ? "Winner in play" : label;
+      clickLikeBrowser(trigger);
+      expect(screen.getByRole("menu", { name: menuName })).toBeTruthy();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+      clickLikeBrowser(trigger);
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(trigger);
+
+      clickLikeBrowser(trigger);
+      expect(screen.getByRole("menu", { name: menuName })).toBeTruthy();
+    },
+  );
+
+  it("moves an open dropdown to another Rally row when that row is clicked", () => {
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    render(<InspectorHarness initial={initial} tab="rally" />);
+    clickLikeBrowser(screen.getByRole("button", { name: "Server" }));
+    expect(screen.getByRole("menu", { name: "Server" })).toBeTruthy();
+    clickLikeBrowser(screen.getByRole("button", { name: "Returner" }));
+    expect(screen.queryByRole("menu", { name: "Server" })).toBeNull();
+    expect(screen.getByRole("menu", { name: "Returner" })).toBeTruthy();
+  });
 
   it("records a Challenge from its form, and Esc cancels a form", () => {
     const edits: AnnotateEdit[] = [];

@@ -119,7 +119,7 @@ function Row({
   issues?: readonly RuleIssue[];
   triggerProps?: Pick<
     ComponentPropsWithRef<"button">,
-    "ref" | "onKeyDown" | "tabIndex" | "aria-haspopup" | "aria-expanded"
+    "ref" | "onKeyDown" | "onMouseDown" | "tabIndex" | "aria-haspopup" | "aria-expanded"
   >;
   readOnly?: boolean;
 }) {
@@ -650,7 +650,11 @@ function RallyTab({
     field: InlineRallyField,
   ): Pick<ComponentPropsWithRef<typeof Row>, "cursor" | "issues" | "onClick" | "triggerProps"> => ({
     ...row(field),
-    onClick: () => openEditor(field),
+    onClick: () => {
+      // Clicking an open dropdown's row collapses it rather than reopening it (#152).
+      if (editor === field && field !== "score") closeEditor(field, true);
+      else openEditor(field);
+    },
     triggerProps: {
       ref: (button) => {
         if (button) triggers.current[field] = button;
@@ -659,6 +663,10 @@ function RallyTab({
       tabIndex: editor === field ? -1 : undefined,
       "aria-haspopup": field === "score" ? undefined : "menu",
       "aria-expanded": field === "score" ? undefined : editor === field,
+      // Keep focus in the open menu, so its blur doesn't close it just before the click toggles it.
+      onMouseDown: (event) => {
+        if (editor === field && field !== "score") event.preventDefault();
+      },
       onKeyDown: (event) => {
         if (event.key === "Tab") {
           const next = nextInlineEditor(field, event);
