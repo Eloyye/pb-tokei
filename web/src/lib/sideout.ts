@@ -319,20 +319,40 @@ export function refereeCallWinner(roster: Roster, rally: Rally): string | null {
   return rally.referee_call.value === "point" ? serving : otherTeam(roster, serving);
 }
 
-/** The winner implied by who serves the next Rally (only its Observed facts, to avoid circles). */
+function observedValue<T>(fact: Fact<T>): T | null {
+  return fact.certainty === "observed" ? fact.value : null;
+}
+
+/**
+ * Whether the Serving Team won a Rally, read from its score and the next Rally's: a Point, or a
+ * Second server or Side out. Null when the next score follows from neither.
+ */
+function servingTeamWonFromScores(score: Score, nextScore: Score): boolean | null {
+  if (sameScore(scoreAfter(score, true).score, nextScore)) return true;
+  if (sameScore(scoreAfter(score, false).score, nextScore)) return false;
+  return null;
+}
+
+/**
+ * The winner implied by the next Rally's Serve: who serves it, its score called, or its Server.
+ * Only the next Rally's Observed facts count, to avoid circles.
+ */
 function nextServeWinner(roster: Roster, rally: Rally, next: Rally | undefined): string | null {
   const serving = rally.serving_team_id.value;
-  if (!next || serving === null || next.serving_team_id.certainty !== "observed") return null;
+  if (!next || serving === null) return null;
   const receiving = otherTeam(roster, serving);
-  if (next.serving_team_id.value !== serving) return receiving;
+  const nextServing = observedValue(next.serving_team_id);
+  if (nextServing !== null && nextServing !== serving) return receiving;
   const score = rally.score.value;
-  const nextScore = next.score.certainty === "observed" ? next.score.value : null;
+  const nextScore = observedValue(next.score);
   if (score !== null && nextScore !== null) {
-    if (nextScore.server_number === 2 && score.server_number === 1) return receiving;
-    if (nextScore.serving > score.serving) return serving;
+    const servingWon = servingTeamWonFromScores(score, nextScore);
+    if (servingWon !== null) return servingWon ? serving : receiving;
   }
+  // Same Serving Team: a Point keeps the Server, a Second server hands over to the partner.
+  if (nextServing === null) return null;
   const server = rally.server_id.value;
-  const nextServer = next.server_id.certainty === "observed" ? next.server_id.value : null;
+  const nextServer = observedValue(next.server_id);
   if (server !== null && nextServer !== null) {
     return nextServer === server ? serving : receiving;
   }

@@ -183,6 +183,58 @@ describe("winner resolution", () => {
     expect(resolveWinner(ROSTER, unseen, guessed).winner_id).toEqual(UNKNOWN);
   });
 
+  it.each([
+    ["a Point", score(4, 2, 1), score(5, 2, 1), "A"],
+    ["a Second server", score(4, 2, 1), score(4, 2, 2), "B"],
+    ["a Side out", score(4, 2, 2), score(2, 4, 1), "B"],
+  ])(
+    "infers %s from the next Observed score alone, its Serving Team only Inferred",
+    (_, from, to, winner) => {
+      const current = rally(1, { serving_team_id: inferred("A"), score: inferred(from) });
+      const next = rally(2, { serving_team_id: inferred("A"), score: observed(to) });
+      expect(resolveWinner(ROSTER, current, next)).toEqual({
+        winner_id: inferred(winner),
+        winner_source: "next_serve",
+      });
+    },
+  );
+
+  it("infers nothing from an Inferred next score or one no outcome leads to", () => {
+    const current = rally(1, { serving_team_id: observed("A"), score: observed(score(4, 2, 1)) });
+    const guessed = rally(2, { score: inferred(score(5, 2, 1)) });
+    expect(resolveWinner(ROSTER, current, guessed).winner_id).toEqual(UNKNOWN);
+    for (const jump of [score(6, 2, 1), score(5, 2, 2), score(2, 4, 1), score(4, 3, 1)]) {
+      const next = rally(2, { score: observed(jump) });
+      expect(resolveWinner(ROSTER, current, next).winner_id).toEqual(UNKNOWN);
+    }
+  });
+
+  it("lets a Referee Call or Challenge outrank the next Observed score", () => {
+    const pointNext = rally(2, { score: observed(score(5, 2, 1)) });
+    const called = rally(1, {
+      serving_team_id: observed("A"),
+      score: observed(score(4, 2, 1)),
+      referee_call: observed("side_out"),
+    });
+    expect(resolveWinner(ROSTER, called, pointNext)).toEqual({
+      winner_id: inferred("B"),
+      winner_source: "referee_call",
+    });
+    const challenged = {
+      ...called,
+      referee_call: observed("point" as const),
+      challenge: {
+        challenger_id: observed("a1"),
+        original_call: observed("In"),
+        ruling: observed("overturned" as const),
+      },
+    };
+    expect(resolveWinner(ROSTER, challenged, pointNext)).toEqual({
+      winner_id: observed("B"),
+      winner_source: "challenge",
+    });
+  });
+
   it("takes play from the last Shot's Error, or a winner set by hand", () => {
     const shot = {
       ...newShot(10),
