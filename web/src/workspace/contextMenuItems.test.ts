@@ -41,8 +41,13 @@ it.each(targets)("matches the displayed $kind shortcuts to the keymap", (target)
       if (label === "End selected Play Segment at playhead") continue;
       // Un-Done deliberately has no key, so Enter stays one-way (#133; tested below).
       if (command.kind === "annotate" && command.action.type === "undone") continue;
-      // Merging and deleting a Game are menu-only.
-      if (command.kind === "annotate" && /^(merge|delete)Game$/.test(command.action.type)) continue;
+      // Merging and deleting a Game and adding an Adjustment are menu-only.
+      if (
+        command.kind === "annotate" &&
+        /^((merge|delete)Game|addAdjustment)$/.test(command.action.type)
+      ) {
+        continue;
+      }
       expect(shortcut).toBeDefined();
       for (const alias of shortcut!.split(" ")) {
         const keys = alias.split("+");
@@ -225,12 +230,35 @@ describe("Game menus (ADR 0017)", () => {
       { label: "Start Game 2 at playhead", disabledReason: undefined, type: "nextGame" },
       { label: "Merge into previous Game", disabledReason: undefined, type: "mergeGame" },
       { label: "Delete Game", disabledReason: undefined, type: "deleteGame" },
+      { label: "Add Adjustment", disabledReason: undefined, type: "addAdjustment" },
     ]);
     expect(items({ kind: "game", game: 0 }, 400).map((i) => i.disabledReason)).toEqual([
       undefined,
       "Game 1 has no previous Game",
       "Game 1 still has Rallies",
+      undefined,
     ]);
+    expect(items({ kind: "game", game: 0 }, 400).at(-1)?.label).toBe(
+      "Add Adjustment before Rally 1",
+    );
+  });
+
+  it("adds an Adjustment after the Rally the menu is on", () => {
+    const item = contextMenuItems(
+      { kind: "rally", game: 0, rally: 2 },
+      {
+        workspace: "annotate",
+        hasVideo: true,
+        frame: 0,
+        games: [],
+        rally: newRally(3, 10),
+        entry: undefined,
+      },
+    ).find((i) => i.label === "Add Adjustment after this Rally");
+    expect(item?.command).toEqual({
+      kind: "annotate",
+      action: { type: "addAdjustment", game: 0, afterRally: 3 },
+    });
   });
 
   it("says why the next Game can't start inside a Rally or without video", () => {

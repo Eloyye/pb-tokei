@@ -71,6 +71,7 @@ function makeMatchDetail(match: Match, overrides: Partial<MatchDetail> = {}): Ma
     games: [],
     tour: "ppa",
     rulebook: "ppa-2026",
+    rules: null,
     franchise_match_id: null,
     franchise_a_id: null,
     franchise_b_id: null,

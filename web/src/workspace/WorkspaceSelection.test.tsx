@@ -123,6 +123,7 @@ const MATCH: MatchDetail = {
   tournament_id: "t-1",
   tour: "ppa",
   rulebook: "ppa-2026",
+  rules: null,
   franchise_match_id: null,
   franchise_a_id: null,
   franchise_b_id: null,
@@ -1757,6 +1758,7 @@ const rallyActions: [string, string?, string?][] = [
   ["Rally end at playhead", "Shift+O"],
   ["Split Rally at playhead", "Meta+K Control+K", "⌘K / Ctrl+K"],
   ["Insert Unseen Rally after", "Shift+U"],
+  ["Add Adjustment after this Rally"],
   ["Delete Rally", "Shift+Backspace"],
   ["Mark Done", "Enter"],
   ["Fit Rally"],
@@ -1951,6 +1953,30 @@ describe("Workspace context menus", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.keyDown(window, { key: "z", metaKey: true });
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
+  });
+
+  it("adds an Adjustment from a Rally row's menu, edits it in place, and undoes each step", async () => {
+    const games = sampleGames();
+    games[0]!.rallies.push(newRally(2));
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    const r1 = await list.findByRole("button", { name: /R1/ });
+    const menu = openContextMenu(r1, "Rally actions");
+    fireEvent.click(menu.getByRole("menuitem", { name: "Add Adjustment after this Rally" }));
+    const row = await list.findByRole("group", { name: "Technical Foul after Rally 1" });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.adjustments).toEqual([
+      expect.objectContaining({ kind: "technical_foul", after_rally: 1 }),
+    ]);
+
+    fireEvent.click(within(row).getByRole("radio", { name: "Retired" }));
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.adjustments?.[0]?.kind).toBe("retirement");
+
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    expect(await list.findByRole("group", { name: "Technical Foul after Rally 1" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await waitFor(() => expect(list.queryByRole("group")).toBeNull());
   });
 
   it("un-Dones the right-clicked Done Rally row, not the selected Rally", async () => {

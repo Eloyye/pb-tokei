@@ -1503,7 +1503,13 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "scoreboard_winner_id": unknown(),
         "entries": [],
     }
-    return {"number": 1, "start_frame": 100, "end_frame": 160, "rallies": [framed, unseen]}
+    return {
+        "number": 1,
+        "start_frame": 100,
+        "end_frame": 160,
+        "rallies": [framed, unseen],
+        "adjustments": [],
+    }
 
 
 @pytest.mark.parametrize("kind", ["net_touch", "net_plane", "service_fault", "two_bounce"])
@@ -1542,7 +1548,28 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
         {"reason": "unknown", "start_frame": None, "end_frame": None},
         {"reason": "referee_stoppage", "start_frame": None, "end_frame": 99},
     ]
-    games = [game, {"number": 2, "start_frame": None, "end_frame": None, "rallies": []}]
+    game["adjustments"] = [
+        {
+            "kind": "technical_foul",
+            "team_id": game["rallies"][0]["serving_team_id"]["value"],
+            "player_id": game["rallies"][0]["server_id"]["value"],
+            "after_rally": 0,
+            "frame": 90,
+            "score": None,
+        },
+        {
+            "kind": "score_correction",
+            "team_id": game["rallies"][0]["serving_team_id"]["value"],
+            "player_id": None,
+            "after_rally": 1,
+            "frame": None,
+            "score": {"serving": 3, "receiving": 1, "server_number": 1},
+        },
+    ]
+    games = [
+        game,
+        {"number": 2, "start_frame": None, "end_frame": None, "rallies": [], "adjustments": []},
+    ]
     response = client.put(f"/api/matches/{match_id}/games", json=games[::-1])
 
     assert response.status_code == 200
@@ -1601,6 +1628,44 @@ def test_let_frames_outside_the_video_are_refused(
 
     assert response.status_code == 422
     assert "Rally 2 Let 1 end frame 161 is outside the video" in response.json()["detail"]
+
+
+def test_adjustments_are_checked_against_the_video_and_the_match(
+    client: TestClient, db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    match_id = add_match(db)
+    set_video(db, match_id, footage(tmp_path, converted=True))
+    monkeypatch.setattr("pb_tokei.annotate.app.video_frame_count", lambda _path: 161)
+    game = a_game(db, match_id)
+    team = game["rallies"][0]["serving_team_id"]["value"]
+    url = f"/api/matches/{match_id}/games"
+
+    game["adjustments"] = [{"kind": "technical_foul", "team_id": team, "after_rally": 1}]
+    response = client.put(url, json=[game])
+    assert response.status_code == 200, response.text
+    assert response.json()[0]["adjustments"] == [
+        {
+            "kind": "technical_foul",
+            "team_id": team,
+            "player_id": None,
+            "after_rally": 1,
+            "frame": None,
+            "score": None,
+        }
+    ]
+
+    game["adjustments"][0]["frame"] = 161
+    response = client.put(url, json=[game])
+    assert response.status_code == 422
+    assert "Game 1 Adjustment 1 frame 161 is outside the video" in response.json()["detail"]
+
+    game["adjustments"][0] |= {"frame": None, "after_rally": 3}
+    response = client.put(url, json=[game])
+    assert response.status_code == 422
+    assert "must follow Rally 0 to 2" in response.json()["detail"]
+
+    game["adjustments"][0] |= {"after_rally": 1, "team_id": str(uuid4())}
+    assert client.put(url, json=[game]).status_code == 422
 
 
 def test_games_accept_a_legacy_manual_winner_without_the_chip_fields(

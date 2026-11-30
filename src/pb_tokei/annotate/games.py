@@ -1,4 +1,5 @@
-"""HTTP models for a Match's Games, Rallies, Lets, Shots and Observation Gaps (`/games`).
+"""HTTP models for a Match's Games, Adjustments, Rallies, Lets, Shots and Observation Gaps
+(`/games`).
 
 Every fact travels as `{value, certainty}` with `value` null exactly when the certainty is
 Unknown, and a Rally's entries as a list tagged `type: "shot"` or `type: "gap"`. Requests and
@@ -14,6 +15,8 @@ from uuid import UUID
 from pydantic import BaseModel, Field, model_validator
 
 from pb_tokei.rally_log import (
+    Adjustment,
+    AdjustmentKind,
     Certainty,
     Challenge,
     ContactKind,
@@ -157,14 +160,48 @@ class RallyIO(BaseModel):
     entries: list[EntryIO]
 
 
+class AdjustmentIO(BaseModel):
+    """A change to the Game's state outside any Rally, after Rally `after_rally` (0 for before
+    the first). Only a Score Correction carries a `score` (ADR 0018, decision 5)."""
+
+    kind: AdjustmentKind
+    team_id: UUID
+    player_id: UUID | None = None
+    after_rally: int = Field(ge=0)
+    frame: int | None = Field(default=None, ge=0)
+    score: ScoreIO | None = None
+
+    def to_domain(self) -> Adjustment:
+        return Adjustment(
+            kind=self.kind,
+            team_id=TeamId(self.team_id),
+            after_rally=self.after_rally,
+            player_id=None if self.player_id is None else PlayerId(self.player_id),
+            frame=self.frame,
+            score=None if self.score is None else _score(self.score),
+        )
+
+    @classmethod
+    def from_domain(cls, adjustment: Adjustment) -> AdjustmentIO:
+        return AdjustmentIO(
+            kind=adjustment.kind,
+            team_id=adjustment.team_id,
+            player_id=adjustment.player_id,
+            after_rally=adjustment.after_rally,
+            frame=adjustment.frame,
+            score=None if adjustment.score is None else _score_io(adjustment.score),
+        )
+
+
 class GameIO(BaseModel):
-    """A Game: its span on the video (both frames inclusive, or both null with no bounds yet)
-    and its Rallies (ADR 0017)."""
+    """A Game: its span on the video (both frames inclusive, or both null with no bounds yet),
+    its Rallies (ADR 0017) and the Adjustments between them, ordered by `after_rally`."""
 
     number: int = Field(ge=1)
     start_frame: int | None = Field(ge=0)
     end_frame: int | None = Field(ge=0)
     rallies: list[RallyIO]
+    adjustments: list[AdjustmentIO] = Field(default_factory=list)
 
     def to_domain(self) -> Game:
         return Game(
@@ -172,6 +209,7 @@ class GameIO(BaseModel):
             tuple(_rally(r) for r in self.rallies),
             start_frame=self.start_frame,
             end_frame=self.end_frame,
+            adjustments=tuple(a.to_domain() for a in self.adjustments),
         )
 
     @classmethod
@@ -181,6 +219,7 @@ class GameIO(BaseModel):
             start_frame=game.start_frame,
             end_frame=game.end_frame,
             rallies=[_rally_io(r) for r in game.rallies],
+            adjustments=[AdjustmentIO.from_domain(a) for a in game.adjustments],
         )
 
 
@@ -195,6 +234,9 @@ def frames_in(games: Iterable[GameIO]) -> Iterable[tuple[str, int]]:
             yield f"Game {game.number} start", game.start_frame
         if game.end_frame is not None:
             yield f"Game {game.number} end", game.end_frame
+        for number, adjustment in enumerate(game.adjustments, start=1):
+            if adjustment.frame is not None:
+                yield f"Game {game.number} Adjustment {number}", adjustment.frame
         for rally in game.rallies:
             where = f"Game {game.number} Rally {rally.number}"
             if rally.start_frame is not None:

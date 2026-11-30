@@ -8,6 +8,8 @@ import pytest
 
 from pb_tokei.rally_log import (
     UNKNOWN,
+    Adjustment,
+    AdjustmentKind,
     AnchorKind,
     AnnotationMode,
     Calibration,
@@ -1173,6 +1175,79 @@ def test_invalid_let_frames_are_rejected(
     with pytest.raises(ValueError, match=message):
         log.replace_games(match.id, (Game(1, (Rally(1, start_frame=start_frame, lets=lets),)),))
     assert log.get_games(match.id) == match.games
+
+
+def test_adjustments_round_trip_and_older_logs_open_with_none(tmp_path: Path) -> None:
+    path = tmp_path / "before_adjustments.duckdb"
+    match = small_match()
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("DROP TABLE game_adjustments")
+
+    (game,) = match.games
+    adjustments = (
+        Adjustment(AdjustmentKind.FORFEIT, RECEIVERS.id, 0),
+        Adjustment(AdjustmentKind.TECHNICAL_FOUL, SERVERS.id, 1, player_id=P1.id, frame=12),
+        Adjustment(AdjustmentKind.SCORE_CORRECTION, RECEIVERS.id, 1, score=Score(3, 2, 1)),
+        Adjustment(AdjustmentKind.RETIREMENT, SERVERS.id, len(game.rallies)),
+    )
+    edited = replace(game, adjustments=adjustments)
+    with RallyLog.open(path) as log:
+        assert log.get_games(match.id) == match.games
+        assert log.get_games(match.id)[0].adjustments == ()
+        log.replace_games(match.id, (edited,))
+
+    with RallyLog.open(path) as log:
+        assert log.get_games(match.id) == (edited,)
+        log.replace_games(match.id, match.games)
+        assert log.get_games(match.id) == match.games
+
+
+@pytest.mark.parametrize(
+    ("adjustment", "message"),
+    [
+        (Adjustment(AdjustmentKind.TECHNICAL_FOUL, SERVERS.id, -1), "must follow Rally 0 to 1"),
+        (Adjustment(AdjustmentKind.TECHNICAL_FOUL, SERVERS.id, 2), "must follow Rally 0 to 1"),
+        (Adjustment(AdjustmentKind.FORFEIT, TeamId(new_id()), 0), "is not in Match"),
+        (
+            Adjustment(AdjustmentKind.TECHNICAL_FOUL, SERVERS.id, 1, player_id=PlayerId(new_id())),
+            "is not in Match",
+        ),
+        (
+            Adjustment(AdjustmentKind.TECHNICAL_FOUL, SERVERS.id, 1, player_id=P3.id),
+            "not on its Team",
+        ),
+        (Adjustment(AdjustmentKind.TECHNICAL_FOUL, SERVERS.id, 1, frame=-1), "before frame 0"),
+        (Adjustment(AdjustmentKind.SCORE_CORRECTION, SERVERS.id, 1), "must carry a Score"),
+        (
+            Adjustment(AdjustmentKind.RETIREMENT, SERVERS.id, 1, score=Score(1, 0, 1)),
+            "only a Score Correction",
+        ),
+        (
+            Adjustment(AdjustmentKind.SCORE_CORRECTION, SERVERS.id, 1, score=Score(-1, 0, 1)),
+            "negative score",
+        ),
+    ],
+)
+def test_invalid_adjustments_are_rejected(
+    log: RallyLog, adjustment: Adjustment, message: str
+) -> None:
+    match = small_match()
+    log.save_match(match)
+    with pytest.raises(ValueError, match=message):
+        log.replace_games(match.id, (Game(1, (Rally(1),), adjustments=(adjustment,)),))
+    assert log.get_games(match.id) == match.games
+
+
+def test_adjustments_must_be_in_rally_order(log: RallyLog) -> None:
+    match = small_match()
+    log.save_match(match)
+    later = Adjustment(AdjustmentKind.TECHNICAL_FOUL, SERVERS.id, 1)
+    earlier = Adjustment(AdjustmentKind.TECHNICAL_FOUL, RECEIVERS.id, 0)
+    with pytest.raises(ValueError, match="earlier Adjustment"):
+        log.replace_games(match.id, (Game(1, (Rally(1),), adjustments=(later, earlier)),))
 
 
 def test_legacy_observed_winner_in_play_moves_to_its_own_field(tmp_path: Path) -> None:

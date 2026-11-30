@@ -24,6 +24,8 @@ from pb_tokei.footage import CommandCancelledError
 from pb_tokei.player_tracking import default_player_cache_dir
 from pb_tokei.process import LineCallback
 from pb_tokei.rally_log import (
+    Adjustment,
+    AdjustmentKind,
     AnchorKind,
     Calibration,
     CameraView,
@@ -197,7 +199,11 @@ def _populate_full_match(db: Path, match_id: MatchId) -> dict[str, Any]:
             ),
             status=RallyStatus.DONE,
         )
-        log.replace_games(match_id, [Game(1, (rally_1, rally_2))])
+        adjustments = (
+            Adjustment(AdjustmentKind.TECHNICAL_FOUL, team_a, 1, player_id=a1.id, frame=280),
+            Adjustment(AdjustmentKind.SCORE_CORRECTION, team_b, 1, score=Score(1, 0, 1)),
+        )
+        log.replace_games(match_id, [Game(1, (rally_1, rally_2), adjustments=adjustments)])
         log.replace_play_segments(
             match_id,
             [PlaySegment(90, 270, CameraView.MAIN), PlaySegment(290, 460, CameraView.SIDELINE)],
@@ -303,6 +309,8 @@ def test_replace_player_rewrites_every_reference_column_and_updates_report(
         assert r2.winner_id == inferred(new_team_id)
         assert r2.scoreboard_winner_id == observed(new_team_id)
         assert r2.manual_winner_id == new_team_id
+        foul = loaded_1.games[0].adjustments[0]
+        assert (foul.team_id, foul.player_id) == (new_team_id, eve_id)
         assert loaded_1.player_anchors[0].player_id == eve_id
         assert loaded_1.team_ends[0].near_team_id == new_team_id
         assert log.find_team(eve_id, partner.id) is not None

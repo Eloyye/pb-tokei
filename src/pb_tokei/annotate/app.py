@@ -165,6 +165,7 @@ from pb_tokei.roster import (
 from pb_tokei.roster import (
     delete_match as delete_match_record,
 )
+from pb_tokei.rulebooks import RULEBOOKS, FailedChallengePolicy, TechnicalFoulEffect
 from pb_tokei.state import (
     read_cookies_from_browser,
     read_recent_rally_logs,
@@ -340,6 +341,26 @@ class MatchPlayerOut(BaseModel):
     team: Literal["a", "b"]
 
 
+class RulebookRulesOut(BaseModel):
+    """The rules of a Tournament's Rulebook that pre-fill applies (ADR 0018)."""
+
+    service_let: bool
+    technical_foul: TechnicalFoulEffect
+    # None while the Rulebook's cost of a failed Challenge is unconfirmed.
+    failed_challenge: FailedChallengePolicy | None
+
+    @classmethod
+    def from_rulebook_id(cls, rulebook_id: str) -> RulebookRulesOut | None:
+        rulebook = RULEBOOKS.get(rulebook_id)
+        if rulebook is None:
+            return None
+        return cls(
+            service_let=rulebook.service_let,
+            technical_foul=rulebook.technical_foul,
+            failed_challenge=rulebook.failed_challenge,
+        )
+
+
 class MatchDetailOut(MatchOut):
     """A Match, plus its recorded video metadata, roster IDs, and fix command."""
 
@@ -351,6 +372,8 @@ class MatchDetailOut(MatchOut):
     video_frames: int | None
     tour: Tour
     rulebook: str
+    # None when this version of the app doesn't define the stored Rulebook.
+    rules: RulebookRulesOut | None
     franchise_match_id: UUID | None
     franchise_a_id: UUID | None
     franchise_b_id: UUID | None
@@ -409,6 +432,7 @@ class MatchDetailOut(MatchOut):
             video_frames=video_frames,
             tour=setup.tournament.tour,
             rulebook=setup.tournament.rulebook,
+            rules=RulebookRulesOut.from_rulebook_id(setup.tournament.rulebook),
             franchise_match_id=None if fm is None else fm.id,
             franchise_a_id=None if fm is None else fm.franchise_a_id,
             franchise_b_id=None if fm is None else fm.franchise_b_id,
@@ -1535,9 +1559,9 @@ def create_app(
 
     @app.put("/api/matches/{match_id}/games", operation_id="replaceGames")
     def replace_games(match_id: UUID, body: list[GameIO], rally_log: OpenLog) -> list[GameIO]:
-        """Replaces all of a Match's Games, Rallies, Lets, Shots and Observation Gaps, leaving
-        its Play Segments, Calibrations, Player anchors and Team ends. 422 if a frame is outside
-        the video or a Team or Player isn't in the Match."""
+        """Replaces all of a Match's Games, Adjustments, Rallies, Lets, Shots and Observation
+        Gaps, leaving its Play Segments, Calibrations, Player anchors and Team ends. 422 if a
+        frame is outside the video or a Team or Player isn't in the Match."""
         mid = MatchId(match_id)
         _summary, video = rally_log.lookup_for_write(match_id)
         if video.status is VideoStatus.READY and video.converted_path is not None:

@@ -1,5 +1,6 @@
 import type { Game, Rally, RallyStartField, Score, WinnerSource } from "../api/client";
 import {
+  adjustmentsOf,
   type Fact,
   inferred,
   isRosterTeam,
@@ -14,6 +15,7 @@ import {
   teamOf,
   UNKNOWN,
 } from "./rallyLog";
+import { type ChallengeContext, failedChallengeCost, technicalFoulScore } from "./rulebooks";
 
 /**
  * Side-out doubles (ADR 0002): what each Rally's score, Serving Team, Server and Returner should
@@ -147,13 +149,35 @@ export interface ScoreCandidate {
  * Rally 1): the Game-opening 0-0-2, or the Point and the Second server or Side out that follow the
  * previous score. None when the previous score is Unknown or the previous Rally was Unseen.
  */
-export function scoreCandidates(previous: Rally | undefined): ScoreCandidate[] {
+export function scoreCandidates(
+  previous: Rally | undefined,
+  roster?: Roster,
+  between: readonly BetweenStep[] = [],
+): ScoreCandidate[] {
+  const opening: Score = { serving: 0, receiving: 0, server_number: 2 };
   if (previous === undefined) {
-    return [{ outcome: "opening", score: { serving: 0, receiving: 0, server_number: 2 } }];
+    if (between.length === 0) return [{ outcome: "opening", score: opening }];
+    if (!roster) return [];
+    // A pre-game Technical Foul's effect depends on which Team serves first.
+    const scores = [roster.teamA, roster.teamB].map((team) =>
+      scoreThrough(roster, opening, team, between),
+    );
+    return scores
+      .filter((after) => after !== null)
+      .map((after) => ({ outcome: "opening" as const, score: after.score }))
+      .filter((c, i, all) => all.findIndex((o) => sameScore(o.score, c.score)) === i);
   }
   const score = previous.score.value;
   if (score === null || previous.start_frame === null) return [];
-  return [scoreAfter(score, true), scoreAfter(score, false)];
+  const outcomes = [scoreAfter(score, true), scoreAfter(score, false)];
+  if (between.length === 0) return outcomes;
+  const serving = previous.serving_team_id.value;
+  if (!roster || serving === null) return [];
+  return outcomes.flatMap((outcome) => {
+    const servingTeam = outcome.outcome === "side_out" ? otherTeam(roster, serving) : serving;
+    const after = scoreThrough(roster, outcome.score, servingTeam, between);
+    return after === null ? [] : [{ ...outcome, score: after.score }];
+  });
 }
 
 /** Both legal successors from `(score, servingTeamId)` when the Rally's winner is Unknown. */
@@ -339,9 +363,15 @@ function outcomeFromScores(
  * The winner implied by the next Rally's Serve: who serves it, its score called, or its Server.
  * Only the next Rally's Observed facts count, to avoid circles.
  */
-function nextServeWinner(roster: Roster, rally: Rally, next: Rally | undefined): string | null {
+function nextServeWinner(
+  roster: Roster,
+  rally: Rally,
+  next: Rally | undefined,
+  between: readonly BetweenStep[],
+): string | null {
   const serving = rally.serving_team_id.value;
   if (!next || serving === null) return null;
+  if (between.length > 0) return winnerThroughSteps(roster, rally, next, between);
   const receiving = otherTeam(roster, serving);
   const nextServing = observedValue(next.serving_team_id);
   if (nextServing !== null && nextServing !== serving) return receiving;
@@ -362,6 +392,33 @@ function nextServeWinner(roster: Roster, rally: Rally, next: Rally | undefined):
   return null;
 }
 
+/**
+ * The winner implied by the next Rally's Observed score when something happened in between:
+ * the one outcome that, carried through `between`, gives that score and Serving Team.
+ */
+function winnerThroughSteps(
+  roster: Roster,
+  rally: Rally,
+  next: Rally,
+  between: readonly BetweenStep[],
+): string | null {
+  const score = rally.score.value;
+  const serving = rally.serving_team_id.value;
+  const nextScore = observedValue(next.score);
+  if (score === null || serving === null || nextScore === null) return null;
+  const nextServing = observedValue(next.serving_team_id);
+  const winners = [serving, otherTeam(roster, serving)].filter((winner) => {
+    const step = nextSideoutState(roster, score, serving, winner);
+    const after = scoreThrough(roster, step.score, step.serving_team_id, between);
+    return (
+      after !== null &&
+      sameScore(after.score, nextScore) &&
+      (nextServing === null || nextServing === after.serving_team_id)
+    );
+  });
+  return winners.length === 1 ? winners[0]! : null;
+}
+
 /** A Winner in play entered by the operator. */
 export function manualWinner(rally: Rally): string | null {
   return rally.manual_winner_id ?? null;
@@ -375,6 +432,7 @@ export function resolveWinner(
   roster: Roster,
   rally: Rally,
   next: Rally | undefined,
+  between: readonly BetweenStep[] = [],
 ): { winner_id: Fact<string>; winner_source: WinnerSource | null } {
   const fromError = playWinnerFromError(roster, rally);
   const manual = manualWinner(rally);
@@ -393,12 +451,180 @@ export function resolveWinner(
   if (known(rally.scoreboard_winner_id)) {
     return { winner_id: inferred(rally.scoreboard_winner_id.value), winner_source: "scoreboard" };
   }
-  const fromNext = nextServeWinner(roster, rally, next);
+  const fromNext = nextServeWinner(roster, rally, next, between);
   if (fromNext !== null) return { winner_id: inferred(fromNext), winner_source: "next_serve" };
   // Within play, a winner the operator entered outranks one worked out from an Error.
   if (manual !== null) return { winner_id: observed(manual), winner_source: "play" };
   if (fromError !== null) return { winner_id: inferred(fromError), winner_source: "play" };
   return { winner_id: UNKNOWN, winner_source: null };
+}
+
+/**
+ * Something between two Rallies that changes the score or ends the Game (ADR 0018): a Technical
+ * Foul or a failed Challenge's point penalty (both scored by the Rulebook's Technical Foul rule),
+ * a Score Correction, or a Retirement or Forfeit.
+ */
+export type BetweenStep =
+  | { type: "foul"; offender: string }
+  | { type: "correction"; score: Score; serving_team_id: string }
+  | { type: "end" };
+
+/**
+ * The challenging Team's allowances before the ruling on Rally `index`, as far as the Rally Log
+ * can tell. A Team has one free Challenge per Game, used by its first failed Challenge; a
+ * Technical Foul against it earlier in the Game is a prior Foul. Timeouts and warnings aren't
+ * recorded, so a timeout is taken to be left and no warning to have been given.
+ */
+export function challengeContext(
+  roster: Roster,
+  game: Game,
+  index: number,
+  team: string,
+): ChallengeContext {
+  const failedBefore = game.rallies.slice(0, index).some((rally) => {
+    const challenger = rally.challenge?.challenger_id.value ?? null;
+    return (
+      rally.challenge?.ruling.value === "upheld" &&
+      challenger !== null &&
+      teamOf(roster, challenger) === team
+    );
+  });
+  const fouledBefore = adjustmentsOf(game).some(
+    (adjustment) =>
+      adjustment.kind === "technical_foul" &&
+      adjustment.team_id === team &&
+      adjustment.after_rally <= index,
+  );
+  return {
+    free_challenge_available: !failedBefore,
+    timeout_available: true,
+    prior_warning: false,
+    prior_mark_or_foul: fouledBefore,
+  };
+}
+
+/**
+ * The Team that loses a point penalty for a failed (upheld) Challenge on Rally `index`, or null
+ * when the Challenge costs no point. An unconfirmed or unknown Rulebook cost counts as none.
+ */
+function failedChallengePenalty(roster: Roster, game: Game, index: number): string | null {
+  const challenge = game.rallies[index]?.challenge;
+  const challenger = challenge?.challenger_id.value ?? null;
+  const policy = roster.rules?.failed_challenge ?? null;
+  if (challenge?.ruling.value !== "upheld" || challenger === null || policy === null) return null;
+  const team = teamOf(roster, challenger);
+  if (team === null) return null;
+  const cost = failedChallengeCost(policy, challengeContext(roster, game, index, team));
+  return cost === "point_penalty" ? team : null;
+}
+
+/**
+ * What happens between Rally `index - 1` and Rally `index` of a Game (`index` 0: before the
+ * first Rally; `index` = the number of Rallies: after the last): the failed-Challenge cost of the
+ * earlier Rally, then the Adjustments after it, in order.
+ */
+export function stepsBefore(roster: Roster, game: Game, index: number): BetweenStep[] {
+  const steps: BetweenStep[] = [];
+  const penalised = index > 0 ? failedChallengePenalty(roster, game, index - 1) : null;
+  if (penalised !== null) steps.push({ type: "foul", offender: penalised });
+  for (const adjustment of adjustmentsOf(game)) {
+    if (adjustment.after_rally !== index) continue;
+    if (adjustment.kind === "technical_foul") {
+      steps.push({ type: "foul", offender: adjustment.team_id });
+    } else if (adjustment.kind === "score_correction") {
+      if (adjustment.score) {
+        steps.push({
+          type: "correction",
+          score: adjustment.score,
+          serving_team_id: adjustment.team_id,
+        });
+      }
+    } else {
+      steps.push({ type: "end" });
+    }
+  }
+  return steps;
+}
+
+/**
+ * The score and Serving Team after `steps`, from `score` with `servingTeamId` serving; null when
+ * the Rulebook can't say or the Game ends.
+ */
+export function scoreThrough(
+  roster: Roster,
+  score: Score,
+  servingTeamId: string,
+  steps: readonly BetweenStep[],
+): { score: Score; serving_team_id: string } | null {
+  let state = { score, serving_team_id: servingTeamId };
+  for (const step of steps) {
+    if (step.type === "end") return null;
+    if (step.type === "correction") {
+      state = { score: step.score, serving_team_id: step.serving_team_id };
+      continue;
+    }
+    const effect = roster.rules?.technical_foul;
+    if (!effect) return null;
+    state = {
+      ...state,
+      score: technicalFoulScore(effect, state.score, step.offender === state.serving_team_id),
+    };
+  }
+  return state;
+}
+
+/**
+ * Applies `steps` to what the next Rally is expected to be, and to its legal serving box. A
+ * score change that keeps the Server's turn keeps the Server; the Players of a Team whose score
+ * changes parity swap sides, which moves the serving box or the Returner. `servingTeam` stands in
+ * for the expected Serving Team when it is Unknown (before a Game's first Rally).
+ */
+function applySteps(
+  roster: Roster,
+  expected: Expected,
+  box: Box | null,
+  steps: readonly BetweenStep[],
+  servingTeam: string | null,
+): { expected: Expected; box: Box | null } {
+  let next = expected;
+  let nextBox = box;
+  for (const step of steps) {
+    if (step.type === "end") return { expected: NOTHING, box: null };
+    const before = next.score.value;
+    const serving = next.serving_team_id.value ?? servingTeam;
+    const after =
+      before === null || serving === null ? null : scoreThrough(roster, before, serving, [step]);
+    if (after === null || before === null) {
+      next = { ...next, score: UNKNOWN, returner_id: UNKNOWN };
+      nextBox = null;
+      continue;
+    }
+    const sameTurn =
+      after.serving_team_id === serving && after.score.server_number === before.server_number;
+    if (!sameTurn) {
+      next = {
+        score: inferred(after.score),
+        serving_team_id: inferred(after.serving_team_id),
+        server_id: UNKNOWN,
+        returner_id: UNKNOWN,
+      };
+      nextBox = null;
+      continue;
+    }
+    const servingSwaps = (after.score.serving - before.serving) % 2 !== 0;
+    const receivingSwaps = (after.score.receiving - before.receiving) % 2 !== 0;
+    const returner = next.returner_id.value;
+    const partner = returner === null ? null : partnerOf(roster, returner);
+    next = {
+      ...next,
+      score: inferred(after.score),
+      serving_team_id:
+        next.serving_team_id.value === null ? next.serving_team_id : inferred(serving),
+      returner_id: servingSwaps === receivingSwaps ? next.returner_id : inferredOrUnknown(partner),
+    };
+    if (servingSwaps && nextBox !== null) nextBox = flipBox(nextBox);
+  }
+  return { expected: next, box: nextBox };
 }
 
 /**
@@ -419,11 +645,23 @@ export function normalizeGame(game: Game, roster: Roster, fromIndex: number): Ga
       expected = step.expected;
       nextBox = step.box === null ? null : applyBoxStep(step.box, box);
     }
+    // Earlier Rallies are final by now, so a failed Challenge's cost on Rally i - 1 can be read.
+    const steps = stepsBefore(roster, { ...game, rallies }, i);
+    if (steps.length > 0) {
+      ({ expected, box: nextBox } = applySteps(
+        roster,
+        expected,
+        nextBox,
+        steps,
+        rally.serving_team_id.value,
+      ));
+    }
     if (i > fromIndex) rally = prefill(rally, expected);
     rally = syncFromShots(roster, rally);
     box = nextBox ?? boxFromServer(state, rally);
     learn(roster, state, rally, box);
-    rally = { ...rally, ...resolveWinner(roster, rally, rallies[i + 1]) };
+    const after = stepsBefore(roster, { ...game, rallies }, i + 1);
+    rally = { ...rally, ...resolveWinner(roster, rally, rallies[i + 1], after) };
     rallies[i] = rally;
   }
   return { ...game, rallies };

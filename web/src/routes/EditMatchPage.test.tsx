@@ -96,6 +96,7 @@ function makeDetail(overrides: Partial<MatchDetail> = {}): MatchDetail {
     tournament_id: "t-ppa",
     tour: "ppa",
     rulebook: "ppa-2026",
+    rules: null,
     team_a: ["Anna Brigth", "Ben Johns"],
     team_b: ["Cara Lee", "Dan Kim"],
     discipline: "mixed_doubles",

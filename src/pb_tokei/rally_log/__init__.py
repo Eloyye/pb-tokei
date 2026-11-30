@@ -7,6 +7,8 @@ from .model import (
     MIDCOURT_MAX_Y_FT,
     MIN_MATCH_YEAR,
     UNKNOWN,
+    Adjustment,
+    AdjustmentKind,
     AnchorKind,
     AnnotationMode,
     Calibration,
@@ -97,6 +99,8 @@ from .store import (
 )
 
 __all__ = [
+    "Adjustment",
+    "AdjustmentKind",
     "ASSISTED_RATIO_BUDGET",
     "BROADCAST_FPS",
     "DEFAULT_DB_PATH",

@@ -3898,6 +3898,61 @@ fieldset.transport-group {
   color: var(--faint);
 }
 
+.adj-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 2px 8px 2px 24px;
+  padding: 4px 6px;
+  border: 0;
+  border-left: 2px solid var(--warn);
+  background: var(--warn-soft);
+  font-size: 11px;
+}
+
+.adj-row .chip-group {
+  flex-wrap: wrap;
+}
+
+.adj-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.adj-mark {
+  color: var(--warn);
+}
+
+.adj-delete {
+  margin-left: auto;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.adj-delete:hover {
+  color: inherit;
+}
+
+.adj-score {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dim);
+}
+
+.adj-score input {
+  width: 6em;
+}
+
+.adj-score input[aria-invalid="true"] {
+  border-color: var(--warn);
+}
+
 .r-row .frames {
   color: var(--faint);
   font: 10px var(--mono);

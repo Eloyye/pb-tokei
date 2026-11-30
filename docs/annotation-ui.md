@@ -219,7 +219,11 @@ Rallies are grouped by Game. Each row shows:
 
 The panel header shows Done out of total, with **+ Unseen** (`Shift+U`) and **+ Game** (`Shift+Enter`, Start Game N + 1 at the playhead). Clicking a row, or `PgUp`/`PgDn`, moves to that Rally, selects its first Shot and fits the timeline to it. Clicking the selected Rally's row again deselects the Rally and any Shot. Clicking a Game's header makes it the active Game; an empty Game can be deleted from its header.
 
-Right-click a row to select its Rally and open the same menu as a Rally clip without moving the playhead. The menu includes Rally start and end, Split Rally at playhead, Insert Unseen Rally after, Delete Rally, Mark Done (Mark In progress on a Done Rally), Fit Rally, and Edit Score called. Hover a disabled action to see why it is unavailable.
+Right-click a row to select its Rally and open the same menu as a Rally clip without moving the playhead. The menu includes Rally start and end, Split Rally at playhead, Insert Unseen Rally after, Add Adjustment after this Rally, Delete Rally, Mark Done (Mark In progress on a Done Rally), Fit Rally, and Edit Score called. Hover a disabled action to see why it is unavailable.
+
+Adjustments (ADR 0018) are rows of their own between the Rallies they follow, marked ⚑ on an amber edge. Add one from a Rally row's menu (**Add Adjustment after this Rally**) or from a Game header's or Game span's menu (**Add Adjustment before Rally 1**, or **Add Adjustment** on an empty Game). A row has kind chips (Technical Foul, Score Correction, Retirement, Forfeit), Team chips, optional Player chips, a **Corrected score** field (`4-2-1`, saved on `Enter` or blur) for a Score Correction, and × to delete it. The Team is the offending Team for a Technical Foul, the Team that stops or forfeits for a Retirement or Forfeit, and the Serving Team under the corrected score for a Score Correction. Every change is one undo step. Moving Rallies (inserting, splitting, deleting, re-nesting into another Game, merging Games) keeps each Adjustment after the same Rally.
+
+Side-out pre-fill and the Score picker carry the score through what happens between two Rallies, using the Tournament's Rulebook: a failed (upheld) Challenge's cost, then each Adjustment in order. A Technical Foul and a failed Challenge's point penalty change the score by the Rulebook's Technical Foul rule, a Score Correction sets the score and Serving Team, and after a Retirement or Forfeit nothing is pre-filled. The Rally Log doesn't record timeouts or warnings, so pre-fill takes each Team to have a timeout left and no warning, gives each Team one free Challenge per Game, and counts an earlier Technical Foul as a prior Foul. An unconfirmed Challenge cost counts as none; with a Rulebook this version of the app doesn't know, a Technical Foul leaves the next score Unknown.
 
 Status rules (stored on `rallies.status`, ADR 0013):
 
@@ -341,6 +345,7 @@ This is the Annotate and Review keymap. **Today** marks the inputs that work in 
 | Start Game N + 1 at the playhead (not inside a Rally) | `Shift+Enter` or the Games lane menu | ✓ |
 | Move a Game's start or end | Drag a span edge on the Games track | ✓ in Annotate and Review |
 | Merge into previous Game / Delete an empty Game | The Game span menu | ✓ |
+| Add an Adjustment after a Rally / before Rally 1 | The Rally row or clip menu / the Game header or span menu | ✓ |
 | Add Shot at playhead (snapshots tracked positions and Settled) | `M` | ✓ |
 | Shot Class: Soft / Hard / Lob / Overhead | `S` `H` `L` `O` | ✓ |
 | Contact Kind: Volley / Bounce | `V` `B` | ✓ |

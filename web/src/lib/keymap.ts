@@ -192,6 +192,7 @@ export type AnnotateAction =
   | { type: "nextGame" }
   | { type: "mergeGame"; game: number }
   | { type: "deleteGame"; game: number }
+  | { type: "addAdjustment"; game: number; afterRally: number }
   | { type: "addShot" }
   | { type: "shotClass"; value: "soft" | "hard" | "lob" | "overhead" }
   | { type: "contactKind"; value: "volley" | "bounce" }

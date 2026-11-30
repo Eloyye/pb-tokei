@@ -16,6 +16,7 @@ import duckdb
 
 from .model import (
     FRONTCOURT_MAX_Y_FT,
+    AdjustmentKind,
     AnchorKind,
     AnnotationMode,
     CameraView,
@@ -821,6 +822,23 @@ CREATE TABLE IF NOT EXISTS rally_lets (
     CHECK (start_frame <= end_frame),
     PRIMARY KEY (match_id, game_number, rally_number, let_number)
 )""",
+    f"""
+CREATE TABLE IF NOT EXISTS game_adjustments (
+    {_RALLY_KEY},
+    adjustment_number INTEGER NOT NULL CHECK (adjustment_number > 0),
+    kind VARCHAR NOT NULL {_one_of("kind", AdjustmentKind)},
+    team_id UUID NOT NULL,
+    player_id UUID,
+    after_rally INTEGER NOT NULL CHECK (after_rally >= 0),
+    frame INTEGER CHECK (frame >= 0),
+    score_serving INTEGER CHECK (score_serving >= 0),
+    score_receiving INTEGER CHECK (score_receiving >= 0),
+    score_server_number INTEGER CHECK (score_server_number IN (1, 2)),
+    CHECK ((kind = 'score_correction') = (score_serving IS NOT NULL)),
+    CHECK ((score_serving IS NULL) = (score_receiving IS NULL)),
+    CHECK ((score_serving IS NULL) = (score_server_number IS NULL)),
+    PRIMARY KEY (match_id, game_number, adjustment_number)
+)""",
     shots_table("shots"),
     shot_positions_table("shot_positions"),
     f"""
@@ -840,6 +858,7 @@ GAME_TABLES = [
     "shots",
     "rally_lets",
     "rallies",
+    "game_adjustments",
     "games",
 ]
 

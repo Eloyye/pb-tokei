@@ -286,9 +286,9 @@ export interface paths {
     get: operations["getGames"];
     /**
      * Replace Games
-     * @description Replaces all of a Match's Games, Rallies, Lets, Shots and Observation Gaps, leaving
-     *     its Play Segments, Calibrations, Player anchors and Team ends. 422 if a frame is outside
-     *     the video or a Team or Player isn't in the Match.
+     * @description Replaces all of a Match's Games, Adjustments, Rallies, Lets, Shots and Observation
+     *     Gaps, leaving its Play Segments, Calibrations, Player anchors and Team ends. 422 if a
+     *     frame is outside the video or a Team or Player isn't in the Match.
      */
     put: operations["replaceGames"];
     post?: never;
@@ -733,6 +733,31 @@ export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
     /**
+     * AdjustmentIO
+     * @description A change to the Game's state outside any Rally, after Rally `after_rally` (0 for before
+     *     the first). Only a Score Correction carries a `score` (ADR 0018, decision 5).
+     */
+    AdjustmentIO: {
+      /** After Rally */
+      after_rally: number;
+      /** Frame */
+      frame?: number | null;
+      kind: components["schemas"]["AdjustmentKind"];
+      /** Player Id */
+      player_id?: string | null;
+      score?: components["schemas"]["ScoreIO"] | null;
+      /**
+       * Team Id
+       * Format: uuid
+       */
+      team_id: string;
+    };
+    /**
+     * AdjustmentKind
+     * @enum {string}
+     */
+    AdjustmentKind: "technical_foul" | "score_correction" | "retirement" | "forfeit";
+    /**
      * AnchorKind
      * @description How an operator anchored a Player on a frame.
      *
@@ -1112,6 +1137,13 @@ export interface components {
       value: string | null;
     };
     /**
+     * FailedChallengePolicy
+     * @description What an upheld (failed) Challenge costs, from the challenging Team's allowances. Named so
+     *     the annotation app can apply the same rule when it pre-fills a score.
+     * @enum {string}
+     */
+    FailedChallengePolicy: "ppa_2025" | "mlp_2025" | "upa";
+    /**
      * FetchFootageIn
      * @description Parameters to start fetching or converting footage for a Match.
      */
@@ -1260,10 +1292,12 @@ export interface components {
     };
     /**
      * GameIO
-     * @description A Game: its span on the video (both frames inclusive, or both null with no bounds yet)
-     *     and its Rallies (ADR 0017).
+     * @description A Game: its span on the video (both frames inclusive, or both null with no bounds yet),
+     *     its Rallies (ADR 0017) and the Adjustments between them, ordered by `after_rally`.
      */
     GameIO: {
+      /** Adjustments */
+      adjustments?: components["schemas"]["AdjustmentIO"][];
       /** End Frame */
       end_frame: number | null;
       /** Number */
@@ -1511,6 +1545,7 @@ export interface components {
       reviewed: boolean;
       /** Rulebook */
       rulebook: string;
+      rules: components["schemas"]["RulebookRulesOut"] | null;
       /** Source Url */
       source_url: string | null;
       /** Source Video Path */
@@ -2275,6 +2310,16 @@ export interface components {
       tournaments: components["schemas"]["Tournament"][];
     };
     /**
+     * RulebookRulesOut
+     * @description The rules of a Tournament's Rulebook that pre-fill applies (ADR 0018).
+     */
+    RulebookRulesOut: {
+      failed_challenge: components["schemas"]["FailedChallengePolicy"] | null;
+      /** Service Let */
+      service_let: boolean;
+      technical_foul: components["schemas"]["TechnicalFoulEffect"];
+    };
+    /**
      * Ruling
      * @enum {string}
      */
@@ -2449,6 +2494,13 @@ export interface components {
       /** Undated Matches Excluded */
       undated_matches_excluded: number;
     };
+    /**
+     * TechnicalFoulEffect
+     * @description What a Technical Foul does to the score. Named so the annotation app can apply the same
+     *     rule when it pre-fills a score (`web/src/lib/rulebooks.ts`).
+     * @enum {string}
+     */
+    TechnicalFoulEffect: "award_opponent_point" | "deduct_point_or_award_at_zero";
     /**
      * Tour
      * @enum {string}
