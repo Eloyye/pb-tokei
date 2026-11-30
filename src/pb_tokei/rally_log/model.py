@@ -322,6 +322,7 @@ class Tournament:
     id: TournamentId
     name: str
     tour: Tour
+    rulebook: str
 
 
 @dataclass(frozen=True)

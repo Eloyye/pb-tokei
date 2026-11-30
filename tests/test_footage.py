@@ -92,7 +92,7 @@ class FakeYtDlp:
 
 
 def _create_match_in_db(db_path: Path) -> Match:
-    tournament = Tournament(TournamentId(new_id()), "Test Open", Tour.PPA)
+    tournament = Tournament(TournamentId(new_id()), "Test Open", Tour.PPA, "ppa-2026")
     players = [Player(PlayerId(new_id()), f"Player {i}", Handedness.RIGHT) for i in range(1, 5)]
     team_a = Team(TeamId(new_id()), (players[0].id, players[1].id))
     team_b = Team(TeamId(new_id()), (players[2].id, players[3].id))

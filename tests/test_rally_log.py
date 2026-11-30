@@ -70,13 +70,37 @@ from pb_tokei.rally_log import (
     zone_for_y,
 )
 
-TOURNAMENT = Tournament(TournamentId(new_id()), "Test Open", Tour.PPA)
+TOURNAMENT = Tournament(TournamentId(new_id()), "Test Open", Tour.PPA, "ppa-2026")
+
 P1 = Player(PlayerId(new_id()), "Server One", Handedness.RIGHT)
 P2 = Player(PlayerId(new_id()), "Partner Two", Handedness.LEFT)
 P3 = Player(PlayerId(new_id()), "Returner Three", Handedness.RIGHT)
 P4 = Player(PlayerId(new_id()), "Partner Four", Handedness.RIGHT)
 SERVERS = Team(TeamId(new_id()), (P1.id, P2.id))
 RECEIVERS = Team(TeamId(new_id()), (P3.id, P4.id))
+
+
+def test_migration_writes_tour_defaults_to_legacy_tournaments(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE tournaments (id UUID PRIMARY KEY, name VARCHAR, tour VARCHAR)")
+        db.executemany(
+            "INSERT INTO tournaments VALUES (?, ?, ?)",
+            [(new_id(), tour.upper(), tour.value) for tour in Tour],
+        )
+
+    with RallyLog.open(path) as log:
+        assert {t.tour: t.rulebook for t in log.list_tournaments()} == {
+            Tour.PPA: "ppa-2026",
+            Tour.APP: "app-2025",
+            Tour.MLP: "mlp-2026",
+        }
+    with duckdb.connect(str(path), read_only=True) as db:
+        assert db.execute("SELECT tour, rulebook FROM tournaments ORDER BY tour").fetchall() == [
+            ("app", "app-2025"),
+            ("mlp", "mlp-2026"),
+            ("ppa", "ppa-2026"),
+        ]
 
 
 def at(x: float, y: float, *, settled: Fact[bool] = UNKNOWN) -> PlayerPosition:
@@ -653,8 +677,8 @@ def test_match_date_round_trips_and_set_match_date_preserves_rallies(log: RallyL
 
 
 def test_list_matches_orders_newest_date_first_nulls_last_then_tournament(log: RallyLog) -> None:
-    beta = Tournament(TournamentId(new_id()), "Beta Open", Tour.PPA)
-    alpha = Tournament(TournamentId(new_id()), "Alpha Open", Tour.APP)
+    beta = Tournament(TournamentId(new_id()), "Beta Open", Tour.PPA, "ppa-2026")
+    alpha = Tournament(TournamentId(new_id()), "Alpha Open", Tour.APP, "app-2025")
     log.save_tournament(beta)
     log.save_tournament(alpha)
 
@@ -1604,7 +1628,7 @@ def test_opening_a_pre_review_database_adds_reviewed_for_every_match(
     tmp_path: Path, with_foreign_keys: bool
 ) -> None:
     path = tmp_path / "pre_review.duckdb"
-    mlp_tournament = Tournament(TournamentId(new_id()), "MLP Atlanta", Tour.MLP)
+    mlp_tournament = Tournament(TournamentId(new_id()), "MLP Atlanta", Tour.MLP, "mlp-2026")
     franchise_a = Franchise(FranchiseId(new_id()), "Dallas Flash")
     franchise_b = Franchise(FranchiseId(new_id()), "Miami Pickleball Club")
     franchise_match = FranchiseMatch(
@@ -1686,7 +1710,7 @@ def _write_legacy_db_with_ghost_fks(path: Path) -> Match:
     """Creates a pre-ADR-0016 database whose `matches`, `rallies`, and `shot_positions` were
     rebuilt through `*_migrated` renames with `REFERENCES` constraints, leaving DuckDB's stale
     parent-table FK references behind."""
-    mlp_tournament = Tournament(TournamentId(new_id()), "MLP Legacy", Tour.MLP)
+    mlp_tournament = Tournament(TournamentId(new_id()), "MLP Legacy", Tour.MLP, "mlp-2026")
     franchise_a = Franchise(FranchiseId(new_id()), "Dallas Flash")
     franchise_b = Franchise(FranchiseId(new_id()), "Miami Pickleball Club")
     franchise_match = FranchiseMatch(

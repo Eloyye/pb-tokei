@@ -350,6 +350,7 @@ class MatchDetailOut(MatchOut):
     source_video_path: str | None
     video_frames: int | None
     tour: Tour
+    rulebook: str
     franchise_match_id: UUID | None
     franchise_a_id: UUID | None
     franchise_b_id: UUID | None
@@ -407,6 +408,7 @@ class MatchDetailOut(MatchOut):
             source_video_path=None if source_video_path is None else str(source_video_path),
             video_frames=video_frames,
             tour=setup.tournament.tour,
+            rulebook=setup.tournament.rulebook,
             franchise_match_id=None if fm is None else fm.id,
             franchise_a_id=None if fm is None else fm.franchise_a_id,
             franchise_b_id=None if fm is None else fm.franchise_b_id,
@@ -1104,21 +1106,14 @@ def create_app(
         rally_log: OpenLog,
         dry_run: bool = False,
     ) -> TournamentEditOut:
-        """Renames a Tournament or fixes its Tour across all Matches."""
+        """Edits a Tournament's name, Tour, or Rulebook across all its Matches."""
         tournament, affected = rally_log.run(
             lambda log: edit_tournament(
                 log,
                 TournamentId(tournament_id),
-                name=(
-                    body.name
-                    if "name" in body.model_fields_set and body.name is not None
-                    else UNSET
-                ),
-                tour=(
-                    body.tour
-                    if "tour" in body.model_fields_set and body.tour is not None
-                    else UNSET
-                ),
+                name=body.name if body.name is not None else UNSET,
+                tour=body.tour if body.tour is not None else UNSET,
+                rulebook=body.rulebook if body.rulebook is not None else UNSET,
                 dry_run=dry_run,
             )
         )
@@ -1217,6 +1212,7 @@ def create_app(
                 date=body.date,
                 tournament=body.tournament,
                 tour=body.tour,
+                rulebook=body.rulebook,
                 team_a=team_a,
                 team_b=team_b,
                 franchise_match=franchise_match,
@@ -1262,11 +1258,11 @@ def create_app(
         date_arg: datetime.date | Unset = (
             body.date if "date" in body.model_fields_set and body.date is not None else UNSET
         )
-        tournament_arg: TournamentId | tuple[str, Tour] | Unset
+        tournament_arg: TournamentId | tuple[str, Tour, str | None] | Unset
         if "tournament" not in body.model_fields_set or body.tournament is None:
             tournament_arg = UNSET
         elif isinstance(body.tournament, NewTournamentIn):
-            tournament_arg = (body.tournament.name, body.tournament.tour)
+            tournament_arg = (body.tournament.name, body.tournament.tour, body.tournament.rulebook)
         else:
             tournament_arg = TournamentId(body.tournament)
 

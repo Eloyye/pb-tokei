@@ -703,7 +703,7 @@ export interface paths {
     head?: never;
     /**
      * Update Tournament
-     * @description Renames a Tournament or fixes its Tour across all Matches.
+     * @description Edits a Tournament's name, Tour, or Rulebook across all its Matches.
      */
     patch: operations["updateTournament"];
     trace?: never;
@@ -960,6 +960,8 @@ export interface components {
       /** Footage Url */
       footage_url?: string | null;
       franchise_match?: components["schemas"]["FranchiseMatchIn"] | null;
+      /** Rulebook */
+      rulebook?: string | null;
       /** Team A */
       team_a: [
         (
@@ -1482,6 +1484,8 @@ export interface components {
       players: components["schemas"]["MatchPlayerOut"][];
       /** Reviewed */
       reviewed: boolean;
+      /** Rulebook */
+      rulebook: string;
       /** Source Url */
       source_url: string | null;
       /** Source Video Path */
@@ -1656,6 +1660,8 @@ export interface components {
     NewTournamentIn: {
       /** Name */
       name: string;
+      /** Rulebook */
+      rulebook?: string | null;
       tour: components["schemas"]["Tour"];
     };
     /**
@@ -2234,6 +2240,10 @@ export interface components {
       franchises: components["schemas"]["Franchise"][];
       /** Players */
       players: components["schemas"]["PlayerOut"][];
+      /** Rulebooks */
+      rulebooks: {
+        [key: string]: string[];
+      };
       /** Tournaments */
       tournaments: components["schemas"]["Tournament"][];
     };
@@ -2423,6 +2433,8 @@ export interface components {
       id: string;
       /** Name */
       name: string;
+      /** Rulebook */
+      rulebook: string;
       tour: components["schemas"]["Tour"];
     };
     /** TournamentEditOut */
@@ -2553,6 +2565,8 @@ export interface components {
     UpdateTournamentIn: {
       /** Name */
       name?: string | null;
+      /** Rulebook */
+      rulebook?: string | null;
       tour?: components["schemas"]["Tour"] | null;
     };
     /** ValidationError */

@@ -82,6 +82,53 @@ def stored_player_ids(db: Path) -> dict[str, PlayerId]:
         return {player.name: player.id for player in log.list_players()}
 
 
+def test_rulebook_in_match_setup_api(client: TestClient, db: Path) -> None:
+    invalid = client.post("/api/matches", json={**form(), "rulebook": "unknown"})
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"] == "Unknown Rulebook 'unknown'"
+
+    created = client.post("/api/matches", json={**form(), "rulebook": "ppa-2025"})
+    assert created.status_code == 201, created.text
+    match_url = f"/api/matches/{created.json()['id']}"
+    match = client.get(match_url).json()
+    assert match["rulebook"] == "ppa-2025"
+    catalog = client.get("/api/roster").json()
+    assert catalog["tournaments"][0]["rulebook"] == "ppa-2025"
+    assert catalog["rulebooks"] == {
+        "ppa": ["ppa-2026", "ppa-2025"],
+        "app": ["app-2025"],
+        "mlp": ["mlp-2026", "mlp-2025"],
+    }
+
+    ids = stored_player_ids(db)
+    later = client.post("/api/matches", json=form(existing_ids=ids))
+    assert later.status_code == 201, later.text
+    later_url = f"/api/matches/{later.json()['id']}"
+    assert client.get(later_url).json()["rulebook"] == "ppa-2025"
+
+    setup_url = f"/api/tournaments/{match['tournament_id']}"
+    body = {"rulebook": "ppa-2026"}
+    for wrong_rulebook in (None, "missing", "mlp-2026"):
+        refused = client.patch(setup_url, json={"rulebook": wrong_rulebook})
+        assert refused.status_code == 422, refused.text
+    dry_run = client.patch(setup_url, params={"dry_run": True}, json=body)
+    assert dry_run.status_code == 200, dry_run.text
+    assert dry_run.json()["tournament"]["rulebook"] == "ppa-2026"
+    assert dry_run.json()["affected_matches"] == 2
+    assert client.get(match_url).json()["rulebook"] == "ppa-2025"
+
+    updated = client.patch(setup_url, json=body)
+    assert updated.status_code == 200, updated.text
+    assert client.get(match_url).json()["rulebook"] == "ppa-2026"
+    assert client.get(later_url).json()["rulebook"] == "ppa-2026"
+
+    moved = client.patch(
+        match_url, json={"tournament": {"name": "PPA Other", "tour": "ppa", "rulebook": "ppa-2025"}}
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["rulebook"] == "ppa-2025"
+
+
 def test_create_match_mixes_existing_player_ids_and_new_players(
     client: TestClient, db: Path
 ) -> None:

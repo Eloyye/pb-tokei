@@ -237,18 +237,23 @@ class RallyLog:
     def save_tournament(self, tournament: Tournament) -> None:
         self._upsert(
             "tournaments",
-            ["id", "name", "tour"],
-            [tournament.id, tournament.name, tournament.tour.value],
+            ["id", "name", "tour", "rulebook"],
+            [tournament.id, tournament.name, tournament.tour.value, tournament.rulebook],
         )
 
     def get_tournament(self, tournament_id: TournamentId) -> Tournament:
-        id_, name, tour = self._one("SELECT * FROM tournaments WHERE id = ?", tournament_id)
-        return Tournament(TournamentId(id_), name, Tour(tour))
+        return _tournament(
+            self._one(
+                "SELECT id, name, tour, rulebook FROM tournaments WHERE id = ?", tournament_id
+            )
+        )
 
     def list_tournaments(self) -> list[Tournament]:
         return [
-            Tournament(TournamentId(id_), name, Tour(tour))
-            for id_, name, tour in self._all("SELECT * FROM tournaments ORDER BY name, tour, id")
+            _tournament(row)
+            for row in self._all(
+                "SELECT id, name, tour, rulebook FROM tournaments ORDER BY name, tour, id"
+            )
         ]
 
     def save_player(self, player: Player) -> None:
@@ -316,10 +321,11 @@ class RallyLog:
 
     def find_tournament(self, name: str, tour: Tour) -> Tournament | None:
         row = self._db.execute(
-            "SELECT * FROM tournaments WHERE name = ? AND tour = ? ORDER BY id LIMIT 1",
+            "SELECT id, name, tour, rulebook FROM tournaments "
+            "WHERE name = ? AND tour = ? ORDER BY id LIMIT 1",
             [name, tour.value],
         ).fetchone()
-        return None if row is None else Tournament(TournamentId(row[0]), row[1], Tour(row[2]))
+        return None if row is None else _tournament(row)
 
     def find_player(self, name: str) -> Player | None:
         row = self._db.execute(
@@ -457,7 +463,7 @@ class RallyLog:
         row = self._db.execute(
             """
             SELECT m.date, m.team_a_id, m.team_b_id,
-                t.id, t.name, t.tour,
+                t.id, t.name, t.tour, t.rulebook,
                 fm.id, fm.tournament_id, fm.franchise_a_id, fm.franchise_b_id
             FROM matches m
             JOIN tournaments t ON t.id = m.tournament_id
@@ -475,6 +481,7 @@ class RallyLog:
             t_id,
             t_name,
             t_tour,
+            t_rulebook,
             fm_id,
             fm_tournament_id,
             fm_a_id,
@@ -493,7 +500,7 @@ class RallyLog:
         return MatchSetup(
             id=match_id,
             date=match_date,
-            tournament=Tournament(TournamentId(t_id), t_name, Tour(t_tour)),
+            tournament=_tournament((t_id, t_name, t_tour, t_rulebook)),
             team_a_id=TeamId(team_a_id),
             team_b_id=TeamId(team_b_id),
             franchise_match=franchise_match,
@@ -1564,6 +1571,11 @@ def _gender(value: str | None) -> Gender | None:
 def _player(row: Row) -> Player:
     id_, name, handedness, gender = row
     return Player(PlayerId(id_), name, Handedness(handedness), _gender(gender))
+
+
+def _tournament(row: Row) -> Tournament:
+    id_, name, tour, rulebook = row
+    return Tournament(TournamentId(id_), name, Tour(tour), rulebook)
 
 
 def _match_roster(row: Row) -> MatchRoster:

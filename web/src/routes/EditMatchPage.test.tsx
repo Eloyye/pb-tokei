@@ -52,6 +52,7 @@ const PATH = "/data/log.duckdb";
 const MATCH_ID = "match-1";
 
 const ROSTER: Roster = {
+  rulebooks: { ppa: ["ppa-2026", "ppa-2025"], app: ["app-2025"], mlp: ["mlp-2026", "mlp-2025"] },
   players: [
     { id: "p-a1", name: "Anna Brigth", handedness: "right", gender: "female" },
     { id: "p-a2", name: "Ben Johns", handedness: "right", gender: "male" },
@@ -61,9 +62,9 @@ const ROSTER: Roster = {
     { id: "p-eve", name: "Eve Park", handedness: "left", gender: "female" },
   ],
   tournaments: [
-    { id: "t-ppa", name: "PPA Daytona Beach Open 2026", tour: "ppa" },
-    { id: "t-ppa-2", name: "PPA Atlanta Open 2026", tour: "ppa" },
-    { id: "t-mlp", name: "MLP Dallas 2026", tour: "mlp" },
+    { id: "t-ppa", name: "PPA Daytona Beach Open 2026", tour: "ppa", rulebook: "ppa-2026" },
+    { id: "t-ppa-2", name: "PPA Atlanta Open 2026", tour: "ppa", rulebook: "ppa-2026" },
+    { id: "t-mlp", name: "MLP Dallas 2026", tour: "mlp", rulebook: "mlp-2026" },
   ],
   franchises: [
     { id: "f-dallas", name: "Dallas Flash" },
@@ -94,6 +95,7 @@ function makeDetail(overrides: Partial<MatchDetail> = {}): MatchDetail {
     tournament: "PPA Daytona Beach Open 2026",
     tournament_id: "t-ppa",
     tour: "ppa",
+    rulebook: "ppa-2026",
     team_a: ["Anna Brigth", "Ben Johns"],
     team_b: ["Cara Lee", "Dan Kim"],
     discipline: "mixed_doubles",
@@ -441,12 +443,22 @@ describe("EditMatchPage", () => {
     vi.mocked(getMatch).mockResolvedValue(mlpMatch);
     vi.mocked(updateTournament)
       .mockResolvedValueOnce({
-        tournament: { id: "t-mlp", name: "MLP Dallas Finals 2026", tour: "mlp" },
+        tournament: {
+          id: "t-mlp",
+          name: "MLP Dallas Finals 2026",
+          tour: "mlp",
+          rulebook: "mlp-2026",
+        },
         affected_matches: 2,
         dry_run: true,
       })
       .mockResolvedValueOnce({
-        tournament: { id: "t-mlp", name: "MLP Dallas Finals 2026", tour: "mlp" },
+        tournament: {
+          id: "t-mlp",
+          name: "MLP Dallas Finals 2026",
+          tour: "mlp",
+          rulebook: "mlp-2026",
+        },
         affected_matches: 2,
         dry_run: false,
       });
@@ -471,7 +483,7 @@ describe("EditMatchPage", () => {
     renderEditPage();
     await screen.findByRole("heading", { name: "Edit Match" });
 
-    fireEvent.click(screen.getByRole("button", { name: "Rename Tournament MLP Dallas 2026" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Tournament MLP Dallas 2026" }));
     let dialog = within(await screen.findByRole("dialog"));
     fireEvent.change(dialog.getByLabelText("Name"), {
       target: { value: "MLP Dallas Finals 2026" },
@@ -496,6 +508,35 @@ describe("EditMatchPage", () => {
       ),
     );
     expect(mergeTournament).not.toHaveBeenCalled();
+  });
+
+  it("changes the shared Rulebook after confirming the affected Matches", async () => {
+    const match = makeDetail();
+    const rulebook = "ppa-2025";
+    vi.mocked(getMatch)
+      .mockResolvedValueOnce(match)
+      .mockResolvedValue({ ...match, rulebook });
+    const tournament = { ...ROSTER.tournaments[0]!, rulebook };
+    vi.mocked(updateTournament)
+      .mockResolvedValueOnce({ tournament, affected_matches: 2, dry_run: true })
+      .mockResolvedValueOnce({ tournament, affected_matches: 2, dry_run: false });
+
+    renderEditPage();
+    const field = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Rulebook" });
+    expect(field.value).toBe("ppa-2026");
+    fireEvent.click(screen.getByRole("button", { name: `Edit Tournament ${match.tournament}` }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText("Rulebook"), { target: { value: rulebook } });
+    fireEvent.click(dialog.getByRole("button", { name: "Continue" }));
+    expect(await dialog.findByText("Also changes 1 other Match.")).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(updateTournament).toHaveBeenLastCalledWith(
+        match.tournament_id,
+        expect.objectContaining({ rulebook }),
+        { dryRun: false, rallyLog: PATH },
+      ),
+    );
   });
 
   it("requires typing the Tournament name before deleting a Match with Rallies", async () => {

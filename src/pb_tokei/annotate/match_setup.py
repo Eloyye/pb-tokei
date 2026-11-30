@@ -26,6 +26,7 @@ from pb_tokei.rally_log import (
     parse_match_date,
 )
 from pb_tokei.roster import ExistingPlayerSlot, PlayerSlot, RosterFranchiseMatch, RosterPlayer
+from pb_tokei.rulebooks import rulebooks_for_tour
 
 
 def _validate_match_date(value: object) -> datetime.date:
@@ -74,6 +75,7 @@ class NewTournamentIn(BaseModel):
 
     name: str
     tour: Tour
+    rulebook: str | None = None
 
 
 class NewPlayerIn(BaseModel):
@@ -100,6 +102,7 @@ class CreateMatchIn(BaseModel):
     date: MatchDate
     tournament: str
     tour: Tour
+    rulebook: str | None = None
     team_a: tuple[PlayerChoice, PlayerChoice]
     team_b: tuple[PlayerChoice, PlayerChoice]
     franchise_match: FranchiseMatchIn | None = None
@@ -169,15 +172,18 @@ class UpdateTournamentIn(BaseModel):
 
     name: str | None = None
     tour: Tour | None = None
+    rulebook: str | None = None
 
     @model_validator(mode="after")
     def _check_fields(self) -> UpdateTournamentIn:
         if not self.model_fields_set:
-            raise ValueError("Provide name or tour to update")
+            raise ValueError("Provide name, tour, or rulebook to update")
         if "name" in self.model_fields_set and self.name is None:
             raise ValueError("Tournament name cannot be cleared")
         if "tour" in self.model_fields_set and self.tour is None:
             raise ValueError("Tournament Tour cannot be cleared")
+        if "rulebook" in self.model_fields_set and self.rulebook is None:
+            raise ValueError("Tournament Rulebook cannot be cleared")
         return self
 
 
@@ -254,6 +260,7 @@ class RosterOut(BaseModel):
     tournaments: list[Tournament]
     franchises: list[Franchise]
     franchise_matches: list[FranchiseMatchOut]
+    rulebooks: dict[Tour, list[str]]
 
 
 def roster_catalog(log: RallyLog) -> RosterOut:
@@ -271,6 +278,9 @@ def roster_catalog(log: RallyLog) -> RosterOut:
         return RosterOut(
             players=[PlayerOut.from_domain(player) for player in log.list_players()],
             tournaments=log.list_tournaments(),
+            rulebooks={
+                tour: [rulebook.id for rulebook in rulebooks_for_tour(tour)] for tour in Tour
+            },
             franchises=log.list_franchises(),
             franchise_matches=[
                 FranchiseMatchOut(
