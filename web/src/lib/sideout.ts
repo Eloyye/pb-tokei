@@ -6,6 +6,7 @@ import {
   known,
   numberShots,
   observed,
+  observedValue,
   otherTeam,
   partnerOf,
   type Roster,
@@ -319,20 +320,42 @@ export function refereeCallWinner(roster: Roster, rally: Rally): string | null {
   return rally.referee_call.value === "point" ? serving : otherTeam(roster, serving);
 }
 
-/** The winner implied by who serves the next Rally (only its Observed facts, to avoid circles). */
+/**
+ * The outcome that leads from a Rally's score to the next Rally's, and whether the Serving Team
+ * won it. Null when the next score follows from no outcome.
+ */
+function outcomeFromScores(
+  score: Score,
+  nextScore: Score,
+): { outcome: SideoutOutcome; servingWon: boolean } | null {
+  for (const servingWon of [true, false]) {
+    const next = scoreAfter(score, servingWon);
+    if (sameScore(next.score, nextScore)) return { outcome: next.outcome, servingWon };
+  }
+  return null;
+}
+
+/**
+ * The winner implied by the next Rally's Serve: who serves it, its score called, or its Server.
+ * Only the next Rally's Observed facts count, to avoid circles.
+ */
 function nextServeWinner(roster: Roster, rally: Rally, next: Rally | undefined): string | null {
   const serving = rally.serving_team_id.value;
-  if (!next || serving === null || next.serving_team_id.certainty !== "observed") return null;
+  if (!next || serving === null) return null;
   const receiving = otherTeam(roster, serving);
-  if (next.serving_team_id.value !== serving) return receiving;
+  const nextServing = observedValue(next.serving_team_id);
+  if (nextServing !== null && nextServing !== serving) return receiving;
   const score = rally.score.value;
-  const nextScore = next.score.certainty === "observed" ? next.score.value : null;
-  if (score !== null && nextScore !== null) {
-    if (nextScore.server_number === 2 && score.server_number === 1) return receiving;
-    if (nextScore.serving > score.serving) return serving;
+  const nextScore = observedValue(next.score);
+  const fromScore = score !== null && nextScore !== null && outcomeFromScores(score, nextScore);
+  // A Side out hands the Serve over, so it can't follow an Observed unchanged Serving Team.
+  if (fromScore && !(nextServing !== null && fromScore.outcome === "side_out")) {
+    return fromScore.servingWon ? serving : receiving;
   }
+  // Same Serving Team: a Point keeps the Server, a Second server hands over to the partner.
+  if (nextServing === null) return null;
   const server = rally.server_id.value;
-  const nextServer = next.server_id.certainty === "observed" ? next.server_id.value : null;
+  const nextServer = observedValue(next.server_id);
   if (server !== null && nextServer !== null) {
     return nextServer === server ? serving : receiving;
   }

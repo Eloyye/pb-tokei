@@ -183,6 +183,86 @@ describe("winner resolution", () => {
     expect(resolveWinner(ROSTER, unseen, guessed).winner_id).toEqual(UNKNOWN);
   });
 
+  it.each([
+    ["a Point", score(4, 2, 1), score(5, 2, 1), "A"],
+    ["a Second server", score(4, 2, 1), score(4, 2, 2), "B"],
+    ["a Side out", score(4, 2, 2), score(2, 4, 1), "B"],
+  ])(
+    "infers %s from the next Observed score alone, its Serving Team only Inferred",
+    (_, from, to, winner) => {
+      const current = rally(1, { serving_team_id: inferred("A"), score: inferred(from) });
+      const next = rally(2, { serving_team_id: inferred("A"), score: observed(to) });
+      expect(resolveWinner(ROSTER, current, next)).toEqual({
+        winner_id: inferred(winner),
+        winner_source: "next_serve",
+      });
+    },
+  );
+
+  const fourTwoOne = {
+    serving_team_id: observed("A"),
+    score: observed(score(4, 2, 1)),
+    server_id: observed("a1"),
+  };
+
+  it("infers nothing from an Inferred next score", () => {
+    const guessed = rally(2, { score: inferred(score(5, 2, 1)) });
+    expect(resolveWinner(ROSTER, rally(1, fourTwoOne), guessed).winner_id).toEqual(UNKNOWN);
+  });
+
+  it.each([score(6, 2, 1), score(5, 2, 2), score(2, 4, 1), score(4, 3, 1)])(
+    "infers nothing from a next score no outcome leads to (%o)",
+    (jump) => {
+      const next = rally(2, { score: observed(jump) });
+      expect(resolveWinner(ROSTER, rally(1, fourTwoOne), next).winner_id).toEqual(UNKNOWN);
+    },
+  );
+
+  it("reads the next Server only when the next Serving Team is Observed", () => {
+    const current = rally(1, fourTwoOne);
+    const inferredTeam = rally(2, { serving_team_id: inferred("A"), server_id: observed("a2") });
+    expect(resolveWinner(ROSTER, current, inferredTeam).winner_id).toEqual(UNKNOWN);
+    // A score no outcome leads to falls through to the Server: the same Server won a Point.
+    const sameServer = rally(2, {
+      serving_team_id: observed("A"),
+      server_id: observed("a1"),
+      score: observed(score(6, 2, 1)),
+    });
+    expect(resolveWinner(ROSTER, current, sameServer).winner_id).toEqual(inferred("A"));
+  });
+
+  it("ignores a Side out score when the next Serving Team is Observed unchanged", () => {
+    const current = rally(1, { serving_team_id: observed("A"), score: observed(score(4, 2, 2)) });
+    const next = rally(2, { serving_team_id: observed("A"), score: observed(score(2, 4, 1)) });
+    expect(resolveWinner(ROSTER, current, next).winner_id).toEqual(UNKNOWN);
+  });
+
+  it("lets a Referee Call or Challenge outrank the next Observed score", () => {
+    const pointNext = rally(2, { score: observed(score(5, 2, 1)) });
+    const called = rally(1, {
+      serving_team_id: observed("A"),
+      score: observed(score(4, 2, 1)),
+      referee_call: observed("side_out"),
+    });
+    expect(resolveWinner(ROSTER, called, pointNext)).toEqual({
+      winner_id: inferred("B"),
+      winner_source: "referee_call",
+    });
+    const challenged = {
+      ...called,
+      referee_call: observed("point" as const),
+      challenge: {
+        challenger_id: observed("a1"),
+        original_call: observed("In"),
+        ruling: observed("overturned" as const),
+      },
+    };
+    expect(resolveWinner(ROSTER, challenged, pointNext)).toEqual({
+      winner_id: observed("B"),
+      winner_source: "challenge",
+    });
+  });
+
   it("takes play from the last Shot's Error, or a winner set by hand", () => {
     const shot = {
       ...newShot(10),
