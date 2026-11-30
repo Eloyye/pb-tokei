@@ -175,8 +175,14 @@ Rows show the field label, its value or choices, and any key hints.
 **Rally tab**
 
 - Frames (`Shift+I` / `Shift+O`)
-- Score called, Serving Team, Server and Returner are pre-filled from side-out logic. Click Score called or press `Shift+S` to edit it inline. `Enter` or leaving the field saves, `Esc` cancels, and invalid input stays red without saving.
-- Click a chip to set Serving Team, Server, Returner, Referee Call, Winner in play, or Scoreboard. Click the selected chip again to clear it. A solid selection is Observed and an italic selection is Inferred. Each click is one undo step. Clicking the row label moves the field cursor. From the Score called editor, `Tab` / `Shift+Tab` move between the inline editors. Arrow keys move between focused chips and `Enter` or `Space` activates one.
+- Score called, Serving Team, Server and Returner are pre-filled from side-out logic. Click Score called, press `Shift+S`, or choose **Edit Score called** from a Rally's menu to open the Score picker in its row. It never opens on its own.
+  - Chips offer the legal Scores called given the previous Rally's score: the Point (`P`) and the Second server (`S`) or Side out (`X`). Rally 1 of a Game offers only `0-0-2 · Opening`. There are no chips when the previous score is Unknown or the previous Rally is Unseen. The chip matching the current score is outlined. Pressing a chip's key or clicking it saves that score.
+  - Three slots take the serving score, receiving score and server number. Digits always go into the slots. A slot moves on after one digit unless a two-digit score is reachable from the previous score (with no previous score, after two digits). `Space`, `-` or `→` move on, and `←` or `Backspace` in an empty slot go back. The server number slot takes only `1` or `2`, and filling it saves. Pasting a whole score fills every slot.
+  - The slots show the current score as placeholders. `Enter` with empty slots accepts it, and with filled slots saves them. Leaving the picker saves filled slots and changes nothing when they are empty. `Esc` cancels.
+  - A picked or typed score is recorded as Observed in one undo step, even when it equals the Inferred one.
+  - A score that isn't a legal next score shows a quiet "Not a legal next score after …" note and still saves. The Side-out sequence rule check flags it.
+  - A partly filled score stays red without saving and reopens with its draft.
+- Click a chip to set Serving Team, Server, Returner, Referee Call, Winner in play, or Scoreboard. Click the selected chip again to clear it. A solid selection is Observed and an italic selection is Inferred. Each click is one undo step. Clicking the row label moves the field cursor. From the Score picker, `Tab` / `Shift+Tab` move between the inline editors. Arrow keys move between focused chips and `Enter` or `Space` activates one.
 - When you clear Serving Team, Server, or Returner with a chip, it stays Unknown until you set it again or undo the clear.
 - Referee Call chips show `Shift+P`, `Shift+2`, and `Shift+X`. The call ruled out by the Score called is dimmed and can still be recorded.
 - Click Challenge or press `Shift+C` to expand or collapse it. When the row reads None, expanding it records a Challenge with Unknown facts. Collapsing shows the saved summary, even with all three facts Unknown. Challenger, Original call and Ruling chips apply immediately. Choose **Other…** and enter text, then press `Enter` or leave the input to record the call. `Esc` in the input discards pending text. **Clear** removes the Challenge.
@@ -329,7 +335,7 @@ This is the Annotate and Review keymap. **Today** marks the inputs that work in 
 | Move field cursor | `Tab` / `Shift+Tab` | ✓ (in Calibrate, `Tab` skips to the next Landmark) |
 | Rally start / end at playhead (starts a new open-ended Rally when none is selected or past its end) | `Shift+I` / `Shift+O` | ✓ (in Calibrate: Play Segment start / end) |
 | Split Rally at playhead (`start < T ≤ end`) | `⌘K`, `Ctrl+K`, or the Rally clip / row menu | ✓ in Annotate (in Calibrate: Split Play Segment) |
-| Edit Score called inline | `Shift+S` | ✓ |
+| Edit Score called in the Score picker (then `P` / `S` / `X` picks a chip, `Enter` accepts the shown score) | `Shift+S` | ✓ |
 | Insert an Unseen Rally after this one | `Shift+U` | ✓ |
 | Delete the Rally | `Shift+Backspace` | ✓ |
 | Start Game N + 1 at the playhead (not inside a Rally) | `Shift+Enter` or the Games lane menu | ✓ |

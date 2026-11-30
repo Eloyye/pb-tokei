@@ -104,6 +104,21 @@ export function boxParityPlayer(
   return (box === "right") === (teamScore % 2 === 0) ? playerId : partnerOf(roster, playerId);
 }
 
+/** The outcome and next score after a Rally, given whether the Serving Team won it. */
+export function scoreAfter(
+  score: Score,
+  servingTeamWon: boolean,
+): { outcome: SideoutOutcome; score: Score } {
+  if (servingTeamWon) return { outcome: "point", score: { ...score, serving: score.serving + 1 } };
+  if (score.server_number === 1) {
+    return { outcome: "second_server", score: { ...score, server_number: 2 } };
+  }
+  return {
+    outcome: "side_out",
+    score: { serving: score.receiving, receiving: score.serving, server_number: 1 },
+  };
+}
+
 /** The single exact next `(score, serving_team_id, box)` under side-out doubles rules. */
 export function nextSideoutState(
   roster: Roster,
@@ -111,28 +126,33 @@ export function nextSideoutState(
   servingTeamId: string,
   winnerId: string,
 ): SideoutStep {
-  if (winnerId === servingTeamId) {
-    return {
-      outcome: "point",
-      score: { ...score, serving: score.serving + 1 },
-      serving_team_id: servingTeamId,
-      box: "flip",
-    };
-  }
-  if (score.server_number === 1) {
-    return {
-      outcome: "second_server",
-      score: { ...score, server_number: 2 },
-      serving_team_id: servingTeamId,
-      box: "flip",
-    };
-  }
+  const next = scoreAfter(score, winnerId === servingTeamId);
+  const sideOut = next.outcome === "side_out";
   return {
-    outcome: "side_out",
-    score: { serving: score.receiving, receiving: score.serving, server_number: 1 },
-    serving_team_id: otherTeam(roster, servingTeamId),
-    box: "right",
+    ...next,
+    serving_team_id: sideOut ? otherTeam(roster, servingTeamId) : servingTeamId,
+    box: sideOut ? "right" : "flip",
   };
+}
+
+/** A Score called the Score picker offers, with the outcome of the Rally before that leads to it. */
+export interface ScoreCandidate {
+  outcome: SideoutOutcome | "opening";
+  score: Score;
+}
+
+/**
+ * The legal Scores called for a Rally given the Rally before it in the same Game (undefined for
+ * Rally 1): the Game-opening 0-0-2, or the Point and the Second server or Side out that follow the
+ * previous score. None when the previous score is Unknown or the previous Rally was Unseen.
+ */
+export function scoreCandidates(previous: Rally | undefined): ScoreCandidate[] {
+  if (previous === undefined) {
+    return [{ outcome: "opening", score: { serving: 0, receiving: 0, server_number: 2 } }];
+  }
+  const score = previous.score.value;
+  if (score === null || previous.start_frame === null) return [];
+  return [scoreAfter(score, true), scoreAfter(score, false)];
 }
 
 /** Both legal successors from `(score, servingTeamId)` when the Rally's winner is Unknown. */

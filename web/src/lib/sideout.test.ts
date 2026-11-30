@@ -11,6 +11,7 @@ import {
   refereeCallWinner,
   resolveWinner,
   sameScore,
+  scoreCandidates,
 } from "./sideout";
 import { ROSTER } from "./testRoster";
 
@@ -321,5 +322,36 @@ describe("shared side-out helpers", () => {
     expect(isOpeningScore(score(0, 0, 1))).toBe(false);
     expect(sameScore(score(4, 2, 1), score(4, 2, 1))).toBe(true);
     expect(sameScore(score(4, 2, 1), score(4, 2, 2))).toBe(false);
+  });
+});
+
+describe("Score called candidates", () => {
+  it("offers only the Game-opening 0-0-2 on Rally 1", () => {
+    expect(scoreCandidates(undefined)).toEqual([{ outcome: "opening", score: score(0, 0, 2) }]);
+  });
+
+  it.each([
+    {
+      from: score(4, 2, 1),
+      expected: [
+        { outcome: "point", score: score(5, 2, 1) },
+        { outcome: "second_server", score: score(4, 2, 2) },
+      ],
+    },
+    {
+      from: score(4, 2, 2),
+      expected: [
+        { outcome: "point", score: score(5, 2, 2) },
+        { outcome: "side_out", score: score(2, 4, 1) },
+      ],
+    },
+  ])("offers the Point and the other outcome after $from", ({ from, expected }) => {
+    expect(scoreCandidates(rally(1, { score: inferred(from) }))).toEqual(expected);
+    expect(scoreCandidates(rally(1, { score: observed(from) }))).toEqual(expected);
+  });
+
+  it("offers nothing after an Unknown score or an Unseen Rally", () => {
+    expect(scoreCandidates(rally(1, { score: UNKNOWN }))).toEqual([]);
+    expect(scoreCandidates({ ...newRally(1), score: observed(score(4, 2, 1)) })).toEqual([]);
   });
 });

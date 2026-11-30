@@ -91,10 +91,12 @@ describe("editing Rally fields", () => {
       selection,
     );
 
-  it("keeps an Inferred Score when it is re-entered, and can record a choice as Observed", () => {
+  it("records a re-entered Inferred Score as Observed, and an Observed one as unchanged", () => {
     const context = withRally({ score: inferred(score), serving_team_id: inferred("A") });
-    const unchanged = setRallyField(context, { field: "score", value: { ...score } });
-    expect(unchanged.games).toBe(context.games);
+    const accepted = setRallyField(context, { field: "score", value: { ...score } });
+    expect(selectedRally(accepted.games, selection)?.score).toEqual(observed(score));
+    const again = ctx(accepted.games, selection);
+    expect(setRallyField(again, { field: "score", value: { ...score } }).games).toBe(again.games);
 
     const confirmed = setRallyField(context, { field: "serving_team_id", value: "A" });
     expect(selectedRally(confirmed.games, selection)).toMatchObject({

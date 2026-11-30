@@ -3658,6 +3658,62 @@ fieldset.transport-group {
   color: var(--fail);
 }
 
+.score-picker {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.score-chips,
+.score-slots,
+.score-slot-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.score-slots {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+
+.score-chip.current {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.score-slot.rally-score-editor {
+  width: 2.6em;
+  text-align: center;
+}
+
+.score-slot.server.rally-score-editor {
+  width: 2em;
+}
+
+.score-slot::placeholder {
+  color: var(--faint);
+  font-style: italic;
+}
+
+.score-sep {
+  color: var(--faint);
+}
+
+.score-note {
+  flex-basis: 100%;
+  color: var(--warn);
+  font-size: 11px;
+}
+
 .insp-row.chip-row,
 .chip-row-value,
 .chip-group {
