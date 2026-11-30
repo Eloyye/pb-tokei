@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Game, Rally, Shot, ShotPosition } from "../api/client";
 import {
+  acceptInferred,
   type AnnotateContext,
   type AnnotateEdit,
   type RallyFieldEdit,
@@ -1516,6 +1517,164 @@ describe("Shot entry", () => {
     expect(step()).toEqual(UNKNOWN);
     expect(step()).toEqual(observed(false));
     expect(stash.size).toBe(0);
+  });
+});
+
+/** One Game with one Rally holding one Shot, for the `A` tests. */
+function oneShotGames(facts: Partial<Rally>, shot: Partial<Shot> = {}): Game[] {
+  return [
+    {
+      number: 1,
+      start_frame: null,
+      end_frame: null,
+      rallies: [{ ...newRally(1, 100), ...facts, entries: [{ ...newShot(120), ...shot }] }],
+    },
+  ];
+}
+
+const rallyOf = (list: Game[]) => list[0]!.rallies[0]!;
+const shotOf = (list: Game[]) => rallyOf(list).entries[0] as Shot;
+
+describe("A accepts an Inferred value as Observed", () => {
+  const score = { serving: 0, receiving: 0, server_number: 2 } as const;
+  const rallySelection = { game: 0, rally: 0, entry: null };
+  const shotSelection = { game: 0, rally: 0, entry: 0 };
+
+  /** Accepts `field` and checks one undo step puts the Inferred fact back. */
+  function acceptAndUndo(
+    initial: Game[],
+    tab: "shot" | "rally",
+    field: Parameters<typeof acceptInferred>[2],
+    read: (games: Game[]) => unknown,
+  ) {
+    const history = startHistory(initial);
+    const selection = tab === "shot" ? shotSelection : rallySelection;
+    const before = read(history.present);
+    const edit = acceptInferred(ctx(history.present, selection), tab, field);
+    expect(edit.games).not.toBe(history.present);
+    expect(edit.message).toBe("Certainty: observed");
+    const accepted = commit(history, edit.games);
+    const undone = undo(accepted);
+    expect(undone.present).toBe(initial);
+    expect(read(undone.present)).toEqual(before);
+    return read(accepted.present);
+  }
+
+  it.each<[Parameters<typeof acceptInferred>[2], Partial<Rally>, unknown]>([
+    ["server_id", { server_id: inferred("a1") }, "a1"],
+    ["returner_id", { returner_id: inferred("b1") }, "b1"],
+    ["serving_team_id", { serving_team_id: inferred("A") }, "A"],
+    ["score", { score: inferred(score) }, score],
+  ])("makes an Inferred Rally %s Observed with the same value", (field, facts, value) => {
+    const initial = oneShotGames(facts);
+    expect(rallyOf(initial)[field as keyof Rally]).toEqual(inferred(value));
+    const after = acceptAndUndo(initial, "rally", field, (g) => rallyOf(g)[field as keyof Rally]);
+    expect(after).toEqual(observed(value));
+  });
+
+  it("makes an Inferred Shot field Observed with the same value", () => {
+    const initial = oneShotGames({}, { hitter_id: inferred("a1") });
+    expect(acceptAndUndo(initial, "shot", "hitter_id", (g) => shotOf(g).hitter_id)).toEqual(
+      observed("a1"),
+    );
+  });
+
+  it("makes an Inferred Error kind Observed, keeping its Player", () => {
+    const initial = oneShotGames(
+      {},
+      { error: { kind: inferred("net"), player_id: observed("a1") } },
+    );
+    expect(acceptAndUndo(initial, "shot", "error", (g) => shotOf(g).error)).toEqual({
+      kind: observed("net"),
+      player_id: observed("a1"),
+    });
+  });
+
+  it.each<{
+    name: string;
+    tab: "shot" | "rally";
+    field: Parameters<typeof acceptInferred>[2];
+    initial: Game[];
+    selection?: Selection;
+    message: string;
+  }>([
+    {
+      name: "an Observed Server",
+      tab: "rally",
+      field: "server_id",
+      initial: oneShotGames({ server_id: observed("a1") }),
+      message: "Nothing to accept: the field is observed",
+    },
+    {
+      name: "an Unknown Returner",
+      tab: "rally",
+      field: "returner_id",
+      initial: oneShotGames({ returner_id: UNKNOWN }),
+      message: "Nothing to accept: the field is unknown",
+    },
+    {
+      name: "the Winner",
+      tab: "rally",
+      field: "winner_id",
+      initial: oneShotGames({ winner_id: inferred("A"), winner_source: "play" }),
+      message: "The winner is worked out from its sources",
+    },
+    {
+      name: "the Status",
+      tab: "rally",
+      field: "status",
+      initial: oneShotGames({}),
+      message: "This field has no certainty",
+    },
+    {
+      name: "an Observed Shot Class",
+      tab: "shot",
+      field: "shot_class",
+      initial: oneShotGames({}, { shot_class: observed("soft") }),
+      message: "Nothing to accept: the field is observed",
+    },
+    {
+      name: "an Unknown Net Cord",
+      tab: "shot",
+      field: "net_cord",
+      initial: oneShotGames({}, { net_cord: UNKNOWN }),
+      message: "Nothing to accept: the field is unknown",
+    },
+    {
+      name: "a Shot with no Error",
+      tab: "shot",
+      field: "error",
+      initial: oneShotGames({}, { error: null }),
+      message: "No Error on this Shot",
+    },
+    {
+      name: "a Shot field with no Shot selected",
+      tab: "shot",
+      field: "hitter_id",
+      initial: oneShotGames({}, { hitter_id: inferred("a1") }),
+      selection: { game: 0, rally: 0, entry: null },
+      message: "Select a Shot first",
+    },
+    {
+      name: "a Rally field with no Rally selected",
+      tab: "rally",
+      field: "server_id",
+      initial: oneShotGames({ server_id: inferred("a1") }),
+      selection: { game: 0, rally: null, entry: null },
+      message: "Select a Rally first",
+    },
+  ])("leaves $name as it is and says why", ({ tab, field, initial, selection, message }) => {
+    const target = selection ?? (tab === "shot" ? shotSelection : rallySelection);
+    const edit = acceptInferred(ctx(initial, target), tab, field);
+    expect(edit.games).toBe(initial);
+    expect(edit.message).toBe(message);
+  });
+
+  it("gives C the same reason when the field has no certainty", () => {
+    const initial = oneShotGames({});
+    const result = cycleCertainty(ctx(initial, rallySelection), "rally", "status", new Map());
+    expect(result.edit.games).toBe(initial);
+    expect(result.edit.message).toBe("This field has no certainty");
   });
 });
 

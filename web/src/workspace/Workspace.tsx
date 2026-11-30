@@ -35,6 +35,7 @@ import {
 import {
   type AnnotateContext,
   type AnnotateEdit,
+  acceptInferred,
   addShot,
   clampSelection,
   cycleCertainty,
@@ -581,6 +582,10 @@ export function Workspace({
     return result;
   };
 
+  /** The field under the cursor on the shown Inspector tab, which `C` and `A` act on. */
+  const cursorField = (): ShotField | RallyField | undefined =>
+    inspectorTab === "shot" ? SHOT_FIELDS[cursor.shot] : RALLY_FIELDS[cursor.rally];
+
   /** Moves the field cursor to a field, on the Inspector tab that owns it. */
   const focusField = (tab: InspectorTab, field: ShotField | RallyField) => {
     showInspectorTab(tab);
@@ -916,8 +921,7 @@ export function Workspace({
       case "deleteEntry":
         return edit(deleteEntry);
       case "cycleCertainty": {
-        const field =
-          inspectorTab === "shot" ? SHOT_FIELDS[cursor.shot] : RALLY_FIELDS[cursor.rally];
+        const field = cursorField();
         if (!field) return;
         let nextStash = stashRef.current;
         edit((c) => {
@@ -927,6 +931,11 @@ export function Workspace({
         });
         stashRef.current = nextStash;
         return;
+      }
+      case "acceptInferred": {
+        const field = cursorField();
+        if (!field) return;
+        return edit((c) => acceptInferred(c, inspectorTab, field));
       }
       case "shot": {
         const next = nextShotSelection(games, current, action.direction);
