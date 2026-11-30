@@ -134,6 +134,7 @@ function InspectorHarness({
   const [state, setState] = useState(initial);
   const [tab, setTab] = useState<InspectorTab>(initialTab);
   const [editor, setEditor] = useState<RallyEditor | null>(null);
+  const [cursor, setCursor] = useState({ shot: 1, rally: 0 });
   return (
     <InspectorPanel
       focused={false}
@@ -143,8 +144,8 @@ function InspectorHarness({
       selection={state.selection}
       roster={ROSTER}
       frame={150}
-      cursor={{ shot: 1, rally: 0 }}
-      onCursor={vi.fn<() => void>()}
+      cursor={cursor}
+      onCursor={(pane, index) => setCursor((current) => ({ ...current, [pane]: index }))}
       editor={editor}
       onOpenEditor={setEditor}
       onCloseEditor={(field) => setEditor((active) => (active === field ? null : active))}
@@ -357,6 +358,27 @@ describe("InspectorPanel", () => {
     clickLikeBrowser(screen.getByRole("button", { name: "Returner" }));
     expect(screen.queryByRole("menu", { name: "Server" })).toBeNull();
     expect(screen.getByRole("menu", { name: "Returner" })).toBeTruthy();
+  });
+
+  it("collapses the open Challenge form on a second row click and discards its draft", () => {
+    const onEdit = vi.fn<(edit: AnnotateEdit) => void>();
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={onEdit} />);
+    const trigger = screen.getByRole("button", { name: "Challenge" });
+    clickLikeBrowser(trigger);
+    const form = screen.getByRole("form", { name: "Challenge" });
+    fireEvent.change(within(form).getByLabelText("Original call"), { target: { value: "Out" } });
+
+    clickLikeBrowser(trigger);
+    expect(screen.queryByRole("form", { name: "Challenge" })).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+
+    clickLikeBrowser(trigger);
+    const reopened = screen.getByRole("form", { name: "Challenge" });
+    expect(within(reopened).getByLabelText("Original call")).toHaveProperty("value", "");
+
+    clickLikeBrowser(screen.getByRole("button", { name: "Referee Call" }));
+    expect(screen.getByRole("button", { name: "Referee Call", pressed: true })).toBeTruthy();
   });
 
   it("records a Challenge from its form, and Esc cancels a form", () => {

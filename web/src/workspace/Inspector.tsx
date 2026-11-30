@@ -641,10 +641,7 @@ function RallyTab({
   const row = (field: RallyField) => ({
     cursor: cursor === at(field),
     issues: issuesFor(field),
-    onClick: () => {
-      if (field === "challenge") openEditor("challenge");
-      else onCursor(at(field));
-    },
+    onClick: () => onCursor(at(field)),
   });
   const inlineRow = (
     field: InlineRallyField,
@@ -804,7 +801,15 @@ function RallyTab({
       >
         <FactValue fact={rally.referee_call} format={(v) => REFEREE_CALL_LABELS[v]} />
       </Row>
-      <Row label="Challenge" {...row("challenge")} keys={<Keys keys={["⇧C"]} />}>
+      <Row
+        label="Challenge"
+        {...row("challenge")}
+        onClick={() => {
+          if (editor === "challenge") onCloseEditor("challenge");
+          else openEditor("challenge");
+        }}
+        keys={<Keys keys={["⇧C"]} />}
+      >
         {rally.challenge ? (
           <span className="val cert-observed">
             {playerName(roster, rally.challenge.challenger_id.value)} ·{" "}
