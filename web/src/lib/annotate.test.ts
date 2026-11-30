@@ -27,8 +27,11 @@ import {
   selectedShot,
   setChallenge,
   setChallengeField,
+  setContactZone,
   setError,
   setErrorPlayer,
+  setFlag,
+  setHitter,
   setLanding,
   setRallyField,
   setRallyEdge,
@@ -38,6 +41,7 @@ import {
   swapHitterToPartner,
   swapShotTeammates,
   switchHitterTeam,
+  toggleFlag,
   toggleGap,
   toggleRally,
   toggleShot,
@@ -1230,6 +1234,82 @@ describe("Shot entry", () => {
     expect(selectedRally(edit.games, edit.selection)!.server_id).toEqual(inferred("a2"));
     const other = switchHitterTeam(ctx(edit.games, edit.selection));
     expect(selectedShot(other.games, other.selection)!.hitter_id).toEqual(observed("b1"));
+  });
+
+  it("updates the inferred Error's Player and the position-derived Zone with the hitter", () => {
+    const base = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, snapshot)],
+      [120, (c) => setError(c, "net")],
+    ]);
+    const cleared = setHitter(ctx(base.games, base.selection), null);
+    expect(shotAt(cleared, 0)).toMatchObject({
+      hitter_id: UNKNOWN,
+      contact_zone: UNKNOWN,
+      error: { kind: observed("net"), player_id: UNKNOWN },
+    });
+
+    for (const state of [base, cleared]) {
+      const reassigned = setHitter(ctx(state.games, state.selection), "b2");
+      expect(shotAt(reassigned, 0)).toMatchObject({
+        hitter_id: observed("b2"),
+        contact_zone: observed("frontcourt"),
+        error: { kind: observed("net"), player_id: inferred("b2") },
+      });
+    }
+  });
+
+  it("keeps a hand-set Contact Zone and an Observed Error's Player when clearing the hitter", () => {
+    const base = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, snapshot)],
+      [120, (c) => setContactZone(c, "midcourt")],
+      [120, (c) => setError(c, "net")],
+      [120, (c) => setErrorPlayer(c, "a1")],
+    ]);
+    const cleared = setHitter(ctx(base.games, base.selection), null);
+    expect(shotAt(cleared, 0)).toMatchObject({
+      hitter_id: UNKNOWN,
+      contact_zone: observed("midcourt"),
+      error: { kind: observed("net"), player_id: observed("a1") },
+    });
+  });
+
+  it("keeps an inferred Body Hit attribution when clearing or replacing the hitter", () => {
+    const base = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, snapshot)],
+      [120, (c) => setError(c, "body_hit")],
+    ]);
+    for (const hitter of [null, "a2"]) {
+      const updated = setHitter(ctx(base.games, base.selection), hitter);
+      expect(shotAt(updated, 0).error).toEqual({
+        kind: observed("body_hit"),
+        player_id: inferred("b1"),
+      });
+    }
+  });
+
+  it.each([
+    ["erne", "Erne"],
+    ["atp", "ATP"],
+  ] as const)("clears %s to Unknown and toggles to Observed Yes or No", (flag, label) => {
+    const base = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, snapshot)],
+      [120, (c) => setFlag(c, flag, true)],
+    ]);
+    expect(shotAt(base, 0)[flag]).toEqual(observed(true));
+
+    const cleared = setFlag(ctx(base.games, base.selection), flag, null);
+    expect(shotAt(cleared, 0)[flag]).toEqual(UNKNOWN);
+    expect(cleared.message).toBe(`${label} Unknown`);
+
+    const on = toggleFlag(ctx(cleared.games, cleared.selection), flag);
+    expect(shotAt(on, 0)[flag]).toEqual(observed(true));
+    const off = toggleFlag(ctx(on.games, on.selection), flag);
+    expect(shotAt(off, 0)[flag]).toEqual(observed(false));
+    expect(off.message).toBe(`${label} off`);
   });
 
   it("Observation Gaps make later Shot Numbers Unknown and shift the expected Team", () => {
