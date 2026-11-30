@@ -39,6 +39,11 @@ export function known<T>(fact: Fact<T>): fact is { value: T; certainty: Certaint
   return fact.value !== null && fact.certainty !== "unknown";
 }
 
+/** A fact's value if it is Observed, else null. */
+export function observedValue<T>(fact: Fact<T>): T | null {
+  return fact.certainty === "observed" ? fact.value : null;
+}
+
 /** The two Teams and four Players of a Match, by id, with partner and opponent lookups. */
 export interface Roster {
   teamA: string;
