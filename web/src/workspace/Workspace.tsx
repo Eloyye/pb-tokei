@@ -36,6 +36,7 @@ import {
   type AnnotateContext,
   type AnnotateEdit,
   acceptInferred,
+  addAdjustment,
   addShot,
   clampSelection,
   cycleCertainty,
@@ -45,6 +46,7 @@ import {
   deleteRally,
   deselectSelection,
   EMPTY_CHALLENGE,
+  editAdjustment,
   insertUnseenRally,
   markRallyDone,
   markRallyInProgress,
@@ -895,6 +897,8 @@ export function Workspace({
         return edit((c) => mergeIntoPreviousGame(c, action.game));
       case "deleteGame":
         return edit((c) => deleteGame(c, action.game));
+      case "addAdjustment":
+        return edit((c) => addAdjustment(c, action.game, action.afterRally));
       case "addShot":
         return addShotAt(at);
       case "shotClass":
@@ -1687,6 +1691,9 @@ export function Workspace({
           onAddUnseen={() => runAnnotate({ type: "unseenRally" })}
           onAddGame={() => runAnnotate({ type: "nextGame" })}
           onDeleteGame={(gi) => annotateEdit((c) => deleteGame(c, gi))}
+          onEditAdjustment={(gi, index, change) =>
+            annotateEdit((c) => editAdjustment(c, gi, index, change))
+          }
         />
         <Splitter
           className="splitter-rallies"

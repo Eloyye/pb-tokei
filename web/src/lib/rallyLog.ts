@@ -1,4 +1,5 @@
 import type {
+  Adjustment,
   Certainty,
   CourtPoint,
   Game,
@@ -9,6 +10,7 @@ import type {
   PlayerTrackingFrameOut,
   Rally,
   RallyEntry,
+  RulebookRules,
   Shot,
   ShotPosition,
   Zone,
@@ -50,10 +52,20 @@ export interface Roster {
   teamA: string;
   teamB: string;
   players: readonly MatchPlayer[];
+  /** The Tournament's Rulebook rules; null or absent when this app doesn't define them. */
+  rules?: RulebookRules | null;
 }
 
-export function rosterOf(match: Pick<MatchDetail, "team_a_id" | "team_b_id" | "players">): Roster {
-  return { teamA: match.team_a_id, teamB: match.team_b_id, players: match.players };
+export function rosterOf(
+  match: Pick<MatchDetail, "team_a_id" | "team_b_id" | "players"> &
+    Partial<Pick<MatchDetail, "rules">>,
+): Roster {
+  return {
+    teamA: match.team_a_id,
+    teamB: match.team_b_id,
+    players: match.players,
+    rules: match.rules ?? null,
+  };
 }
 
 /** Whether `teamId` is one of the two Teams on `roster`. */
@@ -109,6 +121,39 @@ export function shotsOf(rally: Rally): Shot[] {
 
 export function letsOf(rally: Rally): readonly Let[] {
   return rally.lets ?? [];
+}
+
+/** A Game's Adjustments, ordered by the Rally they follow (ADR 0018). */
+export function adjustmentsOf(game: Game): readonly Adjustment[] {
+  return game.adjustments ?? [];
+}
+
+/**
+ * The index of the Rally an Adjustment follows in a Game of `rallyCount` Rallies, or -1 when it
+ * comes before the first. An `after_rally` past the last Rally (never saved: `check_games`
+ * refuses it) counts as after the last one. Every edit that moves Rallies keeps an Adjustment
+ * after the Rally this names.
+ */
+export function followedRally(adjustment: Adjustment, rallyCount: number): number {
+  return Math.min(adjustment.after_rally, rallyCount) - 1;
+}
+
+/**
+ * Keeps each Adjustment after the same Rally when a Game's Rallies move: `newIndexOf(i)` is the
+ * new index of the Rally at old index `i` (-1 for before the first Rally), or of the Rally before
+ * it when it was deleted. Adjustments before the first Rally stay there.
+ */
+export function followRallies(
+  adjustments: readonly Adjustment[],
+  rallyCount: number,
+  newIndexOf: (oldIndex: number) => number,
+): Adjustment[] {
+  const moved = adjustments.map((adjustment) => {
+    const followed = followedRally(adjustment, rallyCount);
+    const after = followed < 0 ? 0 : Math.max(0, newIndexOf(followed) + 1);
+    return after === adjustment.after_rally ? adjustment : { ...adjustment, after_rally: after };
+  });
+  return moved.toSorted((a, b) => a.after_rally - b.after_rally);
 }
 
 /** A Rally's frames are known. Unseen Rallies have neither start nor end. */

@@ -92,6 +92,11 @@ def test_rulebook_in_match_setup_api(client: TestClient, db: Path) -> None:
     match_url = f"/api/matches/{created.json()['id']}"
     match = client.get(match_url).json()
     assert match["rulebook"] == "ppa-2025"
+    assert match["rules"] == {
+        "service_let": True,
+        "technical_foul": "deduct_point_or_award_at_zero",
+        "failed_challenge": "ppa_2025",
+    }
     catalog = client.get("/api/roster").json()
     assert catalog["tournaments"][0]["rulebook"] == "ppa-2025"
     assert catalog["rulebooks"] == {

@@ -61,7 +61,7 @@ import {
 import { formatTimecode } from "../lib/frames";
 import { ERROR_KEYS } from "../lib/keymap";
 import type { RuleIssue } from "../lib/ruleChecks";
-import { manualWinner, scoreCandidates } from "../lib/sideout";
+import { type BetweenStep, manualWinner, scoreCandidates, stepsBefore } from "../lib/sideout";
 import {
   type Fact,
   formatScore,
@@ -398,6 +398,11 @@ export function InspectorPanel({
                 ? undefined
                 : games[selection.game]?.rallies[selection.rally - 1]
             }
+            between={
+              selection.rally === null || !games[selection.game]
+                ? []
+                : stepsBefore(roster, games[selection.game]!, selection.rally)
+            }
             gameNumber={games[selection.game]?.number ?? 1}
             roster={roster}
             cursor={cursor.rally}
@@ -692,6 +697,7 @@ function ShotTab({
 function RallyTab({
   rally,
   previous,
+  between,
   gameNumber,
   roster,
   cursor,
@@ -709,6 +715,8 @@ function RallyTab({
   rally: Rally;
   /** The Rally before this one in its Game; undefined for Rally 1. */
   previous: Rally | undefined;
+  /** What happened between `previous` and this Rally: Adjustments and failed-Challenge cost. */
+  between: readonly BetweenStep[];
   gameNumber: number;
   roster: Roster;
   cursor: number;
@@ -821,7 +829,7 @@ function RallyTab({
     </Row>
   );
   const serverNumber = known(rally.score) ? rally.score.value.server_number : null;
-  const candidates = scoreCandidates(previous);
+  const candidates = scoreCandidates(previous, roster, between);
   // Shown beside a saved score too, since filling the server number saves and closes the picker.
   const scoreNote = savedScoreNote(candidates, previous?.score.value ?? null, rally.score.value);
   const calls = (["point", "second_server", "side_out"] as const).map((value) => ({

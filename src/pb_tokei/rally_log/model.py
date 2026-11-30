@@ -445,6 +445,31 @@ class Let:
     end_frame: int | None = None
 
 
+class AdjustmentKind(StrEnum):
+    TECHNICAL_FOUL = "technical_foul"
+    SCORE_CORRECTION = "score_correction"
+    RETIREMENT = "retirement"
+    FORFEIT = "forfeit"
+
+
+@dataclass(frozen=True)
+class Adjustment:
+    """A change to a Game's state made outside any Rally (ADR 0018, decision 5).
+
+    `after_rally` is the number of the Rally it follows, 0 for before the Game's first Rally.
+    `team_id` is the Team it applies to: the offending Team for a Technical Foul, the Team that
+    stops or loses for a Retirement or Forfeit, and the Serving Team under the corrected score
+    for a Score Correction. Only a Score Correction stores a `score`; every other kind's effect
+    follows from the Rulebook."""
+
+    kind: AdjustmentKind
+    team_id: TeamId
+    after_rally: int
+    player_id: PlayerId | None = None
+    frame: int | None = None
+    score: Score | None = None
+
+
 @dataclass(frozen=True)
 class Rally:
     number: int  # 1-based within its Game
@@ -483,6 +508,8 @@ class Game:
     rallies: tuple[Rally, ...] = ()
     start_frame: int | None = None
     end_frame: int | None = None
+    # Ordered by `after_rally`, then in the order entered.
+    adjustments: tuple[Adjustment, ...] = ()
 
 
 MAX_STORED_INT = 2**31 - 1
@@ -496,7 +523,9 @@ class RosterMismatchError(ValueError):
 def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
     """Raises ValueError unless the Games fit the Match: unique positive Game and Rally numbers,
     frame bounds in order, Game spans that don't overlap and follow Game number order, every
-    number small enough to store, and every Team and Player one of the Match's.
+    number small enough to store, every Team and Player one of the Match's, and Adjustments in
+    order after a Rally of their Game (or before the first), with a Score exactly when they are
+    a Score Correction.
 
     A Rally outside its Game's span is allowed here: the Issues lane flags it (ADR 0017)."""
     teams = {roster.team_a_id, roster.team_b_id}
@@ -580,6 +609,47 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
                             f"{where} position: Player {player_id} is not in Match "
                             f"{roster.match_id}"
                         )
+        previous_after = 0
+        for number, adjustment in enumerate(game.adjustments, start=1):
+            where = f"Game {game.number} Adjustment {number}"
+            if not 0 <= adjustment.after_rally <= len(game.rallies):
+                raise ValueError(
+                    f"{where} must follow Rally 0 to {len(game.rallies)}: {adjustment.after_rally}"
+                )
+            if adjustment.after_rally < previous_after:
+                raise ValueError(f"{where} comes before an earlier Adjustment's Rally")
+            previous_after = adjustment.after_rally
+            if adjustment.team_id not in teams:
+                raise RosterMismatchError(
+                    f"{where}: Team {adjustment.team_id} is not in Match {roster.match_id}"
+                )
+            if adjustment.player_id is not None:
+                if adjustment.player_id not in players:
+                    raise RosterMismatchError(
+                        f"{where}: Player {adjustment.player_id} is not in Match {roster.match_id}"
+                    )
+                team_players = (
+                    roster.team_a_players
+                    if adjustment.team_id == roster.team_a_id
+                    else roster.team_b_players
+                )
+                if adjustment.player_id not in {p.id for p in team_players}:
+                    raise ValueError(f"{where}: its Player is not on its Team")
+            if adjustment.frame is not None and adjustment.frame < 0:
+                raise ValueError(f"{where} has a frame before frame 0: {adjustment.frame}")
+            storable(adjustment.frame, f"{where} frame")
+            is_correction = adjustment.kind is AdjustmentKind.SCORE_CORRECTION
+            if is_correction != (adjustment.score is not None):
+                raise ValueError(
+                    f"{where}: a Score Correction must carry a Score"
+                    if is_correction
+                    else f"{where}: only a Score Correction carries a Score"
+                )
+            if adjustment.score is not None:
+                storable(adjustment.score.serving, f"{where} serving score")
+                storable(adjustment.score.receiving, f"{where} receiving score")
+                if min(adjustment.score.serving, adjustment.score.receiving) < 0:
+                    raise ValueError(f"{where} has a negative score")
 
 
 def _check_let_frames(

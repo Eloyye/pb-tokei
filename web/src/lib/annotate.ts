@@ -1,4 +1,6 @@
 import type {
+  Adjustment,
+  AdjustmentKind,
   Challenge,
   ContactKind,
   CourtPoint,
@@ -34,8 +36,10 @@ import {
   withGameEdge,
 } from "./games";
 import {
+  adjustmentsOf,
   contactZoneFor,
   type Fact,
+  followRallies,
   FRONTCOURT_MAX_Y_FT,
   firstPlayer,
   formatScore,
@@ -62,7 +66,7 @@ import {
   UNKNOWN,
   withAllPositions,
 } from "./rallyLog";
-import { manualWinner, normalizeGame } from "./sideout";
+import { manualWinner, nextSideoutState, normalizeGame } from "./sideout";
 
 /**
  * Rally and Shot entry in the Annotate workspace (#12): every key's edit to the Match's Games as
@@ -190,20 +194,47 @@ function rallyLabel(game: Game, rally: Rally): string {
   return `G${game.number} R${rally.number}`;
 }
 
-/** Replaces one Game, normalising it (Shot numbers, winners, cascade after `fromIndex`). */
+/**
+ * Replaces one Game, normalising it (Shot numbers, winners, cascade after `fromIndex`). When
+ * Rallies were added, removed or moved, `newIndexOf` maps each old Rally index to its new one
+ * (-1 for before the first) so every Adjustment stays after the same Rally.
+ */
 function withGame(
   ctx: AnnotateContext,
   gameIndex: number,
   rallies: Rally[],
   fromIndex: number,
+  newIndexOf?: (oldIndex: number) => number,
 ): Game[] {
   const games = [...ctx.games];
+  const game = games[gameIndex]!;
+  const adjustments = adjustmentsOf(game);
   games[gameIndex] = normalizeGame(
-    { ...games[gameIndex]!, rallies: renumberRallies(rallies) },
+    {
+      ...game,
+      rallies: renumberRallies(rallies),
+      ...(newIndexOf && adjustments.length > 0
+        ? { adjustments: followRallies(adjustments, game.rallies.length, newIndexOf) }
+        : {}),
+    },
     ctx.roster,
     fromIndex,
   );
   return games;
+}
+
+/** Where old Rally indices go when one Rally is inserted at `at`. */
+function afterInsertAt(at: number): (oldIndex: number) => number {
+  return (i) => (i >= at ? i + 1 : i);
+}
+
+/** Where old Rally indices go when the Rally at `from` moves to `to`. */
+function afterMove(from: number, to: number): (oldIndex: number) => number {
+  return (i) => {
+    if (i === from) return to;
+    const without = i > from ? i - 1 : i;
+    return without >= to ? without + 1 : without;
+  };
 }
 
 /** An edit to the selected Rally: its first edit makes it In progress; later Rallies cascade. */
@@ -546,7 +577,7 @@ function startRally(ctx: AnnotateContext): AnnotateEdit {
     };
     const at = placeChronologically(rallies, rallyIndex);
     const games = extendGameEnd(
-      withGame(ctx, gameIndex, rallies, Math.min(at, rallyIndex) - 1),
+      withGame(ctx, gameIndex, rallies, Math.min(at, rallyIndex) - 1, afterMove(rallyIndex, at)),
       gameIndex,
       frame,
     );
@@ -570,7 +601,11 @@ function startRally(ctx: AnnotateContext): AnnotateEdit {
   let at = rallies.findIndex((r) => r.start_frame !== null && r.start_frame > frame);
   if (at < 0) at = rallies.length;
   rallies.splice(at, 0, newRally(at + 1, frame));
-  const games = extendGameEnd(withGame(ctx, gameIndex, rallies, at - 1), gameIndex, frame);
+  const games = extendGameEnd(
+    withGame(ctx, gameIndex, rallies, at - 1, afterInsertAt(at)),
+    gameIndex,
+    frame,
+  );
   const created = games[gameIndex]!.rallies[at]!;
   return {
     games,
@@ -774,8 +809,17 @@ function splitRallyAt(ctx: AnnotateContext): AnnotateEdit {
   //    `second`'s non-Observed hitters and Contact Kinds.
   // 2. If recomputing `second`'s Shots updated an Inferred Error's Player on `second`'s last Shot,
   //    normalize from `rallyIndex + 1` so `second`'s `play` winner and all later Rallies stay in sync.
+  // Adjustments after the split Rally follow its second part.
   const prefilled = normalizeGame(
-    { ...game, rallies: renumberRallies(rallies) },
+    {
+      ...game,
+      rallies: renumberRallies(rallies),
+      adjustments: followRallies(
+        adjustmentsOf(game),
+        game.rallies.length,
+        afterInsertAt(rallyIndex),
+      ),
+    },
     roster,
     rallyIndex,
   );
@@ -807,7 +851,7 @@ export function insertUnseenRally(input: AnnotateContext): AnnotateEdit {
   const at = ctx.selection.rally === null ? game.rallies.length : ctx.selection.rally + 1;
   const rallies = [...game.rallies];
   rallies.splice(at, 0, newRally(at + 1));
-  const games = withGame(ctx, gameIndex, rallies, at - 1);
+  const games = withGame(ctx, gameIndex, rallies, at - 1, afterInsertAt(at));
   return {
     games,
     selection: { game: gameIndex, rally: at, entry: null },
@@ -891,6 +935,20 @@ export function mergeIntoPreviousGame(ctx: AnnotateContext, gameIndex: number): 
       start_frame: bounds?.start_frame ?? null,
       end_frame: bounds?.end_frame ?? null,
       rallies: renumberRallies([...previous.rallies, ...game.rallies]),
+      // The merged Game's Adjustments follow its Rallies, after the previous Game's last.
+      adjustments: [
+        ...adjustmentsOf(previous),
+        ...followRallies(
+          adjustmentsOf(game),
+          game.rallies.length,
+          (i) => i + previous.rallies.length,
+        ).map((adjustment) =>
+          // Before this Game's first Rally becomes after the previous Game's last.
+          adjustment.after_rally === 0
+            ? { ...adjustment, after_rally: previous.rallies.length }
+            : adjustment,
+        ),
+      ],
     },
     ctx.roster,
     previous.rallies.length - 1,
@@ -940,7 +998,11 @@ export function deleteRally(ctx: AnnotateContext): AnnotateEdit {
   if (!rally || selection.rally === null) return unchanged(ctx, "Select a Rally to delete");
   const game = ctx.games[selection.game]!;
   const rallies = game.rallies.filter((_, i) => i !== selection.rally);
-  const games = withGame(ctx, selection.game, rallies, selection.rally - 1);
+  const deleted = selection.rally;
+  // Adjustments after the deleted Rally now follow the Rally before it.
+  const games = withGame(ctx, selection.game, rallies, deleted - 1, (i) =>
+    i >= deleted ? i - 1 : i,
+  );
   const next = rallies.length === 0 ? null : Math.min(selection.rally, rallies.length - 1);
   return {
     games,
@@ -1171,6 +1233,127 @@ function updateLets(
   // Lets describe attempts before this Rally, so editing them leaves its recorded facts alone.
   const rallies = game.rallies.with(rallyIndex, { ...rally, lets });
   return { ...unchanged(ctx, ""), games: ctx.games.with(gameIndex, { ...game, rallies }) };
+}
+
+export const ADJUSTMENT_KIND_LABELS: Record<AdjustmentKind, string> = {
+  technical_foul: "Technical Foul",
+  score_correction: "Score Correction",
+  retirement: "Retirement",
+  forfeit: "Forfeit",
+};
+
+/**
+ * "Add Adjustment after this Rally" (`afterRally` 0: before the Game's first Rally): a Technical
+ * Foul against the Team that served the Rally (else Team A), after any Adjustments already there.
+ */
+export function addAdjustment(
+  ctx: AnnotateContext,
+  gameIndex: number,
+  afterRally: number,
+): AnnotateEdit {
+  const game = ctx.games[gameIndex];
+  if (!game) return unchanged(ctx, "No such Game");
+  if (afterRally < 0 || afterRally > game.rallies.length) return unchanged(ctx, "No such Rally");
+  const served = game.rallies[afterRally - 1]?.serving_team_id.value ?? null;
+  const adjustment: Adjustment = {
+    kind: "technical_foul",
+    team_id: served ?? ctx.roster.teamA,
+    player_id: null,
+    after_rally: afterRally,
+    frame: null,
+    score: null,
+  };
+  const adjustments = [...adjustmentsOf(game)];
+  const at = adjustments.findLastIndex((a) => a.after_rally <= afterRally) + 1;
+  adjustments.splice(at, 0, adjustment);
+  const where = afterRally === 0 ? "before Rally 1" : `after Rally ${afterRally}`;
+  return withAdjustments(ctx, gameIndex, adjustments, afterRally, `Adjustment added ${where}`);
+}
+
+/**
+ * Patches one of a Game's Adjustments, or deletes it (`change` null): one undo step. Choosing a
+ * Score Correction starts its score from `correctionStart`; another kind drops the score. Changing the Team drops a Player who isn't on it.
+ */
+export function editAdjustment(
+  ctx: AnnotateContext,
+  gameIndex: number,
+  index: number,
+  change: Partial<Omit<Adjustment, "after_rally">> | null,
+): AnnotateEdit {
+  const game = ctx.games[gameIndex];
+  const adjustment = game && adjustmentsOf(game)[index];
+  if (!game || !adjustment) return unchanged(ctx, "No such Adjustment");
+  const after = adjustment.after_rally;
+  if (change === null) {
+    return withAdjustments(
+      ctx,
+      gameIndex,
+      adjustmentsOf(game).toSpliced(index, 1),
+      after,
+      `${ADJUSTMENT_KIND_LABELS[adjustment.kind]} deleted`,
+    );
+  }
+  const next: Adjustment = { ...adjustment, ...change };
+  if (next.kind !== "score_correction") next.score = null;
+  else if (!next.score) next.score = correctionStart(ctx.roster, game, after);
+  if (next.player_id && teamOf(ctx.roster, next.player_id) !== next.team_id) next.player_id = null;
+  if (
+    next.kind === adjustment.kind &&
+    next.team_id === adjustment.team_id &&
+    (next.player_id ?? null) === (adjustment.player_id ?? null) &&
+    (next.frame ?? null) === (adjustment.frame ?? null) &&
+    sameScoreOrNull(next.score ?? null, adjustment.score ?? null)
+  ) {
+    return unchanged(ctx, "");
+  }
+  return withAdjustments(
+    ctx,
+    gameIndex,
+    adjustmentsOf(game).with(index, next),
+    after,
+    `${ADJUSTMENT_KIND_LABELS[next.kind]} updated`,
+  );
+}
+
+function sameScoreOrNull(a: Score | null, b: Score | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.serving === b.serving && a.receiving === b.receiving && a.server_number === b.server_number
+  );
+}
+
+/**
+ * A Score Correction's first score: the next Rally's score when it has one, else the score after
+ * the Rally before it (or that Rally's own score while its winner is Unknown), else 0-0-2.
+ */
+function correctionStart(roster: Roster, game: Game, afterRally: number): Score {
+  const next = game.rallies[afterRally]?.score.value;
+  if (next) return next;
+  const previous = game.rallies[afterRally - 1];
+  const score = previous?.score.value ?? null;
+  const serving = previous?.serving_team_id.value ?? null;
+  const winner = previous?.winner_id.value ?? null;
+  if (score !== null && serving !== null && winner !== null) {
+    return nextSideoutState(roster, score, serving, winner).score;
+  }
+  return score ?? { serving: 0, receiving: 0, server_number: 2 };
+}
+
+/** Replaces a Game's Adjustments and re-pre-fills the Rallies after `afterRally`. */
+function withAdjustments(
+  ctx: AnnotateContext,
+  gameIndex: number,
+  adjustments: Adjustment[],
+  afterRally: number,
+  message: string,
+): AnnotateEdit {
+  const games = [...ctx.games];
+  games[gameIndex] = normalizeGame(
+    { ...games[gameIndex]!, adjustments },
+    ctx.roster,
+    afterRally - 1,
+  );
+  return { games, selection: ctx.selection, message };
 }
 
 /** Input feedback for Let frames. The server also validates them in model.py's _check_let_frames. */

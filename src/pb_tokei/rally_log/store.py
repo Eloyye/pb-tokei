@@ -19,6 +19,8 @@ import duckdb
 
 from .model import (
     UNKNOWN,
+    Adjustment,
+    AdjustmentKind,
     AnchorKind,
     AnnotationMode,
     Calibration,
@@ -631,6 +633,14 @@ class RallyLog:
                 [new_player_id, match_id, old_player_id],
             )
             self._db.execute(
+                "UPDATE game_adjustments SET player_id = ? WHERE match_id = ? AND player_id = ?",
+                [new_player_id, match_id, old_player_id],
+            )
+            self._db.execute(
+                "UPDATE game_adjustments SET team_id = ? WHERE match_id = ? AND team_id = ?",
+                [new_team.id, match_id, old_team_id],
+            )
+            self._db.execute(
                 "UPDATE player_anchors SET player_id = ? WHERE match_id = ? AND player_id = ?",
                 [new_player_id, match_id, old_player_id],
             )
@@ -763,6 +773,7 @@ class RallyLog:
                          OR r.manual_winner_id = tm.id
                   )
                   AND NOT EXISTS (SELECT 1 FROM team_ends te WHERE te.near_team_id = tm.id)
+                  AND NOT EXISTS (SELECT 1 FROM game_adjustments ga WHERE ga.team_id = tm.id)
                 """,
                 [tm_list],
             )
@@ -786,6 +797,7 @@ class RallyLog:
                   )
                   AND NOT EXISTS (SELECT 1 FROM shot_positions sp WHERE sp.player_id = p.id)
                   AND NOT EXISTS (SELECT 1 FROM player_anchors pa WHERE pa.player_id = p.id)
+                  AND NOT EXISTS (SELECT 1 FROM game_adjustments ga WHERE ga.player_id = p.id)
                 """,
                 [p_list],
             )
@@ -1222,8 +1234,9 @@ class RallyLog:
         self._db.execute("UPDATE matches SET reviewed = FALSE WHERE id = ?", [match_id])
 
     def replace_games(self, match_id: MatchId, games: Sequence[Game]) -> None:
-        """Replaces all of a Match's Games, Rallies, Lets, Shots, positions and Observation Gaps,
-        leaving its Play Segments, Calibrations, Player anchors and Team ends as they are.
+        """Replaces all of a Match's Games, Adjustments, Rallies, Lets, Shots, positions and
+        Observation Gaps, leaving its Play Segments, Calibrations, Player anchors and Team ends
+        as they are.
 
         Changes clear Review. Replaying an unchanged, reviewed snapshot preserves its Review.
         Raises ValueError if the Games don't fit the Match (see `check_games`).
@@ -1447,6 +1460,11 @@ class RallyLog:
     def _insert_games(self, m: MatchId, games: Sequence[Game]) -> None:
         self._many("games", [[m, g.number, g.start_frame, g.end_frame] for g in games])
         rallies, lets, shots, positions, gaps = [], [], [], [], []
+        adjustments = [
+            [m, game.number, number, *_adjustment_row(adjustment)]
+            for game in games
+            for number, adjustment in enumerate(game.adjustments, start=1)
+        ]
         for game in games:
             for rally in game.rallies:
                 rallies.append([m, game.number, *_rally_row(rally)])
@@ -1479,6 +1497,7 @@ class RallyLog:
                         )
         self._many("rallies", rallies)
         self._many("rally_lets", lets)
+        self._many("game_adjustments", adjustments)
         self._many("shots", shots)
         self._many("shot_positions", positions)
         self._many("observation_gaps", gaps)
@@ -1536,6 +1555,15 @@ class RallyLog:
                 )
             )
 
+        adjustments: defaultdict[tuple[MatchId, int], list[Adjustment]] = defaultdict(list)
+        for mid, game, *row in self._all(
+            "SELECT match_id, game_number, kind, team_id, player_id, after_rally, frame, "
+            "score_serving, score_receiving, score_server_number "
+            f"FROM game_adjustments WHERE {where} ORDER BY adjustment_number",
+            param,
+        ):
+            adjustments[mid, game].append(_read_adjustment(row))
+
         games: defaultdict[MatchId, list[Game]] = defaultdict(list)
         for mid, number, start_frame, end_frame in self._all(
             "SELECT match_id, number, start_frame, end_frame "
@@ -1548,6 +1576,7 @@ class RallyLog:
                     tuple(rallies[mid, number]),
                     start_frame=start_frame,
                     end_frame=end_frame,
+                    adjustments=tuple(adjustments.get((mid, number), ())),
                 )
             )
         return {mid: tuple(match_games) for mid, match_games in games.items()}
@@ -1708,6 +1737,34 @@ def _rally_row(rally: Rally) -> list[Any]:
         rally.manual_winner_id,
         [field.value for field in rally.cleared_start_fields],
     ]
+
+
+def _adjustment_row(adjustment: Adjustment) -> list[Any]:
+    score = adjustment.score
+    return [
+        adjustment.kind.value,
+        adjustment.team_id,
+        adjustment.player_id,
+        adjustment.after_rally,
+        adjustment.frame,
+        *(
+            (None, None, None)
+            if score is None
+            else (score.serving, score.receiving, score.server_number)
+        ),
+    ]
+
+
+def _read_adjustment(row: Sequence[Any]) -> Adjustment:
+    kind, team_id, player_id, after_rally, frame, serving, receiving, server_number = row
+    return Adjustment(
+        kind=AdjustmentKind(kind),
+        team_id=TeamId(team_id),
+        after_rally=after_rally,
+        player_id=None if player_id is None else PlayerId(player_id),
+        frame=frame,
+        score=None if serving is None else Score(serving, receiving, server_number),
+    )
 
 
 def _read_rally(

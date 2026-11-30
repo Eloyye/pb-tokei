@@ -1,6 +1,6 @@
-import type { Game, Rally } from "../api/client";
+import type { Adjustment, Game, Rally } from "../api/client";
 import type { Selection } from "./annotate";
-import { isFramed, renumberRallies, type Roster } from "./rallyLog";
+import { adjustmentsOf, followedRally, isFramed, renumberRallies, type Roster } from "./rallyLog";
 import { normalizeGame } from "./sideout";
 
 /**
@@ -23,6 +23,7 @@ export function newGame(number: number, bounds: GameBounds | null, rallies: Rall
     start_frame: bounds?.start_frame ?? null,
     end_frame: bounds?.end_frame ?? null,
     rallies,
+    adjustments: [],
   };
 }
 
@@ -133,10 +134,15 @@ export function nestRallies(
   });
   if (firstChange.every((at) => at < 0)) return { games, selection };
 
+  const adjustments = followingAdjustments(games, placed);
   const nested = games.map((game, gi) => {
     const from = firstChange[gi]!;
     if (from < 0) return game;
-    return normalizeGame({ ...game, rallies: renumberRallies(placed[gi]!) }, roster, from - 1);
+    return normalizeGame(
+      { ...game, rallies: renumberRallies(placed[gi]!), adjustments: adjustments[gi]! },
+      roster,
+      from - 1,
+    );
   });
 
   const selected =
@@ -147,6 +153,37 @@ export function nestRallies(
     if (ri >= 0) return { games: nested, selection: { ...selection, game: gi, rally: ri } };
   }
   return { games: nested, selection };
+}
+
+/**
+ * Each Game's Adjustments once its Rallies are `placed`: an Adjustment stays after the Rally
+ * `followedRally` names, in whichever Game that Rally now is, and one before a Game's first Rally
+ * stays there.
+ */
+function followingAdjustments(
+  games: readonly Game[],
+  placed: readonly (readonly Rally[])[],
+): Adjustment[][] {
+  const result: Adjustment[][] = games.map((game) =>
+    adjustmentsOf(game).filter((adjustment) => followedRally(adjustment, game.rallies.length) < 0),
+  );
+  const following = new Map<Rally, Adjustment[]>();
+  for (const game of games) {
+    for (const adjustment of adjustmentsOf(game)) {
+      const rally = game.rallies[followedRally(adjustment, game.rallies.length)];
+      if (rally) following.set(rally, [...(following.get(rally) ?? []), adjustment]);
+    }
+  }
+  placed.forEach((rallies, gi) => {
+    rallies.forEach((rally, ri) => {
+      for (const adjustment of following.get(rally) ?? []) {
+        result[gi]!.push(
+          adjustment.after_rally === ri + 1 ? adjustment : { ...adjustment, after_rally: ri + 1 },
+        );
+      }
+    });
+  });
+  return result;
 }
 
 /**

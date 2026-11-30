@@ -136,6 +136,12 @@ export function contextMenuItems(
           { type: "deleteGame", game: target.game },
           game && game.rallies.length > 0 ? `Game ${game.number} still has Rallies` : undefined,
         ),
+        annotate(
+          game && game.rallies.length > 0 ? "Add Adjustment before Rally 1" : "Add Adjustment",
+          undefined,
+          { type: "addAdjustment", game: target.game, afterRally: 0 },
+          game ? undefined : "No such Game",
+        ),
       ];
     }
     case "games":
@@ -157,6 +163,11 @@ export function contextMenuItems(
             splitRallyReason(games, { game: target.game, rally: target.rally, entry: null }, frame),
         ),
         annotate("Insert Unseen Rally after", "Shift+U", { type: "unseenRally" }),
+        annotate("Add Adjustment after this Rally", undefined, {
+          type: "addAdjustment",
+          game: target.game,
+          afterRally: target.rally + 1,
+        }),
         annotate("Delete Rally", "Shift+Backspace", { type: "deleteRally" }),
         // No shortcut for un-Done: Enter stays one-way (#133).
         rally?.status === "done"

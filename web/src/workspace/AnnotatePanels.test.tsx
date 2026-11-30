@@ -2,13 +2,15 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MatchDetail, ShotPosition } from "../api/client";
+import type { Game, MatchDetail, ShotPosition } from "../api/client";
 import {
   acceptInferred,
   type AnnotateContext,
   type AnnotateEdit,
+  addAdjustment,
   addShot,
   EMPTY_CHALLENGE,
+  editAdjustment,
   markRallyEnd,
   markRallyStart,
   NO_SELECTION,
@@ -72,6 +74,7 @@ const MATCH: MatchDetail = {
   tournament_id: "t-1",
   tour: "ppa",
   rulebook: "ppa-2026",
+  rules: null,
   franchise_match_id: null,
   franchise_a_id: null,
   franchise_b_id: null,
@@ -177,6 +180,71 @@ describe("RalliesPanel", () => {
     expect(cell.classList.contains("cert-unknown")).toBe(true);
     expect(cell.textContent).toBe("—");
     expect(cell.querySelector(".swatch.unknown")).toBeTruthy();
+  });
+});
+
+function RalliesHarness({ initial }: { initial: Game[] }) {
+  const [games, setGames] = useState(initial);
+  return (
+    <RalliesPanel
+      focused={false}
+      games={games}
+      selection={NO_SELECTION}
+      roster={ROSTER}
+      onSelectRally={vi.fn<() => void>()}
+      onSelectGame={vi.fn<() => void>()}
+      onAddUnseen={vi.fn<() => void>()}
+      onAddGame={vi.fn<() => void>()}
+      onDeleteGame={vi.fn<() => void>()}
+      onEditAdjustment={(gi, index, change) =>
+        setGames(
+          (current) =>
+            editAdjustment(
+              { games: current, selection: NO_SELECTION, roster: ROSTER, frame: 0 },
+              gi,
+              index,
+              change,
+            ).games,
+        )
+      }
+    />
+  );
+}
+
+describe("RalliesPanel Adjustments", () => {
+  it("shows Adjustment rows between Rallies and edits them in place", () => {
+    const { games } = annotated();
+    const withFoul = addAdjustment(
+      { games, selection: NO_SELECTION, roster: ROSTER, frame: 0 },
+      0,
+      1,
+    ).games;
+    render(<RalliesHarness initial={withFoul} />);
+    const list = screen.getByLabelText("Rallies");
+    const row = screen.getByRole("group", { name: "Technical Foul after Rally 1" });
+    // The row sits between R1 and R2.
+    const order = Array.from(list.querySelectorAll(".r-row, .adj-row")).map((el) =>
+      el.classList.contains("adj-row") ? "adj" : el.querySelector(".num")?.textContent,
+    );
+    expect(order).toEqual(["R1", "adj", "R2"]);
+
+    fireEvent.click(within(row).getByRole("radio", { name: "Correction" }));
+    const correction = screen.getByRole("group", { name: "Score Correction after Rally 1" });
+    const input = within(correction).getByLabelText("Corrected score");
+    fireEvent.change(input, { target: { value: "5-3-1" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect((within(correction).getByLabelText("Corrected score") as HTMLInputElement).value).toBe(
+      "5-3-1",
+    );
+
+    fireEvent.click(within(correction).getByRole("radio", { name: /Lee/ }));
+    fireEvent.click(within(correction).getByRole("radio", { name: "Kim" }));
+    expect(
+      within(correction).getByRole("radio", { name: "Kim" }).getAttribute("aria-checked"),
+    ).toBe("true");
+
+    fireEvent.click(within(correction).getByRole("button", { name: "Delete Score Correction" }));
+    expect(screen.queryByRole("group", { name: /after Rally 1/ })).toBeNull();
   });
 });
 

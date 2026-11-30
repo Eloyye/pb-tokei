@@ -1,0 +1,711 @@
+{
+  "_comment": "Rulebook rule cases asserted by tests/test_rulebooks.py against src/pb_tokei/rulebooks.py and by web/src/lib/rulebooks.test.ts against web/src/lib/rulebooks.ts, so the two copies can't drift.",
+  "technical_foul": [
+    {
+      "effect": "award_opponent_point",
+      "score": {
+        "serving": 4,
+        "receiving": 7,
+        "server_number": 2
+      },
+      "offender_serving": false,
+      "expected": {
+        "serving": 5,
+        "receiving": 7,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "award_opponent_point",
+      "score": {
+        "serving": 4,
+        "receiving": 7,
+        "server_number": 2
+      },
+      "offender_serving": true,
+      "expected": {
+        "serving": 4,
+        "receiving": 8,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "award_opponent_point",
+      "score": {
+        "serving": 0,
+        "receiving": 7,
+        "server_number": 1
+      },
+      "offender_serving": false,
+      "expected": {
+        "serving": 1,
+        "receiving": 7,
+        "server_number": 1
+      }
+    },
+    {
+      "effect": "award_opponent_point",
+      "score": {
+        "serving": 0,
+        "receiving": 7,
+        "server_number": 1
+      },
+      "offender_serving": true,
+      "expected": {
+        "serving": 0,
+        "receiving": 8,
+        "server_number": 1
+      }
+    },
+    {
+      "effect": "award_opponent_point",
+      "score": {
+        "serving": 4,
+        "receiving": 0,
+        "server_number": 2
+      },
+      "offender_serving": false,
+      "expected": {
+        "serving": 5,
+        "receiving": 0,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "award_opponent_point",
+      "score": {
+        "serving": 4,
+        "receiving": 0,
+        "server_number": 2
+      },
+      "offender_serving": true,
+      "expected": {
+        "serving": 4,
+        "receiving": 1,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "award_opponent_point",
+      "score": {
+        "serving": 0,
+        "receiving": 0,
+        "server_number": 2
+      },
+      "offender_serving": false,
+      "expected": {
+        "serving": 1,
+        "receiving": 0,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "award_opponent_point",
+      "score": {
+        "serving": 0,
+        "receiving": 0,
+        "server_number": 2
+      },
+      "offender_serving": true,
+      "expected": {
+        "serving": 0,
+        "receiving": 1,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "deduct_point_or_award_at_zero",
+      "score": {
+        "serving": 4,
+        "receiving": 7,
+        "server_number": 2
+      },
+      "offender_serving": false,
+      "expected": {
+        "serving": 4,
+        "receiving": 6,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "deduct_point_or_award_at_zero",
+      "score": {
+        "serving": 4,
+        "receiving": 7,
+        "server_number": 2
+      },
+      "offender_serving": true,
+      "expected": {
+        "serving": 3,
+        "receiving": 7,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "deduct_point_or_award_at_zero",
+      "score": {
+        "serving": 0,
+        "receiving": 7,
+        "server_number": 1
+      },
+      "offender_serving": false,
+      "expected": {
+        "serving": 0,
+        "receiving": 6,
+        "server_number": 1
+      }
+    },
+    {
+      "effect": "deduct_point_or_award_at_zero",
+      "score": {
+        "serving": 0,
+        "receiving": 7,
+        "server_number": 1
+      },
+      "offender_serving": true,
+      "expected": {
+        "serving": 0,
+        "receiving": 8,
+        "server_number": 1
+      }
+    },
+    {
+      "effect": "deduct_point_or_award_at_zero",
+      "score": {
+        "serving": 4,
+        "receiving": 0,
+        "server_number": 2
+      },
+      "offender_serving": false,
+      "expected": {
+        "serving": 5,
+        "receiving": 0,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "deduct_point_or_award_at_zero",
+      "score": {
+        "serving": 4,
+        "receiving": 0,
+        "server_number": 2
+      },
+      "offender_serving": true,
+      "expected": {
+        "serving": 3,
+        "receiving": 0,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "deduct_point_or_award_at_zero",
+      "score": {
+        "serving": 0,
+        "receiving": 0,
+        "server_number": 2
+      },
+      "offender_serving": false,
+      "expected": {
+        "serving": 1,
+        "receiving": 0,
+        "server_number": 2
+      }
+    },
+    {
+      "effect": "deduct_point_or_award_at_zero",
+      "score": {
+        "serving": 0,
+        "receiving": 0,
+        "server_number": 2
+      },
+      "offender_serving": true,
+      "expected": {
+        "serving": 0,
+        "receiving": 1,
+        "server_number": 2
+      }
+    }
+  ],
+  "failed_challenge": [
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "ppa_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "mlp_2025",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "timeout"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "timeout"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "timeout"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": false,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "timeout"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "none"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": false,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "point_penalty"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": false
+      },
+      "cost": "timeout"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": false,
+        "prior_mark_or_foul": true
+      },
+      "cost": "timeout"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": false
+      },
+      "cost": "timeout"
+    },
+    {
+      "policy": "upa",
+      "context": {
+        "free_challenge_available": true,
+        "timeout_available": true,
+        "prior_warning": true,
+        "prior_mark_or_foul": true
+      },
+      "cost": "timeout"
+    }
+  ]
+}
