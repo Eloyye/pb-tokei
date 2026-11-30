@@ -216,7 +216,7 @@ Rallies are grouped by Game. Each row shows:
 - status: ○ Empty, ● In progress, ✓ Done
 - Rally number
 - the Serving Team's color swatch
-- the score called, in the [certainty](#facts-observed-inferred-unknown) look: plain when Observed, italic and dimmed when Inferred (the row has no room for the `inf` tag), and a dashed swatch and "—" when Unknown. Confirming an Inferred score in the Score picker turns its row plain
+- the score called, in the [certainty](#facts-observed-inferred-unknown) look: plain when Observed, italic and dimmed when Inferred (the row has no room for the `inf` tag), and a dashed swatch and "—" when Unknown. Confirming an Inferred score as Observed (`A` on the Score called field, or the Score picker) turns its row plain
 - red and amber issue counts
 
 The panel header shows Done out of total, with **+ Unseen** (`Shift+U`) and **+ Game** (`Shift+Enter`, Start Game N + 1 at the playhead). Clicking a row, or `PgUp`/`PgDn`, moves to that Rally, selects its first Shot and fits the timeline to it. Clicking the selected Rally's row again deselects the Rally and any Shot. Clicking a Game's header makes it the active Game; an empty Game can be deleted from its header.

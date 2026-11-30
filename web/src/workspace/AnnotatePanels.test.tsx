@@ -4,6 +4,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MatchDetail, ShotPosition } from "../api/client";
 import {
+  acceptInferred,
   type AnnotateContext,
   type AnnotateEdit,
   addShot,
@@ -134,8 +135,7 @@ describe("RalliesPanel", () => {
 
   it("shows an Inferred score called dimmed and italic until it is confirmed as Observed", () => {
     const state = annotated();
-    const score = inferred({ serving: 0, receiving: 0, server_number: 2 as const });
-    state.games[0]!.rallies[1]!.score = score;
+    state.games[0]!.rallies[1]!.score = inferred({ serving: 0, receiving: 0, server_number: 2 });
     const panel = (games: AnnotateEdit["games"]) => (
       <RalliesPanel
         focused={false}
@@ -153,9 +153,10 @@ describe("RalliesPanel", () => {
     expect(rallyScoreCell("R2").classList.contains("cert-inferred")).toBe(true);
     expect(rallyScoreCell("R2").textContent).toBe("0-0-2");
 
-    const confirmed = setRallyField(
+    const confirmed = acceptInferred(
       { ...state, selection: { game: 0, rally: 1, entry: null }, roster: ROSTER, frame: 600 },
-      { field: "score", value: score.value },
+      "rally",
+      "score",
     );
     rerender(panel(confirmed.games));
     expect(rallyScoreCell("R2").classList.contains("cert-inferred")).toBe(false);
