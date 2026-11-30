@@ -1074,8 +1074,12 @@ export function setRallyField(ctx: AnnotateContext, change: RallyFieldEdit): Ann
   const label = labels[change.field];
   const edit = editRally(ctx, (rally) => {
     if (change.field === "score") {
+      // Re-entering an Inferred score records it as Observed: the operator heard it called.
       const score = change.value === null ? UNKNOWN : observed(change.value);
-      if (formatScore(rally.score) === formatScore(score)) return `${label} unchanged`;
+      const same =
+        rally.score.certainty === score.certainty &&
+        formatScore(rally.score) === formatScore(score);
+      if (same) return `${label} unchanged`;
       return { ...rally, score };
     }
     if (change.field === "winner_id") {

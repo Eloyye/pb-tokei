@@ -184,6 +184,29 @@ function clickLikeBrowser(element: HTMLElement) {
   fireEvent.click(element, { detail: 1 });
 }
 
+/** Two Rallies: the first at `previous` (Observed, or Unknown when null), the second selected. */
+function afterScore(previous: { serving: number; receiving: number; server_number: 1 | 2 } | null) {
+  const state = annotated();
+  const games = structuredClone(state.games);
+  const [first, second] = games[0]!.rallies;
+  first!.score = previous === null ? UNKNOWN : observed(previous);
+  // As side-out pre-fill would after a Point by the Serving Team.
+  second!.score =
+    previous === null ? UNKNOWN : inferred({ ...previous, serving: previous.serving + 1 });
+  return { ...state, games, selection: { game: 0, rally: 1, entry: null } } as AnnotateEdit;
+}
+
+/** Opens the Score picker from its row label and returns queries scoped to it. */
+function openScorePicker(trigger: HTMLElement) {
+  fireEvent.click(trigger);
+  return within(screen.getByRole("group", { name: "Score called" }));
+}
+
+/** Presses each key on whatever has focus, as typing does. */
+function typeKeys(keys: readonly string[]) {
+  for (const key of keys) fireEvent.keyDown(document.activeElement!, { key });
+}
+
 describe("InspectorPanel", () => {
   it("shows the Shot's facts by certainty, positions and a Derived preview", () => {
     render(<InspectorHarness initial={onFirstShot()} />);
@@ -294,57 +317,288 @@ describe("InspectorPanel", () => {
     expect(edits.at(-1)!.message).toMatch(/Settled Unknown/);
   });
 
-  it("edits Score called in its row, saves on Enter or blur, and cancels with Esc", () => {
+  it("opens Rally 1's Score picker with the Opening chip, accepts it on Enter, and cancels with Esc", () => {
     const edits: AnnotateEdit[] = [];
     const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
     render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
     const trigger = screen.getByRole("button", { name: "Score called" });
-    const openScore = () => {
-      fireEvent.click(trigger);
-      return within(trigger.closest(".insp-row") as HTMLElement).getByRole("textbox", {
-        name: "Score called",
-      }) as HTMLInputElement;
-    };
+    const picker = openScorePicker(trigger);
+    const serving = picker.getByRole<HTMLInputElement>("textbox", { name: "Serving score" });
+    expect(document.activeElement).toBe(serving);
+    expect([serving.value, serving.placeholder]).toEqual(["", "0"]);
+    const chips = picker.getAllByRole("button");
+    expect(chips.map((chip) => chip.textContent)).toEqual(["0-0-2 · OpeningO"]);
+    expect(chips[0]!.classList.contains("current")).toBe(true);
 
-    let score = openScore();
-    expect(document.activeElement).toBe(score);
-    expect(score.value).toBe("0-0-2");
-    fireEvent.change(score, { target: { value: "4-2-3" } });
-    fireEvent.keyDown(score, { key: "Enter" });
-    expect(score.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.keyDown(serving, { key: "Escape" });
     expect(edits).toHaveLength(0);
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
 
-    fireEvent.blur(score);
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
-    expect(screen.getByTitle("Invalid score").textContent).toBe("4-2-3");
-    score = openScore();
-    expect(document.activeElement).toBe(score);
-    expect(score.value).toBe("4-2-3");
-
-    fireEvent.change(score, { target: { value: "4–2–1" } });
-    fireEvent.keyDown(score, { key: "Enter" });
+    // Enter with empty slots records the Inferred 0-0-2 as Observed, in one edit.
+    expect(edits).toHaveLength(0);
+    openScorePicker(trigger);
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
     expect(edits).toHaveLength(1);
     expect(edits[0]!.games[0]!.rallies[0]!.score).toEqual(
-      observed({ serving: 4, receiving: 2, server_number: 1 }),
+      observed({ serving: 0, receiving: 0, server_number: 2 }),
     );
     expect(document.activeElement).toBe(trigger);
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
 
-    score = openScore();
-    fireEvent.change(score, { target: { value: "5-2-1" } });
-    fireEvent.keyDown(score, { key: "Escape" });
-    expect(edits).toHaveLength(1);
-    expect(document.activeElement).toBe(trigger);
-
-    score = openScore();
-    expect(score.value).toBe("4-2-1");
-    fireEvent.change(score, { target: { value: "6-2-1" } });
-    fireEvent.blur(score);
+    // Without a previous score, a slot waits for a second digit or a separator.
+    openScorePicker(trigger);
+    typeKeys(["4", " ", "2", "-", "1"]);
     expect(edits).toHaveLength(2);
     expect(edits[1]!.games[0]!.rallies[0]!.score).toEqual(
+      observed({ serving: 4, receiving: 2, server_number: 1 }),
+    );
+  });
+
+  it.each([
+    {
+      previous: { serving: 4, receiving: 2, server_number: 1 } as const,
+      chips: ["5-2-1 · PointP", "4-2-2 · Second serverS"],
+      key: "s",
+      picked: { serving: 4, receiving: 2, server_number: 2 },
+    },
+    {
+      previous: { serving: 4, receiving: 2, server_number: 2 } as const,
+      chips: ["5-2-2 · PointP", "2-4-1 · Side outX"],
+      key: "X",
+      picked: { serving: 2, receiving: 4, server_number: 1 },
+    },
+  ])(
+    "offers $chips after $previous and picks one by its key",
+    ({ previous, chips, key, picked }) => {
+      const edits: AnnotateEdit[] = [];
+      render(
+        <InspectorHarness
+          initial={afterScore(previous)}
+          tab="rally"
+          onEditSpy={(e) => edits.push(e)}
+        />,
+      );
+      const picker = openScorePicker(screen.getByRole("button", { name: "Score called" }));
+      expect(picker.getAllByRole("button").map((chip) => chip.textContent)).toEqual(chips);
+      expect(picker.getAllByRole("button")[0]!.classList.contains("current")).toBe(true);
+      fireEvent.keyDown(document.activeElement!, { key });
+      expect(edits).toHaveLength(1);
+      expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(observed(picked));
+    },
+  );
+
+  it("picks a Score called chip with the mouse without saving the slots first", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 4, receiving: 2, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const picker = openScorePicker(screen.getByRole("button", { name: "Score called" }));
+    typeKeys(["7"]);
+    clickLikeBrowser(picker.getByRole("button", { name: /Second server/ }));
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(
+      observed({ serving: 4, receiving: 2, server_number: 2 }),
+    );
+  });
+
+  it("types a score into the slots, moving on once no two-digit score is reachable", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 4, receiving: 2, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const trigger = screen.getByRole("button", { name: "Score called" });
+    const picker = openScorePicker(trigger);
+    const slot = (name: string) => picker.getByRole<HTMLInputElement>("textbox", { name });
+
+    // The server number accepts only 1 or 2, and filling it saves.
+    typeKeys(["5", "2", "3"]);
+    expect(edits).toHaveLength(0);
+    expect(slot("Server number").value).toBe("");
+    expect(document.activeElement).toBe(slot("Server number"));
+
+    // Backspace in an empty slot and ← go back a slot.
+    fireEvent.keyDown(document.activeElement!, { key: "Backspace" });
+    expect(document.activeElement).toBe(slot("Receiving score"));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(slot("Serving score"));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    typeKeys(["1"]);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(
+      observed({ serving: 5, receiving: 2, server_number: 1 }),
+    );
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("moves on and saves for digits inserted without a keydown, as from an IME", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 4, receiving: 2, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const picker = openScorePicker(screen.getByRole("button", { name: "Score called" }));
+    for (const digit of ["4", "2"]) {
+      fireEvent.change(document.activeElement!, { target: { value: digit } });
+    }
+    expect(document.activeElement).toBe(picker.getByRole("textbox", { name: "Server number" }));
+    fireEvent.change(document.activeElement!, { target: { value: "2" } });
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(
+      observed({ serving: 4, receiving: 2, server_number: 2 }),
+    );
+  });
+
+  it("picks the Opening chip with O over a miscalled Observed score on Rally 1", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    initial.games[0]!.rallies[0]!.score = observed({ serving: 1, receiving: 0, server_number: 2 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    openScorePicker(screen.getByRole("button", { name: "Score called" }));
+    fireEvent.keyDown(document.activeElement!, { key: "o" });
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[0]!.score).toEqual(
+      observed({ serving: 0, receiving: 0, server_number: 2 }),
+    );
+  });
+
+  it("ignores a separator typed right after a slot moved on by itself", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 4, receiving: 2, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    openScorePicker(screen.getByRole("button", { name: "Score called" }));
+    typeKeys(["4", "-", "2", "-", "2"]);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(
+      observed({ serving: 4, receiving: 2, server_number: 2 }),
+    );
+  });
+
+  it("waits for a second digit, even after 0, when the previous score is Unknown", () => {
+    const edits: AnnotateEdit[] = [];
+    render(
+      <InspectorHarness initial={afterScore(null)} tab="rally" onEditSpy={(e) => edits.push(e)} />,
+    );
+    const picker = openScorePicker(screen.getByRole("button", { name: "Score called" }));
+    typeKeys(["0"]);
+    expect(document.activeElement).toBe(picker.getByRole("textbox", { name: "Serving score" }));
+    typeKeys(["-", "4", "-", "2"]);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(
+      observed({ serving: 0, receiving: 4, server_number: 2 }),
+    );
+  });
+
+  it("accepts only an exact 1 or 2 pasted into the server number", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 4, receiving: 2, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const picker = openScorePicker(screen.getByRole("button", { name: "Score called" }));
+    typeKeys(["4", "2"]);
+    const server = picker.getByRole<HTMLInputElement>("textbox", { name: "Server number" });
+    fireEvent.change(server, { target: { value: "12" } });
+    expect(edits).toHaveLength(0);
+    expect(server.value).toBe("");
+    fireEvent.change(server, { target: { value: "2" } });
+    expect(edits).toHaveLength(1);
+  });
+
+  it("drops an invalid draft once its digits are erased, keeping the saved score", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 4, receiving: 2, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const trigger = screen.getByRole("button", { name: "Score called" });
+    let picker = openScorePicker(trigger);
+    fireEvent.change(document.activeElement!, { target: { value: "7" } });
+    fireEvent.blur(document.activeElement!);
+    expect(screen.getByTitle("Invalid score").textContent).toBe("7-?-?");
+
+    picker = openScorePicker(trigger);
+    const serving = picker.getByRole<HTMLInputElement>("textbox", { name: "Serving score" });
+    fireEvent.change(serving, { target: { value: "" } });
+    fireEvent.blur(document.activeElement!);
+    expect(edits).toHaveLength(0);
+    expect(screen.queryByTitle("Invalid score")).toBeNull();
+    const row = trigger.closest<HTMLElement>(".insp-row")!;
+    expect(row.querySelector(".val")?.textContent).toBe("5-2-1");
+  });
+
+  it("waits for a second digit only when a two-digit score is reachable", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 9, receiving: 3, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const picker = openScorePicker(screen.getByRole("button", { name: "Score called" }));
+    typeKeys(["1"]);
+    expect(document.activeElement).toBe(picker.getByRole("textbox", { name: "Serving score" }));
+    typeKeys(["0", "3", "1"]);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(
+      observed({ serving: 10, receiving: 3, server_number: 1 }),
+    );
+  });
+
+  it("notes an illegal score beside the saved value when the server number made it illegal", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 4, receiving: 2, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const trigger = screen.getByRole("button", { name: "Score called" });
+    const row = trigger.closest<HTMLElement>(".insp-row")!;
+    expect(within(row).queryByText(/Not a legal next score/)).toBeNull();
+    openScorePicker(trigger);
+    typeKeys(["5", "2", "2"]);
+    expect(edits).toHaveLength(1);
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
+    expect(within(row).getByText("Not a legal next score after 4-2-1")).toBeTruthy();
+  });
+
+  it("notes a score that isn't a legal next score but still saves it", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore({ serving: 4, receiving: 2, server_number: 1 });
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const picker = openScorePicker(screen.getByRole("button", { name: "Score called" }));
+    typeKeys(["5"]);
+    expect(picker.queryByText(/Not a legal next score/)).toBeNull();
+    typeKeys(["3"]);
+    expect(picker.getByText("Not a legal next score after 4-2-1")).toBeTruthy();
+    typeKeys(["1"]);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(
+      observed({ serving: 5, receiving: 3, server_number: 1 }),
+    );
+  });
+
+  it("offers no chips after an Unknown score, keeps a partial score as an invalid draft, and saves a pasted one on blur", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = afterScore(null);
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const trigger = screen.getByRole("button", { name: "Score called" });
+    let picker = openScorePicker(trigger);
+    expect(picker.queryAllByRole("button")).toHaveLength(0);
+    let serving = picker.getByRole<HTMLInputElement>("textbox", { name: "Serving score" });
+    expect(document.activeElement).toBe(serving);
+
+    // Enter with nothing typed and nothing to accept just closes.
+    fireEvent.keyDown(serving, { key: "Enter" });
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
+    expect(edits).toHaveLength(0);
+
+    picker = openScorePicker(trigger);
+    typeKeys(["4", " "]);
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(edits).toHaveLength(0);
+    const receiving = picker.getByRole("textbox", { name: "Receiving score" });
+    expect(receiving.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(receiving);
+    fireEvent.blur(receiving);
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
+    expect(screen.getByTitle("Invalid score").textContent).toBe("4-?-?");
+
+    picker = openScorePicker(trigger);
+    serving = picker.getByRole<HTMLInputElement>("textbox", { name: "Serving score" });
+    expect(serving.value).toBe("4");
+    fireEvent.change(serving, { target: { value: "6-2-1" } });
+    fireEvent.blur(document.activeElement!);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[1]!.score).toEqual(
       observed({ serving: 6, receiving: 2, server_number: 1 }),
     );
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    expect(screen.queryByTitle("Invalid score")).toBeNull();
   });
 
   it.each([
@@ -433,17 +687,17 @@ describe("InspectorPanel", () => {
     render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
     const trigger = screen.getByRole("button", { name: "Score called" });
     clickLikeBrowser(trigger);
-    fireEvent.change(screen.getByRole("textbox", { name: "Score called" }), {
-      target: { value: "3-1-2" },
-    });
+    // A pasted score fills every slot without saving yet.
+    fireEvent.change(document.activeElement!, { target: { value: "3-1-2" } });
+    expect(edits).toHaveLength(0);
 
     clickLikeBrowser(trigger);
     expect(edits).toHaveLength(1);
     expect(edits[0]!.games[0]!.rallies[0]!.score).toEqual(
       observed({ serving: 3, receiving: 1, server_number: 2 }),
     );
-    const score = screen.getByRole("textbox", { name: "Score called" }) as HTMLInputElement;
-    expect(score.value).toBe("3-1-2");
+    const serving = screen.getByRole<HTMLInputElement>("textbox", { name: "Serving score" });
+    expect(serving.placeholder).toBe("3");
   });
 
   it("creates, edits, collapses and clears a Challenge with one edit per change", () => {

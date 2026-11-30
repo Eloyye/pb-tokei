@@ -61,7 +61,7 @@ import {
 import { formatTimecode } from "../lib/frames";
 import { ERROR_KEYS } from "../lib/keymap";
 import type { RuleIssue } from "../lib/ruleChecks";
-import { manualWinner } from "../lib/sideout";
+import { manualWinner, scoreCandidates } from "../lib/sideout";
 import {
   type Fact,
   formatScore,
@@ -69,7 +69,6 @@ import {
   known,
   letsOf,
   observed,
-  parseScore,
   playerName,
   type Roster,
   teamKey,
@@ -80,6 +79,13 @@ import {
 import { ChipGroup, type ChipOption } from "./ChipGroup";
 import { HelpTip } from "./HelpTip";
 import { Panel } from "./Panel";
+import {
+  EMPTY_SLOTS,
+  formatSlots,
+  ScorePicker,
+  type ScoreSlots,
+  savedScoreNote,
+} from "./ScorePicker";
 
 export type InspectorTab = "shot" | "rally";
 export type RallyEditor = "score" | "challenge";
@@ -387,6 +393,11 @@ export function InspectorPanel({
           <RallyTab
             key={`${selection.game}:${selection.rally}`}
             rally={rally}
+            previous={
+              selection.rally === null || selection.rally === 0
+                ? undefined
+                : games[selection.game]?.rallies[selection.rally - 1]
+            }
             gameNumber={games[selection.game]?.number ?? 1}
             roster={roster}
             cursor={cursor.rally}
@@ -680,6 +691,7 @@ function ShotTab({
 
 function RallyTab({
   rally,
+  previous,
   gameNumber,
   roster,
   cursor,
@@ -695,6 +707,8 @@ function RallyTab({
   onSelectIssue,
 }: {
   rally: Rally;
+  /** The Rally before this one in its Game; undefined for Rally 1. */
+  previous: Rally | undefined;
   gameNumber: number;
   roster: Roster;
   cursor: number;
@@ -709,9 +723,11 @@ function RallyTab({
   shotIssues: readonly RuleIssue[];
   onSelectIssue?: (issue: RuleIssue) => void;
 }) {
-  const [invalidScore, setInvalidScore] = useState<{ rally: Rally; text: string } | null>(null);
+  const [invalidScore, setInvalidScore] = useState<{ rally: Rally; slots: ScoreSlots } | null>(
+    null,
+  );
   // Deleting a Rally can leave the next Rally at the same selection index.
-  const scoreDraft = invalidScore?.rally === rally ? invalidScore.text : null;
+  const scoreDraft = invalidScore?.rally === rally ? invalidScore.slots : null;
   if (invalidScore !== null && scoreDraft === null) setInvalidScore(null);
   const labels = useRef<Partial<Record<RallyField, HTMLButtonElement | null>>>({});
   const groups = useRef<Partial<Record<RallyChoiceField, HTMLSpanElement | null>>>({});
@@ -805,6 +821,9 @@ function RallyTab({
     </Row>
   );
   const serverNumber = known(rally.score) ? rally.score.value.server_number : null;
+  const candidates = scoreCandidates(previous);
+  // Shown beside a saved score too, since filling the server number saves and closes the picker.
+  const scoreNote = savedScoreNote(candidates, previous?.score.value ?? null, rally.score.value);
   const calls = (["point", "second_server", "side_out"] as const).map((value) => ({
     value,
     label: REFEREE_CALL_LABELS[value],
@@ -869,13 +888,17 @@ function RallyTab({
         }}
       >
         {editor === "score" ? (
-          <ScoreEditor
-            initial={scoreDraft ?? (rally.score.value === null ? "" : formatScore(rally.score))}
+          <ScorePicker
+            candidates={candidates}
+            current={rally.score.value}
+            previous={previous?.score.value ?? null}
+            initial={scoreDraft ?? EMPTY_SLOTS}
             onSave={(value) => {
               setInvalidScore(null);
               onEdit((c) => setRallyField(c, { field: "score", value }));
             }}
-            onInvalid={(text) => setInvalidScore({ rally, text })}
+            onInvalid={(slots) => setInvalidScore({ rally, slots })}
+            onDiscardDraft={() => setInvalidScore(null)}
             onCancel={() => {
               setInvalidScore(null);
               closeScore(true);
@@ -885,10 +908,13 @@ function RallyTab({
           />
         ) : scoreDraft !== null ? (
           <span className="val invalid-score" title="Invalid score">
-            {scoreDraft}
+            {formatSlots(scoreDraft)}
           </span>
         ) : (
-          <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
+          <>
+            <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
+            {scoreNote && <output className="score-note saved">{scoreNote}</output>}
+          </>
         )}
       </Row>
       {choiceRow("serving_team_id", "Serving Team", rally.serving_team_id, teamOptions)}
@@ -997,78 +1023,6 @@ function shotFieldIndex(field: ShotField): number {
 
 function rallyFieldIndex(field: RallyField): number {
   return RALLY_FIELDS.indexOf(field);
-}
-
-function useAutofocus<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  useEffect(() => {
-    const element = ref.current;
-    element?.focus();
-    // Typing replaces what was there, as in any inline editor.
-    if (element instanceof HTMLInputElement) element.select();
-  }, []);
-  return ref;
-}
-
-function ScoreEditor({
-  initial,
-  onSave,
-  onInvalid,
-  onCancel,
-  onClose,
-  onTab,
-}: {
-  initial: string;
-  onSave: (score: ReturnType<typeof parseScore>) => void;
-  onInvalid: (draft: string) => void;
-  onCancel: () => void;
-  onClose: (restoreFocus: boolean) => void;
-  onTab: (event: KeyboardEvent<HTMLInputElement>, save: () => boolean) => void;
-}) {
-  const input = useAutofocus<HTMLInputElement>();
-  const [draft, setDraft] = useState(initial);
-  const finished = useRef(false);
-  const score = parseScore(draft);
-  const invalid = draft.trim() !== "" && score === null;
-  const save = () => {
-    if (finished.current) return false;
-    if (invalid) {
-      onInvalid(draft);
-      return false;
-    }
-    finished.current = true;
-    onSave(score);
-    return true;
-  };
-  return (
-    <input
-      ref={input}
-      className="rally-score-editor"
-      aria-label="Score called"
-      aria-invalid={invalid}
-      placeholder="e.g. 4-2-1"
-      value={draft}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => {
-        if (save() || invalid) onClose(false);
-      }}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === "Tab") {
-          onTab(event, save);
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          finished.current = true;
-          onCancel();
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          if (save()) onClose(true);
-        }
-      }}
-    />
-  );
 }
 
 function LetRows({
