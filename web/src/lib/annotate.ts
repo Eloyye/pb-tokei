@@ -44,6 +44,7 @@ import {
   isGap,
   isShot,
   known,
+  letsOf,
   newRally,
   newShot,
   observed,
@@ -340,11 +341,17 @@ function lastShotFrame(rally: Rally): number | null {
   return shotsOf(rally).at(-1)?.contact_frame.value ?? null;
 }
 
-function lastLetFrame(rally: Rally): number | null {
-  const last = rally.lets?.findLast(
-    (replay) => replay.end_frame != null || replay.start_frame != null,
-  );
-  return last?.end_frame ?? last?.start_frame ?? null;
+function firstRallyStartAfterLets(lets: readonly Let[]): number | null {
+  const last = lets.findLast((attempt) => attempt.end_frame != null || attempt.start_frame != null);
+  const lastFrame = last?.end_frame ?? last?.start_frame;
+  return lastFrame == null ? null : lastFrame + 1;
+}
+
+function rallyStartProblem(lets: readonly Let[], frame: number | null): string | null {
+  const firstStart = firstRallyStartAfterLets(lets);
+  return firstStart !== null && frame !== null && frame < firstStart
+    ? `A Rally must start after its last Let (frame ${firstStart - 1})`
+    : null;
 }
 
 export type RallyEdge = "start" | "end";
@@ -392,9 +399,9 @@ function rallyEdgeLimits(
     const limit = start && other.end_frame === null ? `the start of ${label}` : label;
     outerReason = `Stopped ${start ? "after" : "before"} ${limit} (frame ${boundary})`;
   }
-  const letEnd = start ? lastLetFrame(rally) : null;
-  if (letEnd !== null && letEnd >= outerFrame) {
-    outerFrame = letEnd + 1;
+  const firstStart = start ? firstRallyStartAfterLets(letsOf(rally)) : null;
+  if (firstStart !== null && firstStart > outerFrame) {
+    outerFrame = firstStart;
     outerReason = `Stopped after this Rally's last Let (frame ${outerFrame})`;
   }
 
@@ -481,13 +488,8 @@ export function rallyStartTarget(
       disabledReason: "Move the playhead to or before this Rally’s end",
     };
   }
-  const letEnd = lastLetFrame(rally);
-  if (letEnd !== null && frame <= letEnd) {
-    return {
-      targetsSelectedRally: true,
-      disabledReason: `A Rally must start after its last Let (frame ${letEnd})`,
-    };
-  }
+  const letProblem = rallyStartProblem(letsOf(rally), frame);
+  if (letProblem) return { targetsSelectedRally: true, disabledReason: letProblem };
   const first = firstShotFrame(rally);
   if (first !== null && frame > first) {
     return {
@@ -1134,51 +1136,60 @@ export function editLet(
   change: Partial<Let> | null,
 ): AnnotateEdit {
   return updateLets(ctx, (lets) => {
-    const replay = lets[index];
-    if (!replay) return lets;
+    const attempt = lets[index];
+    if (!attempt) return null;
     if (change === null) return lets.toSpliced(index, 1);
-    const next = { ...replay, ...change };
+    const next = { ...attempt, ...change };
     if (
-      next.reason === replay.reason &&
-      next.start_frame === replay.start_frame &&
-      next.end_frame === replay.end_frame
+      next.reason === attempt.reason &&
+      next.start_frame === attempt.start_frame &&
+      next.end_frame === attempt.end_frame
     ) {
-      return lets;
+      return null;
     }
     return lets.with(index, next);
   });
 }
 
-function updateLets(ctx: AnnotateContext, change: (lets: Let[]) => Let[]): AnnotateEdit {
+function updateLets(
+  ctx: AnnotateContext,
+  change: (lets: readonly Let[]) => Let[] | null,
+): AnnotateEdit {
   const { game: gameIndex, rally: rallyIndex } = ctx.selection;
   const game = ctx.games[gameIndex];
   const rally = rallyIndex === null ? undefined : game?.rallies[rallyIndex];
   if (!game || !rally || rallyIndex === null) return unchanged(ctx, "Select a Rally first");
-  const current = rally.lets ?? [];
-  const lets = change(current);
-  if (lets === current) return unchanged(ctx, "");
-
-  const lastFrame = Math.min(ctx.lastFrame ?? Infinity, 2 ** 31 - 1);
-  let previous = -1;
-  for (const [index, replay] of lets.entries()) {
-    const start = replay.start_frame ?? replay.end_frame;
-    const end = replay.end_frame ?? replay.start_frame;
-    if (start == null || end == null) continue;
-    const label = `Let ${index + 1}`;
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > lastFrame) {
-      return unchanged(ctx, `${label} frames must be within the video`);
-    }
-    if (end < start) return unchanged(ctx, `${label} ends before it starts`);
-    if (start <= previous) return unchanged(ctx, `${label} must follow the earlier Lets`);
-    if (rally.start_frame !== null && end >= rally.start_frame) {
-      return unchanged(ctx, `${label} must end before the Rally starts`);
-    }
-    previous = end;
-  }
+  const lets = change(letsOf(rally));
+  if (lets === null) return unchanged(ctx, "");
+  const problem = letsProblem(lets, rally.start_frame, ctx.lastFrame);
+  if (problem) return unchanged(ctx, problem);
 
   // Lets describe attempts before this Rally, so editing them leaves its recorded facts alone.
   const rallies = game.rallies.with(rallyIndex, { ...rally, lets });
   return { ...unchanged(ctx, ""), games: ctx.games.with(gameIndex, { ...game, rallies }) };
+}
+
+/** Input feedback for Let frames. The server also validates them in model.py's _check_let_frames. */
+function letsProblem(
+  lets: readonly Let[],
+  rallyStart: number | null,
+  lastVideoFrame: number | null | undefined,
+): string | null {
+  const lastFrame = Math.min(lastVideoFrame ?? Infinity, 2 ** 31 - 1);
+  let previous = -1;
+  for (const [index, attempt] of lets.entries()) {
+    const start = attempt.start_frame ?? attempt.end_frame;
+    const end = attempt.end_frame ?? attempt.start_frame;
+    if (start == null || end == null) continue;
+    const label = `Let ${index + 1}`;
+    if (end < start) return `${label} ends before it starts`;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > lastFrame) {
+      return `${label} frames must be within the video`;
+    }
+    if (start <= previous) return `${label} must follow the earlier Lets`;
+    previous = end;
+  }
+  return rallyStartProblem(lets, rallyStart);
 }
 
 // --- Shots --------------------------------------------------------------------------------

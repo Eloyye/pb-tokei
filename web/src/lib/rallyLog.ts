@@ -2,6 +2,7 @@ import type {
   Certainty,
   CourtPoint,
   Game,
+  Let,
   MatchDetail,
   MatchPlayer,
   ObservationGap,
@@ -99,6 +100,10 @@ export function isGap(entry: RallyEntry | undefined): entry is ObservationGap {
 
 export function shotsOf(rally: Rally): Shot[] {
   return rally.entries.filter(isShot);
+}
+
+export function letsOf(rally: Rally): readonly Let[] {
+  return rally.lets ?? [];
 }
 
 /** A Rally's frames are known. Unseen Rallies have neither start nor end. */

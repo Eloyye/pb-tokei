@@ -1126,15 +1126,43 @@ def test_opening_a_log_without_lets_adds_the_table_and_preserves_rallies(tmp_pat
         assert log.get_games(match.id) == match.games
 
 
+def test_saving_a_match_accepts_adjacent_let_bounds_and_replaces_lets(log: RallyLog) -> None:
+    match = small_match()
+    (game,) = match.games
+    first, *rest = game.rallies
+    lets = (
+        Let(LetReason.UNKNOWN, start_frame=96),
+        Let(LetReason.OBSTRUCTION, 97, 97),
+        Let(LetReason.UNKNOWN),
+        Let(LetReason.REFEREE_STOPPAGE, 98, 99),
+    )
+    recorded_game = replace(game, rallies=(replace(first, lets=lets), *rest))
+    match = replace(match, games=(recorded_game,))
+
+    log.save_match(match)
+    assert log.load_match(match.id).games == (recorded_game,)
+
+    edited_game = replace(game, rallies=(replace(first, lets=lets[1:2]), *rest))
+    log.save_match(replace(match, games=(edited_game,)))
+    assert log.load_match(match.id).games == (edited_game,)
+
+
 @pytest.mark.parametrize(
     ("start_frame", "lets", "message"),
     [
+        (None, (Let(LetReason.UNKNOWN, start_frame=-1),), "before frame 0"),
         (None, (Let(LetReason.UNKNOWN, end_frame=-1),), "before frame 0"),
         (None, (Let(LetReason.UNKNOWN, 10, 9),), "before it starts"),
         (None, (Let(LetReason.UNKNOWN, end_frame=2**31),), "too large to store"),
         (None, (Let(LetReason.UNKNOWN, 10), Let(LetReason.UNKNOWN, end_frame=9)), "earlier Let"),
         (None, (Let(LetReason.UNKNOWN, 0, 10), Let(LetReason.UNKNOWN, 10)), "earlier Let"),
+        (
+            None,
+            (Let(LetReason.UNKNOWN, 5, 6), Let(LetReason.UNKNOWN), Let(LetReason.UNKNOWN, 5)),
+            "earlier Let",
+        ),
         (10, (Let(LetReason.UNKNOWN, 9, 10),), "before the Rally starts"),
+        (10, (Let(LetReason.UNKNOWN, start_frame=10),), "before the Rally starts"),
     ],
 )
 def test_invalid_let_frames_are_rejected(

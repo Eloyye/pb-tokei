@@ -978,7 +978,7 @@ describe("Workspace Shot and Rally deselection", () => {
     click("Add Let");
     await waitFor(() => expect(latest()).toEqual([added]));
     click("Set Let 1 start from the playhead");
-    expect(screen.getByText("Let 1 must end before the Rally starts")).toBeTruthy();
+    expect(screen.getByText("A Rally must start after its last Let (frame 120)")).toBeTruthy();
     expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1);
     fireEvent.click(
       within(screen.getByRole("radiogroup", { name: "Let 1 reason" })).getByRole("radio", {

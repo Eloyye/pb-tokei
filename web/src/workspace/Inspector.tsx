@@ -67,6 +67,7 @@ import {
   formatScore,
   isShot,
   known,
+  letsOf,
   observed,
   parseScore,
   playerName,
@@ -942,7 +943,7 @@ function RallyTab({
           }}
         />
       )}
-      <LetRows lets={rally.lets ?? []} onEdit={onEdit} />
+      <LetRows lets={letsOf(rally)} onEdit={onEdit} />
       {choiceRow(
         "winner_id",
         "Winner",
@@ -1091,13 +1092,13 @@ function LetRows({
       </Row>
       {lets.length > 0 && (
         <div className="insp-subrows">
-          {lets.map((replay, index) => {
+          {lets.map((attempt, index) => {
             const label = `Let ${index + 1}`;
             return (
               <Row key={label} label={label} cursor={false} readOnly chips>
                 <ChipGroup
                   label={`${label} reason`}
-                  fact={observed(replay.reason)}
+                  fact={observed(attempt.reason)}
                   options={LET_REASON_OPTIONS}
                   onChoose={(reason) => {
                     if (reason !== null) onEdit((ctx) => editLet(ctx, index, { reason }));
@@ -1106,7 +1107,7 @@ function LetRows({
                 />
                 {(["start", "end"] as const).map((edge) => {
                   const field = `${edge}_frame` as const;
-                  const frame = replay[field];
+                  const frame = attempt[field];
                   return (
                     <span className="let-frame" key={edge}>
                       <button
