@@ -18,6 +18,12 @@ It is stored in the Rally Log, like Play Segments, Calibrations, Player anchors 
 
 Keeping both means a disagreement between the Referee Call and the scoreboard is not resolved away at entry time: the winner follows the higher-priority Referee Call, and the scoreboard's reading is still there for the rule checks (#13) to flag the mismatch.
 
+### 3. Winner in play and explicit clears survive inference
+
+The Rally Inspector stores the operator's Winner in play as a nullable Team ID (`manual_winner_id`). When Annotate resolves the effective `winner_id` and `winner_source`, it checks Challenge, Referee Call, scoreboard, next Serve, then play. Within play, the manual observation takes precedence over the winner inferred from the last Shot's Error. Storing the manual observation independently preserves it when higher-priority evidence wins.
+
+The Rally Log records which of Serving Team, Server, and Returner the operator cleared with a chip (`cleared_start_fields`). Those facts stay Unknown across reloads, side-out pre-fill, and inference from the Serve and Return. Setting a value removes that field from the list. The chip edit and its cleared state are part of the same undo step.
+
 ## Considered Options
 
 - **Keep `status` in the browser (`localStorage`)**: rejected. Progress would not survive another browser or machine, and Home could not show it.
@@ -27,5 +33,6 @@ Keeping both means a disagreement between the Referee Call and the scoreboard is
 ## Consequences
 
 - Older Rally Logs migrate in `schema.py:migrate`: `rallies` is rebuilt with `scoreboard_winner_id` Unknown, and `status = 'in_progress'` for a Rally that already has Shots, Observation Gaps, a Challenge, or any known score, Serving Team, Server, Returner, Referee Call or winner; otherwise `'empty'`.
+- The chip migration copies legacy Observed winners from play to `manual_winner_id`. Existing Rallies start with an empty list of explicit clears.
 - `RallyLog.replace_games` rewrites only a Match's `shot_positions`, `observation_gaps`, `shots`, `rallies` and `games`, so the Annotate workspace autosaves Rally edits without touching Play Segments, Calibrations, Player anchors or Team ends. It and `save_match` check that Game and Rally numbers are unique and positive, frames are in order, and every Team and Player belongs to the Match.
 - Event Processing reads `scoreboard_winner_id` only through rule checks; the winner it uses is `winner_id`.

@@ -3467,8 +3467,8 @@ fieldset.transport-group {
   cursor: pointer;
 }
 
-/* The label's button covers the row; controls inside the row sit above it. */
-.insp-row button.lbl::after {
+/* Legacy row controls expand the label's hit area to the whole row. */
+.insp-row:not(.chip-row) button.lbl::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -3476,7 +3476,6 @@ fieldset.transport-group {
 
 .insp-row select,
 .rally-score-editor,
-.rally-choices,
 .insp-row .keys,
 .insp-row .help-tip-btn {
   position: relative;
@@ -3670,37 +3669,84 @@ fieldset.transport-group {
   color: var(--fail);
 }
 
-.rally-choices {
-  display: grid;
-  gap: 1px;
-  width: fit-content;
+.insp-row.chip-row,
+.chip-row-value,
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.insp-row.chip-row {
+  cursor: default;
+}
+
+.chip-row .lbl-cell {
+  flex: 0 0 88px;
+}
+
+.chip-row-value {
+  flex: 1 1 max-content;
+  min-width: 0;
+}
+
+.chip-row .badge {
+  flex-basis: 100%;
+}
+
+.chip-group {
+  gap: 4px;
   max-width: 100%;
-  margin-top: 3px;
-  padding: 3px;
+}
+
+.choice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 1px 6px;
   border: 1px solid var(--line-2);
   border-radius: 4px;
   background: var(--raised);
-}
-
-.insp-row:has(.rally-choices) {
-  align-items: start;
-}
-
-.rally-choices button {
-  padding: 3px 6px;
-  border: 0;
-  border-radius: 2px;
-  background: transparent;
+  color: var(--dim);
   text-align: left;
   cursor: pointer;
 }
 
-.rally-choices button[aria-checked="true"] {
-  background: var(--accent-soft);
+.chip-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.rally-choices button:hover {
-  background: var(--hover);
+.choice-chip .swatch,
+.winner-caption .swatch {
+  margin-right: 4px;
+}
+
+.choice-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.choice-chip[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.choice-chip.cert-inferred .chip-label {
+  font-style: italic;
+}
+
+.choice-chip.dimmed {
+  opacity: 0.7;
+}
+
+.winner-caption {
+  color: var(--dim);
+  overflow-wrap: anywhere;
 }
 
 .insp-form .btns {

@@ -4,11 +4,18 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import type { Challenge, Game, Rally, Ruling, Shot, WinnerSource } from "../api/client";
+import type {
+  Challenge,
+  Game,
+  Rally,
+  RefereeCall,
+  Ruling,
+  Shot,
+  WinnerSource,
+} from "../api/client";
 import {
   type AnnotateContext,
   type AnnotateEdit,
@@ -16,8 +23,6 @@ import {
   cycleContactZone,
   cycleSettled,
   ERROR_LABELS,
-  INLINE_RALLY_FIELDS,
-  type InlineRallyField,
   markRallyInProgress,
   RALLY_FIELDS,
   REFEREE_CALL_LABELS,
@@ -52,6 +57,7 @@ import {
   type Fact,
   formatScore,
   isShot,
+  known,
   observed,
   parseScore,
   playerName,
@@ -61,12 +67,27 @@ import {
   UNKNOWN,
   zoneForPoint,
 } from "../lib/rallyLog";
-import { navigateMenu } from "./ContextMenu";
+import { ChipGroup, type ChipOption } from "./ChipGroup";
 import { HelpTip } from "./HelpTip";
 import { Panel } from "./Panel";
 
 export type InspectorTab = "shot" | "rally";
-export type RallyEditor = InlineRallyField | "challenge";
+export type RallyEditor = "score" | "challenge";
+
+const RALLY_EDITOR_TAB_ORDER: readonly ("score" | RallyChoiceField)[] = [
+  "score",
+  "serving_team_id",
+  "server_id",
+  "returner_id",
+  "winner_id",
+  "scoreboard_winner_id",
+];
+
+const REFEREE_CALL_SHORTCUTS: Record<RefereeCall, { hint: string; key: string }> = {
+  point: { hint: "⇧P", key: "Shift+P" },
+  second_server: { hint: "⇧2", key: "Shift+2" },
+  side_out: { hint: "⇧X", key: "Shift+X" },
+};
 
 const WINNER_SOURCE_LABELS: Record<WinnerSource, string> = {
   challenge: "Challenge",
@@ -109,6 +130,7 @@ function Row({
   issues,
   triggerProps,
   readOnly = false,
+  chips = false,
 }: {
   label: string;
   help?: ReactNode;
@@ -117,24 +139,26 @@ function Row({
   children: ReactNode;
   keys?: ReactNode;
   issues?: readonly RuleIssue[];
-  triggerProps?: Pick<
-    ComponentPropsWithRef<"button">,
-    "ref" | "onKeyDown" | "onMouseDown" | "tabIndex" | "aria-haspopup" | "aria-expanded"
-  >;
+  triggerProps?: Pick<ComponentPropsWithRef<"button">, "ref" | "onKeyDown" | "tabIndex">;
   readOnly?: boolean;
+  chips?: boolean;
 }) {
   return (
-    <div className={`insp-row ${cursor ? "cursor" : ""} ${readOnly ? "ro" : ""}`}>
+    <div
+      className={`insp-row ${cursor ? "cursor" : ""} ${readOnly ? "ro" : ""} ${chips ? "chip-row" : ""}`}
+    >
       <span className="lbl-cell">
         {readOnly ? (
           <span className="lbl">{label}</span>
         ) : (
-          // The label's button covers the whole row (CSS), so clicking anywhere on it works.
           <button
             type="button"
             className="lbl"
             aria-pressed={cursor}
-            onClick={onClick}
+            onClick={(event) => {
+              if (chips && event.detail > 0) event.currentTarget.blur();
+              onClick?.();
+            }}
             {...triggerProps}
           >
             {label}
@@ -142,8 +166,8 @@ function Row({
         )}
         {help}
       </span>
-      <span>{children}</span>
-      {keys ?? <span />}
+      <span className={chips ? "chip-row-value" : undefined}>{children}</span>
+      {!chips && (keys ?? <span />)}
       {issues?.map((issue) => (
         <div key={issue.id} className={`badge ${issue.severity}`}>
           {issue.message}
@@ -316,13 +340,17 @@ function playerLabel(roster: Roster, id: string): ReactNode {
 
 function teamLabel(roster: Roster, id: string): ReactNode {
   const team = teamKey(roster, id);
-  const names = teamPlayers(roster, id).map((p) => p.name.split(" ").at(-1));
+  const names = teamPlayers(roster, id).map((p) => surname(p.name));
   return (
     <>
       {team && <span className={`swatch team-${team}`} />}
       {names.join(" / ")}
     </>
   );
+}
+
+function surname(name: string): string {
+  return name.trim().split(/\s+/).at(-1) || name;
 }
 
 function ShotTab({
@@ -587,13 +615,6 @@ function ShotTab({
   );
 }
 
-function nextInlineEditor(field: InlineRallyField, event: KeyboardEvent) {
-  event.stopPropagation();
-  const next = INLINE_RALLY_FIELDS[INLINE_RALLY_FIELDS.indexOf(field) + (event.shiftKey ? -1 : 1)];
-  if (next) event.preventDefault();
-  return next;
-}
-
 function RallyTab({
   rally,
   gameNumber,
@@ -627,16 +648,17 @@ function RallyTab({
   // Deleting a Rally can leave the next Rally at the same selection index.
   const scoreDraft = invalidScore?.rally === rally ? invalidScore.text : null;
   if (invalidScore !== null && scoreDraft === null) setInvalidScore(null);
-  const triggers = useRef<Partial<Record<InlineRallyField, HTMLButtonElement>>>({});
+  const labels = useRef<Partial<Record<RallyField, HTMLButtonElement | null>>>({});
+  const groups = useRef<Partial<Record<RallyChoiceField, HTMLSpanElement | null>>>({});
   const at = rallyFieldIndex;
   const issuesFor = (field: RallyField) => issues.filter((i) => i.field === field);
   const openEditor = (field: RallyEditor) => {
     onCursor(at(field));
     onOpenEditor(field);
   };
-  const closeEditor = (field: InlineRallyField, restoreFocus: boolean) => {
-    onCloseEditor(field);
-    if (restoreFocus) triggers.current[field]?.focus();
+  const closeScore = (restoreFocus: boolean) => {
+    onCloseEditor("score");
+    if (restoreFocus) labels.current.score?.focus();
   };
   const row = (field: RallyField) => ({
     cursor: cursor === at(field),
@@ -646,77 +668,102 @@ function RallyTab({
       else onCursor(at(field));
     },
   });
-  const inlineRow = (
-    field: InlineRallyField,
-  ): Pick<ComponentPropsWithRef<typeof Row>, "cursor" | "issues" | "onClick" | "triggerProps"> => {
-    // Clicking an open dropdown's row collapses it (#152). Its mousedown keeps focus in the menu,
-    // so the menu's blur can't close it just before the click would reopen it.
-    const menuOpen = editor === field && field !== "score";
-    return {
-      ...row(field),
-      onClick: () => {
-        if (menuOpen) closeEditor(field, true);
-        else openEditor(field);
-      },
-      triggerProps: {
+  const tabBetweenEditors = (
+    field: "score" | RallyChoiceField,
+    event: KeyboardEvent,
+    saveScore?: () => void,
+  ) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    event.stopPropagation();
+    const next =
+      RALLY_EDITOR_TAB_ORDER[RALLY_EDITOR_TAB_ORDER.indexOf(field) + (event.shiftKey ? -1 : 1)];
+    if (!next) return;
+    event.preventDefault();
+    if (next === "score") {
+      openEditor(next);
+      return;
+    }
+    if (saveScore) {
+      saveScore();
+      closeScore(false);
+    }
+    onCursor(at(next));
+    groups.current[next]?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus();
+  };
+  const teamOptions = [roster.teamA, roster.teamB].map((value) => ({
+    value,
+    label: teamLabel(roster, value),
+  }));
+  const playerOptions = roster.players.map(({ id, name, team }) => ({
+    value: id,
+    title: name,
+    label: (
+      <>
+        <span className={`swatch team-${team}`} />
+        {surname(name)}
+      </>
+    ),
+  }));
+  const choiceRow = (
+    field: RallyChoiceField,
+    label: string,
+    fact: Fact<string>,
+    options: readonly ChipOption<string>[],
+    caption?: ReactNode,
+  ) => (
+    <Row
+      label={label}
+      {...row(field)}
+      chips
+      triggerProps={{
         ref: (button) => {
-          if (button) triggers.current[field] = button;
-          else delete triggers.current[field];
-        },
-        tabIndex: editor === field ? -1 : undefined,
-        "aria-haspopup": field === "score" ? undefined : "menu",
-        "aria-expanded": field === "score" ? undefined : editor === field,
-        onMouseDown: (event) => {
-          if (menuOpen) event.preventDefault();
+          labels.current[field] = button;
         },
         onKeyDown: (event) => {
-          if (event.key === "Tab") {
-            const next = nextInlineEditor(field, event);
-            if (next) openEditor(next);
-          } else if (event.key === "Enter" || event.key === " ") {
-            event.stopPropagation();
-          }
+          if (event.key === "Tab") tabBetweenEditors(field, event);
         },
-      },
-    };
-  };
-  const teamOptions = [roster.teamA, roster.teamB].map((id) => ({
-    id,
-    label: teamPlayers(roster, id)
-      .map((p) => p.name)
-      .join(" / "),
-  }));
-  const playerOptions = roster.players.map(({ id, name }) => ({ id, label: name }));
-  const choiceRow = (field: RallyChoiceField, label: string, display: ReactNode) => (
-    <Row label={label} {...inlineRow(field)}>
-      {display}
-      {editor === field && (
-        <RallyChoices
-          label={field === "winner_id" ? "Winner in play" : label}
-          value={field === "winner_id" ? manualWinner(rally) : rally[field].value}
-          options={field === "server_id" || field === "returner_id" ? playerOptions : teamOptions}
-          onChoose={(value) => {
-            onEdit((c) => setRallyField(c, { field, value }));
-            closeEditor(field, true);
-          }}
-          onClose={(restoreFocus) => closeEditor(field, restoreFocus)}
-          onTab={(event) => {
-            const next = nextInlineEditor(field, event);
-            if (next) openEditor(next);
-          }}
-        />
-      )}
+      }}
+    >
+      <ChipGroup
+        label={field === "winner_id" ? "Winner in play" : label}
+        fact={fact}
+        options={options}
+        groupRef={(group) => {
+          groups.current[field] = group;
+        }}
+        onChoose={(value) => {
+          onCursor(at(field));
+          onEdit((ctx) => setRallyField(ctx, { field, value }));
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Tab") tabBetweenEditors(field, event);
+          else if (event.key === "Escape") {
+            event.preventDefault();
+            labels.current[field]?.focus();
+          }
+        }}
+      />
+      {caption}
     </Row>
   );
-  const call = rally.referee_call.value;
+  const serverNumber = known(rally.score) ? rally.score.value.server_number : null;
+  const calls = (["point", "second_server", "side_out"] as const).map((value) => ({
+    value,
+    label: REFEREE_CALL_LABELS[value],
+    shortcut: REFEREE_CALL_SHORTCUTS[value],
+    dimmed:
+      (serverNumber === 1 && value === "side_out") ||
+      (serverNumber === 2 && value === "second_server"),
+  }));
+  const manual = manualWinner(rally);
   const winnerId = rally.winner_id.value;
   const winner = winnerId !== null && (
-    <>
-      {teamLabel(roster, winnerId)}
+    <span className="winner-caption">
+      → {teamLabel(roster, winnerId)}
       {rally.winner_source && (
         <span className="dimmed"> · {WINNER_SOURCE_LABELS[rally.winner_source]}</span>
       )}
-    </>
+    </span>
   );
   const shots = rally.entries.filter((e) => e.type === "shot").length;
   const frames =
@@ -747,7 +794,22 @@ function RallyTab({
           {frames}
         </span>
       </Row>
-      <Row label="Score called" {...inlineRow("score")} keys={<Keys keys={["⇧S"]} />}>
+      <Row
+        label="Score called"
+        {...row("score")}
+        onClick={() => openEditor("score")}
+        keys={<Keys keys={["⇧S"]} />}
+        triggerProps={{
+          ref: (button) => {
+            labels.current.score = button;
+          },
+          tabIndex: editor === "score" ? -1 : undefined,
+          onKeyDown: (event) => {
+            if (event.key === "Tab") tabBetweenEditors("score", event);
+            else if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+          },
+        }}
+      >
         {editor === "score" ? (
           <ScoreEditor
             initial={scoreDraft ?? (rally.score.value === null ? "" : formatScore(rally.score))}
@@ -758,16 +820,10 @@ function RallyTab({
             onInvalid={(text) => setInvalidScore({ rally, text })}
             onCancel={() => {
               setInvalidScore(null);
-              closeEditor("score", true);
+              closeScore(true);
             }}
-            onClose={(restoreFocus) => closeEditor("score", restoreFocus)}
-            onTab={(event, save) => {
-              const next = nextInlineEditor("score", event);
-              if (next) {
-                save();
-                openEditor(next);
-              }
-            }}
+            onClose={closeScore}
+            onTab={(event, save) => tabBetweenEditors("score", event, save)}
           />
         ) : scoreDraft !== null ? (
           <span className="val invalid-score" title="Invalid score">
@@ -777,32 +833,19 @@ function RallyTab({
           <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
         )}
       </Row>
-      {choiceRow(
-        "serving_team_id",
-        "Serving Team",
-        <FactValue fact={rally.serving_team_id} format={(id) => teamLabel(roster, id)} />,
-      )}
-      {choiceRow(
-        "server_id",
-        "Server",
-        <FactValue fact={rally.server_id} format={(id) => playerLabel(roster, id)} />,
-      )}
-      {choiceRow(
-        "returner_id",
-        "Returner",
-        <FactValue fact={rally.returner_id} format={(id) => playerLabel(roster, id)} />,
-      )}
-      <Row
-        label="Referee Call"
-        {...row("referee_call")}
-        keys={
-          <Keys
-            keys={["⇧P", "⇧2", "⇧X"]}
-            lit={call === null ? [] : [{ point: "⇧P", second_server: "⇧2", side_out: "⇧X" }[call]]}
-          />
-        }
-      >
-        <FactValue fact={rally.referee_call} format={(v) => REFEREE_CALL_LABELS[v]} />
+      {choiceRow("serving_team_id", "Serving Team", rally.serving_team_id, teamOptions)}
+      {choiceRow("server_id", "Server", rally.server_id, playerOptions)}
+      {choiceRow("returner_id", "Returner", rally.returner_id, playerOptions)}
+      <Row label="Referee Call" {...row("referee_call")} chips>
+        <ChipGroup
+          label="Referee Call"
+          fact={rally.referee_call}
+          options={calls}
+          onChoose={(value) => {
+            onCursor(at("referee_call"));
+            onEdit((ctx) => setRallyField(ctx, { field: "referee_call", value }));
+          }}
+        />
       </Row>
       <Row label="Challenge" {...row("challenge")} keys={<Keys keys={["⇧C"]} />}>
         {rally.challenge ? (
@@ -826,12 +869,14 @@ function RallyTab({
           }}
         />
       )}
-      {choiceRow("winner_id", "Winner", <FactValue fact={rally.winner_id} format={() => winner} />)}
       {choiceRow(
-        "scoreboard_winner_id",
-        "Scoreboard",
-        <FactValue fact={rally.scoreboard_winner_id} format={(id) => teamLabel(roster, id)} />,
+        "winner_id",
+        "Winner",
+        manual === null ? UNKNOWN : observed(manual),
+        teamOptions,
+        winner,
       )}
+      {choiceRow("scoreboard_winner_id", "Scoreboard", rally.scoreboard_winner_id, teamOptions)}
       <Row
         label="Status"
         {...row("status")}
@@ -990,65 +1035,6 @@ function ScoreEditor({
         }
       }}
     />
-  );
-}
-
-function RallyChoices({
-  label,
-  value,
-  options,
-  onChoose,
-  onClose,
-  onTab,
-}: {
-  label: string;
-  value: string | null;
-  options: readonly { id: string; label: string }[];
-  onChoose: (value: string | null) => void;
-  onClose: (restoreFocus: boolean) => void;
-  onTab: (event: KeyboardEvent) => void;
-}) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const menu = ref.current;
-    (
-      menu?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ??
-      menu?.querySelector("button")
-    )?.focus();
-  }, []);
-  return (
-    <span
-      ref={ref}
-      className="rally-choices"
-      role="menu"
-      aria-label={label}
-      tabIndex={-1}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) onClose(false);
-      }}
-      onKeyDown={(event) => {
-        event.stopPropagation();
-        if (event.key === "Tab") onTab(event);
-        else if (event.key === "Escape") {
-          event.preventDefault();
-          onClose(true);
-        } else navigateMenu(event);
-      }}
-    >
-      {[{ id: null, label: "Unknown" }, ...options].map(({ id, label: name }) => (
-        <button
-          key={id ?? ""}
-          type="button"
-          role="menuitemradio"
-          aria-checked={value === id}
-          tabIndex={-1}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => onChoose(id)}
-        >
-          {name}
-        </button>
-      ))}
-    </span>
   );
 }
 

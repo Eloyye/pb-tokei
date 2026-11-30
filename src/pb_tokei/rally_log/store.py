@@ -58,6 +58,7 @@ from .model import (
     PlaySegment,
     Rally,
     RallyProgress,
+    RallyStartField,
     RallyStatus,
     RefereeCall,
     RosterMismatchError,
@@ -601,7 +602,12 @@ class RallyLog:
                     f"UPDATE rallies SET {column} = ? WHERE match_id = ? AND {column} = ?",
                     [new_player_id, match_id, old_player_id],
                 )
-            for column in ("serving_team_id", "winner_id", "scoreboard_winner_id"):
+            for column in (
+                "serving_team_id",
+                "winner_id",
+                "scoreboard_winner_id",
+                "manual_winner_id",
+            ):
                 self._db.execute(
                     f"UPDATE rallies SET {column} = ? WHERE match_id = ? AND {column} = ?",
                     [new_team.id, match_id, old_team_id],
@@ -745,6 +751,7 @@ class RallyLog:
                       WHERE r.serving_team_id = tm.id
                          OR r.winner_id = tm.id
                          OR r.scoreboard_winner_id = tm.id
+                         OR r.manual_winner_id = tm.id
                   )
                   AND NOT EXISTS (SELECT 1 FROM team_ends te WHERE te.near_team_id = tm.id)
                 """,
@@ -1658,6 +1665,8 @@ def _rally_row(rally: Rally) -> list[Any]:
         None if rally.winner_source is None else rally.winner_source.value,
         *_fact(rally.scoreboard_winner_id),
         rally.status.value,
+        rally.manual_winner_id,
+        [field.value for field in rally.cleared_start_fields],
     ]
 
 
@@ -1692,6 +1701,8 @@ def _read_rally(
         scoreboard_winner,
         scoreboard_winner_c,
         status,
+        manual_winner,
+        cleared_start_fields,
     ) = row
     challenge = None
     if has_challenge:
@@ -1715,6 +1726,8 @@ def _read_rally(
         entries=entries,
         scoreboard_winner_id=_read(scoreboard_winner, scoreboard_winner_c, TeamId),
         status=RallyStatus(status),
+        manual_winner_id=None if manual_winner is None else TeamId(manual_winner),
+        cleared_start_fields=tuple(RallyStartField(field) for field in cleared_start_fields),
     )
 
 
