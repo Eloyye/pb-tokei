@@ -28,7 +28,6 @@ from enum import StrEnum
 from pb_tokei.rally_log.model import (
     ContactKind,
     MatchRoster,
-    Ruling,
     ShotClass,
     Zone,
     zone_for_point,
@@ -42,6 +41,8 @@ from .derived import (
     ExchangeOutcome,
     ShotType,
     TeamStatus,
+    error_is_hitter,
+    is_overturned,
     resolve_attack_exchange,
 )
 
@@ -200,15 +201,24 @@ class _Context:
 
 
 def _lost_on(ctx: _Context, shot: DerivedShot) -> bool:
-    """Whether the Rally's last Shot, known not to be a Winner, lost it with its hitter's Error
-    (recorded, or a call overturned against it)."""
-    challenge = ctx.derived.rally.challenge
-    overturned = challenge is not None and challenge.ruling.value is Ruling.OVERTURNED
-    return shot.shot.error is not None or overturned
+    """Whether a last Shot that was judged a non-Winner ended in its hitter's Error."""
+    return shot.shot.error is not None or is_overturned(ctx.derived.rally)
+
+
+def _unattributed_error(ctx: _Context, shot: DerivedShot) -> bool:
+    error = shot.shot.error
+    return (
+        ctx.is_last_shot(shot)
+        and error is not None
+        and not is_overturned(ctx.derived.rally)
+        and error_is_hitter(error, shot.hitter_id) is not True
+    )
 
 
 def _rally_ending(ctx: _Context) -> _Verdict | None:
     shot, reply = ctx.shot, ctx.reply
+    if _unattributed_error(ctx, shot):
+        return _UNDECIDED
     if shot.is_winner is None:
         return _UNDECIDED
     if shot.is_winner:
@@ -219,6 +229,11 @@ def _rally_ending(ctx: _Context) -> _Verdict | None:
         return (_DISADVANTAGE, OutcomeReason.ERROR) if _lost_on(ctx, shot) else _UNDECIDED
     if reply is None:
         return _UNDECIDED  # an Observation Gap, or a Shot by the same Team, comes next
+    if _unattributed_error(ctx, reply):
+        # An observed Overhead independently makes the preceding Soft Shot a Popup.
+        if shot.shot_type is not ShotType.SERVE and shot.is_popup is True:
+            return None
+        return _UNDECIDED
     if reply.is_winner is None:
         return _UNDECIDED
     if reply.is_winner:
