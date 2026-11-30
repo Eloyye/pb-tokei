@@ -816,6 +816,64 @@ describe("Workspace Shot and Rally deselection", () => {
     }
   });
 
+  it("toggles Challenge with Shift+C and undoes the Clear, Ruling and creation separately", async () => {
+    const games = sampleGames();
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    const toggle = () => fireEvent.keyDown(container, { key: "C", code: "KeyC", shiftKey: true });
+    const undo = () => fireEvent.keyDown(container, { key: "z", metaKey: true });
+    const saves = apiMocks.replaceGames.mock.calls;
+    const latest = () => saves.at(-1)?.[1][0]?.rallies[0]?.challenge;
+
+    toggle();
+    const trigger = screen.getByRole("button", { name: "Challenge", expanded: true });
+    expect(document.activeElement).toBe(trigger);
+    await waitFor(() => expect(latest()).toMatchObject({ ruling: { value: null } }));
+    toggle();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    toggle();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(
+      within(screen.getByRole("radiogroup", { name: "Ruling" })).getByRole("radio", {
+        name: "Upheld",
+      }),
+    );
+    await waitFor(() => expect(latest()?.ruling).toEqual(observed("upheld")));
+    fireEvent.click(screen.getByRole("button", { name: "Clear Challenge" }));
+    await waitFor(() => expect(latest()).toBeNull());
+
+    undo();
+    await waitFor(() => expect(latest()?.ruling).toEqual(observed("upheld")));
+    undo();
+    await waitFor(() => expect(latest()).toMatchObject({ ruling: { value: null } }));
+    undo();
+    await waitFor(() => expect(latest()).toBeNull());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps Error number shortcuts, including repeated Kitchen Fault and zero to clear", async () => {
+    const { container } = renderAnnotateWorkspace();
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    const press = (key: string) => fireEvent.keyDown(container, { key, code: `Digit${key}` });
+    const panel = within(screen.getByRole("tabpanel"));
+    const players = () => within(panel.getByRole("radiogroup", { name: "Error's Player" }));
+
+    press("3");
+    expect(screen.getByRole("radio", { name: "Kitchen 3", checked: true })).toBeTruthy();
+    expect(players().getByRole("radio", { name: "Bright", checked: true })).toBeTruthy();
+    press("3");
+    expect(players().getByRole("radio", { name: "Johns", checked: true })).toBeTruthy();
+    press("0");
+    expect(screen.queryByRole("radiogroup", { name: "Error's Player" })).toBeNull();
+    expect(
+      within(screen.getByRole("radiogroup", { name: "Error" })).queryByRole("radio", {
+        checked: true,
+      }),
+    ).toBeNull();
+  });
+
   it("refocuses an invalid score with Shift+S after blur, and drops the draft on Rally selection", async () => {
     const games = sampleGames();
     games[0]!.rallies.push({

@@ -1077,11 +1077,27 @@ export function setRallyField(ctx: AnnotateContext, change: RallyFieldEdit): Ann
   return edit;
 }
 
-/** `Shift+C`: records the Challenge (null clears it). */
+export const EMPTY_CHALLENGE: Challenge = {
+  challenger_id: UNKNOWN,
+  original_call: UNKNOWN,
+  ruling: UNKNOWN,
+};
+
+/** Records the Challenge (null clears it) and recomputes the effective Winner. */
 export function setChallenge(ctx: AnnotateContext, challenge: Challenge | null): AnnotateEdit {
   const edit = editRally(ctx, (r) => ({ ...r, challenge }));
   if (!edit.message) edit.message = challenge ? "Challenge recorded" : "Challenge cleared";
   return edit;
+}
+
+export function setChallengeField<K extends keyof Challenge>(
+  ctx: AnnotateContext,
+  field: K,
+  fact: Challenge[K],
+): AnnotateEdit {
+  const challenge = selectedRally(ctx.games, ctx.selection)?.challenge;
+  if (!challenge) return unchanged(ctx, "No Challenge to change");
+  return setChallenge(ctx, { ...challenge, [field]: fact });
 }
 
 // --- Shots --------------------------------------------------------------------------------
@@ -1392,12 +1408,15 @@ export function setError(ctx: AnnotateContext, kind: ErrorKind | null): Annotate
 }
 
 /** Sets the Error's Player directly (Inspector). */
-export function setErrorPlayer(ctx: AnnotateContext, playerId: string): AnnotateEdit {
+export function setErrorPlayer(ctx: AnnotateContext, playerId: string | null): AnnotateEdit {
   return editShot(
     ctx,
     (s) =>
       s.error
-        ? { ...s, error: { ...s.error, player_id: observed(playerId) } }
+        ? {
+            ...s,
+            error: { ...s.error, player_id: playerId === null ? UNKNOWN : observed(playerId) },
+          }
         : "No Error to change",
     () => `Error's Player: ${playerName(ctx.roster, playerId)}`,
   );

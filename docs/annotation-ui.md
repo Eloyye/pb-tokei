@@ -168,7 +168,7 @@ Each row has three parts: label, value, then key hints on the right. A key hint 
   - Erne (`E`)
   - ATP (`T`)
   - Landing (click the court, or click the ground bounce on the Monitor video; `Alt`+click over a Player)
-  - Error (`1`–`5`, `0` clears). The Error's Player defaults to the hitter, except for a Body Hit, where it is the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between the opponents and `3` again between the hitter and partner; the row's picker sets any Player.
+  - Error. Click a kind chip or press `1`–`5`. Click the selected kind again or press `0` to clear the Error. The Player defaults to the hitter, or for a Body Hit to the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between opponents and `3` again between the hitter and partner. The Player chips set or clear the attribution.
 - Positions at contact, with a **Sync from tracking** button that re-pulls Player Tracking for the Shot (undoable): one row per Player with Team swatch, name, `(x, |y| ft, Zone)` in certainty style, and a clickable Settled badge (`Settled` / `Moving` / `Unknown`, ADR 0012).
 - Derived, computed and never stored: Shot Type, Rally Phase, Team Status, labeled "Derived · computed, never stored".
 
@@ -179,13 +179,11 @@ Each row has three parts: label, value, then key hints on the right. A key hint 
 - Click a chip to set Serving Team, Server, Returner, Referee Call, Winner in play, or Scoreboard. Click the selected chip again to clear it. A solid selection is Observed and an italic selection is Inferred. Each click is one undo step. Clicking the row label moves the field cursor. From the Score called editor, `Tab` / `Shift+Tab` move between the inline editors. Arrow keys move between focused chips and `Enter` or `Space` activates one.
 - When you clear Serving Team, Server, or Returner with a chip, it stays Unknown until you set it again or undo the clear.
 - Referee Call chips show `Shift+P`, `Shift+2`, and `Shift+X`. The call ruled out by the Score called is dimmed and can still be recorded.
-- Challenge (`Shift+C` opens an inline form: challenger, original call from presets or free text, ruling, and Clear Challenge)
+- Click Challenge or press `Shift+C` to expand or collapse it. Opening a Rally's first Challenge records it with Unknown facts. Challenger, Original call and Ruling chips apply immediately. Choose **Other…** and enter text, then press `Enter` or leave the input to record the call. `Esc` in the input discards pending text. **Clear** removes the Challenge.
 - The Winner caption shows the effective Winner and its source (Challenge, Referee Call, scoreboard, next Serve, or seen in play). The Winner chips record the manual Winner in play. If no manual pick exists, the last Shot's Error can also supply an Inferred winner seen in play.
 - Scoreboard reading (stored apart from the winner, ADR 0013)
 - Status
 - Shot issues in this Rally (#13): clickable rows (`Shot <N|?>: <message>`) that select the Shot, seek to its contact frame, switch to the Shot tab, and focus the offending field
-
-In the Challenge form, `Enter` saves and `Esc` cancels. Other shortcuts are off while an editor has focus.
 
 **Field cursor.** The last field set keeps focus (blue row highlight). `Tab` / `Shift+Tab` move it. `C` acts on it. No other key depends on the cursor.
 
@@ -348,7 +346,7 @@ This is the Annotate and Review keymap. **Today** marks the inputs that work in 
 | Delete Shot or Observation Gap | `Backspace` | ✓ (in Calibrate: remove the Play Segment) |
 | Cycle certainty of focused field | `C` | ✓ (in Calibrate, `C` confirms a Landmark) |
 | Referee Call: point / second server / side out (again clears) | `Shift+P` / `Shift+2` / `Shift+X` | ✓ |
-| Record a Challenge | `Shift+C` | ✓ |
+| Expand or collapse Challenge | `Shift+C` | ✓ |
 | Mark Rally Done (Review: accept), go to next | `Enter` | ✓ in Annotate |
 | Close a popup or inline form; otherwise cancel Player placement (Annotate), then deselect the Shot, then the Rally | `Esc` | ✓ |
 | Next / previous low-confidence field (Review) | `N` / `Shift+N` | planned (in Calibrate, `N` starts a new Calibration) |
