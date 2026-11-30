@@ -10,11 +10,31 @@ Statistics on professional side-out-scored doubles pickleball (PPA, APP, MLP), d
 A pro event on the PPA or APP tour, or an MLP event, containing many Matches.
 _Avoid_: Event
 
+**Rulebook**:
+The named set of playing rules a Tournament was played under, such as `ppa-2025`: whether a net-cord Serve is a Let, what a failed Challenge costs, and what a Technical Foul does to the score. Each Tournament stores its Rulebook; rules checks and Inferred facts read it, and it never changes what was recorded.
+_Avoid_: ruleset, tour rules
+
 **Match**:
 A contest between two Teams, made of one or more Games.
 
 **Game**:
 One scored game within a Match, played with side-out scoring. A Game spans a stretch of the video, and each Rally belongs to the Game whose span holds it.
+
+**Adjustment**:
+A change to a Game's state made outside any Rally: a Technical Foul, a Score Correction, a Retirement or a Forfeit. It sits between two Rallies of its Game (or before the first) and names the Team it applies to; its effect on the score follows from the Rulebook, except a Score Correction, which states the corrected score.
+_Avoid_: penalty (only one kind of Adjustment), incident
+
+**Technical Foul**:
+An Adjustment for a conduct or administrative violation by a Team, outside any Rally; the Rulebook says whether it costs the Team a point or gives one to its opponents.
+
+**Score Correction**:
+An Adjustment in which the referee fixes a wrong score or server number.
+
+**Retirement**:
+An Adjustment in which a Team stops playing, ending the Game and the Match.
+
+**Forfeit**:
+An Adjustment in which a Team does not play or is defaulted.
 
 **Franchise**:
 An MLP club of four or more Players that fields different Teams in different Matches.
@@ -29,8 +49,12 @@ The doubles category of a Match or Team, derived from its Players' genders: Men'
 _Avoid_: Event, division
 
 **Rally**:
-Everything from a Serve until the ball is dead; the unit every stat is counted in. Its frames start when the Server begins the service motion (the ball drop or backswing) and end on the frame the ball becomes dead: the second bounce on one side, the first bounce out, the ball staying on the hitter's side of the net, the ball hitting a Player, or the fault itself. The Referee Call, any Challenge and its review, and the celebration afterwards fall outside those frames. A Rally stopped before the ball is dead and replayed (a stray ball, a referee stoppage) is not a Rally; only the replay is recorded.
+Everything from a Serve until the ball is dead; the unit every stat is counted in. Its frames start when the Server begins the service motion (the ball drop or backswing) and end on the frame the ball becomes dead: the second bounce on one side, the first bounce out, the ball staying on the hitter's side of the net, the ball hitting a Player, or the fault itself. The Referee Call, any Challenge and its review, and the celebration afterwards fall outside those frames. A Rally stopped before the ball is dead and replayed (a stray ball, a referee stoppage, a net-cord Serve under a Rulebook that calls it a let) is not a Rally; it is recorded as a Let on the replay.
 _Avoid_: Point (for a Rally in general), exchange
+
+**Let**:
+A Rally attempt stopped and replayed, recorded on the Rally that was finally played, with its reason: Service Net-Cord, Obstruction (a stray ball or object on court), Referee Stoppage, or Unknown. There is no limit to how many Lets a Rally has, and a Let never counts in Rally stats.
+_Avoid_: replay (that is the Rally after the Let)
 
 **Point**:
 A Rally that changes the score; under side-out scoring, only a Rally won by the Serving Team.
@@ -39,7 +63,7 @@ A Rally that changes the score; under side-out scoring, only a Rally won by the 
 What the referee announces when a Rally ends: "point" (the Serving Team won), "second server" or "side out" (the Receiving Team won).
 
 **Challenge**:
-A Player's request to review a call, ending in a ruling that either upholds the call or overturns it and changes who won the Rally.
+A Player's request to review a call, ending in a ruling that either upholds the call or overturns it and changes who won the Rally. What an upheld (failed) Challenge costs the challenging Team follows from the Rulebook and is never recorded separately.
 
 **Winner in play**:
 The Team the operator saw win the Rally on court. A Referee Call or Challenge can give the Rally a different effective winner.
@@ -163,10 +187,24 @@ _Avoid_: smash
 A Shot that goes in or hits an opponent, and that no opponent returns with the paddle.
 
 **Error**:
-Anything a Player does that loses the Rally for their Team: a Shot into the net or out, a kitchen fault, a double hit, or being hit by the ball; if a Player touches a ball and misses, the miss is that Player's Error.
+Anything a Player does that loses the Rally for their Team: a Shot into the net or out, a kitchen fault, a double hit, being hit by the ball, touching or crossing the net, a fault at the Serve, or volleying before the two bounces; if a Player touches a ball and misses, the miss is that Player's Error. It is recorded on the Rally's last Shot, and its Player need not be that Shot's hitter; it counts toward the Shot's own stats only when they are the same Player.
 
 **Error Kind**:
-What an Error was: Net, Out, Kitchen Fault, Double Hit, or Body Hit (the Player was hit by the ball).
+What an Error was: Net, Out, Kitchen Fault, Double Hit, Body Hit (the Player was hit by the ball), Net Touch, Net Plane, Service Fault, or Two-Bounce.
+
+**Net Touch**:
+An Error Kind: a Player's paddle, body or clothing touches the net or post while the ball is live.
+
+**Net Plane**:
+An Error Kind: a Player or their paddle crosses into the opponents' side while the ball is live, except a follow-through after contact on their own side or a ball that spins back over the net.
+_Avoid_: over the net
+
+**Service Fault**:
+An Error Kind: any fault at the Serve other than where the ball lands, by either Team: an illegal motion, an illegal drop, a foot fault, or a Player out of position (the wrong Server, serving side or Returner). A Serve landing in the kitchen or outside the service court is Out.
+_Avoid_: illegal serve
+
+**Two-Bounce**:
+An Error Kind: a Player volleys the Serve or the Return, before it has bounced.
 
 **Shot Outcome**:
 Whether a Shot left the hitter's Team better placed (Advantage), worse placed (Disadvantage), or neither (Neutral), judged over the opponent's reply and the Team's follow-up.
@@ -189,6 +227,10 @@ _Avoid_: Bert
 **ATP**:
 A flag on a Shot that passes around the net post rather than over the net.
 _Avoid_: around the post
+
+**Net Cord**:
+A flag on a Shot that touches the top of the net on its way over. On the Serve, the Rulebook decides whether it is a Let or in play.
+_Avoid_: let (that is the replay, not the touch)
 
 **Crossover**:
 A Shot a Player hits from their partner's part of the court: past the point halfway between the two Players where they stood at the opponents' Shot before it.
