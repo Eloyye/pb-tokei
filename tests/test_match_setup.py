@@ -101,6 +101,9 @@ def test_rulebook_in_match_setup_api(client: TestClient, db: Path) -> None:
     }
 
     ids = stored_player_ids(db)
+    conflict = client.post("/api/matches", json={**form(existing_ids=ids), "rulebook": "ppa-2026"})
+    assert conflict.status_code == 422, conflict.text
+    assert "already uses Rulebook 'ppa-2025'" in conflict.json()["detail"]
     later = client.post("/api/matches", json=form(existing_ids=ids))
     assert later.status_code == 201, later.text
     later_url = f"/api/matches/{later.json()['id']}"

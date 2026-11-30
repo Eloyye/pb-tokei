@@ -37,7 +37,12 @@ type Step =
   | { stage: "edit" }
   | { stage: "confirm-edit"; affectedMatches: number }
   | { stage: "conflict"; conflict: ExactNameConflict; message: string }
-  | { stage: "confirm-merge"; conflict: ExactNameConflict; affectedMatches: number };
+  | {
+      stage: "confirm-merge";
+      conflict: ExactNameConflict;
+      affectedMatches: number;
+      targetRulebook?: string;
+    };
 
 export type EditRecordScope = "match" | "global";
 
@@ -186,6 +191,7 @@ export function EditRecordDialog({
         stage: "confirm-merge",
         conflict,
         affectedMatches: preview.affected_matches,
+        targetRulebook: "tournament" in preview ? preview.tournament.rulebook : undefined,
       });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -462,6 +468,14 @@ export function EditRecordDialog({
                 </>
               )}
             </p>
+            {record.kind === "tournament" &&
+              step.targetRulebook &&
+              step.targetRulebook !== record.rulebook && (
+                <p className="edit-dialog-warning">
+                  Moved Matches will change Rulebook from <strong>{record.rulebook}</strong> to{" "}
+                  <strong>{step.targetRulebook}</strong>.
+                </p>
+              )}
             <p>
               Merge <strong>{record.name}</strong> into <strong>{step.conflict.name}</strong> and
               delete <strong>{record.name}</strong>? This can't be undone.

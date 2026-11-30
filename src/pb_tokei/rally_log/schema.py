@@ -511,8 +511,6 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
 
 
 def _migrate_tournament_rulebooks(db: duckdb.DuckDBPyConnection) -> None:
-    from pb_tokei.rulebooks import latest_rulebook
-
     if db.execute(
         "SELECT 1 FROM duckdb_columns() WHERE table_name = 'tournaments' "
         "AND column_name = 'rulebook'"
@@ -520,15 +518,20 @@ def _migrate_tournament_rulebooks(db: duckdb.DuckDBPyConnection) -> None:
         return
     # Legacy table renames can leave a dangling reference even after outgoing FKs are gone.
     _clear_ghost_foreign_keys(db)
-    defaults = [latest_rulebook(tour).id for tour in Tour]
-    cases = " ".join(f"WHEN '{tour.value}' THEN ?" for tour in Tour)
+    # Pin the Tour defaults at the introduction of Rulebooks. Future catalog entries only
+    # change the default for newly created Tournaments.
     db.execute("BEGIN TRANSACTION")
     try:
         db.execute(tournaments_table("tournaments_migrated"))
         db.execute(
-            f"INSERT INTO tournaments_migrated (id, name, tour, rulebook) "
-            f"SELECT id, name, tour, CASE tour {cases} END FROM tournaments",
-            defaults,
+            """
+            INSERT INTO tournaments_migrated (id, name, tour, rulebook)
+            SELECT id, name, tour, CASE tour
+                WHEN 'ppa' THEN 'ppa-2026'
+                WHEN 'app' THEN 'app-2025'
+                WHEN 'mlp' THEN 'mlp-2026'
+            END FROM tournaments
+            """
         )
         db.execute("DROP TABLE tournaments")
         db.execute("ALTER TABLE tournaments_migrated RENAME TO tournaments")

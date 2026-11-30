@@ -539,6 +539,38 @@ describe("EditMatchPage", () => {
     );
   });
 
+  it("shows both Rulebooks before confirming a Tournament merge", async () => {
+    const match = makeDetail({ rulebook: "ppa-2025" });
+    const target = ROSTER.tournaments[1]!;
+    vi.mocked(getMatch).mockResolvedValue(match);
+    vi.mocked(updateTournament).mockRejectedValueOnce(
+      new ApiError(409, "Tournament already exists", { id: target.id, name: target.name }),
+    );
+    vi.mocked(mergeTournament).mockResolvedValueOnce({
+      tournament: target,
+      affected_matches: 2,
+      dry_run: true,
+    });
+
+    renderEditPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: `Edit Tournament ${match.tournament}` }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: target.name } });
+    fireEvent.click(dialog.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await dialog.findByRole("button", { name: `Merge into "${target.name}"` }));
+    expect(await dialog.findByText(/Moved Matches will change Rulebook/)).toHaveProperty(
+      "textContent",
+      "Moved Matches will change Rulebook from ppa-2025 to ppa-2026.",
+    );
+    expect(mergeTournament).toHaveBeenCalledExactlyOnceWith(
+      match.tournament_id,
+      { into: target.id },
+      { dryRun: true, rallyLog: PATH },
+    );
+  });
+
   it("requires typing the Tournament name before deleting a Match with Rallies", async () => {
     const router = renderEditPage();
     await screen.findByRole("heading", { name: "Edit Match" });

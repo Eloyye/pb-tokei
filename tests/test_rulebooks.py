@@ -6,6 +6,10 @@ from pb_tokei.rally_log import Score
 from pb_tokei.rulebooks import RULEBOOKS, ChallengeContext, ChallengeCost
 
 
+def test_app_challenge_penalty_is_unconfirmed() -> None:
+    assert RULEBOOKS["app-2025"].failed_challenge is None
+
+
 @pytest.mark.parametrize(
     ("rulebook_id", "offender_serving", "score", "expected"),
     [

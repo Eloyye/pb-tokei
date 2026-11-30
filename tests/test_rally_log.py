@@ -69,6 +69,7 @@ from pb_tokei.rally_log import (
     team_end_at,
     zone_for_y,
 )
+from pb_tokei.rulebooks import RULEBOOKS
 
 TOURNAMENT = Tournament(TournamentId(new_id()), "Test Open", Tour.PPA, "ppa-2026")
 
@@ -80,7 +81,9 @@ SERVERS = Team(TeamId(new_id()), (P1.id, P2.id))
 RECEIVERS = Team(TeamId(new_id()), (P3.id, P4.id))
 
 
-def test_migration_writes_tour_defaults_to_legacy_tournaments(tmp_path: Path) -> None:
+def test_migration_writes_pinned_tour_defaults_to_legacy_tournaments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "legacy.duckdb"
     with duckdb.connect(str(path)) as db:
         db.execute("CREATE TABLE tournaments (id UUID PRIMARY KEY, name VARCHAR, tour VARCHAR)")
@@ -89,12 +92,15 @@ def test_migration_writes_tour_defaults_to_legacy_tournaments(tmp_path: Path) ->
             [(new_id(), tour.upper(), tour.value) for tour in Tour],
         )
 
+    newer = replace(RULEBOOKS["ppa-2026"], first_year=2027)
+    monkeypatch.setitem(RULEBOOKS, newer.id, newer)
     with RallyLog.open(path) as log:
         assert {t.tour: t.rulebook for t in log.list_tournaments()} == {
             Tour.PPA: "ppa-2026",
             Tour.APP: "app-2025",
             Tour.MLP: "mlp-2026",
         }
+        assert all(RULEBOOKS[t.rulebook].tour is t.tour for t in log.list_tournaments())
     with duckdb.connect(str(path), read_only=True) as db:
         assert db.execute("SELECT tour, rulebook FROM tournaments ORDER BY tour").fetchall() == [
             ("app", "app-2025"),
