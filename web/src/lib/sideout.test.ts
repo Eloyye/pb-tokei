@@ -191,7 +191,7 @@ describe("winner resolution", () => {
     const fromError = resolveWinner(ROSTER, errored, undefined);
     // Inferred from the Error, so it is recomputed rather than kept as if typed by hand.
     expect(fromError).toEqual({ winner_id: inferred("B"), winner_source: "play" });
-    const manual = rally(1, { winner_id: observed("A"), winner_source: "play" });
+    const manual = rally(1, { manual_winner_id: "A" });
     expect(resolveWinner(ROSTER, manual, undefined).winner_id).toEqual(observed("A"));
 
     // The Error's Shot is gone: its winner goes too.

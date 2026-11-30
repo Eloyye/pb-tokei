@@ -14,7 +14,7 @@ import {
   setRallyField,
 } from "../lib/annotate";
 import { FIT_COURT } from "../lib/courtView";
-import { inferred, newRally, newShot, numberShots, observed } from "../lib/rallyLog";
+import { inferred, newRally, newShot, numberShots, observed, UNKNOWN } from "../lib/rallyLog";
 import { checkMatch, type RuleIssue } from "../lib/ruleChecks";
 import { ROSTER } from "../lib/testRoster";
 import { wheelEvent } from "../test/wheelEvent";
@@ -145,7 +145,7 @@ function InspectorHarness({
       roster={ROSTER}
       frame={150}
       cursor={cursor}
-      onCursor={(pane, index) => setCursor((current) => ({ ...current, [pane]: index }))}
+      onCursor={(activeTab, index) => setCursor((current) => ({ ...current, [activeTab]: index }))}
       editor={editor}
       onOpenEditor={setEditor}
       onCloseEditor={(field) => setEditor((active) => (active === field ? null : active))}
@@ -168,9 +168,8 @@ function onFirstShot(): AnnotateEdit {
 
 /** Clicks like a browser: mousedown moves focus (unless prevented), then click. */
 function clickLikeBrowser(element: HTMLElement) {
-  // jsdom's focus() fires the focusout React's onBlur listens to.
   if (fireEvent.mouseDown(element)) element.focus();
-  fireEvent.click(element);
+  fireEvent.click(element, { detail: 1 });
 }
 
 describe("InspectorPanel", () => {
@@ -275,61 +274,84 @@ describe("InspectorPanel", () => {
   });
 
   it.each([
-    { label: "Serving Team", field: "serving_team_id", option: "Cara Lee / Dan Kim", id: "B" },
-    { label: "Server", field: "server_id", option: "Ben Johns", id: "a2" },
-    { label: "Returner", field: "returner_id", option: "Dan Kim", id: "b2" },
-    { label: "Winner", field: "winner_id", option: "Anna Bright / Ben Johns", id: "A" },
-    { label: "Scoreboard", field: "scoreboard_winner_id", option: "Cara Lee / Dan Kim", id: "B" },
+    { label: "Serving Team", field: "serving_team_id", option: "Lee / Kim", id: "B" },
+    { label: "Server", field: "server_id", option: "Johns", id: "a2" },
+    { label: "Returner", field: "returner_id", option: "Kim", id: "b2" },
+    { label: "Winner", field: "winner_id", option: "Bright / Johns", id: "A" },
+    { label: "Scoreboard", field: "scoreboard_winner_id", option: "Lee / Kim", id: "B" },
+    { label: "Referee Call", field: "referee_call", option: "Point ⇧P", id: "point" },
   ] as const)(
-    "$label saves a dropdown choice immediately and can clear it",
+    "$label edits and clears on one click, while its label only moves the cursor",
     ({ label, field, option, id }) => {
       const edits: AnnotateEdit[] = [];
       const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
       render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
       const trigger = screen.getByRole("button", { name: label });
-      const menuName = label === "Winner" ? "Winner in play" : label;
-      fireEvent.click(trigger);
-      let menu = screen.getByRole("menu", { name: menuName });
-      expect(within(menu).getByRole("menuitemradio", { name: "Unknown" })).toBeTruthy();
-      fireEvent.click(within(menu).getByRole("menuitemradio", { name: option }));
+      const group = screen.getByRole("radiogroup", {
+        name: label === "Winner" ? "Winner in play" : label,
+      });
+      expect(within(group).queryByRole("radio", { name: "Unknown" })).toBeNull();
+      const chip = within(group).getByRole("radio", { name: option, checked: false });
+
+      clickLikeBrowser(trigger);
+      expect(trigger.getAttribute("aria-pressed")).toBe("true");
+      expect(edits).toHaveLength(0);
+
+      clickLikeBrowser(chip);
       expect(edits).toHaveLength(1);
       const rally = edits[0]!.games[0]!.rallies[0]!;
       expect(rally[field]).toEqual(observed(id));
       expect(rally.score).toEqual(inferred({ serving: 0, receiving: 0, server_number: 2 }));
-      expect(screen.queryByRole("menu")).toBeNull();
+      expect(chip.getAttribute("aria-checked")).toBe("true");
+      expect(chip.classList.contains("cert-observed")).toBe(true);
+      expect(document.activeElement).toBe(document.body);
 
-      fireEvent.click(trigger);
-      menu = screen.getByRole("menu", { name: menuName });
-      expect(within(menu).getByRole("menuitemradio", { name: option, checked: true })).toBeTruthy();
-      fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Unknown" }));
+      clickLikeBrowser(chip);
       expect(edits).toHaveLength(2);
-      const cleared = edits[1]!.games[0]!.rallies[0]!;
-      // Clearing an Observed override lets inference from the Shots run again.
-      expect(cleared[field].certainty).not.toBe("observed");
-      expect(screen.queryByRole("menu")).toBeNull();
+      expect(edits[1]!.games[0]!.rallies[0]![field]).toEqual(UNKNOWN);
+      expect(within(group).queryByRole("radio", { checked: true })).toBeNull();
     },
   );
 
-  it.each(["Serving Team", "Server", "Returner", "Winner", "Scoreboard"])(
-    "%s collapses its open dropdown when its row is clicked again",
-    (label) => {
-      const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
-      render(<InspectorHarness initial={initial} tab="rally" />);
-      const trigger = screen.getByRole("button", { name: label });
-      const menuName = label === "Winner" ? "Winner in play" : label;
-      clickLikeBrowser(trigger);
-      expect(screen.getByRole("menu", { name: menuName })).toBeTruthy();
-      expect(trigger.getAttribute("aria-expanded")).toBe("true");
-
-      clickLikeBrowser(trigger);
-      expect(screen.queryByRole("menu")).toBeNull();
-      expect(trigger.getAttribute("aria-expanded")).toBe("false");
-      expect(document.activeElement).toBe(trigger);
-
-      clickLikeBrowser(trigger);
-      expect(screen.getByRole("menu", { name: menuName })).toBeTruthy();
+  it.each([
+    {
+      score: observed({ serving: 4, receiving: 2, server_number: 1 } as const),
+      dimmed: "Side out ⇧X",
     },
-  );
+    {
+      score: inferred({ serving: 0, receiving: 0, server_number: 2 } as const),
+      dimmed: "Second server ⇧2",
+    },
+    { score: UNKNOWN, dimmed: null },
+  ])("dims only the Referee Call ruled out by the score ($dimmed)", ({ score, dimmed }) => {
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    initial.games[0]!.rallies[0]!.score = score;
+    initial.games[0]!.rallies[0]!.referee_call = inferred("point");
+    render(<InspectorHarness initial={initial} tab="rally" />);
+    const group = screen.getByRole("radiogroup", { name: "Referee Call" });
+    const point = within(group).getByRole("radio", { name: "Point ⇧P", checked: true });
+    expect(point.classList.contains("cert-inferred")).toBe(true);
+    const dimmedChips = within(group)
+      .getAllByRole("radio")
+      .filter((chip) => chip.classList.contains("dimmed"));
+    expect(dimmedChips).toEqual(
+      dimmed === null ? [] : [within(group).getByRole("radio", { name: dimmed })],
+    );
+    const choice = dimmedChips[0] ?? within(group).getByRole("radio", { name: "Side out ⇧X" });
+    clickLikeBrowser(choice);
+    expect(choice.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("clears a lit Server even when the observed Serve would infer the same Player", () => {
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    const rally = initial.games[0]!.rallies[0]!;
+    rally.entries[0] = { ...newShot(120), hitter_id: observed("a2") };
+    rally.server_id = inferred("a2");
+    render(<InspectorHarness initial={initial} tab="rally" />);
+    const group = screen.getByRole("radiogroup", { name: "Server" });
+    clickLikeBrowser(within(group).getByRole("radio", { name: "Johns", checked: true }));
+    expect(within(group).queryByRole("radio", { checked: true })).toBeNull();
+  });
 
   it("saves Score called on blur when its row is clicked again, then reopens it", () => {
     const edits: AnnotateEdit[] = [];
@@ -350,35 +372,33 @@ describe("InspectorPanel", () => {
     expect(score.value).toBe("3-1-2");
   });
 
-  it("moves an open dropdown to another Rally row when that row is clicked", () => {
-    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
-    render(<InspectorHarness initial={initial} tab="rally" />);
-    clickLikeBrowser(screen.getByRole("button", { name: "Server" }));
-    expect(screen.getByRole("menu", { name: "Server" })).toBeTruthy();
-    clickLikeBrowser(screen.getByRole("button", { name: "Returner" }));
-    expect(screen.queryByRole("menu", { name: "Server" })).toBeNull();
-    expect(screen.getByRole("menu", { name: "Returner" })).toBeTruthy();
-  });
-
   it("collapses the open Challenge form on a second row click and discards its draft", () => {
     const onEdit = vi.fn<(edit: AnnotateEdit) => void>();
     const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
     render(<InspectorHarness initial={initial} tab="rally" onEditSpy={onEdit} />);
-    const trigger = screen.getByRole("button", { name: "Challenge" });
+    const trigger = screen.getByRole("button", { name: "Challenge", expanded: false });
     clickLikeBrowser(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const form = screen.getByRole("form", { name: "Challenge" });
     fireEvent.change(within(form).getByLabelText("Original call"), { target: { value: "Out" } });
 
     clickLikeBrowser(trigger);
     expect(screen.queryByRole("form", { name: "Challenge" })).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(onEdit).not.toHaveBeenCalled();
 
     clickLikeBrowser(trigger);
     const reopened = screen.getByRole("form", { name: "Challenge" });
-    expect(within(reopened).getByLabelText("Original call")).toHaveProperty("value", "");
+    const call = within(reopened).getByLabelText("Original call");
+    expect(call).toHaveProperty("value", "");
+    fireEvent.change(call, { target: { value: "In" } });
 
-    clickLikeBrowser(screen.getByRole("button", { name: "Referee Call" }));
-    expect(screen.getByRole("button", { name: "Referee Call", pressed: true })).toBeTruthy();
+    const refereeCall = screen.getByRole("button", { name: "Referee Call" });
+    clickLikeBrowser(refereeCall);
+    expect(refereeCall.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("form", { name: "Challenge" })).toBe(reopened);
+    expect(call).toHaveProperty("value", "In");
+    expect(onEdit).not.toHaveBeenCalled();
   });
 
   it("records a Challenge from its form, and Esc cancels a form", () => {
@@ -403,15 +423,27 @@ describe("InspectorPanel", () => {
     });
   });
 
-  it("shows where the winner came from", () => {
+  it("keeps the Winner in play visible when the Referee Call takes precedence", () => {
     const state = annotated();
+    const selection = { game: 0, rally: 0, entry: null };
+    state.games[0]!.rallies[0]!.serving_team_id = observed("A");
+    state.games[0]!.rallies[0]!.referee_call = observed("side_out");
     const withWinner = setRallyField(
-      { ...state, selection: { game: 0, rally: 0, entry: null }, roster: ROSTER, frame: 0 },
+      { ...state, selection, roster: ROSTER, frame: 0 },
       { field: "scoreboard_winner_id", value: "B" },
     );
     render(<InspectorHarness initial={withWinner} tab="rally" />);
-    const winner = screen.getByRole("button", { name: "Winner" }).closest(".insp-row")!;
-    expect(winner.textContent).toContain("scoreboard");
+    const group = screen.getByRole("radiogroup", { name: "Winner in play" });
+    const manual = within(group).getByRole("radio", { name: "Bright / Johns" });
+    const caption = screen.getByText(/→ Lee \/ Kim/);
+    expect(caption.textContent).toContain("Referee Call");
+    expect(within(group).queryByRole("radio", { checked: true })).toBeNull();
+    clickLikeBrowser(manual);
+    expect(manual.getAttribute("aria-checked")).toBe("true");
+    expect(caption.textContent).toContain("Referee Call");
+    clickLikeBrowser(manual);
+    expect(within(group).queryByRole("radio", { checked: true })).toBeNull();
+    expect(caption.textContent).toContain("Referee Call");
   });
 });
 

@@ -41,6 +41,9 @@ What the referee announces when a Rally ends: "point" (the Serving Team won), "s
 **Challenge**:
 A Player's request to review a call, ending in a ruling that either upholds the call or overturns it and changes who won the Rally.
 
+**Winner in play**:
+The Team the operator saw win the Rally on court. A Referee Call or Challenge can give the Rally a different effective winner.
+
 **Opening**:
 Shots 1 to 5 of a Rally: the Serve, Return, third, fourth and fifth Shots.
 _Avoid_: early rally, first few shots

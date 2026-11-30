@@ -1037,6 +1037,61 @@ def test_rally_status_and_scoreboard_winner_round_trip(log: RallyLog) -> None:
     assert rallies[2].scoreboard_winner_id == UNKNOWN
 
 
+def test_legacy_observed_winner_in_play_moves_to_its_own_field(tmp_path: Path) -> None:
+    path = tmp_path / "legacy_winners.duckdb"
+    match = small_match()
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+        log.replace_games(
+            match.id,
+            (
+                Game(
+                    1,
+                    (
+                        Rally(1, winner_id=observed(SERVERS.id), winner_source=WinnerSource.PLAY),
+                        Rally(2, winner_id=inferred(SERVERS.id), winner_source=WinnerSource.PLAY),
+                        Rally(
+                            3, winner_id=observed(SERVERS.id), winner_source=WinnerSource.CHALLENGE
+                        ),
+                    ),
+                ),
+            ),
+        )
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("ALTER TABLE rallies DROP COLUMN manual_winner_id")
+        conn.execute("ALTER TABLE rallies DROP COLUMN cleared_start_fields")
+    with RallyLog.open(path) as log:
+        (game,) = log.get_games(match.id)
+        first, *others = game.rallies
+        assert first.manual_winner_id == SERVERS.id
+        assert all(r.manual_winner_id is None for r in others)
+        log.replace_games(
+            match.id, (replace(game, rallies=(replace(first, manual_winner_id=None), *others)),)
+        )
+    with RallyLog.open(path) as log:
+        assert log.get_games(match.id)[0].rallies[0].manual_winner_id is None
+
+
+def test_orphan_cleanup_keeps_a_team_referenced_only_by_winner_in_play(tmp_path: Path) -> None:
+    path = tmp_path / "winner_team.duckdb"
+    match = small_match()
+    other_team = Team(TeamId(new_id()), (P1.id, P3.id))
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+        log.save_team(other_team)
+    # Simulate an old Rally Log with a Team reference outside the Match roster.
+    with duckdb.connect(str(path)) as conn:
+        conn.execute(
+            "UPDATE rallies SET manual_winner_id = ? WHERE match_id = ? AND number = 1",
+            [other_team.id, match.id],
+        )
+    with RallyLog.open(path) as log:
+        log.delete_orphans(team_ids=[other_team.id])
+        assert log.get_team(other_team.id) == other_team
+
+
 def test_match_summary_counts_done_and_total_rallies(log: RallyLog) -> None:
     match = small_match()
     log.save_match(match)
@@ -1247,6 +1302,9 @@ def test_replacing_games_checks_every_team_and_player_is_in_the_match(log: Rally
     other_team = Team(TeamId(new_id()), (P1.id, outsider.id))
     log.save_team(other_team)
 
+    with pytest.raises(ValueError, match="winner in play: Team .* is not in Match"):
+        log.replace_games(match.id, (Game(1, (Rally(1, manual_winner_id=other_team.id),)),))
+
     bad_rallies = [
         Rally(1, serving_team_id=observed(other_team.id)),
         Rally(1, winner_id=inferred(other_team.id)),
@@ -1289,7 +1347,9 @@ def test_opening_an_older_database_migrates_rally_status_and_scoreboard(
         # Legacy rallies without status / scoreboard_winner_id.
         conn.execute(
             "CREATE TABLE legacy AS SELECT * EXCLUDE "
-            "(status, scoreboard_winner_id, scoreboard_winner_id_certainty) FROM rallies"
+            "(status, scoreboard_winner_id, scoreboard_winner_id_certainty, manual_winner_id, "
+            "cleared_start_fields) "
+            "FROM rallies"
         )
         conn.execute("DROP TABLE rallies")
         conn.execute("ALTER TABLE legacy RENAME TO rallies")
@@ -1716,7 +1776,10 @@ def _write_legacy_db_with_ghost_fks(path: Path) -> Match:
             )
             """
         )
-        conn.execute("INSERT INTO rallies_migrated SELECT * FROM saved_rallies")
+        conn.execute(
+            "INSERT INTO rallies_migrated "
+            "SELECT * EXCLUDE (manual_winner_id, cleared_start_fields) FROM saved_rallies"
+        )
         conn.execute("ALTER TABLE rallies_migrated RENAME TO rallies")
 
         conn.execute(

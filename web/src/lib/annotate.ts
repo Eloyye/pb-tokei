@@ -7,6 +7,7 @@ import type {
   Parity,
   Rally,
   RallyEntry,
+  RallyStartField,
   RefereeCall,
   Score,
   Shot,
@@ -224,7 +225,7 @@ function editRally(
   const games = withGame(ctx, sel.game, rallies, sel.rally);
   return {
     games,
-    selection: selection ? selection(next) : sel,
+    selection: selection?.(next) ?? sel,
     message: "",
   };
 }
@@ -725,6 +726,7 @@ function splitRallyAt(ctx: AnnotateContext): AnnotateEdit {
     challenge: null,
     winner_id: UNKNOWN,
     winner_source: null,
+    manual_winner_id: null,
     scoreboard_winner_id: UNKNOWN,
     entries: firstEntries,
   };
@@ -736,6 +738,7 @@ function splitRallyAt(ctx: AnnotateContext): AnnotateEdit {
     challenge: rally.challenge,
     winner_id: rally.winner_id,
     winner_source: rally.winner_source,
+    manual_winner_id: rally.manual_winner_id,
     scoreboard_winner_id: rally.scoreboard_winner_id,
     entries: secondEntries,
   };
@@ -1014,30 +1017,30 @@ export function setRefereeCall(ctx: AnnotateContext, call: RefereeCall): Annotat
   const rally = selectedRally(ctx.games, ctx.selection);
   const clearing =
     rally?.referee_call.value === call && rally.referee_call.certainty === "observed";
-  const edit = editRally(ctx, (r) => ({ ...r, referee_call: clearing ? UNKNOWN : observed(call) }));
+  return recordRefereeCall(ctx, clearing ? null : call);
+}
+
+function recordRefereeCall(ctx: AnnotateContext, call: RefereeCall | null): AnnotateEdit {
+  const edit = editRally(ctx, (r) => ({
+    ...r,
+    referee_call: call === null ? UNKNOWN : observed(call),
+  }));
   if (!edit.message)
-    edit.message = clearing ? "Referee Call cleared" : `Referee Call: ${REFEREE_CALL_LABELS[call]}`;
+    edit.message =
+      call === null ? "Referee Call cleared" : `Referee Call: ${REFEREE_CALL_LABELS[call]}`;
   return edit;
 }
 
-export const INLINE_RALLY_FIELDS = [
-  "score",
-  "serving_team_id",
-  "server_id",
-  "returner_id",
-  "winner_id",
-  "scoreboard_winner_id",
-] as const;
-
-export type InlineRallyField = (typeof INLINE_RALLY_FIELDS)[number];
-export type RallyChoiceField = Exclude<InlineRallyField, "score">;
+export type RallyChoiceField = RallyStartField | "winner_id" | "scoreboard_winner_id";
 
 export type RallyFieldEdit =
   | { field: "score"; value: Score | null }
+  | { field: "referee_call"; value: RefereeCall | null }
   | { field: RallyChoiceField; value: string | null };
 
 /** Records one Rally field, then recomputes its dependent facts. */
 export function setRallyField(ctx: AnnotateContext, change: RallyFieldEdit): AnnotateEdit {
+  if (change.field === "referee_call") return recordRefereeCall(ctx, change.value);
   const labels = {
     score: "Score called",
     serving_team_id: "Serving Team",
@@ -1053,14 +1056,22 @@ export function setRallyField(ctx: AnnotateContext, change: RallyFieldEdit): Ann
       if (formatScore(rally.score) === formatScore(score)) return `${label} unchanged`;
       return { ...rally, score };
     }
-    const fact = change.value === null ? UNKNOWN : observed(change.value);
     if (change.field === "winner_id") {
-      // Clearing an Observed winner leaves other sources of winner evidence available.
       if (manualWinner(rally) === change.value) return `${label} unchanged`;
-      return { ...rally, winner_id: fact, winner_source: change.value === null ? null : "play" };
+      return { ...rally, manual_winner_id: change.value };
     }
+    const fact = change.value === null ? UNKNOWN : observed(change.value);
     if (sameFact(rally[change.field], fact)) return `${label} unchanged`;
-    return { ...rally, [change.field]: fact };
+    const edited = { ...rally, [change.field]: fact };
+    if (change.field === "scoreboard_winner_id") return edited;
+
+    const cleared = rally.cleared_start_fields ?? [];
+    if (change.value === null)
+      return { ...edited, cleared_start_fields: [...cleared, change.field] };
+    if (cleared.includes(change.field)) {
+      return { ...edited, cleared_start_fields: cleared.filter((field) => field !== change.field) };
+    }
+    return edited;
   });
   if (!edit.message) edit.message = `${label} saved`;
   return edit;
@@ -1725,7 +1736,15 @@ export function cycleCertainty(
   }
   const name = field as "score";
   return finish(rally[name] as Fact<unknown>, (next) =>
-    editRally(ctx, (r) => ({ ...r, [name]: next }) as Rally),
+    editRally(ctx, (r) => {
+      const updated = { ...r, [name]: next } as Rally;
+      if (next.value !== null && r.cleared_start_fields?.some((cleared) => cleared === field)) {
+        updated.cleared_start_fields = r.cleared_start_fields.filter(
+          (cleared) => cleared !== field,
+        );
+      }
+      return updated;
+    }),
   );
 }
 

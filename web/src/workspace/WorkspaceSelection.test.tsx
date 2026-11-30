@@ -752,7 +752,7 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(screen.getByText(/No Rally selected/)).toBeTruthy();
   });
 
-  it("Tabs through the inline Rally editors and undoes each changed field separately", async () => {
+  it("Tabs through the inline Rally editors and undoes each chip click separately", async () => {
     const games = sampleGames();
     const { container } = renderAnnotateWorkspace(games);
     const list = within(container.querySelector<HTMLElement>(".rally-list")!);
@@ -763,7 +763,7 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(document.activeElement).toBe(score);
     fireEvent.change(score, { target: { value: "4-2-1" } });
     fireEvent.keyDown(score, { key: "Tab" });
-    const serving = screen.getByRole("menu", { name: "Serving Team" });
+    const serving = screen.getByRole("radiogroup", { name: "Serving Team" });
     expect(serving.contains(document.activeElement)).toBe(true);
     expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
@@ -772,33 +772,48 @@ describe("Workspace Shot and Rally deselection", () => {
       observed({ serving: 4, receiving: 2, server_number: 1 }),
     );
 
-    const team = within(serving).getByRole("menuitemradio", { name: "Cara Lee / Dan Kim" });
+    const team = within(serving).getByRole("radio", { name: "Lee / Kim" });
     fireEvent.keyDown(document.activeElement!, { key: "End" });
     expect(document.activeElement).toBe(team);
-    fireEvent.click(team);
-    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
-    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.serving_team_id).toEqual(
-      observed("B"),
-    );
 
     for (const name of ["Server", "Returner", "Winner in play", "Scoreboard"]) {
       fireEvent.keyDown(document.activeElement!, { key: "Tab" });
-      expect(screen.getByRole("menu", { name }).contains(document.activeElement)).toBe(true);
+      expect(screen.getByRole("radiogroup", { name }).contains(document.activeElement)).toBe(true);
     }
     fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
     expect(
-      screen.getByRole("menu", { name: "Winner in play" }).contains(document.activeElement),
+      screen.getByRole("radiogroup", { name: "Winner in play" }).contains(document.activeElement),
     ).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Winner" }));
 
-    fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
-    await waitFor(() =>
-      expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, afterScore),
+    team.focus();
+    fireEvent.click(team, { detail: 1 });
+    expect(document.activeElement).toBe(document.body);
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
+    const afterTeam = apiMocks.replaceGames.mock.lastCall![1];
+    expect(afterTeam[0]!.rallies[0]!.serving_team_id).toEqual(observed("B"));
+
+    const call = within(screen.getByRole("radiogroup", { name: "Referee Call" })).getByRole(
+      "radio",
+      {
+        name: "Side out ⇧X",
+      },
     );
-    fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
-    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
+    call.focus();
+    fireEvent.click(call, { detail: 1 });
+    expect(document.activeElement).toBe(document.body);
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(3));
+    expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.referee_call).toEqual(
+      observed("side_out"),
+    );
+
+    for (const expected of [afterTeam, afterScore, games]) {
+      fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+      await waitFor(() =>
+        expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, expected),
+      );
+    }
   });
 
   it("refocuses an invalid score with Shift+S after blur, and drops the draft on Rally selection", async () => {
@@ -824,29 +839,15 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(reopened.value).toBe("invalid");
 
     fireEvent.keyDown(reopened, { key: "Tab" });
-    expect(screen.getByRole("menu", { name: "Serving Team" })).toBeTruthy();
+    expect(
+      screen.getByRole("radiogroup", { name: "Serving Team" }).contains(document.activeElement),
+    ).toBe(true);
     expect(screen.getByTitle("Invalid score").textContent).toBe("invalid");
     fireEvent.click(list.getByRole("button", { name: /R2/ }));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByTitle("Invalid score")).toBeNull();
     expect(openScore().value).toBe("8-3-1");
     expect(apiMocks.replaceGames).not.toHaveBeenCalled();
-  });
-
-  it("closes a dropdown when switching Inspector tabs", async () => {
-    const { container } = renderAnnotateWorkspace();
-    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
-    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
-    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
-    fireEvent.click(screen.getByRole("button", { name: "Server" }));
-    expect(screen.getByRole("menu", { name: "Server" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("tab", { name: "Shot" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
-    expect(screen.getByRole("button", { name: "Server" }).getAttribute("aria-expanded")).toBe(
-      "false",
-    );
-    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it.each([
@@ -856,12 +857,8 @@ describe("Workspace Shot and Rally deselection", () => {
         fireEvent.keyDown(window, { key: "Backspace", code: "Backspace", shiftKey: true }),
     },
     {
-      method: "the Delete button with a dropdown open",
-      remove: () => {
-        fireEvent.click(screen.getByRole("button", { name: "Server" }));
-        expect(screen.getByRole("menu", { name: "Server" })).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-      },
+      method: "the Delete button",
+      remove: () => fireEvent.click(screen.getByRole("button", { name: "Delete" })),
     },
   ])("drops the previous Rally's draft when deleted with $method", async ({ remove }) => {
     const games = sampleGames();

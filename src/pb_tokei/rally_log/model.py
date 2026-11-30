@@ -258,6 +258,14 @@ class RallyStatus(StrEnum):
     DONE = "done"
 
 
+class RallyStartField(StrEnum):
+    """Rally facts that a chip can clear and keep Unknown during inference."""
+
+    SERVING_TEAM = "serving_team_id"
+    SERVER = "server_id"
+    RETURNER = "returner_id"
+
+
 class WinnerSource(StrEnum):
     """Where a Rally's winner came from, highest priority first."""
 
@@ -433,6 +441,9 @@ class Rally:
     # Call and the scoreboard can be compared (ADR 0013).
     scoreboard_winner_id: Fact[TeamId] = _unknown()
     status: RallyStatus = RallyStatus.EMPTY
+    # Winner in play entered by the operator, independent of the effective winner.
+    manual_winner_id: TeamId | None = None
+    cleared_start_fields: tuple[RallyStartField, ...] = ()
 
     @property
     def shots(self) -> tuple[Shot, ...]:
@@ -474,11 +485,9 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
     players = roster.player_ids
     game_numbers: set[int] = set()
 
-    def team(fact: Fact[TeamId], what: str) -> None:
-        if fact.value is not None and fact.value not in teams:
-            raise RosterMismatchError(
-                f"{what}: Team {fact.value} is not in Match {roster.match_id}"
-            )
+    def team(team_id: TeamId | None, what: str) -> None:
+        if team_id is not None and team_id not in teams:
+            raise RosterMismatchError(f"{what}: Team {team_id} is not in Match {roster.match_id}")
 
     def player(fact: Fact[PlayerId], what: str) -> None:
         if fact.value is not None and fact.value not in players:
@@ -521,9 +530,13 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
                         f"{where} ends (frame {rally.end_frame}) before it starts "
                         f"(frame {rally.start_frame})"
                     )
-            team(rally.serving_team_id, f"{where} Serving Team")
-            team(rally.winner_id, f"{where} winner")
-            team(rally.scoreboard_winner_id, f"{where} scoreboard winner")
+            team(rally.serving_team_id.value, f"{where} Serving Team")
+            team(rally.winner_id.value, f"{where} winner")
+            team(rally.scoreboard_winner_id.value, f"{where} scoreboard winner")
+            team(rally.manual_winner_id, f"{where} winner in play")
+            for start_field in rally.cleared_start_fields:
+                if getattr(rally, start_field.value).value is not None:
+                    raise ValueError(f"{where}: cleared {start_field.value} must be Unknown")
             player(rally.server_id, f"{where} Server")
             player(rally.returner_id, f"{where} Returner")
             if rally.challenge is not None:

@@ -1,4 +1,4 @@
-import type { Game, Rally, Score, WinnerSource } from "../api/client";
+import type { Game, Rally, RallyStartField, Score, WinnerSource } from "../api/client";
 import {
   type Fact,
   inferred,
@@ -242,22 +242,26 @@ function learn(roster: Roster, state: WalkState, rally: Rally, box: Box | null):
   }
 }
 
-function keep<T>(current: Fact<T>, next: Fact<T>): Fact<T> {
-  return current.certainty === "observed" ? current : next;
+function canInferStartField(rally: Rally, field: RallyStartField): boolean {
+  return rally[field].certainty !== "observed" && !rally.cleared_start_fields?.includes(field);
 }
 
-/** Replaces every fact that isn't Observed with the expected one. */
+/** Fills start facts unless they are Observed or the operator cleared them. */
 function prefill(rally: Rally, expected: Expected): Rally {
   return {
     ...rally,
-    score: keep(rally.score, expected.score),
-    serving_team_id: keep(rally.serving_team_id, expected.serving_team_id),
-    server_id: keep(rally.server_id, expected.server_id),
-    returner_id: keep(rally.returner_id, expected.returner_id),
+    score: rally.score.certainty === "observed" ? rally.score : expected.score,
+    serving_team_id: canInferStartField(rally, "serving_team_id")
+      ? expected.serving_team_id
+      : rally.serving_team_id,
+    server_id: canInferStartField(rally, "server_id") ? expected.server_id : rally.server_id,
+    returner_id: canInferStartField(rally, "returner_id")
+      ? expected.returner_id
+      : rally.returner_id,
   };
 }
 
-/** Shot 1's Observed hitter is the Server; Shot 2's is the Returner (when not Observed). */
+/** Infer the Serving Team and Server from Shot 1 and Returner from Shot 2 if their hitters are Observed. */
 function syncFromShots(roster: Roster, rally: Rally): Rally {
   let next = rally;
   for (const shot of shotsOf(rally)) {
@@ -266,13 +270,13 @@ function syncFromShots(roster: Roster, rally: Rally): Rally {
     if (hitter.certainty !== "observed" || hitter.value === null) continue;
     if (number === 1) {
       const team = teamOf(roster, hitter.value);
-      if (next.server_id.certainty !== "observed") {
+      if (canInferStartField(next, "server_id")) {
         next = { ...next, server_id: inferred(hitter.value) };
       }
-      if (team !== null && next.serving_team_id.certainty !== "observed") {
+      if (team !== null && canInferStartField(next, "serving_team_id")) {
         next = { ...next, serving_team_id: inferred(team) };
       }
-    } else if (number === 2 && next.returner_id.certainty !== "observed") {
+    } else if (number === 2 && canInferStartField(next, "returner_id")) {
       next = { ...next, returner_id: inferred(hitter.value) };
     }
   }
@@ -315,15 +319,9 @@ function nextServeWinner(roster: Roster, rally: Rally, next: Rally | undefined):
   return null;
 }
 
-/**
- * A winner the operator entered by hand as seen in play: Observed, from `play`.
- * A winner worked out from an Error is stored Inferred instead, so it is recomputed every time and
- * goes away with its Error.
- */
+/** A Winner in play entered by the operator. */
 export function manualWinner(rally: Rally): string | null {
-  return rally.winner_source === "play" && rally.winner_id.certainty === "observed"
-    ? rally.winner_id.value
-    : null;
+  return rally.manual_winner_id ?? null;
 }
 
 /**
@@ -363,7 +361,7 @@ export function resolveWinner(
 /**
  * Brings a Game up to date after an edit: numbers Shots, syncs Server and Returner from Shots 1
  * and 2, resolves every winner, and pre-fills the Rallies after `fromIndex` (forward cascade) for
- * every fact not Observed. Pass -1 to pre-fill all of them.
+ * facts that are neither Observed nor explicitly cleared. Pass -1 to pre-fill all of them.
  */
 export function normalizeGame(game: Game, roster: Roster, fromIndex: number): Game {
   const rallies = game.rallies.map(numberShots);

@@ -1477,6 +1477,8 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         },
         "winner_id": fact(team_b),
         "winner_source": "challenge",
+        "manual_winner_id": team_a,
+        "cleared_start_fields": [],
         "scoreboard_winner_id": fact(team_b),
         "entries": [shot, {"type": "gap", "missing": "odd"}],
     }
@@ -1493,6 +1495,8 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "challenge": None,
         "winner_id": unknown(),
         "winner_source": None,
+        "manual_winner_id": None,
+        "cleared_start_fields": ["server_id"],
         "scoreboard_winner_id": unknown(),
         "entries": [],
     }
@@ -1540,6 +1544,25 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
         },
         {"number": 2, "rallies": []},
     ]
+
+
+def test_games_accept_a_legacy_manual_winner_without_the_chip_fields(
+    client: TestClient, db: Path
+) -> None:
+    match_id = add_match(db)
+    game = a_game(db, match_id)
+    rally = game["rallies"][0]
+    rally.pop("manual_winner_id")
+    rally.pop("cleared_start_fields")
+    rally["winner_id"] = rally["serving_team_id"]
+    rally["winner_source"] = "play"
+
+    response = client.put(f"/api/matches/{match_id}/games", json=[game])
+
+    assert response.status_code == 200
+    saved = response.json()[0]["rallies"][0]
+    assert saved["manual_winner_id"] == rally["winner_id"]["value"]
+    assert saved["cleared_start_fields"] == []
 
 
 def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
