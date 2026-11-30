@@ -166,9 +166,9 @@ Rows show the field label, its value or choices, and any key hints.
     - **Hard:** anything else that isn't a Lob or Overhead.
   - Contact Kind (`V B`)
   - Contact Zone (fills in from the hitter's position and can be set by hand using the Zone chips)
-  - Erne (`E`) and ATP (`T`). Clicking the active chip clears to Unknown. The keys toggle between Yes and No.
+  - Erne (`E`), ATP (`T`), and Net Cord. Clicking the active chip clears to Unknown. The keys toggle between Yes and No.
   - Landing (click the court, or click the ground bounce on the Monitor video; `Alt`+click over a Player)
-  - Error. Click a kind chip or press `1`–`5`. Click the selected kind again or press `0` to clear the Error. The Player defaults to the hitter, or for a Body Hit to the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between opponents and `3` again between the hitter and partner. The Player chips set or clear the attribution.
+  - Error. Click a kind chip or press `1`–`9`. Click the selected kind again or press `0` to clear the Error. The Player defaults to the hitter, or for a Body Hit to the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between opponents and `3` again between the hitter and partner. Repeating the same kind with `6`–`9` keeps the current Error's Player. The Player chips set or clear the attribution.
 - Positions at contact, with a **Sync from tracking** button that re-pulls Player Tracking for the Shot (undoable): one row per Player with Team swatch, name, `(x, |y| ft, Zone)` in certainty style, and a clickable Settled badge (`Settled` / `Moving` / `Unknown`, ADR 0012).
 - Derived, computed and never stored: Shot Type, Rally Phase, Team Status, labeled "Derived · computed, never stored".
 
@@ -340,8 +340,10 @@ This is the Annotate and Review keymap. **Today** marks the inputs that work in 
 | Contact Kind: Volley / Bounce | `V` `B` | ✓ |
 | Swap hitter to partner / to the other Team | `X` / `Shift+H` | ✓ (in Calibrate, `X` clears the selected Landmark) |
 | Toggle Erne / ATP | `E` / `T` | ✓ |
+| Set or clear Net Cord | Click the Net Cord chip | ✓ |
 | Set the selected Shot's landing (ground-plane bounce on mapped frames) | Click Court or Monitor (`Alt`+click Monitor over a Player) | ✓ |
 | Error: Net, Out, Kitchen Fault, Double Hit, Body Hit / clear (repeat `5` / `3` cycles the Player) | `1`–`5` / `0` | ✓ (in Calibrate, `1` / `2` set Main / Sideline View) |
+| Error: Net Touch, Net Plane, Service Fault, Two-Bounce | `6`–`9` | ✓ |
 | Observation Gap after current Shot (a leading gap before any Shot): odd / even; again removes, the other key flips | `G` / `Shift+G` | ✓ |
 | Delete Shot or Observation Gap | `Backspace` | ✓ (in Calibrate: remove the Play Segment) |
 | Cycle certainty of focused field | `C` | ✓ (in Calibrate, `C` confirms a Landmark) |
@@ -355,7 +357,7 @@ This is the Annotate and Review keymap. **Today** marks the inputs that work in 
 
 Premiere's `J/K/L` shuttle is deliberately left out: `L` is Lob, and `Space` plus `[ ]` cover shuttling. Premiere's `I`/`O` move to `Shift+I`/`Shift+O` because `O` is Overhead.
 
-New Shots alternate Teams. Shot 1's hitter defaults to the Rally's Server (else the Serving Team's first Player), Shot 2's to the Returner (else the Receiving Team's first Player), and later Shots' to the first Player of the Team expected to hit, counting odd and even Observation Gaps; all Inferred. `X` picks the partner. Shots 2 and 3 are Inferred to Bounce (the two-bounce rule); the Serve's Contact Kind starts Unknown. New Shots start with no Error and Erne and ATP Observed off. Shot Numbers count 1, 2, ... up to the first Observation Gap and are Unknown after it.
+New Shots alternate Teams. Shot 1's hitter defaults to the Rally's Server (else the Serving Team's first Player), Shot 2's to the Returner (else the Receiving Team's first Player), and later Shots' to the first Player of the Team expected to hit, counting odd and even Observation Gaps; all Inferred. `X` picks the partner. Shots 2 and 3 are Inferred to Bounce (the two-bounce rule); the Serve's Contact Kind starts Unknown. New Shots start with no Error, Erne and ATP Observed off, and Net Cord Unknown. Shot Numbers count 1, 2, ... up to the first Observation Gap and are Unknown after it.
 
 A new Shot snapshots all four Players' positions and Settled facts from Player Tracking (#11) at its contact frame, keeping their certainties, and its Contact Zone follows the hitter's position. Where Tracking hasn't been run, or the frame is unmapped or outside a Play Segment, they stay Unknown: nothing is copied from the previous Shot.
 

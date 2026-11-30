@@ -1028,7 +1028,16 @@ export interface components {
      * ErrorKind
      * @enum {string}
      */
-    ErrorKind: "net" | "out" | "kitchen_fault" | "double_hit" | "body_hit";
+    ErrorKind:
+      | "net"
+      | "out"
+      | "kitchen_fault"
+      | "double_hit"
+      | "body_hit"
+      | "net_touch"
+      | "net_plane"
+      | "service_fault"
+      | "two_bounce";
     /** ExistingPlayerBackfillIn */
     ExistingPlayerBackfillIn: {
       gender: components["schemas"]["Gender"];
@@ -2282,6 +2291,7 @@ export interface components {
       error: components["schemas"]["ErrorIO"] | null;
       hitter_id: components["schemas"]["FactIO_UUID_"];
       landing: components["schemas"]["FactIO_CourtPointIO_"];
+      net_cord?: components["schemas"]["FactIO_bool_"];
       /** Positions */
       positions: {
         [key: string]: components["schemas"]["PlayerPositionIO"];
@@ -2304,6 +2314,8 @@ export interface components {
       | "returns"
       | "return_in"
       | "shot_type_attempts"
+      | "shot_errors"
+      | "errors"
       | "shot_advantage"
       | "shot_disadvantage"
       | "outcome_reason"

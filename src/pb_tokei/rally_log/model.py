@@ -236,6 +236,10 @@ class ErrorKind(StrEnum):
     KITCHEN_FAULT = "kitchen_fault"
     DOUBLE_HIT = "double_hit"
     BODY_HIT = "body_hit"
+    NET_TOUCH = "net_touch"
+    NET_PLANE = "net_plane"
+    SERVICE_FAULT = "service_fault"
+    TWO_BOUNCE = "two_bounce"
 
 
 class RefereeCall(StrEnum):
@@ -405,6 +409,7 @@ class Shot:
     contact_kind: Fact[ContactKind] = _unknown()
     erne: Fact[bool] = _unknown()
     atp: Fact[bool] = _unknown()
+    net_cord: Fact[bool] = _unknown()
     landing: Fact[CourtPoint] = _unknown()
     error: Error | None = None  # set only on the Shot that ended the Rally with an Error
     positions: dict[PlayerId, PlayerPosition] = field(default_factory=dict)

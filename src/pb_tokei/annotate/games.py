@@ -2,7 +2,7 @@
 
 Every fact travels as `{value, certainty}` with `value` null exactly when the certainty is
 Unknown, and a Rally's entries as a list tagged `type: "shot"` or `type: "gap"`. Requests and
-responses share one schema, with defaults for the Rally chip fields added in #155.
+responses share one schema, with defaults for fields older clients can omit.
 """
 
 from __future__ import annotations
@@ -103,6 +103,9 @@ class ShotIO(BaseModel):
     contact_kind: FactIO[ContactKind]
     erne: FactIO[bool]
     atp: FactIO[bool]
+    net_cord: FactIO[bool] = Field(
+        default_factory=lambda: FactIO[bool](value=None, certainty=Certainty.UNKNOWN)
+    )
     landing: FactIO[CourtPointIO]
     error: ErrorIO | None
     positions: dict[UUID, PlayerPositionIO]
@@ -221,6 +224,7 @@ def _shot(s: ShotIO) -> Shot:
         contact_kind=s.contact_kind.to_domain(_same),
         erne=s.erne.to_domain(_same),
         atp=s.atp.to_domain(_same),
+        net_cord=s.net_cord.to_domain(_same),
         landing=s.landing.to_domain(_point),
         error=None
         if s.error is None
@@ -243,6 +247,7 @@ def _shot_io(s: Shot) -> ShotIO:
         contact_kind=FactIO[ContactKind].from_domain(s.contact_kind),
         erne=FactIO[bool].from_domain(s.erne),
         atp=FactIO[bool].from_domain(s.atp),
+        net_cord=FactIO[bool].from_domain(s.net_cord),
         landing=FactIO[CourtPointIO].from_domain(s.landing, _point_io),
         error=None
         if s.error is None

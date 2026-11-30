@@ -1453,6 +1453,7 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "contact_kind": unknown(),
         "erne": fact(False),
         "atp": fact(False),
+        "net_cord": unknown(),
         "landing": fact({"x": 2.5, "y": 17.0}),
         "error": {"kind": fact("body_hit"), "player_id": fact(p3, "inferred")},
         "positions": {
@@ -1501,6 +1502,27 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "entries": [],
     }
     return {"number": 1, "start_frame": 100, "end_frame": 160, "rallies": [framed, unseen]}
+
+
+@pytest.mark.parametrize("kind", ["net_touch", "net_plane", "service_fault", "two_bounce"])
+def test_shot_fault_and_net_cord_round_trip(client: TestClient, db: Path, kind: str) -> None:
+    match_id = add_match(db)
+    game = a_game(db, match_id)
+    rally = game["rallies"][0]
+    shot = rally["entries"][0]
+    rally["entries"] = [shot]
+    shot["error"]["kind"] = fact(kind)
+    shot["net_cord"] = fact(True, "inferred")
+    url = f"/api/matches/{match_id}/games"
+
+    response = client.put(url, json=[game])
+    assert response.status_code == 200
+    assert client.get(url).json() == [game]
+
+    del shot["net_cord"]
+    response = client.put(url, json=[game])
+    assert response.status_code == 200
+    assert response.json()[0]["rallies"][0]["entries"][0]["net_cord"] == unknown()
 
 
 def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:

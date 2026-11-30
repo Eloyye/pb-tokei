@@ -184,6 +184,21 @@ CASES: dict[str, Case] = {
     "own error": case(
         *OPENING, bang(A2, error=net(A2)), judge=2, expect=(DIS, R.ERROR), winner=TEAM_B
     ),
+    "Net Touch by an opponent leaves the last Shot Outcome undecided": case(
+        *OPENING,
+        bang(A2, error=Error(observed(ErrorKind.NET_TOUCH), observed(B2.id))),
+        judge=2,
+        expect=UNDECIDED,
+        winner=TEAM_A,
+    ),
+    "overturned Net Touch uses the final call for the last Shot Outcome": case(
+        *OPENING,
+        bang(A2, error=Error(observed(ErrorKind.NET_TOUCH), observed(B2.id))),
+        judge=2,
+        expect=(DIS, R.ERROR),
+        winner=TEAM_B,
+        challenge=OVERTURNED,
+    ),
     "own error by an overturned call": case(
         *OPENING, bang(A2), judge=2, expect=(DIS, R.ERROR), winner=TEAM_B, challenge=OVERTURNED
     ),
@@ -211,6 +226,14 @@ CASES: dict[str, Case] = {
         *OPENING,
         dink(A2),
         overhead(B1, error=net(B1)),
+        judge=2,
+        expect=(DIS, R.POPUP),
+        winner=TEAM_A,
+    ),
+    "popup by an overhead followed by the replier's partner touching the net": case(
+        *OPENING,
+        dink(A2),
+        overhead(B1, error=Error(observed(ErrorKind.NET_TOUCH), observed(B2.id))),
         judge=2,
         expect=(DIS, R.POPUP),
         winner=TEAM_A,

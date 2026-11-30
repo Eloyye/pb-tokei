@@ -1,3 +1,4 @@
+import type { ErrorKind } from "../api/client";
 import { FPS } from "./frames";
 
 /**
@@ -197,10 +198,7 @@ export type AnnotateAction =
   | { type: "swapPartner" }
   | { type: "switchTeam" }
   | { type: "flag"; flag: "erne" | "atp" }
-  | {
-      type: "error";
-      kind: "net" | "out" | "kitchen_fault" | "double_hit" | "body_hit" | null;
-    }
+  | { type: "error"; kind: ErrorKind | null }
   | { type: "gap"; parity: "odd" | "even" }
   | { type: "deleteEntry" }
   | { type: "cycleCertainty" }
@@ -215,7 +213,11 @@ export const ERROR_KEYS = {
   "3": "kitchen_fault",
   "4": "double_hit",
   "5": "body_hit",
-} as const;
+  "6": "net_touch",
+  "7": "net_plane",
+  "8": "service_fault",
+  "9": "two_bounce",
+} as const satisfies Record<string, ErrorKind>;
 
 /**
  * Annotate's Rally and Shot keys (#12; docs/annotation-ui.md, "Keymap"). Shift combinations are

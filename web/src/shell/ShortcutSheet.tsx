@@ -115,6 +115,7 @@ const GROUPS: [string, [string[], string][]][] = [
       [["X", "⇧H"], "Hitter: partner / other Team"],
       [["E", "T"], "Erne / ATP"],
       [["1", "2", "3", "4", "5"], "Error: Net, Out, Kitchen Fault, Double Hit, Body Hit"],
+      [["6", "7", "8", "9"], "Error: Net Touch, Net Plane, Service Fault, Two-Bounce"],
       [["5 5", "3 3"], "Again: cycle the hit opponent / the faulting Player"],
       [["0"], "Clear the Error"],
       [["G", "⇧G"], "Odd / even Observation Gap after this Shot (again removes)"],

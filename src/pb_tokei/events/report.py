@@ -323,6 +323,10 @@ STAT_DEFINITIONS = {
     Stat.SHOT_TYPE_ATTEMPTS: _StatDefinition(
         "Shot Type attempts", ReportGroup.OTHER, sub_rows=ReportDimension.SHOT_TYPE
     ),
+    Stat.SHOT_ERRORS: _StatDefinition(
+        "Errors by Shot Type", ReportGroup.OTHER, sub_rows=ReportDimension.SHOT_TYPE
+    ),
+    Stat.ERRORS: _StatDefinition("Errors", ReportGroup.OTHER, splits_by=()),
     Stat.SHOT_ADVANTAGE: _StatDefinition(
         "Shot Advantage",
         ReportGroup.OTHER,
