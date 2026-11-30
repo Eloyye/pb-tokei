@@ -280,6 +280,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     winner_source VARCHAR {_one_of("winner_source", WinnerSource)},
     {_fact("scoreboard_winner_id", _TEAM)},
     status VARCHAR NOT NULL {_one_of("status", RallyStatus)},
+    manual_winner_id UUID,
     PRIMARY KEY (match_id, game_number, number)
 )"""
 
@@ -476,6 +477,7 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
 
     _migrate_rally_status(db)
     _migrate_drop_foreign_keys(db)
+    db.execute("ALTER TABLE rallies ADD COLUMN IF NOT EXISTS manual_winner_id UUID")
     _migrate_players(db)
     _migrate_game_bounds(db)
 

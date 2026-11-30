@@ -176,10 +176,10 @@ Each row has three parts: label, value, then key hints on the right. A key hint 
 
 - Frames (`Shift+I` / `Shift+O`)
 - Score called, Serving Team, Server and Returner are pre-filled from side-out logic. Click Score called or press `Shift+S` to edit it inline. `Enter` or leaving the field saves, `Esc` cancels, and invalid input stays red without saving.
-- Click Serving Team, Server, Returner, Winner or Scoreboard to open its dropdown. Choosing a value, including **Unknown**, saves immediately as one undo step. `Tab` / `Shift+Tab` move between these editors, including Score called.
-- Referee Call (`Shift+P` / `Shift+2` / `Shift+X`; the same key again clears it)
+- Click a chip to set Serving Team, Server, Returner, Referee Call, Winner in play, or Scoreboard. Click the selected chip again to clear it. A solid selection is Observed and an italic selection is Inferred. Each click is one undo step. Clicking the row label moves the field cursor. From the Score called editor, `Tab` / `Shift+Tab` move between the inline editors. Arrow keys move between focused chips and `Enter` or `Space` activates one.
+- Referee Call chips show `Shift+P`, `Shift+2`, and `Shift+X`. The call ruled out by the Score called is dimmed and can still be recorded.
 - Challenge (`Shift+C` opens an inline form: challenger, original call from presets or free text, ruling, and Clear Challenge)
-- Winner, with its source: Challenge, Referee Call, scoreboard, next Serve, or seen in play. Seen in play is either a winner entered by hand from the Winner row (Observed) or one Inferred from the last Shot's Error, which is recomputed and goes away with the Error
+- The Winner caption shows the effective Winner and its source (Challenge, Referee Call, scoreboard, next Serve, or seen in play). The Winner chips record the manual Winner in play. If no manual pick exists, the last Shot's Error can also supply an Inferred winner seen in play.
 - Scoreboard reading (stored apart from the winner, ADR 0013)
 - Status
 - Shot issues in this Rally (#13): clickable rows (`Shot <N|?>: <message>`) that select the Shot, seek to its contact frame, switch to the Shot tab, and focus the offending field

@@ -45,6 +45,8 @@ export interface Expected {
   returner_id: Fact<string>;
 }
 
+export type ShotInferredRallyField = Exclude<keyof Expected, "score">;
+
 const NOTHING: Expected = {
   score: UNKNOWN,
   serving_team_id: UNKNOWN,
@@ -258,7 +260,7 @@ function prefill(rally: Rally, expected: Expected): Rally {
 }
 
 /** Shot 1's Observed hitter is the Server; Shot 2's is the Returner (when not Observed). */
-function syncFromShots(roster: Roster, rally: Rally): Rally {
+function syncFromShots(roster: Roster, rally: Rally, clearedField?: ShotInferredRallyField): Rally {
   let next = rally;
   for (const shot of shotsOf(rally)) {
     const number = shot.shot_number.value;
@@ -266,13 +268,21 @@ function syncFromShots(roster: Roster, rally: Rally): Rally {
     if (hitter.certainty !== "observed" || hitter.value === null) continue;
     if (number === 1) {
       const team = teamOf(roster, hitter.value);
-      if (next.server_id.certainty !== "observed") {
+      if (clearedField !== "server_id" && next.server_id.certainty !== "observed") {
         next = { ...next, server_id: inferred(hitter.value) };
       }
-      if (team !== null && next.serving_team_id.certainty !== "observed") {
+      if (
+        team !== null &&
+        clearedField !== "serving_team_id" &&
+        next.serving_team_id.certainty !== "observed"
+      ) {
         next = { ...next, serving_team_id: inferred(team) };
       }
-    } else if (number === 2 && next.returner_id.certainty !== "observed") {
+    } else if (
+      number === 2 &&
+      clearedField !== "returner_id" &&
+      next.returner_id.certainty !== "observed"
+    ) {
       next = { ...next, returner_id: inferred(hitter.value) };
     }
   }
@@ -316,14 +326,16 @@ function nextServeWinner(roster: Roster, rally: Rally, next: Rally | undefined):
 }
 
 /**
- * A winner the operator entered by hand as seen in play: Observed, from `play`.
- * A winner worked out from an Error is stored Inferred instead, so it is recomputed every time and
- * goes away with its Error.
+ * A winner the operator entered by hand as seen in play. Older Rally Logs stored it directly as
+ * an Observed winner from `play`; an Inferred winner from `play` comes from an Error.
  */
 export function manualWinner(rally: Rally): string | null {
-  return rally.winner_source === "play" && rally.winner_id.certainty === "observed"
-    ? rally.winner_id.value
-    : null;
+  return (
+    rally.manual_winner_id ??
+    (rally.winner_source === "play" && rally.winner_id.certainty === "observed"
+      ? rally.winner_id.value
+      : null)
+  );
 }
 
 /**
@@ -365,7 +377,12 @@ export function resolveWinner(
  * and 2, resolves every winner, and pre-fills the Rallies after `fromIndex` (forward cascade) for
  * every fact not Observed. Pass -1 to pre-fill all of them.
  */
-export function normalizeGame(game: Game, roster: Roster, fromIndex: number): Game {
+export function normalizeGame(
+  game: Game,
+  roster: Roster,
+  fromIndex: number,
+  clearedField?: ShotInferredRallyField,
+): Game {
   const rallies = game.rallies.map(numberShots);
   const state: WalkState = { evenRight: new Map() };
   let box: Box | null = null;
@@ -379,10 +396,15 @@ export function normalizeGame(game: Game, roster: Roster, fromIndex: number): Ga
       nextBox = step.box === null ? null : applyBoxStep(step.box, box);
     }
     if (i > fromIndex) rally = prefill(rally, expected);
-    rally = syncFromShots(roster, rally);
+    rally = syncFromShots(roster, rally, i === fromIndex ? clearedField : undefined);
     box = nextBox ?? boxFromServer(state, rally);
     learn(roster, state, rally, box);
-    rally = { ...rally, ...resolveWinner(roster, rally, rallies[i + 1]) };
+    const manual = manualWinner(rally);
+    const winner = resolveWinner(roster, rally, rallies[i + 1]);
+    // Preserve a legacy manual winner when another source takes over the effective winner.
+    if (manual !== null && winner.winner_source !== "play")
+      rally = { ...rally, manual_winner_id: manual };
+    rally = { ...rally, ...winner };
     rallies[i] = rally;
   }
   return { ...game, rallies };

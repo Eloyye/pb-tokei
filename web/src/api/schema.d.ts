@@ -1950,6 +1950,8 @@ export interface components {
       end_frame: number | null;
       /** Entries */
       entries: (components["schemas"]["ShotIO"] | components["schemas"]["GapIO"])[];
+      /** Manual Winner Id */
+      manual_winner_id?: string | null;
       /** Number */
       number: number;
       referee_call: components["schemas"]["FactIO_RefereeCall_"];

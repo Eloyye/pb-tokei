@@ -136,6 +136,7 @@ class RallyIO(BaseModel):
     challenge: ChallengeIO | None
     winner_id: FactIO[UUID]
     winner_source: WinnerSource | None
+    manual_winner_id: UUID | None = None
     scoreboard_winner_id: FactIO[UUID]
     entries: list[EntryIO]
 
@@ -277,6 +278,7 @@ def _rally(r: RallyIO) -> Rally:
         ),
         winner_id=r.winner_id.to_domain(TeamId),
         winner_source=r.winner_source,
+        manual_winner_id=None if r.manual_winner_id is None else TeamId(r.manual_winner_id),
         entries=tuple(
             _shot(e) if isinstance(e, ShotIO) else ObservationGap(e.missing) for e in r.entries
         ),
@@ -306,6 +308,7 @@ def _rally_io(r: Rally) -> RallyIO:
         ),
         winner_id=FactIO[UUID].from_domain(r.winner_id),
         winner_source=r.winner_source,
+        manual_winner_id=r.manual_winner_id,
         scoreboard_winner_id=FactIO[UUID].from_domain(r.scoreboard_winner_id),
         entries=[
             _shot_io(e) if isinstance(e, Shot) else GapIO(type="gap", missing=e.missing)

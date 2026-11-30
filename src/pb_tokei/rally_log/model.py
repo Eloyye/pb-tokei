@@ -433,6 +433,7 @@ class Rally:
     # Call and the scoreboard can be compared (ADR 0013).
     scoreboard_winner_id: Fact[TeamId] = _unknown()
     status: RallyStatus = RallyStatus.EMPTY
+    manual_winner_id: TeamId | None = None  # winner seen in play and entered by the operator
 
     @property
     def shots(self) -> tuple[Shot, ...]:
@@ -474,11 +475,9 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
     players = roster.player_ids
     game_numbers: set[int] = set()
 
-    def team(fact: Fact[TeamId], what: str) -> None:
-        if fact.value is not None and fact.value not in teams:
-            raise RosterMismatchError(
-                f"{what}: Team {fact.value} is not in Match {roster.match_id}"
-            )
+    def team(team_id: TeamId | None, what: str) -> None:
+        if team_id is not None and team_id not in teams:
+            raise RosterMismatchError(f"{what}: Team {team_id} is not in Match {roster.match_id}")
 
     def player(fact: Fact[PlayerId], what: str) -> None:
         if fact.value is not None and fact.value not in players:
@@ -521,9 +520,10 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
                         f"{where} ends (frame {rally.end_frame}) before it starts "
                         f"(frame {rally.start_frame})"
                     )
-            team(rally.serving_team_id, f"{where} Serving Team")
-            team(rally.winner_id, f"{where} winner")
-            team(rally.scoreboard_winner_id, f"{where} scoreboard winner")
+            team(rally.serving_team_id.value, f"{where} Serving Team")
+            team(rally.winner_id.value, f"{where} winner")
+            team(rally.scoreboard_winner_id.value, f"{where} scoreboard winner")
+            team(rally.manual_winner_id, f"{where} winner in play")
             player(rally.server_id, f"{where} Server")
             player(rally.returner_id, f"{where} Returner")
             if rally.challenge is not None:

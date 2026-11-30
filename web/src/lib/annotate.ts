@@ -59,7 +59,7 @@ import {
   UNKNOWN,
   withAllPositions,
 } from "./rallyLog";
-import { manualWinner, normalizeGame } from "./sideout";
+import { manualWinner, normalizeGame, type ShotInferredRallyField } from "./sideout";
 
 /**
  * Rally and Shot entry in the Annotate workspace (#12): every key's edit to the Match's Games as
@@ -193,12 +193,14 @@ function withGame(
   gameIndex: number,
   rallies: Rally[],
   fromIndex: number,
+  clearedField?: ShotInferredRallyField,
 ): Game[] {
   const games = [...ctx.games];
   games[gameIndex] = normalizeGame(
     { ...games[gameIndex]!, rallies: renumberRallies(rallies) },
     ctx.roster,
     fromIndex,
+    clearedField,
   );
   return games;
 }
@@ -207,7 +209,10 @@ function withGame(
 function editRally(
   ctx: AnnotateContext,
   change: (rally: Rally) => Rally | string,
-  selection?: (rally: Rally) => Selection,
+  options: {
+    selection?: (rally: Rally) => Selection;
+    clearedField?: ShotInferredRallyField;
+  } = {},
 ): AnnotateEdit {
   const { selection: sel } = ctx;
   const rally = selectedRally(ctx.games, sel);
@@ -221,10 +226,10 @@ function editRally(
   };
   const rallies = [...ctx.games[sel.game]!.rallies];
   rallies[sel.rally] = next;
-  const games = withGame(ctx, sel.game, rallies, sel.rally);
+  const games = withGame(ctx, sel.game, rallies, sel.rally, options.clearedField);
   return {
     games,
-    selection: selection ? selection(next) : sel,
+    selection: options.selection?.(next) ?? sel,
     message: "",
   };
 }
@@ -725,6 +730,7 @@ function splitRallyAt(ctx: AnnotateContext): AnnotateEdit {
     challenge: null,
     winner_id: UNKNOWN,
     winner_source: null,
+    manual_winner_id: null,
     scoreboard_winner_id: UNKNOWN,
     entries: firstEntries,
   };
@@ -736,6 +742,7 @@ function splitRallyAt(ctx: AnnotateContext): AnnotateEdit {
     challenge: rally.challenge,
     winner_id: rally.winner_id,
     winner_source: rally.winner_source,
+    manual_winner_id: rally.manual_winner_id,
     scoreboard_winner_id: rally.scoreboard_winner_id,
     entries: secondEntries,
   };
@@ -1014,30 +1021,30 @@ export function setRefereeCall(ctx: AnnotateContext, call: RefereeCall): Annotat
   const rally = selectedRally(ctx.games, ctx.selection);
   const clearing =
     rally?.referee_call.value === call && rally.referee_call.certainty === "observed";
-  const edit = editRally(ctx, (r) => ({ ...r, referee_call: clearing ? UNKNOWN : observed(call) }));
+  return recordRefereeCall(ctx, clearing ? null : call);
+}
+
+function recordRefereeCall(ctx: AnnotateContext, call: RefereeCall | null): AnnotateEdit {
+  const edit = editRally(ctx, (r) => ({
+    ...r,
+    referee_call: call === null ? UNKNOWN : observed(call),
+  }));
   if (!edit.message)
-    edit.message = clearing ? "Referee Call cleared" : `Referee Call: ${REFEREE_CALL_LABELS[call]}`;
+    edit.message =
+      call === null ? "Referee Call cleared" : `Referee Call: ${REFEREE_CALL_LABELS[call]}`;
   return edit;
 }
 
-export const INLINE_RALLY_FIELDS = [
-  "score",
-  "serving_team_id",
-  "server_id",
-  "returner_id",
-  "winner_id",
-  "scoreboard_winner_id",
-] as const;
-
-export type InlineRallyField = (typeof INLINE_RALLY_FIELDS)[number];
-export type RallyChoiceField = Exclude<InlineRallyField, "score">;
+export type RallyChoiceField = ShotInferredRallyField | "winner_id" | "scoreboard_winner_id";
 
 export type RallyFieldEdit =
   | { field: "score"; value: Score | null }
+  | { field: "referee_call"; value: RefereeCall | null }
   | { field: RallyChoiceField; value: string | null };
 
 /** Records one Rally field, then recomputes its dependent facts. */
 export function setRallyField(ctx: AnnotateContext, change: RallyFieldEdit): AnnotateEdit {
+  if (change.field === "referee_call") return recordRefereeCall(ctx, change.value);
   const labels = {
     score: "Score called",
     serving_team_id: "Serving Team",
@@ -1047,21 +1054,37 @@ export function setRallyField(ctx: AnnotateContext, change: RallyFieldEdit): Ann
     scoreboard_winner_id: "Scoreboard",
   };
   const label = labels[change.field];
-  const edit = editRally(ctx, (rally) => {
-    if (change.field === "score") {
-      const score = change.value === null ? UNKNOWN : observed(change.value);
-      if (formatScore(rally.score) === formatScore(score)) return `${label} unchanged`;
-      return { ...rally, score };
-    }
-    const fact = change.value === null ? UNKNOWN : observed(change.value);
-    if (change.field === "winner_id") {
-      // Clearing an Observed winner leaves other sources of winner evidence available.
-      if (manualWinner(rally) === change.value) return `${label} unchanged`;
-      return { ...rally, winner_id: fact, winner_source: change.value === null ? null : "play" };
-    }
-    if (sameFact(rally[change.field], fact)) return `${label} unchanged`;
-    return { ...rally, [change.field]: fact };
-  });
+  const clearedField =
+    change.value === null &&
+    (change.field === "serving_team_id" ||
+      change.field === "server_id" ||
+      change.field === "returner_id")
+      ? change.field
+      : undefined;
+  const edit = editRally(
+    ctx,
+    (rally) => {
+      if (change.field === "score") {
+        const score = change.value === null ? UNKNOWN : observed(change.value);
+        if (formatScore(rally.score) === formatScore(score)) return `${label} unchanged`;
+        return { ...rally, score };
+      }
+      const fact = change.value === null ? UNKNOWN : observed(change.value);
+      if (change.field === "winner_id") {
+        // Clearing an Observed winner leaves other sources of winner evidence available.
+        if (manualWinner(rally) === change.value) return `${label} unchanged`;
+        return {
+          ...rally,
+          manual_winner_id: change.value,
+          winner_id: UNKNOWN,
+          winner_source: null,
+        };
+      }
+      if (sameFact(rally[change.field], fact)) return `${label} unchanged`;
+      return { ...rally, [change.field]: fact };
+    },
+    { clearedField },
+  );
   if (!edit.message) edit.message = `${label} saved`;
   return edit;
 }
@@ -1167,11 +1190,9 @@ export function addShot(
   };
   const withZone: Shot = { ...filled, contact_zone: contactZoneFor(filled) };
   entries[index] = withZone;
-  const edit = editRally(
-    ctx,
-    (r) => ({ ...r, entries }),
-    () => ({ ...selection, entry: index }),
-  );
+  const edit = editRally(ctx, (r) => ({ ...r, entries }), {
+    selection: () => ({ ...selection, entry: index }),
+  });
   const label = number === null ? "Shot ?" : `Shot ${number}`;
   edit.message = `${label} at frame ${frame}: hitter ${playerName(roster, hitter)} (inferred)${
     snapshot ? "" : "; positions Unknown until Players are tracked"
@@ -1424,11 +1445,9 @@ export function toggleGap(ctx: AnnotateContext, parity: Parity): AnnotateEdit {
     message = `${parity === "odd" ? "Odd" : "Even"} Observation Gap added${at === 0 ? " before the first Shot" : ""}`;
     if (noShots) entry = 0;
   }
-  const edit = editRally(
-    ctx,
-    (r) => ({ ...r, entries }),
-    () => ({ ...ctx.selection, entry }),
-  );
+  const edit = editRally(ctx, (r) => ({ ...r, entries }), {
+    selection: () => ({ ...ctx.selection, entry }),
+  });
   return { ...edit, message };
 }
 
@@ -1445,7 +1464,12 @@ export function deleteEntry(ctx: AnnotateContext): AnnotateEdit {
       remaining = entries.length;
       return { ...r, entries };
     },
-    () => ({ ...ctx.selection, entry: remaining === 0 ? null : Math.max(0, index - 1) }),
+    {
+      selection: () => ({
+        ...ctx.selection,
+        entry: remaining === 0 ? null : Math.max(0, index - 1),
+      }),
+    },
   );
   return { ...edit, message: `${entry.type === "gap" ? "Observation Gap" : "Shot"} deleted` };
 }
@@ -1471,7 +1495,7 @@ export function moveContact(ctx: AnnotateContext, entryIndex: number, frame: num
   const edit = editRally(
     { ...ctx, selection: { ...ctx.selection, entry: entryIndex } },
     (r) => ({ ...r, entries: sorted }),
-    () => ({ ...ctx.selection, entry: at }),
+    { selection: () => ({ ...ctx.selection, entry: at }) },
   );
   return { ...edit, message: `Contact moved to frame ${frame}` };
 }

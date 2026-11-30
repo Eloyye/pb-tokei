@@ -1289,7 +1289,8 @@ def test_opening_an_older_database_migrates_rally_status_and_scoreboard(
         # Legacy rallies without status / scoreboard_winner_id.
         conn.execute(
             "CREATE TABLE legacy AS SELECT * EXCLUDE "
-            "(status, scoreboard_winner_id, scoreboard_winner_id_certainty) FROM rallies"
+            "(status, scoreboard_winner_id, scoreboard_winner_id_certainty, manual_winner_id) "
+            "FROM rallies"
         )
         conn.execute("DROP TABLE rallies")
         conn.execute("ALTER TABLE legacy RENAME TO rallies")
@@ -1716,7 +1717,9 @@ def _write_legacy_db_with_ghost_fks(path: Path) -> Match:
             )
             """
         )
-        conn.execute("INSERT INTO rallies_migrated SELECT * FROM saved_rallies")
+        conn.execute(
+            "INSERT INTO rallies_migrated SELECT * EXCLUDE (manual_winner_id) FROM saved_rallies"
+        )
         conn.execute("ALTER TABLE rallies_migrated RENAME TO rallies")
 
         conn.execute(

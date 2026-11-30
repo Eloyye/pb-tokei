@@ -1477,6 +1477,7 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         },
         "winner_id": fact(team_b),
         "winner_source": "challenge",
+        "manual_winner_id": team_a,
         "scoreboard_winner_id": fact(team_b),
         "entries": [shot, {"type": "gap", "missing": "odd"}],
     }
@@ -1493,6 +1494,7 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "challenge": None,
         "winner_id": unknown(),
         "winner_source": None,
+        "manual_winner_id": None,
         "scoreboard_winner_id": unknown(),
         "entries": [],
     }
