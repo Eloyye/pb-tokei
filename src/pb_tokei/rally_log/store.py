@@ -58,6 +58,7 @@ from .model import (
     PlaySegment,
     Rally,
     RallyProgress,
+    RallyStartField,
     RallyStatus,
     RefereeCall,
     RosterMismatchError,
@@ -1665,6 +1666,7 @@ def _rally_row(rally: Rally) -> list[Any]:
         *_fact(rally.scoreboard_winner_id),
         rally.status.value,
         rally.manual_winner_id,
+        [field.value for field in rally.cleared_start_fields],
     ]
 
 
@@ -1700,6 +1702,7 @@ def _read_rally(
         scoreboard_winner_c,
         status,
         manual_winner,
+        cleared_start_fields,
     ) = row
     challenge = None
     if has_challenge:
@@ -1724,6 +1727,7 @@ def _read_rally(
         scoreboard_winner_id=_read(scoreboard_winner, scoreboard_winner_c, TeamId),
         status=RallyStatus(status),
         manual_winner_id=None if manual_winner is None else TeamId(manual_winner),
+        cleared_start_fields=tuple(RallyStartField(field) for field in cleared_start_fields),
     )
 
 

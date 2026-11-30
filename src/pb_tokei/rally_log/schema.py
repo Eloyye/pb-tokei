@@ -281,12 +281,39 @@ CREATE TABLE IF NOT EXISTS {name} (
     {_fact("scoreboard_winner_id", _TEAM)},
     status VARCHAR NOT NULL {_one_of("status", RallyStatus)},
     manual_winner_id UUID,
+    cleared_start_fields VARCHAR[] DEFAULT [],
     PRIMARY KEY (match_id, game_number, number)
 )"""
 
 
 # The `rallies` columns added for Rally and Shot entry (ADR 0013), in table order.
 _RALLY_STATUS_COLUMNS = ["scoreboard_winner_id", "scoreboard_winner_id_certainty", "status"]
+
+
+def _migrate_rally_chips(db: duckdb.DuckDBPyConnection) -> None:
+    """Preserves legacy Winners in play and adds storage for explicit chip clears."""
+    columns = {
+        name
+        for (name,) in db.execute(
+            "SELECT column_name FROM duckdb_columns() WHERE table_name = 'rallies'"
+        ).fetchall()
+    }
+    if {"manual_winner_id", "cleared_start_fields"} <= columns:
+        return
+    db.execute("BEGIN TRANSACTION")
+    try:
+        if "manual_winner_id" not in columns:
+            db.execute("ALTER TABLE rallies ADD COLUMN manual_winner_id UUID")
+            db.execute(
+                "UPDATE rallies SET manual_winner_id = winner_id "
+                "WHERE winner_source = 'play' AND winner_id_certainty = 'observed'"
+            )
+        if "cleared_start_fields" not in columns:
+            db.execute("ALTER TABLE rallies ADD COLUMN cleared_start_fields VARCHAR[] DEFAULT []")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    db.execute("COMMIT")
 
 
 def _migrate_rally_status(db: duckdb.DuckDBPyConnection) -> None:
@@ -475,9 +502,9 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
             raise
         db.execute("COMMIT")
 
+    _migrate_rally_chips(db)
     _migrate_rally_status(db)
     _migrate_drop_foreign_keys(db)
-    db.execute("ALTER TABLE rallies ADD COLUMN IF NOT EXISTS manual_winner_id UUID")
     _migrate_players(db)
     _migrate_game_bounds(db)
 

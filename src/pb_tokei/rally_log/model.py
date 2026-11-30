@@ -258,6 +258,14 @@ class RallyStatus(StrEnum):
     DONE = "done"
 
 
+class RallyStartField(StrEnum):
+    """Rally facts that a chip can clear and keep Unknown during inference."""
+
+    SERVING_TEAM = "serving_team_id"
+    SERVER = "server_id"
+    RETURNER = "returner_id"
+
+
 class WinnerSource(StrEnum):
     """Where a Rally's winner came from, highest priority first."""
 
@@ -433,7 +441,9 @@ class Rally:
     # Call and the scoreboard can be compared (ADR 0013).
     scoreboard_winner_id: Fact[TeamId] = _unknown()
     status: RallyStatus = RallyStatus.EMPTY
-    manual_winner_id: TeamId | None = None  # winner seen in play and entered by the operator
+    # Winner in play entered by the operator, independent of the effective winner.
+    manual_winner_id: TeamId | None = None
+    cleared_start_fields: tuple[RallyStartField, ...] = ()
 
     @property
     def shots(self) -> tuple[Shot, ...]:
@@ -524,6 +534,9 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
             team(rally.winner_id.value, f"{where} winner")
             team(rally.scoreboard_winner_id.value, f"{where} scoreboard winner")
             team(rally.manual_winner_id, f"{where} winner in play")
+            for start_field in rally.cleared_start_fields:
+                if getattr(rally, start_field.value).value is not None:
+                    raise ValueError(f"{where}: cleared {start_field.value} must be Unknown")
             player(rally.server_id, f"{where} Server")
             player(rally.returner_id, f"{where} Returner")
             if rally.challenge is not None:

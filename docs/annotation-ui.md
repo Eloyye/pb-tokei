@@ -177,6 +177,7 @@ Each row has three parts: label, value, then key hints on the right. A key hint 
 - Frames (`Shift+I` / `Shift+O`)
 - Score called, Serving Team, Server and Returner are pre-filled from side-out logic. Click Score called or press `Shift+S` to edit it inline. `Enter` or leaving the field saves, `Esc` cancels, and invalid input stays red without saving.
 - Click a chip to set Serving Team, Server, Returner, Referee Call, Winner in play, or Scoreboard. Click the selected chip again to clear it. A solid selection is Observed and an italic selection is Inferred. Each click is one undo step. Clicking the row label moves the field cursor. From the Score called editor, `Tab` / `Shift+Tab` move between the inline editors. Arrow keys move between focused chips and `Enter` or `Space` activates one.
+- When you clear Serving Team, Server, or Returner with a chip, it stays Unknown until you set it again or undo the clear.
 - Referee Call chips show `Shift+P`, `Shift+2`, and `Shift+X`. The call ruled out by the Score called is dimmed and can still be recorded.
 - Challenge (`Shift+C` opens an inline form: challenger, original call from presets or free text, ruling, and Clear Challenge)
 - The Winner caption shows the effective Winner and its source (Challenge, Referee Call, scoreboard, next Serve, or seen in play). The Winner chips record the manual Winner in play. If no manual pick exists, the last Shot's Error can also supply an Inferred winner seen in play.
@@ -238,8 +239,8 @@ Side-out pre-fill (Inferred, never overwriting Observed):
 - Rally 1 of every Game starts at 0-0-2.
 - After a Point, the score goes up and the Server stays; after the first server loses, the partner serves at server 2; after a side out, the other Team serves at server 1 from the right-hand court.
 - The app learns which Player stands in the right-hand court on an even score from the legal serving box (right at 0-0-2 and every side out, flipping on each Point and on the second server), so it works whether or not Teams stack.
-- Editing a Rally's score, Serving Team, Server, Returner or winner recomputes every later Rally in the Game for each fact that isn't Observed.
-- Shot 1's Observed hitter fills in the Server and Serving Team, and Shot 2's the Returner, when those aren't Observed.
+- Editing a Rally's score, Serving Team, Server, Returner or winner recomputes the start facts of later Rallies in the Game. Observed facts and facts explicitly cleared with a chip are kept.
+- Shot 1's Observed hitter fills in the Server and Serving Team, and Shot 2's the Returner, when those fields are available for inference.
 - An Unseen Rally's winner is Inferred from the next Rally's Observed serve (`next Serve`).
 
 ## Timeline

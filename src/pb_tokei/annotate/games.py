@@ -1,8 +1,8 @@
 """HTTP models for a Match's Games, Rallies, Shots and Observation Gaps (`/games`).
 
 Every fact travels as `{value, certainty}` with `value` null exactly when the certainty is
-Unknown, and a Rally's entries as a list tagged `type: "shot"` or `type: "gap"`. No field has a
-default, so requests and responses share one schema.
+Unknown, and a Rally's entries as a list tagged `type: "shot"` or `type: "gap"`. Requests and
+responses share one schema, with defaults for the Rally chip fields added in #155.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from pb_tokei.rally_log import (
     PlayerId,
     PlayerPosition,
     Rally,
+    RallyStartField,
     RallyStatus,
     RefereeCall,
     Ruling,
@@ -137,6 +138,7 @@ class RallyIO(BaseModel):
     winner_id: FactIO[UUID]
     winner_source: WinnerSource | None
     manual_winner_id: UUID | None = None
+    cleared_start_fields: list[RallyStartField] = Field(default_factory=list)
     scoreboard_winner_id: FactIO[UUID]
     entries: list[EntryIO]
 
@@ -260,6 +262,14 @@ def _shot_io(s: Shot) -> ShotIO:
 
 def _rally(r: RallyIO) -> Rally:
     challenge = r.challenge
+    manual_winner = r.manual_winner_id
+    # Older clients sent a manual winner as an Observed effective winner from play.
+    if (
+        "manual_winner_id" not in r.model_fields_set
+        and r.winner_source is WinnerSource.PLAY
+        and r.winner_id.certainty is Certainty.OBSERVED
+    ):
+        manual_winner = r.winner_id.value
     return Rally(
         number=r.number,
         start_frame=r.start_frame,
@@ -278,7 +288,8 @@ def _rally(r: RallyIO) -> Rally:
         ),
         winner_id=r.winner_id.to_domain(TeamId),
         winner_source=r.winner_source,
-        manual_winner_id=None if r.manual_winner_id is None else TeamId(r.manual_winner_id),
+        manual_winner_id=None if manual_winner is None else TeamId(manual_winner),
+        cleared_start_fields=tuple(r.cleared_start_fields),
         entries=tuple(
             _shot(e) if isinstance(e, ShotIO) else ObservationGap(e.missing) for e in r.entries
         ),
@@ -309,6 +320,7 @@ def _rally_io(r: Rally) -> RallyIO:
         winner_id=FactIO[UUID].from_domain(r.winner_id),
         winner_source=r.winner_source,
         manual_winner_id=r.manual_winner_id,
+        cleared_start_fields=list(r.cleared_start_fields),
         scoreboard_winner_id=FactIO[UUID].from_domain(r.scoreboard_winner_id),
         entries=[
             _shot_io(e) if isinstance(e, Shot) else GapIO(type="gap", missing=e.missing)

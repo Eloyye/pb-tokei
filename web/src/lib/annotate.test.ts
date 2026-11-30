@@ -25,6 +25,7 @@ import {
   type Selection,
   selectedRally,
   selectedShot,
+  setChallenge,
   setError,
   setLanding,
   setRallyField,
@@ -42,6 +43,7 @@ import {
 import { commit, startHistory, undo } from "./history";
 import { inferred, newRally, newShot, numberShots, observed, UNKNOWN } from "./rallyLog";
 import { checkMatch } from "./ruleChecks";
+import { normalizeGame } from "./sideout";
 import { ROSTER } from "./testRoster";
 
 function ctx(games: Game[] = [], selection: Selection = NO_SELECTION, frame = 0): AnnotateContext {
@@ -83,7 +85,7 @@ describe("editing Rally fields", () => {
       selection,
     );
 
-  it("keeps an Inferred Score when it is re-entered, and confirms an Inferred dropdown choice", () => {
+  it("keeps an Inferred Score when it is re-entered, and can record a choice as Observed", () => {
     const context = withRally({ score: inferred(score), serving_team_id: inferred("A") });
     const unchanged = setRallyField(context, { field: "score", value: { ...score } });
     expect(unchanged.games).toBe(context.games);
@@ -101,7 +103,7 @@ describe("editing Rally fields", () => {
       change: { field: "scoreboard_winner_id", value: "A" },
     },
     {
-      facts: { winner_id: observed("A"), winner_source: "play" },
+      facts: { manual_winner_id: "A", winner_id: observed("A"), winner_source: "play" },
       change: { field: "winner_id", value: "A" },
     },
     {
@@ -122,11 +124,74 @@ describe("editing Rally fields", () => {
   });
 
   it("clears an Observed winner in play and its source", () => {
-    const context = withRally({ winner_id: observed("A"), winner_source: "play" });
+    const context = withRally({
+      manual_winner_id: "A",
+      winner_id: observed("A"),
+      winner_source: "play",
+    });
     const cleared = setRallyField(context, { field: "winner_id", value: null });
     expect(selectedRally(cleared.games, selection)).toMatchObject({
+      manual_winner_id: null,
       winner_id: UNKNOWN,
       winner_source: null,
+    });
+  });
+
+  it("retains the Winner in play through a Challenge and restores it when the Challenge is cleared", () => {
+    const context = withRally({ manual_winner_id: "A" });
+    const challenged = setChallenge(context, {
+      challenger_id: UNKNOWN,
+      original_call: UNKNOWN,
+      ruling: observed("overturned"),
+    });
+    expect(selectedRally(challenged.games, selection)).toMatchObject({
+      manual_winner_id: "A",
+      winner_id: observed("B"),
+      winner_source: "challenge",
+    });
+    const cleared = setChallenge(ctx(challenged.games, selection), null);
+    expect(selectedRally(cleared.games, selection)).toMatchObject({
+      manual_winner_id: "A",
+      winner_id: observed("A"),
+      winner_source: "play",
+    });
+  });
+
+  it.each([
+    ["serving_team_id", "A"],
+    ["server_id", "a1"],
+    ["returner_id", "b2"],
+  ] as const)("keeps a cleared %s Unknown through Shot sync and side-out pre-fill", (field, id) => {
+    const preceding = {
+      ...newRally(1),
+      score: observed(score),
+      serving_team_id: observed("A"),
+      server_id: observed("a1"),
+      returner_id: observed("b1"),
+      manual_winner_id: "A",
+    };
+    const rally = {
+      ...newRally(2),
+      entries: [
+        { ...newShot(120), hitter_id: observed("a1") },
+        { ...newShot(170), hitter_id: observed("b2") },
+      ],
+    };
+    const game = normalizeGame(
+      { number: 1, start_frame: null, end_frame: null, rallies: [preceding, rally] },
+      ROSTER,
+      -1,
+    );
+    expect(game.rallies[1]![field]).toEqual(inferred(id));
+    const second = { ...selection, rally: 1 };
+    const cleared = setRallyField(ctx([game], second), { field, value: null });
+    const call = setRefereeCall(ctx(cleared.games, second), "point");
+    const cascaded = normalizeGame(call.games[0]!, ROSTER, 0);
+    expect(cascaded.rallies[1]![field]).toEqual(UNKNOWN);
+    const restored = setRallyField(ctx([cascaded], second), { field, value: id });
+    expect(selectedRally(restored.games, second)).toMatchObject({
+      [field]: observed(id),
+      cleared_start_fields: [],
     });
   });
 });
@@ -772,6 +837,7 @@ describe("Split Rally at playhead", () => {
       returner_id: observed("b1"),
       winner_id: observed("A"),
       winner_source: "play",
+      manual_winner_id: "A",
       entries: [
         // Shot 1 ends the first Rally with b1's Body Hit -> Team A wins a Point, so second Rally pre-fills Serving Team A (Server a1).
         {
@@ -819,9 +885,11 @@ describe("Split Rally at playhead", () => {
 
     expect(r1!.winner_id).toEqual(inferred("A"));
     expect(r1!.winner_source).toBe("play");
+    expect(r1!.manual_winner_id).toBeNull();
     // Manual Observed play winner moved to r2 and survived normalizeGame (outranks r2's last-Shot Error).
     expect(r2!.winner_id).toEqual(observed("A"));
     expect(r2!.winner_source).toBe("play");
+    expect(r2!.manual_winner_id).toBe("A");
 
     const [s1, s2, s3] = r2!.entries as Shot[];
     expect(s1!.shot_number).toEqual(observed(1));
@@ -860,6 +928,7 @@ describe("Split Rally at playhead", () => {
       end_frame: 400,
       winner_id: observed("B"),
       winner_source: "play",
+      manual_winner_id: "B",
       entries: [
         { ...newShot(120), hitter_id: inferred("a1") },
         { ...newShot(200), hitter_id: inferred("a1") },

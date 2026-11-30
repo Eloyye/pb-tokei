@@ -167,6 +167,7 @@ def _populate_full_match(db: Path, match_id: MatchId) -> dict[str, Any]:
             winner_id=inferred(team_a),
             winner_source=WinnerSource.REFEREE_CALL,
             scoreboard_winner_id=observed(team_a),
+            manual_winner_id=team_a,
             entries=(
                 Shot(
                     shot_number=observed(1),
@@ -296,6 +297,7 @@ def test_replace_player_rewrites_every_reference_column_and_updates_report(
         assert r2.returner_id == observed(eve_id)
         assert r2.winner_id == inferred(new_team_id)
         assert r2.scoreboard_winner_id == observed(new_team_id)
+        assert r2.manual_winner_id == new_team_id
         assert loaded_1.player_anchors[0].player_id == eve_id
         assert loaded_1.team_ends[0].near_team_id == new_team_id
         assert log.find_team(eve_id, partner.id) is not None

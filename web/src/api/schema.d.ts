@@ -1946,6 +1946,8 @@ export interface components {
     /** RallyIO */
     RallyIO: {
       challenge: components["schemas"]["ChallengeIO"] | null;
+      /** Cleared Start Fields */
+      cleared_start_fields?: components["schemas"]["RallyStartField"][];
       /** End Frame */
       end_frame: number | null;
       /** Entries */
@@ -1984,6 +1986,12 @@ export interface components {
       start_frame: number | null;
       status: components["schemas"]["RallyStatus"];
     };
+    /**
+     * RallyStartField
+     * @description Rally facts that a chip can clear and keep Unknown during inference.
+     * @enum {string}
+     */
+    RallyStartField: "serving_team_id" | "server_id" | "returner_id";
     /**
      * RallyStatus
      * @description How far an operator has got annotating a Rally (workflow state, ignored by Event

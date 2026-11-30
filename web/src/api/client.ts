@@ -428,6 +428,7 @@ export type CourtPoint = Schemas["CourtPointIO"];
 export type ShotPosition = Schemas["PlayerPositionIO"];
 export type ShotError = Schemas["ErrorIO"];
 export type Challenge = Schemas["ChallengeIO"];
+export type RallyStartField = Schemas["RallyStartField"];
 export type RallyStatus = Schemas["RallyStatus"];
 export type RefereeCall = Schemas["RefereeCall"];
 export type Ruling = Schemas["Ruling"];
