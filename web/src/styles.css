@@ -2172,7 +2172,8 @@ fieldset.transport-group {
   white-space: nowrap;
 }
 
-.fact-chip.cert-inferred {
+.fact-chip.cert-inferred,
+.r-row .sc.cert-inferred {
   color: var(--dim);
   font-style: italic;
 }
@@ -3894,7 +3895,7 @@ fieldset.transport-group {
   font-variant-numeric: tabular-nums;
 }
 
-.r-row .sc.unk {
+.r-row .sc.cert-unknown {
   color: var(--faint);
 }
 
