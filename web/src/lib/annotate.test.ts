@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Game, Rally, Shot, ShotPosition } from "../api/client";
 import {
+  acceptInferred,
   type AnnotateContext,
   type AnnotateEdit,
   type RallyFieldEdit,
@@ -1516,6 +1517,98 @@ describe("Shot entry", () => {
     expect(step()).toEqual(UNKNOWN);
     expect(step()).toEqual(observed(false));
     expect(stash.size).toBe(0);
+  });
+});
+
+/** One Game with one Rally holding one Shot, for the `A` tests. */
+function oneShotGames(facts: Partial<Rally>, shot: Partial<Shot> = {}): Game[] {
+  return [
+    {
+      number: 1,
+      start_frame: null,
+      end_frame: null,
+      rallies: [{ ...newRally(1, 100), ...facts, entries: [{ ...newShot(120), ...shot }] }],
+    },
+  ];
+}
+
+const rallyOf = (list: Game[]) => list[0]!.rallies[0]!;
+const shotOf = (list: Game[]) => rallyOf(list).entries[0] as Shot;
+
+describe("A accepts an Inferred value as Observed", () => {
+  const score = { serving: 0, receiving: 0, server_number: 2 } as const;
+  const rallySelection = { game: 0, rally: 0, entry: null };
+  const shotSelection = { game: 0, rally: 0, entry: 0 };
+
+  /** Accepts `field` and checks one undo step puts the Inferred fact back. */
+  function acceptAndUndo(
+    initial: Game[],
+    tab: "shot" | "rally",
+    field: Parameters<typeof acceptInferred>[2],
+    read: (games: Game[]) => unknown,
+  ) {
+    const history = startHistory(initial);
+    const selection = tab === "shot" ? shotSelection : rallySelection;
+    const before = read(history.present);
+    const edit = acceptInferred(ctx(history.present, selection), tab, field);
+    expect(edit.games).not.toBe(history.present);
+    expect(edit.message).toBe("Certainty: observed");
+    const accepted = commit(history, edit.games);
+    const undone = undo(accepted);
+    expect(undone.present).toBe(initial);
+    expect(read(undone.present)).toEqual(before);
+    return read(accepted.present);
+  }
+
+  it.each<[Parameters<typeof acceptInferred>[2], Partial<Rally>, unknown]>([
+    ["server_id", { server_id: inferred("a1") }, "a1"],
+    ["returner_id", { returner_id: inferred("b1") }, "b1"],
+    ["serving_team_id", { serving_team_id: inferred("A") }, "A"],
+    ["score", { score: inferred(score) }, score],
+  ])("makes an Inferred Rally %s Observed with the same value", (field, facts, value) => {
+    const initial = oneShotGames(facts);
+    expect(rallyOf(initial)[field as keyof Rally]).toEqual(inferred(value));
+    const after = acceptAndUndo(initial, "rally", field, (g) => rallyOf(g)[field as keyof Rally]);
+    expect(after).toEqual(observed(value));
+  });
+
+  it("makes an Inferred Shot field Observed with the same value", () => {
+    const initial = oneShotGames({}, { hitter_id: inferred("a1") });
+    expect(acceptAndUndo(initial, "shot", "hitter_id", (g) => shotOf(g).hitter_id)).toEqual(
+      observed("a1"),
+    );
+  });
+
+  it("makes an Inferred Error kind Observed, keeping its Player", () => {
+    const initial = oneShotGames(
+      {},
+      { error: { kind: inferred("net"), player_id: observed("a1") } },
+    );
+    expect(acceptAndUndo(initial, "shot", "error", (g) => shotOf(g).error)).toEqual({
+      kind: observed("net"),
+      player_id: observed("a1"),
+    });
+  });
+
+  it.each<[string, "shot" | "rally", Parameters<typeof acceptInferred>[2], Game[]]>([
+    ["an Observed Server", "rally", "server_id", oneShotGames({ server_id: observed("a1") })],
+    ["an Unknown Returner", "rally", "returner_id", oneShotGames({ returner_id: UNKNOWN })],
+    [
+      "the Winner",
+      "rally",
+      "winner_id",
+      oneShotGames({ winner_id: inferred("A"), winner_source: "play" }),
+    ],
+    [
+      "an Observed Shot Class",
+      "shot",
+      "shot_class",
+      oneShotGames({}, { shot_class: observed("soft") }),
+    ],
+    ["an Unknown Net Cord", "shot", "net_cord", oneShotGames({}, { net_cord: UNKNOWN })],
+  ])("leaves %s as it is", (_, tab, field, initial) => {
+    const selection = tab === "shot" ? shotSelection : rallySelection;
+    expect(acceptInferred(ctx(initial, selection), tab, field).games).toBe(initial);
   });
 });
 

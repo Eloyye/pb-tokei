@@ -35,6 +35,7 @@ import {
 import {
   type AnnotateContext,
   type AnnotateEdit,
+  acceptInferred,
   addShot,
   clampSelection,
   cycleCertainty,
@@ -927,6 +928,12 @@ export function Workspace({
         });
         stashRef.current = nextStash;
         return;
+      }
+      case "acceptInferred": {
+        const field =
+          inspectorTab === "shot" ? SHOT_FIELDS[cursor.shot] : RALLY_FIELDS[cursor.rally];
+        if (!field) return;
+        return edit((c) => acceptInferred(c, inspectorTab, field));
       }
       case "shot": {
         const next = nextShotSelection(games, current, action.direction);
