@@ -31,6 +31,7 @@ import {
 import { type EditableRecord, EditRecordDialog } from "./EditRecordDialog";
 import { isValidMatchDate } from "./matchDate";
 import { NameField } from "./NameField";
+import { RulebookField } from "./RulebookField";
 
 const route = getRouteApi("/matches/$matchId/edit");
 const TOURS: Tour[] = ["ppa", "app", "mlp"];
@@ -149,6 +150,7 @@ function EditMatchContent({
     match.tournament_id,
     match.tournament,
     match.tour,
+    match.rulebook,
     match.franchise_match_id ?? "",
     match.franchise_a ?? "",
     match.franchise_b ?? "",
@@ -305,6 +307,7 @@ function MatchDetailsForm({
 }) {
   const [tournamentName, setTournamentName] = useState(match.tournament);
   const [tourChoice, setTourChoice] = useState<Tour | "">(match.tour);
+  const [rulebookChoice, setRulebookChoice] = useState<string>();
   const [date, setDate] = useState(match.date ?? "");
   const [franchiseA, setFranchiseA] = useState(match.franchise_a ?? "");
   const [franchiseB, setFranchiseB] = useState(match.franchise_b ?? "");
@@ -368,6 +371,7 @@ function MatchDetailsForm({
   function changeTournament(name: string, selectedTour?: Tour) {
     setTournamentName(name);
     setTourChoice(selectedTour ?? (matchedTournament ? "" : tourChoice));
+    setRulebookChoice(undefined);
     setMeetingChoice(null);
   }
 
@@ -420,7 +424,9 @@ function MatchDetailsForm({
     if (dateChanged) body.date = date;
     if (tournamentChanged) {
       body.tournament =
-        matchedTournament !== undefined ? matchedTournament.id : { name: tournamentText, tour };
+        matchedTournament !== undefined
+          ? matchedTournament.id
+          : { name: tournamentText, tour, rulebook: rulebookChoice };
     }
     if (franchiseChanged) {
       if (tour !== "mlp" || franchiseFieldsEmpty) {
@@ -465,18 +471,20 @@ function MatchDetailsForm({
             <button
               type="button"
               className="edit-rename-button"
-              aria-label={`Rename Tournament ${match.tournament}`}
-              title={`Rename or change Tour of "${match.tournament}" across all Matches`}
+              aria-label={`Edit Tournament ${match.tournament}`}
+              title={`Edit "${match.tournament}" across all Matches`}
               onClick={() =>
                 onEditRecord({
                   kind: "tournament",
                   id: match.tournament_id,
                   name: match.tournament,
                   tour: match.tour,
+                  rulebook: match.rulebook,
+                  rulebooks: roster.rulebooks,
                 })
               }
             >
-              Rename
+              Edit
             </button>
           </div>
           <label className="new-match-field">
@@ -487,6 +495,7 @@ function MatchDetailsForm({
               required
               onChange={(event) => {
                 setTourChoice(event.target.value as Tour | "");
+                setRulebookChoice(undefined);
                 setMeetingChoice(null);
               }}
             >
@@ -498,6 +507,13 @@ function MatchDetailsForm({
               ))}
             </select>
           </label>
+          <RulebookField
+            options={tour ? (roster.rulebooks[tour] ?? []) : []}
+            value={
+              matchedTournament?.rulebook ?? (tournamentChanged ? rulebookChoice : match.rulebook)
+            }
+            onChange={tournamentChanged && !matchedTournament ? setRulebookChoice : undefined}
+          />
           <label className="new-match-field">
             Date
             <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />

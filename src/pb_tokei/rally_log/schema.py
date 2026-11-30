@@ -516,6 +516,38 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_shot_faults(db)
     _migrate_players(db)
     _migrate_game_bounds(db)
+    _migrate_tournament_rulebooks(db)
+
+
+def _migrate_tournament_rulebooks(db: duckdb.DuckDBPyConnection) -> None:
+    if db.execute(
+        "SELECT 1 FROM duckdb_columns() WHERE table_name = 'tournaments' "
+        "AND column_name = 'rulebook'"
+    ).fetchone():
+        return
+    # Legacy table renames can leave a dangling reference even after outgoing FKs are gone.
+    _clear_ghost_foreign_keys(db)
+    # Pin the Tour defaults at the introduction of Rulebooks. Future catalog entries only
+    # change the default for newly created Tournaments.
+    db.execute("BEGIN TRANSACTION")
+    try:
+        db.execute(tournaments_table("tournaments_migrated"))
+        db.execute(
+            """
+            INSERT INTO tournaments_migrated (id, name, tour, rulebook)
+            SELECT id, name, tour, CASE tour
+                WHEN 'ppa' THEN 'ppa-2026'
+                WHEN 'app' THEN 'app-2025'
+                WHEN 'mlp' THEN 'mlp-2026'
+            END FROM tournaments
+            """
+        )
+        db.execute("DROP TABLE tournaments")
+        db.execute("ALTER TABLE tournaments_migrated RENAME TO tournaments")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    db.execute("COMMIT")
 
 
 def players_table(name: str) -> str:
@@ -732,13 +764,19 @@ _PLAYER = "UUID"
 _TEAM = "UUID"
 _RULING = _one_of("challenge_ruling", Ruling)
 
-STATEMENTS = [
-    f"""
-CREATE TABLE IF NOT EXISTS tournaments (
+
+def tournaments_table(name: str) -> str:
+    return f"""
+CREATE TABLE IF NOT EXISTS {name} (
     id UUID PRIMARY KEY,
     name VARCHAR NOT NULL,
-    tour VARCHAR NOT NULL {_one_of("tour", Tour)}
-)""",
+    tour VARCHAR NOT NULL {_one_of("tour", Tour)},
+    rulebook VARCHAR NOT NULL
+)"""
+
+
+STATEMENTS = [
+    tournaments_table("tournaments"),
     players_table("players"),
     teams_table("teams"),
     """

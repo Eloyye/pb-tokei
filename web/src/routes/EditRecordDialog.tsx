@@ -7,6 +7,7 @@ import {
   mergeFranchise,
   mergePlayer,
   mergeTournament,
+  type Roster,
   type Tour,
   updateFranchise,
   updatePlayer,
@@ -14,10 +15,14 @@ import {
   updateTournament,
 } from "../api/client";
 import { genderLabel } from "./discipline";
+import { RulebookField } from "./RulebookField";
 
 export type EditableRecord =
   | { kind: "player"; id: string; name: string; handedness: Handedness; gender: Gender | null }
-  | { kind: "tournament"; id: string; name: string; tour: Tour }
+  | ({
+      kind: "tournament";
+      rulebooks: Roster["rulebooks"];
+    } & Roster["tournaments"][number])
   | { kind: "franchise"; id: string; name: string };
 
 const TOURS: Tour[] = ["ppa", "app", "mlp"];
@@ -32,7 +37,12 @@ type Step =
   | { stage: "edit" }
   | { stage: "confirm-edit"; affectedMatches: number }
   | { stage: "conflict"; conflict: ExactNameConflict; message: string }
-  | { stage: "confirm-merge"; conflict: ExactNameConflict; affectedMatches: number };
+  | {
+      stage: "confirm-merge";
+      conflict: ExactNameConflict;
+      affectedMatches: number;
+      targetRulebook?: string;
+    };
 
 export type EditRecordScope = "match" | "global";
 
@@ -75,6 +85,7 @@ export function EditRecordDialog({
     record.kind === "player" ? (record.gender ?? "") : "",
   );
   const [tour, setTour] = useState<Tour>(record.kind === "tournament" ? record.tour : "ppa");
+  const [rulebookChoice, setRulebookChoice] = useState<string>();
   const [step, setStep] = useState<Step>({ stage: "edit" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,11 +99,16 @@ export function EditRecordDialog({
 
   const kindLabel = KIND_LABELS[record.kind];
   const trimmedName = name.trim();
+  const rulebook =
+    record.kind === "tournament"
+      ? (rulebookChoice ?? (tour === record.tour ? record.rulebook : record.rulebooks[tour]?.[0]))
+      : undefined;
+  const rulebookChanged = record.kind === "tournament" && rulebook !== record.rulebook;
   const changed =
     trimmedName !== record.name ||
     (record.kind === "player" &&
       (handedness !== record.handedness || (gender || null) !== record.gender)) ||
-    (record.kind === "tournament" && tour !== record.tour);
+    (record.kind === "tournament" && (tour !== record.tour || rulebookChanged));
 
   async function runEdit(dryRun: boolean) {
     const opts = { dryRun, rallyLog };
@@ -102,7 +118,11 @@ export function EditRecordDialog({
       return updatePlayer(record.id, body, opts);
     }
     if (record.kind === "tournament") {
-      return updateTournament(record.id, { name: trimmedName, tour }, opts);
+      return updateTournament(
+        record.id,
+        { name: trimmedName, tour, ...(rulebookChanged ? { rulebook } : {}) },
+        opts,
+      );
     }
     return updateFranchise(record.id, { name: trimmedName }, opts);
   }
@@ -171,6 +191,7 @@ export function EditRecordDialog({
         stage: "confirm-merge",
         conflict,
         affectedMatches: preview.affected_matches,
+        targetRulebook: "tournament" in preview ? preview.tournament.rulebook : undefined,
       });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -283,23 +304,35 @@ export function EditRecordDialog({
               )}
 
               {record.kind === "tournament" && (
-                <label className="new-match-field">
-                  Tour
-                  <select
-                    value={tour}
-                    onChange={(event) => {
-                      setTour(event.target.value as Tour);
+                <>
+                  <label className="new-match-field">
+                    Tour
+                    <select
+                      value={tour}
+                      onChange={(event) => {
+                        setTour(event.target.value as Tour);
+                        setRulebookChoice(undefined);
+                        setError(null);
+                      }}
+                      disabled={busy}
+                    >
+                      {TOURS.map((item) => (
+                        <option key={item} value={item}>
+                          {item.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <RulebookField
+                    options={record.rulebooks[tour] ?? []}
+                    value={rulebook}
+                    disabled={busy}
+                    onChange={(value) => {
+                      setRulebookChoice(value);
                       setError(null);
                     }}
-                    disabled={busy}
-                  >
-                    {TOURS.map((item) => (
-                      <option key={item} value={item}>
-                        {item.toUpperCase()}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </>
               )}
             </div>
 
@@ -344,6 +377,12 @@ export function EditRecordDialog({
                 <> ({genderLabel(gender)})</>
               )}
               {record.kind === "tournament" && tour !== record.tour && <> ({tour.toUpperCase()})</>}
+              {rulebookChanged && (
+                <>
+                  {" "}
+                  to use Rulebook <strong>{rulebook}</strong>
+                </>
+              )}
               ?
             </p>
 
@@ -429,6 +468,14 @@ export function EditRecordDialog({
                 </>
               )}
             </p>
+            {record.kind === "tournament" &&
+              step.targetRulebook &&
+              step.targetRulebook !== record.rulebook && (
+                <p className="edit-dialog-warning">
+                  Moved Matches will change Rulebook from <strong>{record.rulebook}</strong> to{" "}
+                  <strong>{step.targetRulebook}</strong>.
+                </p>
+              )}
             <p>
               Merge <strong>{record.name}</strong> into <strong>{step.conflict.name}</strong> and
               delete <strong>{record.name}</strong>? This can't be undone.

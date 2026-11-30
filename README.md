@@ -99,6 +99,11 @@ uv run pb-tokei match set-date <match-id> <YYYY-MM-DD> [--db <path>]
 uv run pb-tokei player set-gender <player-id-or-name> <male|female> [--db <path>]
 ```
 
+Set `rulebook = "ppa-2025"` in `[tournament]` to choose a Rulebook when creating a Tournament.
+Omitting it uses the latest Rulebook for that Tour. The Rally Log stores the choice on the
+Tournament, and every Match at that Tournament uses it. To change a stored Rulebook, open
+**Edit Match**, then **Edit** next to the Tournament.
+
 ### Player Tracking
 
 The annotation app tracks Players on demand. To track all four Players across every calibrated Play Segment of a Match ahead of time and cache the results, run:

@@ -36,6 +36,7 @@ vi.mock("../api/client", async (importOriginal) => ({
 const PATH = "/data/log.duckdb";
 const VIDEO_URL = "https://www.youtube.com/watch?v=abc123";
 const roster: Roster = {
+  rulebooks: { ppa: ["ppa-2026", "ppa-2025"], app: ["app-2025"], mlp: ["mlp-2026", "mlp-2025"] },
   players: [
     { id: "p1", name: "Anna Bright", handedness: "right", gender: "female" },
     { id: "p2", name: "Anna-Leigh Waters", handedness: "right", gender: "female" },
@@ -45,8 +46,8 @@ const roster: Roster = {
     { id: "p6", name: "Ben Johns", handedness: "right", gender: "male" },
   ],
   tournaments: [
-    { id: "ppa-tournament", name: "Atlanta Open", tour: "ppa" },
-    { id: "mlp-tournament", name: "MLP Dallas", tour: "mlp" },
+    { id: "ppa-tournament", name: "Atlanta Open", tour: "ppa", rulebook: "ppa-2025" },
+    { id: "mlp-tournament", name: "MLP Dallas", tour: "mlp", rulebook: "mlp-2026" },
   ],
   franchises: [
     { id: "dallas", name: "Dallas Flash" },
@@ -226,6 +227,30 @@ it("preserves unconfirmed search text on blur and blocks submission until confir
   expect(screen.getByRole("alert").textContent).toContain("Pick an existing Player");
   expect(teamA.getByText("Pick an existing Player or choose + Create.")).toBeTruthy();
   expect(createMatch).not.toHaveBeenCalled();
+});
+
+it("shows a stored Rulebook and submits a selection for a new Tournament", async () => {
+  renderForm();
+  await screen.findByRole("heading", { name: "New Match" });
+  const tour = screen.getByRole<HTMLSelectElement>("combobox", { name: "Tour" });
+  const rulebook = screen.getByRole<HTMLSelectElement>("combobox", { name: "Rulebook" });
+  changeTournament("Atlanta Open");
+  expect(rulebook.value).toBe("ppa-2025");
+  expect(rulebook.disabled).toBe(true);
+
+  changeTournament("New Open");
+  change(tour, "ppa");
+  expect(rulebook.value).toBe("ppa-2026");
+  expect(rulebook.disabled).toBe(false);
+  change(rulebook, "ppa-2025");
+  fillPlayers();
+  changeDate("2026-04-12");
+  submit();
+  await screen.findByRole("heading", { name: "Match Workspace" });
+  expect(createMatch).toHaveBeenCalledWith(
+    expect.objectContaining({ tournament: "New Open", rulebook: "ppa-2025" }),
+    PATH,
+  );
 });
 
 it("enters New draft mode on zero-match Enter, focuses Handedness, and ignores IME composing", async () => {

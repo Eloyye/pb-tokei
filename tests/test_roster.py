@@ -28,6 +28,7 @@ from pb_tokei.rally_log import (
     TournamentId,
 )
 from pb_tokei.roster import RosterError, parse_roster, roster_template, set_up_match
+from pb_tokei.rulebooks import RULEBOOKS
 
 PPA = {"name": "PPA Atlanta Open 2026", "tour": "ppa"}
 
@@ -78,6 +79,44 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
 
 
 # --- CLI round trip -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("rulebook", "error"),
+    [("ppa-1800", "Unknown Rulebook"), ("mlp-2026", "not for the PPA Tour")],
+)
+def test_roster_rejects_invalid_rulebook(rulebook: str, error: str) -> None:
+    with pytest.raises(RosterError, match=error):
+        parse_roster(roster_toml(tournament={**PPA, "rulebook": rulebook}))
+
+
+def test_tournament_keeps_its_rulebook_when_a_newer_one_is_added(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "log.duckdb"
+    with RallyLog.open(db) as log:
+        first = set_up_match(log, parse_roster(roster_toml()))
+        historical = set_up_match(
+            log,
+            parse_roster(
+                roster_toml(tournament={**PPA, "name": "Historical", "rulebook": "ppa-2025"})
+            ),
+        )
+        assert log.get_match_setup(first.id).tournament.rulebook == "ppa-2026"
+        assert log.get_match_setup(historical.id).tournament.rulebook == "ppa-2025"
+
+    newer = replace(RULEBOOKS["ppa-2026"], first_year=2027)
+    monkeypatch.setitem(RULEBOOKS, newer.id, newer)
+    with RallyLog.open(db) as log:
+        later = set_up_match(log, parse_roster(roster_toml()))
+        assert later.tournament_id == first.tournament_id
+        assert log.get_match_setup(later.id).tournament.rulebook == "ppa-2026"
+        with pytest.raises(RosterError, match="already uses Rulebook 'ppa-2026'"):
+            set_up_match(log, parse_roster(roster_toml(tournament={**PPA, "rulebook": "ppa-2027"})))
+        fresh = set_up_match(
+            log, parse_roster(roster_toml(tournament={**PPA, "name": "New Tournament"}))
+        )
+        assert log.get_match_setup(fresh.id).tournament.rulebook == "ppa-2027"
 
 
 def test_new_add_list_round_trip(
@@ -498,8 +537,10 @@ def test_exact_match_wins_over_legacy_duplicates(tmp_path: Path) -> None:
             log, parse_roster(roster_toml(tournament=MLP, franchise_match=DALLAS_VS_MIAMI))
         )
         log.save_player(Player(PlayerId(uuid4()), "ANNA BRIGHT", Handedness.LEFT))
-        log.save_tournament(Tournament(TournamentId(uuid4()), MLP["name"], Tour.APP))
-        log.save_tournament(Tournament(TournamentId(uuid4()), MLP["name"].upper(), Tour.MLP))
+        log.save_tournament(Tournament(TournamentId(uuid4()), MLP["name"], Tour.APP, "app-2025"))
+        log.save_tournament(
+            Tournament(TournamentId(uuid4()), MLP["name"].upper(), Tour.MLP, "mlp-2026")
+        )
         log.save_franchise(Franchise(FranchiseId(uuid4()), "DALLAS FLASH"))
 
         reused = set_up_match(log, following)

@@ -33,6 +33,7 @@ from pb_tokei.rally_log import (
     Discipline,
     Error,
     ErrorKind,
+    FranchiseMatchId,
     Game,
     Gender,
     Landmark,
@@ -58,6 +59,7 @@ from pb_tokei.rally_log import (
     SourceVideo,
     TeamEnd,
     TeamId,
+    TournamentId,
     WinnerSource,
     Zone,
     inferred,
@@ -640,7 +642,7 @@ def test_player_rename_handedness_dry_run_and_merge(client: TestClient, db: Path
 
 
 def test_tournament_rename_tour_fix_dry_run_and_merge(client: TestClient, db: Path) -> None:
-    m1 = _add_match(db, tournament={"name": "PPA Atl", "tour": "ppa"})
+    m1 = _add_match(db, tournament={"name": "PPA Atl", "tour": "ppa", "rulebook": "ppa-2025"})
     m2 = _add_match(db, tournament={"name": "PPA Atlanta Open 2026", "tour": "ppa"})
     m3 = _add_match(db, tournament={"name": "APP Chicago 2026", "tour": "app"})
     m4 = _add_match(db, tournament=MLP, franchise_match=DALLAS_VS_MIAMI)
@@ -657,6 +659,9 @@ def test_tournament_rename_tour_fix_dry_run_and_merge(client: TestClient, db: Pa
     assert dry.status_code == 200
     assert dry.json()["affected_matches"] == 1
     assert dry.json()["dry_run"] is True
+    renamed = client.patch(f"/api/tournaments/{t_short}", json={"name": "PPA ATL"})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["tournament"]["rulebook"] == "ppa-2025"
 
     # Exact-name conflict on same Tour -> 409.
     conflict = client.patch(f"/api/tournaments/{t_short}", json={"name": "PPA Atlanta Open 2026"})
@@ -685,19 +690,36 @@ def test_tournament_rename_tour_fix_dry_run_and_merge(client: TestClient, db: Pa
     cross_merge = client.post(f"/api/tournaments/{t_short}/merge", json={"into": str(t_app)})
     assert cross_merge.status_code == 422
 
-    # Merge on same Tour moves Matches and deletes source Tournament.
+    # The dry run exposes the destination Rulebook and leaves the source in place.
+    preview = client.post(
+        f"/api/tournaments/{t_short}/merge", params={"dry_run": True}, json={"into": str(t_full)}
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["tournament"]["rulebook"] == "ppa-2026"
+    assert client.get(f"/api/matches/{m1}").json()["rulebook"] == "ppa-2025"
+
+    # Merge on the same Tour moves Matches onto the destination Tournament and its Rulebook.
     merged = client.post(f"/api/tournaments/{t_short}/merge", json={"into": str(t_full)})
     assert merged.status_code == 200, merged.text
     assert merged.json()["affected_matches"] == 1
     with RallyLog.open(db) as log:
-        assert log.load_match(m1).tournament_id == t_full
+        destination = log.get_match_setup(m1).tournament
+        assert destination.id == t_full
+        assert destination.rulebook == "ppa-2026"
         with pytest.raises(KeyError):
             log.get_tournament(t_short)
 
     # Fixing an MLP Tournament's Tour to PPA clears Franchise Matches & deletes orphans.
+    wrong_rulebook = client.patch(
+        f"/api/tournaments/{t_mlp}", json={"tour": "ppa", "rulebook": "mlp-2026"}
+    )
+    assert wrong_rulebook.status_code == 422, wrong_rulebook.text
+    assert "not for the PPA Tour" in wrong_rulebook.json()["detail"]
     fix_tour = client.patch(f"/api/tournaments/{t_mlp}", json={"tour": "ppa"})
     assert fix_tour.status_code == 200, fix_tour.text
     assert fix_tour.json()["tournament"]["tour"] == "ppa"
+    assert fix_tour.json()["tournament"]["rulebook"] == "ppa-2026"
+    assert client.get(f"/api/matches/{m4}").json()["rulebook"] == "ppa-2026"
     with RallyLog.open(db) as log:
         assert log.load_match(m4).franchise_match_id is None
         assert log.list_franchise_matches() == []
@@ -1134,6 +1156,17 @@ def test_legacy_database_with_foreign_keys_migrates_for_edits_and_deletes(tmp_pa
         summary = log.get_match_summary(MatchId(match_id))
         assert summary.date == datetime(2026, 4, 10, tzinfo=UTC).date()
         assert summary.annotation_mode.value == "assisted"
+        setup = log.get_match_setup(MatchId(match_id))
+        assert setup.tournament.id == t_id
+        assert setup.tournament.rulebook == "mlp-2026"
+        assert setup.franchise_match is not None
+        assert setup.franchise_match.id == fm_id
+        assert setup.franchise_match.tournament_id == t_id
+        log.save_tournament(replace(setup.tournament, rulebook="mlp-2025"))
+
+    with RallyLog.open(path) as log:
+        assert log.get_match_setup(MatchId(match_id)).tournament.rulebook == "mlp-2025"
+        assert log.get_franchise_match(FranchiseMatchId(fm_id)).tournament_id == TournamentId(t_id)
         log.delete_match(MatchId(match_id))
         assert log.list_matches() == []
         assert log.list_players() == []

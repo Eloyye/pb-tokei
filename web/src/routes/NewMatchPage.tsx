@@ -26,6 +26,7 @@ import {
 import { type EditableRecord, EditRecordDialog } from "./EditRecordDialog";
 import { isValidMatchDate } from "./matchDate";
 import { NameField } from "./NameField";
+import { RulebookField } from "./RulebookField";
 import { EMPTY_PLAYER_SLOT, PlayerField, type PlayerSlotState } from "./PlayerField";
 import {
   checkNewPlayerDraft,
@@ -237,6 +238,7 @@ function NewMatchForm({
   const queryClient = useQueryClient();
   const [tournamentName, setTournamentName] = useState("");
   const [tourChoice, setTourChoice] = useState<Tour | "">("");
+  const [rulebookChoice, setRulebookChoice] = useState<string>();
   const [date, setDate] = useState("");
   const [disciplineHelper, setDisciplineHelper] = useState<Discipline | "">("");
   const [slots, setSlots] = useState<FourSlots>(EMPTY_SLOTS);
@@ -310,6 +312,7 @@ function NewMatchForm({
   function changeTournament(name: string, selectedTour?: Tour) {
     setTournamentName(name);
     setTourChoice(selectedTour ?? (tournament ? "" : tourChoice));
+    setRulebookChoice(undefined);
     setMeetingChoice(null);
   }
 
@@ -469,6 +472,7 @@ function NewMatchForm({
         date,
         tournament: tournamentText,
         tour,
+        ...(!tournament && rulebookChoice ? { rulebook: rulebookChoice } : {}),
         team_a: [a1, a2],
         team_b: [b1, b2],
         franchise_match:
@@ -524,6 +528,7 @@ function NewMatchForm({
                   required
                   onChange={(event) => {
                     setTourChoice(event.target.value as Tour | "");
+                    setRulebookChoice(undefined);
                     setMeetingChoice(null);
                   }}
                 >
@@ -535,6 +540,11 @@ function NewMatchForm({
                   ))}
                 </select>
               </label>
+              <RulebookField
+                options={tour ? (roster.rulebooks[tour] ?? []) : []}
+                value={tournament?.rulebook ?? rulebookChoice}
+                onChange={tournament ? undefined : setRulebookChoice}
+              />
               <label className="new-match-field">
                 Date
                 <input

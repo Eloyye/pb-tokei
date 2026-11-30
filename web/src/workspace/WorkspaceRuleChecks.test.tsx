@@ -98,6 +98,7 @@ const MATCH: MatchDetail = {
   video_frames: null,
   tournament_id: "t-1",
   tour: "ppa",
+  rulebook: "ppa-2026",
   franchise_match_id: null,
   franchise_a_id: null,
   franchise_b_id: null,

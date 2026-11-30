@@ -316,7 +316,10 @@ h1 {
 }
 
 .new-match-tournament {
-  grid-template-columns: minmax(0, 1fr) minmax(105px, 16%) minmax(136px, 20%) minmax(130px, 20%);
+  grid-template-columns: minmax(0, 1fr) minmax(84px, 13%) minmax(110px, 16%) minmax(
+      130px,
+      18%
+    ) minmax(130px, 18%);
 }
 
 .new-match-player {

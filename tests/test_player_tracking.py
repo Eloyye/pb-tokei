@@ -70,7 +70,7 @@ LOCAL = "http://127.0.0.1"
 
 
 def _make_roster() -> tuple[Tournament, Team, Team, MatchRoster]:
-    tournament = Tournament(TournamentId(new_id()), "Test Open", Tour.PPA)
+    tournament = Tournament(TournamentId(new_id()), "Test Open", Tour.PPA, "ppa-2026")
     p_a1 = Player(PlayerId(new_id()), "Alice One", Handedness.RIGHT)
     p_a2 = Player(PlayerId(new_id()), "Bob Two", Handedness.RIGHT)
     p_b1 = Player(PlayerId(new_id()), "Cara Three", Handedness.LEFT)

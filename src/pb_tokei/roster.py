@@ -49,6 +49,7 @@ from pb_tokei.rally_log import (
     new_id,
     parse_match_date,
 )
+from pb_tokei.rulebooks import latest_rulebook, require_rulebook
 
 
 class RosterError(ValueError):
@@ -148,11 +149,14 @@ class Roster:
     team_b: tuple[RosterPlayer, RosterPlayer]
     franchise_match: RosterFranchiseMatch | None = None
     video: SourceVideo | None = None
+    rulebook: str | None = None
 
     def __post_init__(self) -> None:
         tournament, franchise_match = _validate_match_metadata(
             self.date, self.tournament, self.tour, self.franchise_match
         )
+        if self.rulebook is not None:
+            _validate_rulebook(self.rulebook, self.tour)
         team_a, team_b = _trim_team(self.team_a), _trim_team(self.team_b)
         names = [p.name for p in (*team_a, *team_b)]
         if not all(names):
@@ -201,7 +205,7 @@ def parse_roster(text: str) -> Roster:
         {"franchise_match", "video"},
     )
     tournament = _table(data, "tournament")
-    _only_keys(tournament, "[tournament]", {"name", "tour"})
+    _only_keys(tournament, "[tournament]", {"name", "tour"}, {"rulebook"})
     tour = _choice(tournament, "tour", Tour, "[tournament]")
 
     team_a = _team(data, "team_a")
@@ -233,6 +237,9 @@ def parse_roster(text: str) -> Roster:
         team_b=team_b,
         franchise_match=franchise_match,
         video=video,
+        rulebook=_text(tournament, "rulebook", "[tournament]")
+        if "rulebook" in tournament
+        else None,
     )
 
 
@@ -346,6 +353,7 @@ date = ""            # YYYY-MM-DD, the day the Match was played
 [tournament]
 name = ""            # put the year in the name, e.g. "PPA Atlanta Open 2026"
 tour = "ppa"         # ppa | app | mlp
+# rulebook = "ppa-2025" # optional for a new Tournament; defaults to the latest for its Tour
 
 [[team_a.players]]
 name = ""
@@ -447,6 +455,7 @@ def set_up_match(log: RallyLog, roster: Roster, *, source_video_frames: int | No
             date=roster.date,
             tournament_name=roster.tournament,
             tour=roster.tour,
+            rulebook=roster.rulebook,
             resolve_teams=resolve_teams,
             franchise_match=roster.franchise_match,
             video=roster.video,
@@ -464,6 +473,7 @@ def create_match(
     team_b: tuple[PlayerSlot, PlayerSlot],
     franchise_match: RosterFranchiseMatch | None = None,
     match_id: MatchId | None = None,
+    rulebook: str | None = None,
 ) -> Match:
     """PlayerId-based Match setup for the annotation API in one transaction.
 
@@ -552,6 +562,7 @@ def create_match(
             date=date,
             tournament_name=cleaned_tournament,
             tour=tour,
+            rulebook=rulebook,
             resolve_teams=resolve_teams,
             franchise_match=cleaned_fm,
         )
@@ -564,6 +575,7 @@ def _finish_match_setup(
     date: datetime.date,
     tournament_name: str,
     tour: Tour,
+    rulebook: str | None,
     resolve_teams: Callable[
         [],
         tuple[
@@ -581,15 +593,7 @@ def _finish_match_setup(
         raise RosterError(f"Match {match_id} already exists")
     new: list[Callable[[], None]] = []
 
-    tournament = log.find_tournament(tournament_name, tour)
-    if tournament is None:
-        tournaments = log.list_tournaments()
-        other = next((t for t in tournaments if t.name == tournament_name), None)
-        if other is not None:
-            raise RosterError(f"Tournament {other.name!r} is on the {other.tour.upper()} Tour")
-        _reject_normalized_name(tournaments, tournament_name, "Tournament")
-        tournament = Tournament(TournamentId(new_id()), tournament_name, tour)
-        new.append(partial(log.save_tournament, tournament))
+    tournament = _resolve_or_create_tournament(log, tournament_name, tour, rulebook)
 
     team_a_players, team_b_players, players_to_save, backfilled_genders = resolve_teams()
     try:
@@ -760,19 +764,40 @@ def _franchise_match_for(
 # --- Editing, merging, and deleting Match set-up (ADR 0016) -------------------------------
 
 
-def _resolve_or_create_tournament(log: RallyLog, name: str, tour: Tour) -> Tournament:
+def _validate_rulebook(rulebook: str, tour: Tour) -> None:
+    try:
+        require_rulebook(rulebook, tour)
+    except ValueError as exc:
+        raise RosterError(str(exc)) from None
+
+
+def _resolve_or_create_tournament(
+    log: RallyLog, name: str, tour: Tour, rulebook: str | None
+) -> Tournament:
     cleaned = name.strip()
     if not cleaned:
         raise RosterError("Tournament name must be non-empty text")
+    if rulebook is not None:
+        _validate_rulebook(rulebook, tour)
     existing = log.find_tournament(cleaned, tour)
     if existing is not None:
+        if rulebook is not None and rulebook != existing.rulebook:
+            raise RosterError(
+                f"Tournament {existing.name!r} already uses Rulebook {existing.rulebook!r}."
+                " Edit the Tournament to change its Rulebook."
+            )
         return existing
     tournaments = log.list_tournaments()
     other = next((t for t in tournaments if t.name == cleaned), None)
     if other is not None:
         raise RosterError(f"Tournament {other.name!r} is on the {other.tour.upper()} Tour")
     _reject_normalized_name(tournaments, cleaned, "Tournament")
-    created = Tournament(TournamentId(new_id()), cleaned, tour)
+    created = Tournament(
+        TournamentId(new_id()),
+        cleaned,
+        tour,
+        latest_rulebook(tour).id if rulebook is None else rulebook,
+    )
     log.save_tournament(created)
     return created
 
@@ -820,7 +845,7 @@ def edit_match_setup(
     match_id: MatchId,
     *,
     date: datetime.date | Unset = UNSET,
-    tournament: TournamentId | tuple[str, Tour] | Unset = UNSET,
+    tournament: TournamentId | tuple[str, Tour, str | None] | Unset = UNSET,
     franchise_match: RosterFranchiseMatch | None | Unset = UNSET,
     create_new_franchise_match: bool = False,
 ) -> None:
@@ -845,7 +870,7 @@ def edit_match_setup(
                 except KeyError:
                     raise RosterError(f"Tournament not found: {tournament}") from None
             else:
-                new_tournament = _resolve_or_create_tournament(log, tournament[0], tournament[1])
+                new_tournament = _resolve_or_create_tournament(log, *tournament)
 
         team_a_id, team_b_id = setup.team_a_id, setup.team_b_id
         old_fm = setup.franchise_match
@@ -1117,9 +1142,10 @@ def edit_tournament(
     *,
     name: str | Unset = UNSET,
     tour: Tour | Unset = UNSET,
+    rulebook: str | Unset = UNSET,
     dry_run: bool = False,
 ) -> tuple[Tournament, int]:
-    """Renames a Tournament or fixes its Tour across all Matches; returns `(tournament, count)`."""
+    """Edits a shared Tournament and returns its updated record and affected Match count."""
     with _setup_lock, log.transaction():
         try:
             tournament = log.get_tournament(tournament_id)
@@ -1130,6 +1156,13 @@ def edit_tournament(
         if not new_name:
             raise RosterError("Tournament name must be non-empty text")
         new_tour = tournament.tour if isinstance(tour, Unset) else tour
+        if isinstance(rulebook, Unset):
+            new_rulebook = (
+                tournament.rulebook if new_tour is tournament.tour else latest_rulebook(new_tour).id
+            )
+        else:
+            _validate_rulebook(rulebook, new_tour)
+            new_rulebook = rulebook
 
         if new_name != tournament.name:
             others = [t for t in log.list_tournaments() if t.id != tournament.id]
@@ -1152,7 +1185,7 @@ def edit_tournament(
             _reject_normalized_name(others, new_name, "Tournament")
 
         affected = log.count_matches_for_tournament(tournament.id)
-        updated = Tournament(tournament.id, new_name, new_tour)
+        updated = replace(tournament, name=new_name, tour=new_tour, rulebook=new_rulebook)
         if not dry_run:
             log.save_tournament(updated)
             if tournament.tour is Tour.MLP and new_tour is not Tour.MLP:
