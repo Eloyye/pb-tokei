@@ -13,6 +13,7 @@ import type {
   PlayerTrackingFramesOut,
   PlayerTrackingOut,
   PlaySegment,
+  Shot,
   ShotPosition,
   TeamEnd,
   TrackPlayersIn,
@@ -815,6 +816,28 @@ describe("Workspace Shot chip editing", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(apiMocks.replaceGames.mock.calls.length).toBe(saves + 1);
     expect(savedRally()?.score).toEqual(inferred(score));
+  });
+
+  it("A accepts the Inferred hitter at the Shot tab's field cursor", async () => {
+    const games = sampleGames();
+    const rally = games[0]!.rallies[0]!;
+    const [first, ...rest] = rally.entries;
+    games[0]!.rallies[0] = {
+      ...rally,
+      entries: [{ ...(first as Shot), hitter_id: inferred("a1") }, ...rest],
+    };
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Hitter" }));
+    expect(screen.getByRole("button", { name: "Hitter", pressed: true })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "a" });
+    await waitFor(() =>
+      expect(apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0]?.entries[0]).toMatchObject({
+        hitter_id: observed("a1"),
+      }),
+    );
   });
 });
 

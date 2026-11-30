@@ -1590,25 +1590,91 @@ describe("A accepts an Inferred value as Observed", () => {
     });
   });
 
-  it.each<[string, "shot" | "rally", Parameters<typeof acceptInferred>[2], Game[]]>([
-    ["an Observed Server", "rally", "server_id", oneShotGames({ server_id: observed("a1") })],
-    ["an Unknown Returner", "rally", "returner_id", oneShotGames({ returner_id: UNKNOWN })],
-    [
-      "the Winner",
-      "rally",
-      "winner_id",
-      oneShotGames({ winner_id: inferred("A"), winner_source: "play" }),
-    ],
-    [
-      "an Observed Shot Class",
-      "shot",
-      "shot_class",
-      oneShotGames({}, { shot_class: observed("soft") }),
-    ],
-    ["an Unknown Net Cord", "shot", "net_cord", oneShotGames({}, { net_cord: UNKNOWN })],
-  ])("leaves %s as it is", (_, tab, field, initial) => {
-    const selection = tab === "shot" ? shotSelection : rallySelection;
-    expect(acceptInferred(ctx(initial, selection), tab, field).games).toBe(initial);
+  it.each<{
+    name: string;
+    tab: "shot" | "rally";
+    field: Parameters<typeof acceptInferred>[2];
+    initial: Game[];
+    selection?: Selection;
+    message: string;
+  }>([
+    {
+      name: "an Observed Server",
+      tab: "rally",
+      field: "server_id",
+      initial: oneShotGames({ server_id: observed("a1") }),
+      message: "Nothing to accept: the field is observed",
+    },
+    {
+      name: "an Unknown Returner",
+      tab: "rally",
+      field: "returner_id",
+      initial: oneShotGames({ returner_id: UNKNOWN }),
+      message: "Nothing to accept: the field is unknown",
+    },
+    {
+      name: "the Winner",
+      tab: "rally",
+      field: "winner_id",
+      initial: oneShotGames({ winner_id: inferred("A"), winner_source: "play" }),
+      message: "The winner is worked out from its sources",
+    },
+    {
+      name: "the Status",
+      tab: "rally",
+      field: "status",
+      initial: oneShotGames({}),
+      message: "This field has no certainty",
+    },
+    {
+      name: "an Observed Shot Class",
+      tab: "shot",
+      field: "shot_class",
+      initial: oneShotGames({}, { shot_class: observed("soft") }),
+      message: "Nothing to accept: the field is observed",
+    },
+    {
+      name: "an Unknown Net Cord",
+      tab: "shot",
+      field: "net_cord",
+      initial: oneShotGames({}, { net_cord: UNKNOWN }),
+      message: "Nothing to accept: the field is unknown",
+    },
+    {
+      name: "a Shot with no Error",
+      tab: "shot",
+      field: "error",
+      initial: oneShotGames({}, { error: null }),
+      message: "No Error on this Shot",
+    },
+    {
+      name: "a Shot field with no Shot selected",
+      tab: "shot",
+      field: "hitter_id",
+      initial: oneShotGames({}, { hitter_id: inferred("a1") }),
+      selection: { game: 0, rally: 0, entry: null },
+      message: "Select a Shot first",
+    },
+    {
+      name: "a Rally field with no Rally selected",
+      tab: "rally",
+      field: "server_id",
+      initial: oneShotGames({ server_id: inferred("a1") }),
+      selection: { game: 0, rally: null, entry: null },
+      message: "Select a Rally first",
+    },
+  ])("leaves $name as it is and says why", ({ tab, field, initial, selection, message }) => {
+    const target = selection ?? (tab === "shot" ? shotSelection : rallySelection);
+    const edit = acceptInferred(ctx(initial, target), tab, field);
+    expect(edit.games).toBe(initial);
+    expect(edit.message).toBe(message);
+  });
+
+  it("gives C the same reason when the field has no certainty", () => {
+    const initial = oneShotGames({});
+    const result = cycleCertainty(ctx(initial, rallySelection), "rally", "status", new Map());
+    expect(result.edit.games).toBe(initial);
+    expect(result.edit.message).toBe("This field has no certainty");
   });
 });
 

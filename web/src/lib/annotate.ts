@@ -1840,7 +1840,11 @@ function stashKey(selection: Selection, games: readonly Game[], field: string): 
   return `${games[selection.game]?.number}:${rally?.number}:${selection.entry ?? "rally"}:${field}`;
 }
 
-/** The focused field's Fact and how to write a new one back, or why it has no certainty. */
+/**
+ * The focused field's Fact and how to write a new one back, or why it has no certainty. `apply`
+ * takes `Fact<unknown>`, so the compiler no longer checks the value's type: only pass it a value
+ * read from this same field (its own value, or one the `C` stash took from it).
+ */
 type FocusedFact =
   | { fact: Fact<unknown>; apply: (next: Fact<unknown>) => AnnotateEdit }
   | { reason: string };
