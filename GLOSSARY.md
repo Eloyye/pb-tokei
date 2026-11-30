@@ -309,7 +309,7 @@ The hand-written TOML file that sets up one Match: its Tournament, Teams, Player
 The record of every Rally and Shot in a Match, holding only Observed and Inferred facts, including where all four Players stand at each Shot.
 
 **Gold Annotation**:
-Careful manual annotation of a Match with no time limit, producing benchmark and training data.
+Careful manual annotation of a Match with no time limit, producing the Gold Set that benchmarks the system. Training data comes from corrected Assisted Annotation instead.
 
 **Gold Set**:
 The fixed group of Gold-Annotated Matches used only to measure the system, never to train it.
