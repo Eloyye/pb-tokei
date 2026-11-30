@@ -834,10 +834,10 @@ describe("Workspace Shot and Rally deselection", () => {
 
     // Esc in the inline Score editor preserves Shot selection.
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    const score = screen.getByRole("textbox", { name: "Score called" });
+    const score = screen.getByRole("textbox", { name: "Serving score" });
     expect(document.activeElement).toBe(score);
     fireEvent.keyDown(score, { key: "Escape" });
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
     );
@@ -855,6 +855,32 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(screen.getByText(/No Rally selected/)).toBeTruthy();
   });
 
+  it("keeps digits and Enter in the Score picker away from the Error keys and Mark Done", async () => {
+    const games = sampleGames();
+    games[0]!.rallies[0]!.score = inferred({ serving: 0, receiving: 0, server_number: 2 });
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+
+    // Shift+S then Enter records the Inferred score as Observed, and the Rally stays In progress.
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
+    let saved = apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!;
+    expect(saved.score).toEqual(observed({ serving: 0, receiving: 0, server_number: 2 }));
+    expect(saved.status).toBe("in_progress");
+
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    for (const key of ["1", "-", "2", "-", "1"])
+      fireEvent.keyDown(document.activeElement!, { key });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
+    saved = apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!;
+    expect(saved.score).toEqual(observed({ serving: 1, receiving: 2, server_number: 1 }));
+    expect(saved.entries.map((entry) => (entry.type === "shot" ? entry.error : null))).toEqual(
+      games[0]!.rallies[0]!.entries.map((entry) => (entry.type === "shot" ? entry.error : null)),
+    );
+  });
+
   it("Tabs through the inline Rally editors and undoes each chip click separately", async () => {
     const games = sampleGames();
     const { container } = renderAnnotateWorkspace(games);
@@ -862,13 +888,13 @@ describe("Workspace Shot and Rally deselection", () => {
     fireEvent.click(await list.findByRole("button", { name: /R1/ }));
 
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    const score = screen.getByRole("textbox", { name: "Score called" });
+    const score = screen.getByRole("textbox", { name: "Serving score" });
     expect(document.activeElement).toBe(score);
     fireEvent.change(score, { target: { value: "4-2-1" } });
     fireEvent.keyDown(score, { key: "Tab" });
     const serving = screen.getByRole("radiogroup", { name: "Serving Team" });
     expect(serving.contains(document.activeElement)).toBe(true);
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
     const afterScore = apiMocks.replaceGames.mock.lastCall![1];
     expect(afterScore[0]!.rallies[0]!.score).toEqual(
@@ -995,26 +1021,29 @@ describe("Workspace Shot and Rally deselection", () => {
     fireEvent.click(await list.findByRole("button", { name: /R1/ }));
     const openScore = () => {
       fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-      return within(container).getByRole<HTMLInputElement>("textbox", { name: "Score called" });
+      return within(container).getByRole<HTMLInputElement>("textbox", { name: "Serving score" });
     };
 
     const score = openScore();
-    fireEvent.change(score, { target: { value: "invalid" } });
+    fireEvent.change(score, { target: { value: "4" } });
     fireEvent.blur(score);
-    expect(screen.getByTitle("Invalid score").textContent).toBe("invalid");
-    const reopened = openScore();
-    expect(document.activeElement).toBe(reopened);
-    expect(reopened.value).toBe("invalid");
+    expect(screen.getByTitle("Invalid score").textContent).toBe("4-?-?");
+    expect(openScore().value).toBe("4");
+    // The reopened draft focuses its first empty slot.
+    const receiving = screen.getByRole<HTMLInputElement>("textbox", { name: "Receiving score" });
+    expect(document.activeElement).toBe(receiving);
 
-    fireEvent.keyDown(reopened, { key: "Tab" });
+    fireEvent.keyDown(receiving, { key: "Tab" });
     expect(
       screen.getByRole("radiogroup", { name: "Serving Team" }).contains(document.activeElement),
     ).toBe(true);
-    expect(screen.getByTitle("Invalid score").textContent).toBe("invalid");
+    expect(screen.getByTitle("Invalid score").textContent).toBe("4-?-?");
     fireEvent.click(list.getByRole("button", { name: /R2/ }));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByTitle("Invalid score")).toBeNull();
-    expect(openScore().value).toBe("8-3-1");
+    const reopened = openScore();
+    expect(reopened.value).toBe("");
+    expect(reopened.placeholder).toBe("8");
     expect(apiMocks.replaceGames).not.toHaveBeenCalled();
   });
 
@@ -1038,21 +1067,20 @@ describe("Workspace Shot and Rally deselection", () => {
     const list = within(container.querySelector<HTMLElement>(".rally-list")!);
     fireEvent.click(await list.findByRole("button", { name: /R1/ }));
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    const score = screen.getByRole("textbox", { name: "Score called" });
-    fireEvent.change(score, { target: { value: "invalid" } });
+    const score = screen.getByRole("textbox", { name: "Serving score" });
+    fireEvent.change(score, { target: { value: "4" } });
     fireEvent.blur(score);
-    expect(screen.getByTitle("Invalid score").textContent).toBe("invalid");
+    expect(screen.getByTitle("Invalid score").textContent).toBe("4-?-?");
 
     remove();
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
     expect(list.queryByRole("button", { name: /R2/ })).toBeNull();
     expect(screen.queryByTitle("Invalid score")).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Score called" }).value).toBe(
-      "8-3-1",
-    );
+    const reopened = screen.getByRole<HTMLInputElement>("textbox", { name: "Serving score" });
+    expect([reopened.value, reopened.placeholder]).toEqual(["", "8"]);
   });
 
   it("clicking the selected Rally row or Timeline clip deselects both Rally and Shot, and Shift+I starts a new Rally", async () => {
@@ -1193,10 +1221,10 @@ describe("Workspace Shot and Rally deselection", () => {
     // Esc in the Score editor keeps Shot 1 selected in Review too.
     fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
     fireEvent.click(screen.getByRole("button", { name: "Score called" }));
-    const score = screen.getByRole("textbox", { name: "Score called" });
+    const score = screen.getByRole("textbox", { name: "Serving score" });
     expect(document.activeElement).toBe(score);
     fireEvent.keyDown(score, { key: "Escape" });
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
     );
@@ -1590,9 +1618,9 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
     // Esc closes the Score editor first, then clears the selected Player
     // (preserving Shot 1!); next Esc deselects Shot 1; final Esc deselects Rally 1.
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    const score = screen.getByRole("textbox", { name: "Score called" });
+    const score = screen.getByRole("textbox", { name: "Serving score" });
     fireEvent.keyDown(score, { key: "Escape" });
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
     expect(layer.classList.contains("placing")).toBe(true);
     expect(container.querySelector(".court-mode")?.textContent).toBe(
       "Shot 1 · contact 00:00:02:00",
@@ -2185,10 +2213,10 @@ describe("Workspace context menus", () => {
     fireEvent.click(await within(rallyList).findByRole("button", { name: /R1/ }));
 
     fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
-    expect(screen.getByRole("textbox", { name: "Score called" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Serving score" })).toBeTruthy();
 
     fireEvent.click(screen.getByLabelText("Game 1: frames 0–1199"));
-    expect(screen.queryByRole("textbox", { name: "Score called" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Score called" })).toBeNull();
   });
 
   it("splits a non-G1-R1 Rally (G2 R2) from its context menu without touching earlier Rallies", async () => {
