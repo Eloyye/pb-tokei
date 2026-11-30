@@ -418,13 +418,14 @@ function ShotTab({
     cursor: cursor === at(field),
     issues: issuesFor(field),
   });
+  // The workspace handles Tab and Escape here. Rally's inline editors also manage native focus.
   const choiceRow = <T extends string | boolean>(
     field: ShotField,
     label: string,
     fact: Fact<T>,
     options: readonly ChipOption<T>[],
     setValue: (ctx: AnnotateContext, value: T | null) => AnnotateEdit,
-    { help, hints }: { help?: ReactNode; hints?: ReactNode } = {},
+    { help, caption }: { help?: ReactNode; caption?: ReactNode } = {},
   ) => (
     <Row label={label} {...row(field)} chips help={help} onClick={() => onCursor(at(field))}>
       <ChipGroup
@@ -436,9 +437,20 @@ function ShotTab({
           onEdit((ctx) => setValue(ctx, value));
         }}
       />
-      {hints}
+      {caption}
     </Row>
   );
+  const flagRow = (field: "erne" | "atp", label: string, key: string) => {
+    const fact = shot[field];
+    return choiceRow(
+      field,
+      label,
+      fact,
+      [{ value: true, label, shortcut: { hint: key, key } }],
+      (ctx, value) => setFlag(ctx, field, value),
+      { caption: fact.value !== true && <FactValue fact={fact} format={() => "No"} /> },
+    );
+  };
   const errorKind = shot.error?.kind.value ?? null;
   const errorKeys: Record<string, string> = {
     net: "1",
@@ -478,7 +490,7 @@ function ShotTab({
       </div>
       <div className="sect">Recorded</div>
       {choiceRow("hitter_id", "Hitter", shot.hitter_id, playerChipOptions(roster), setHitter, {
-        hints: <Keys keys={["X", "⇧H"]} />,
+        caption: <Keys keys={["X", "⇧H"]} />,
       })}
       {choiceRow("shot_class", "Shot Class", shot.shot_class, SHOT_CLASS_CHIPS, setShotClass, {
         help: (
@@ -507,20 +519,8 @@ function ShotTab({
         CONTACT_ZONE_CHIPS,
         setContactZone,
       )}
-      {choiceRow(
-        "erne",
-        "Erne",
-        shot.erne,
-        [{ value: true, label: "Erne", shortcut: { hint: "E", key: "E" } }],
-        (ctx, value) => setFlag(ctx, "erne", value),
-      )}
-      {choiceRow(
-        "atp",
-        "ATP",
-        shot.atp,
-        [{ value: true, label: "ATP", shortcut: { hint: "T", key: "T" } }],
-        (ctx, value) => setFlag(ctx, "atp", value),
-      )}
+      {flagRow("erne", "Erne", "E")}
+      {flagRow("atp", "ATP", "T")}
       <Row
         label="Landing"
         {...row("landing")}

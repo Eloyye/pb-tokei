@@ -711,6 +711,27 @@ describe("Workspace Shot chip editing", () => {
     fireEvent.keyDown(window, { key: "z", metaKey: true });
     expect(screen.getByText("Nothing to undo")).toBeTruthy();
   });
+
+  it("keeps Tab, C and E working while a Shot chip has focus", async () => {
+    const { container } = renderAnnotateWorkspace();
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    const group = within(screen.getByRole("radiogroup", { name: "Erne" }));
+    const chip = group.getByRole("radio", { name: "Erne E" });
+    fireEvent.click(chip);
+    chip.focus();
+
+    fireEvent.keyDown(chip, { key: "Tab" });
+    expect(screen.getByRole("button", { name: "ATP", pressed: true })).toBeTruthy();
+    fireEvent.keyDown(chip, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("button", { name: "Erne", pressed: true })).toBeTruthy();
+
+    fireEvent.keyDown(chip, { key: "c" });
+    expect(chip.classList.contains("cert-inferred")).toBe(true);
+    fireEvent.keyDown(chip, { key: "e" });
+    expect(chip.getAttribute("aria-checked")).toBe("false");
+    expect(chip.closest(".insp-row")?.querySelector(".cert-observed")?.textContent).toBe("No");
+  });
 });
 
 describe("Workspace Shot and Rally deselection", () => {

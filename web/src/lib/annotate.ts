@@ -1278,6 +1278,7 @@ function withHitter(shot: Shot, hitter: string | null): Shot {
         player_id: known(player) ? { ...player, value: hitter } : inferred(hitter),
       };
     } else if (player.certainty === "inferred") {
+      // An Observed Error's Player is a separate fact even after the hitter is cleared.
       error = { ...error, player_id: UNKNOWN };
     }
   }

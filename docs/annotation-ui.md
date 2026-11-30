@@ -166,8 +166,7 @@ Rows show the field label, its value or choices, and any key hints.
     - **Hard:** anything else that isn't a Lob or Overhead.
   - Contact Kind (`V B`)
   - Contact Zone (fills in from the hitter's position and can be set by hand using the Zone chips)
-  - Erne (`E`)
-  - ATP (`T`)
+  - Erne (`E`) and ATP (`T`). Clicking the active chip clears to Unknown. The keys toggle between Yes and No.
   - Landing (click the court, or click the ground bounce on the Monitor video; `Alt`+click over a Player)
   - Error (`1`–`5`, `0` clears). The Error's Player defaults to the hitter, except for a Body Hit, where it is the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between the opponents and `3` again between the hitter and partner; the row's picker sets any Player.
 - Positions at contact, with a **Sync from tracking** button that re-pulls Player Tracking for the Shot (undoable): one row per Player with Team swatch, name, `(x, |y| ft, Zone)` in certainty style, and a clickable Settled badge (`Settled` / `Moving` / `Unknown`, ADR 0012).

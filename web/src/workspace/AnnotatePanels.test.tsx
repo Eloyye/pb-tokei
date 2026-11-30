@@ -260,6 +260,22 @@ describe("InspectorPanel", () => {
     expect(zones.queryByRole("radio", { checked: true })).toBeNull();
   });
 
+  it.each([
+    ["Erne", "E"],
+    ["ATP", "T"],
+  ])("shows Observed No and Unknown separately for %s", (label, key) => {
+    render(<InspectorHarness initial={onFirstShot()} />);
+    const trigger = screen.getByRole("button", { name: label });
+    const row = within(trigger.closest<HTMLElement>(".insp-row")!);
+    const chip = row.getByRole("radio", { name: `${label} ${key}`, checked: false });
+    expect(row.getByText("No").classList.contains("cert-observed")).toBe(true);
+
+    clickLikeBrowser(chip);
+    expect(row.queryByText("No")).toBeNull();
+    clickLikeBrowser(chip);
+    expect(row.getByText("Unknown").classList.contains("cert-unknown")).toBe(true);
+  });
+
   it("cycles Settled by clicking", () => {
     const edits: AnnotateEdit[] = [];
     render(<InspectorHarness initial={onFirstShot()} onEditSpy={(e) => edits.push(e)} />);
