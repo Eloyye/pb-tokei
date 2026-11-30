@@ -37,6 +37,7 @@ from .derived import (
     ShotType,
     TeamStatus,
     derive_match,
+    error_is_hitter,
     resolve_attack_exchange,
     resolve_rally_winner,
 )
@@ -63,6 +64,8 @@ class Stat(StrEnum):
     RETURNS = "returns", StatKind.COUNT
     RETURN_IN = "return_in", StatKind.RATE
     SHOT_TYPE_ATTEMPTS = "shot_type_attempts", StatKind.COUNT
+    SHOT_ERRORS = "shot_errors", StatKind.COUNT
+    ERRORS = "errors", StatKind.COUNT
     SHOT_ADVANTAGE = "shot_advantage", StatKind.RATE
     SHOT_DISADVANTAGE = "shot_disadvantage", StatKind.RATE
     OUTCOME_REASON = "outcome_reason", StatKind.COUNT
@@ -231,6 +234,7 @@ class _Tallies:
     def played_match(self, subject: StatSubject) -> None:
         self.matches_played[subject] += 1
         self.values.setdefault((Stat.KITCHEN_FAULTS_PER_MATCH, subject, _OVERALL), _Tally())
+        self.values.setdefault((Stat.ERRORS, subject, _OVERALL), _Tally())
 
     def add(
         self,
@@ -451,16 +455,14 @@ class _RallyStats:
         if error is None:
             return False
         erring = error.player_id.value
-        if erring is not None:
-            if player is not None:
-                return erring == player
-            if team is not None and self.roster.team_id_for(erring) != team:
-                return False
-        # Net, Out and Double Hit belong to the hitter. A recorded Kitchen Fault
-        # without an Error Player also defaults to the hitter.
-        if error.kind.value in _DINK_ERRORS:
-            return True
-        return True if error.kind.value is ErrorKind.KITCHEN_FAULT and erring is None else None
+        if (
+            player is None
+            and erring is not None
+            and team is not None
+            and self.roster.team_id_for(erring) != team
+        ):
+            return False
+        return error_is_hitter(error, player)
 
     def _arrival(self) -> None:
         if self.length is not None and self.length < _FIRST_TRANSITION_SHOT:
@@ -613,7 +615,7 @@ class _RallyStats:
         self._initiative(judgment, reply, key, team)
         error = self._effective_error(shot)
         if error is not None:
-            self._faults_and_body_hits(shot, key, team, error)
+            self._record_error(shot, key, team, player, error)
 
     def _without_target(self, shot: DerivedShot) -> bool:
         return self._is_last(shot) and shot.is_winner is False
@@ -749,20 +751,34 @@ class _RallyStats:
             return exchange.outcome
         return _OPPOSITE_EXCHANGE[exchange.outcome]
 
-    def _faults_and_body_hits(
-        self, shot: DerivedShot, key: ShotBreakdown, team: TeamId | None, error: Error
+    def _record_error(
+        self,
+        shot: DerivedShot,
+        key: ShotBreakdown,
+        team: TeamId | None,
+        hitter: PlayerId | None,
+        error: Error,
     ) -> None:
         kind = error.kind.value
         erring = error.player_id.value
+        own_error = error_is_hitter(error, hitter) is True
+        if own_error:
+            erring = hitter
+            self._player(
+                Stat.SHOT_ERRORS,
+                hitter,
+                True,
+                key,
+                StatBreakdown(shot_type=shot.shot_type),
+                team_id=team,
+            )
+        self._player(Stat.ERRORS, erring, True, team_id=team if own_error else None)
         if kind in (ErrorKind.KITCHEN_FAULT, None):
-            fault_player = erring
-            if fault_player is None and kind is ErrorKind.KITCHEN_FAULT:
-                fault_player = self._hitter(shot)
             self._player(
                 Stat.KITCHEN_FAULTS_PER_MATCH,
-                fault_player,
+                erring,
                 _is_category(kind, ErrorKind.KITCHEN_FAULT),
-                key,
+                key if own_error else None,
                 team_id=team,
             )
         if kind in (ErrorKind.BODY_HIT, None):
@@ -771,7 +787,7 @@ class _RallyStats:
                 won = self.roster.team_id_for(erring) != team
             if won is not False:
                 result = won if kind is ErrorKind.BODY_HIT else None
-                self._player(Stat.BODY_HIT_WINNERS, self._hitter(shot), result, key, team_id=team)
+                self._player(Stat.BODY_HIT_WINNERS, hitter, result, key, team_id=team)
                 self._player(
                     Stat.BODY_HIT_RECEIVED, erring, result, key, team_id=self._opponent(team)
                 )

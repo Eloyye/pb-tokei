@@ -870,6 +870,35 @@ def test_opening_an_older_database_allows_one_frame_play_segments(tmp_path: Path
 # --- Settled migration, Player anchors, and Team ends -------------------------------------
 
 
+def test_migrating_shots_preserves_existing_facts_and_accepts_new_faults(tmp_path: Path) -> None:
+    path = tmp_path / "legacy_shots.duckdb"
+    match = small_match()
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+    with duckdb.connect(str(path)) as conn:
+        conn.execute(
+            "CREATE TABLE legacy AS SELECT * EXCLUDE (net_cord, net_cord_certainty) FROM shots"
+        )
+        conn.execute("DROP TABLE shots")
+        conn.execute("ALTER TABLE legacy RENAME TO shots")
+
+    with RallyLog.open(path) as log:
+        assert log.load_match(match.id) == match  # Net Cord starts Unknown on every Shot.
+    with duckdb.connect(str(path)) as conn:
+        conn.execute(
+            "UPDATE shots SET error_kind = 'net_touch', net_cord = false, "
+            "net_cord_certainty = 'observed' WHERE error_kind = 'net'"
+        )
+        with pytest.raises(duckdb.ConstraintException):
+            conn.execute("UPDATE shots SET error_kind = 'invalid' WHERE has_error")
+
+    with RallyLog.open(path) as log:
+        shot = log.get_games(match.id)[0].rallies[0].shots[-1]
+        assert shot.error is not None and shot.error.kind == observed(ErrorKind.NET_TOUCH)
+        assert shot.net_cord == observed(False)
+
+
 def test_opening_an_older_database_migrates_shot_positions_settled(tmp_path: Path) -> None:
     path = tmp_path / "legacy_shot_positions.duckdb"
     match = small_match()

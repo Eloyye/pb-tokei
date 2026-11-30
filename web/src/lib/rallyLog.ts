@@ -137,6 +137,7 @@ export function newShot(contactFrame: number): Shot {
     // Continuing Shots: no Error, and Erne and ATP seen not to happen until flagged.
     erne: observed(false),
     atp: observed(false),
+    net_cord: UNKNOWN,
     landing: UNKNOWN,
     error: null,
     positions: {},

@@ -1410,6 +1410,18 @@ describe("Shot entry", () => {
     expect(selectedRally(cleared.games, cleared.selection)?.winner_id).toEqual(UNKNOWN);
   });
 
+  it("infers the Rally winner from the Player who committed Net Touch", () => {
+    const base = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, snapshot)],
+      [120, (c) => setError(c, "net_touch")],
+      [120, (c) => setErrorPlayer(c, "b2")],
+    ]);
+    expect(selectedShot(base.games, base.selection)?.hitter_id).toEqual(inferred("a1"));
+    expect(selectedRally(base.games, base.selection)?.winner_id).toEqual(inferred("A"));
+    expect(selectedRally(base.games, base.selection)?.winner_source).toBe("play");
+  });
+
   it("Kitchen Fault defaults to the hitter and repeats cycle to the partner", () => {
     const base = run([
       [100, markRallyStart],

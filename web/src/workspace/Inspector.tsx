@@ -31,6 +31,7 @@ import {
   SHOT_CLASS_LABELS,
   SHOT_FIELDS,
   type ShotField,
+  type ShotFlag,
   selectedEntry,
   selectedRally,
   setChallenge,
@@ -139,6 +140,10 @@ const ERROR_CHIP_LABELS: Record<ErrorKind, string> = {
   kitchen_fault: "Kitchen",
   double_hit: "Double",
   body_hit: "Body",
+  net_touch: "Touch",
+  net_plane: "Plane",
+  service_fault: "Serve",
+  two_bounce: "Two-bounce",
 };
 const ERROR_OPTIONS = Object.entries(ERROR_KEYS).map(([key, value]) => ({
   value,
@@ -474,13 +479,13 @@ function ShotTab({
       {caption}
     </Row>
   );
-  const flagRow = (field: "erne" | "atp", label: string, key: string) => {
-    const fact = shot[field];
+  const flagRow = (field: ShotFlag, label: string, key?: string) => {
+    const fact = shot[field] ?? UNKNOWN;
     return choiceRow(
       field,
       label,
       fact,
-      [{ value: true, label, shortcut: { hint: key, key } }],
+      [{ value: true, label, shortcut: key === undefined ? undefined : { hint: key, key } }],
       (ctx, value) => setFlag(ctx, field, value),
       { caption: fact.value !== true && <FactValue fact={fact} format={() => "No"} /> },
     );
@@ -549,6 +554,7 @@ function ShotTab({
       )}
       {flagRow("erne", "Erne", "E")}
       {flagRow("atp", "ATP", "T")}
+      {flagRow("net_cord", "Net Cord")}
       <Row
         label="Landing"
         {...row("landing")}

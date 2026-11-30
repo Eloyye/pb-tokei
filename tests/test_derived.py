@@ -18,6 +18,7 @@ from pb_tokei.events import (
     derive_rally,
     resolve_attack_exchange,
 )
+from pb_tokei.events.derived import resolve_rally_winner
 from pb_tokei.rally_log import (
     UNKNOWN,
     Challenge,
@@ -570,6 +571,24 @@ def test_a_body_hit_is_a_winner_when_it_hits_an_opponent() -> None:
     assert last(derive(hit(A1), on_partner)).is_winner is False
     assert last(derive(hit(A1), who_unknown, winner=TEAM_B)).is_winner is True
     assert last(derive(hit(A1), who_unknown)).is_winner is None
+
+
+def test_net_touch_after_an_opponents_shot_gives_the_rally_to_the_hitters_team() -> None:
+    shot = bang(A2, error=error(ErrorKind.NET_TOUCH, B2))
+    ending = rally(*serve_return(), shot)
+    assert resolve_rally_winner(ending, ROSTER) == TEAM_A
+    derived = derive_rally(ending, ROSTER)
+    assert last(derived).is_winner is False
+    assert last(derived).is_put_away is False
+
+
+def test_net_touch_by_repliers_partner_does_not_make_the_attack_a_put_away_or_create_a_popup() -> (
+    None
+):
+    reply = dink(A1, error=error(ErrorKind.NET_TOUCH, A2))
+    derived = derive(*serve_return(), dink(A2), bang(B1), reply)
+    assert derived.shots[3].is_put_away is False
+    assert derived.shots[2].is_popup is False
 
 
 def test_an_error_of_unknown_kind_is_judged_by_whose_error_it_was() -> None:

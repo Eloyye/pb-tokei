@@ -42,7 +42,14 @@ def _one_of(column: str, enum: type[StrEnum]) -> str:
     return f"CHECK ({column} IN ({values}))"
 
 
-def _fact(name: str, sql_type: str, *, optional: bool = False, values: str = "") -> str:
+def _fact(
+    name: str,
+    sql_type: str,
+    *,
+    optional: bool = False,
+    values: str = "",
+    default_unknown: bool = False,
+) -> str:
     """Columns and checks for one fact. An optional fact belongs to a part that may be absent."""
     certainty = f"{name}_certainty"
     if sql_type == "POINT":
@@ -52,7 +59,8 @@ def _fact(name: str, sql_type: str, *, optional: bool = False, values: str = "")
         value_columns = [name]
         columns = [f"{name} {sql_type} {values}".rstrip()]
     not_null = "" if optional else " NOT NULL"
-    columns.append(f"{certainty} VARCHAR{not_null} {_one_of(certainty, Certainty)}")
+    default = " DEFAULT 'unknown'" if default_unknown else ""
+    columns.append(f"{certainty} VARCHAR{not_null}{default} {_one_of(certainty, Certainty)}")
     all_null = " AND ".join(f"{c} IS NULL" for c in value_columns)
     none_null = " AND ".join(f"{c} IS NOT NULL" for c in value_columns)
     columns.append(
@@ -505,6 +513,7 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_rally_chips(db)
     _migrate_rally_status(db)
     _migrate_drop_foreign_keys(db)
+    _migrate_shot_faults(db)
     _migrate_players(db)
     _migrate_game_bounds(db)
 
@@ -580,6 +589,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     {_fact("contact_kind", "VARCHAR", values=_one_of("contact_kind", ContactKind))},
     {_fact("erne", "BOOLEAN")},
     {_fact("atp", "BOOLEAN")},
+    {_fact("net_cord", "BOOLEAN", default_unknown=True)},
     {_fact("landing", "POINT")},
     has_error BOOLEAN NOT NULL,
     {_fact("error_kind", "VARCHAR", optional=True, values=_one_of("error_kind", ErrorKind))},
@@ -705,6 +715,15 @@ def _migrate_drop_foreign_keys(db: duckdb.DuckDBPyConnection) -> None:
     for table, ddl in parent_tables:
         if table in fk_tables:
             _rebuild_table(db, table, ddl)
+
+
+def _migrate_shot_faults(db: duckdb.DuckDBPyConnection) -> None:
+    """Add Net Cord as Unknown and replace the Error Kind constraint in the same rebuild."""
+    has_net_cord = db.execute(
+        "SELECT 1 FROM duckdb_columns() WHERE table_name = 'shots' AND column_name = 'net_cord'"
+    ).fetchone()
+    if has_net_cord is None:
+        _rebuild_table(db, "shots", shots_table)
 
 
 _RALLY_KEY = "match_id UUID NOT NULL, game_number INTEGER NOT NULL"

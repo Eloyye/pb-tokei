@@ -683,19 +683,22 @@ describe("Workspace Timeline paging", () => {
 });
 
 describe("Workspace Shot chip editing", () => {
-  it("undoes each click independently, including clearing to Unknown", async () => {
+  it.each([
+    ["Erne", "Erne E", "erne"],
+    ["Net Cord", "Net Cord", "net_cord"],
+  ] as const)("undoes each %s click independently", async (label, name, field) => {
     const games = sampleGames();
     renderAnnotateWorkspace(games);
     const pin = await screen.findByRole("button", { name: "Shot 1 at frame 120" });
     fireEvent.pointerDown(pin, { pointerId: 1, clientX: 120 });
     fireEvent.pointerUp(pin, { pointerId: 1, clientX: 120 });
-    const group = within(screen.getByRole("radiogroup", { name: "Erne" }));
-    const chip = group.getByRole("radio", { name: "Erne E", checked: false });
-    const expectSaved = (erne: Fact<boolean>) =>
+    const group = within(screen.getByRole("radiogroup", { name: label }));
+    const chip = group.getByRole("radio", { name, checked: false });
+    const expectSaved = (fact: Fact<boolean>) =>
       waitFor(() => {
         const saved = apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0]?.entries[0];
-        expect(saved).toMatchObject({ erne });
-        expect(chip.getAttribute("aria-checked")).toBe(String(erne.value === true));
+        expect(saved).toMatchObject({ [field]: fact });
+        expect(chip.getAttribute("aria-checked")).toBe(String(fact.value === true));
       });
 
     fireEvent.click(chip);
@@ -708,6 +711,46 @@ describe("Workspace Shot chip editing", () => {
     fireEvent.keyDown(window, { key: "z", metaKey: true });
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
     expect(chip.getAttribute("aria-checked")).toBe("false");
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    expect(screen.getByText("Nothing to undo")).toBeTruthy();
+  });
+
+  it("records the four new Error Kinds with chips and keys and undoes each key edit", async () => {
+    const games = sampleGames();
+    renderAnnotateWorkspace(games);
+    const pin = await screen.findByRole("button", { name: "Shot 1 at frame 120" });
+    fireEvent.pointerDown(pin, { pointerId: 1, clientX: 120 });
+    fireEvent.pointerUp(pin, { pointerId: 1, clientX: 120 });
+    const group = within(screen.getByRole("radiogroup", { name: "Error" }));
+    const faults = [
+      ["Touch 6", "net_touch"],
+      ["Plane 7", "net_plane"],
+      ["Serve 8", "service_fault"],
+      ["Two-bounce 9", "two_bounce"],
+    ] as const;
+    const expectSaved = (kind: string | null, selectedChip?: string) =>
+      waitFor(() => {
+        const saved = apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0]?.entries[0];
+        expect(saved).toMatchObject({ error: kind === null ? null : { kind: observed(kind) } });
+        expect(group.queryByRole("radio", { name: selectedChip, checked: true })).toEqual(
+          selectedChip === undefined ? null : expect.any(HTMLElement),
+        );
+      });
+
+    for (const [name, kind] of faults) {
+      fireEvent.click(group.getByRole("radio", { name }));
+      await expectSaved(kind, name);
+      fireEvent.keyDown(window, { key: "z", metaKey: true });
+      await expectSaved(null);
+      fireEvent.keyDown(window, { key: name.at(-1) });
+      await expectSaved(kind, name);
+      fireEvent.keyDown(window, { key: "0" });
+      await expectSaved(null);
+      fireEvent.keyDown(window, { key: "z", metaKey: true });
+      await expectSaved(kind, name);
+      fireEvent.keyDown(window, { key: "z", metaKey: true });
+      await expectSaved(null);
+    }
     fireEvent.keyDown(window, { key: "z", metaKey: true });
     expect(screen.getByText("Nothing to undo")).toBeTruthy();
   });

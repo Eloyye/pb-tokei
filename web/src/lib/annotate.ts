@@ -1230,7 +1230,14 @@ export const ERROR_LABELS: Record<ErrorKind, string> = {
   kitchen_fault: "Kitchen Fault",
   double_hit: "Double Hit",
   body_hit: "Body Hit",
+  net_touch: "Net Touch",
+  net_plane: "Net Plane",
+  service_fault: "Service Fault",
+  two_bounce: "Two-Bounce",
 };
+
+const FLAG_LABELS = { erne: "Erne", atp: "ATP", net_cord: "Net Cord" } as const;
+export type ShotFlag = keyof typeof FLAG_LABELS;
 
 export const ZONE_LABELS: Record<Zone, string> = {
   frontcourt: "Frontcourt",
@@ -1256,29 +1263,28 @@ export function setContactKind(ctx: AnnotateContext, value: ContactKind | null):
 
 function editFlag(
   ctx: AnnotateContext,
-  flag: "erne" | "atp",
+  flag: ShotFlag,
   choose: (current: boolean | null) => boolean | null,
 ): AnnotateEdit {
-  const label = flag === "erne" ? "Erne" : "ATP";
+  const label = FLAG_LABELS[flag];
   return editShot(
     ctx,
     (s) => {
-      const value = choose(s[flag].value);
+      const value = choose(s[flag]?.value ?? null);
       return { ...s, [flag]: value === null ? UNKNOWN : observed(value) };
     },
-    (s) => `${label} ${s[flag].value === null ? "Unknown" : s[flag].value ? "on" : "off"}`,
+    (s) => {
+      const value = s[flag]?.value ?? null;
+      return `${label} ${value === null ? "Unknown" : value ? "on" : "off"}`;
+    },
   );
 }
 
-export function setFlag(
-  ctx: AnnotateContext,
-  flag: "erne" | "atp",
-  value: boolean | null,
-): AnnotateEdit {
+export function setFlag(ctx: AnnotateContext, flag: ShotFlag, value: boolean | null): AnnotateEdit {
   return editFlag(ctx, flag, () => value);
 }
 
-export function toggleFlag(ctx: AnnotateContext, flag: "erne" | "atp"): AnnotateEdit {
+export function toggleFlag(ctx: AnnotateContext, flag: ShotFlag): AnnotateEdit {
   return editFlag(ctx, flag, (current) => !current);
 }
 
@@ -1392,7 +1398,7 @@ function recomputeInferredErrorPlayer(
 }
 
 /**
- * `1`–`5`: the Shot's Error. The Error's Player defaults to the hitter, or for a Body Hit to the
+ * `1`–`9`: the Shot's Error. The Error's Player defaults to the hitter, or for a Body Hit to the
  * opponent nearest the landing; pressing `5` or `3` again cycles the Player. `0` (null) clears.
  */
 export function setError(ctx: AnnotateContext, kind: ErrorKind | null): AnnotateEdit {
@@ -1427,6 +1433,8 @@ export function setError(ctx: AnnotateContext, kind: ErrorKind | null): Annotate
         } else if (kind === "kitchen_fault" && repeat) {
           const other = current!.player_id.value === hitter ? partnerOf(roster, hitter) : hitter;
           player = other === null ? current!.player_id : observed(other);
+        } else if (repeat) {
+          player = current!.player_id;
         } else {
           player = inferred(hitter);
         }
@@ -1659,8 +1667,7 @@ export type ShotField =
   | "shot_class"
   | "contact_kind"
   | "contact_zone"
-  | "erne"
-  | "atp"
+  | ShotFlag
   | "landing"
   | "error";
 export type RallyField =
@@ -1682,6 +1689,7 @@ export const SHOT_FIELDS: ShotField[] = [
   "contact_zone",
   "erne",
   "atp",
+  "net_cord",
   "landing",
   "error",
 ];
@@ -1762,7 +1770,7 @@ export function cycleCertainty(
       );
     }
     const name = field as Exclude<ShotField, "error">;
-    return finish(shot[name] as Fact<unknown>, (next) =>
+    return finish<unknown>(shot[name] ?? UNKNOWN, (next) =>
       editShot(
         ctx,
         (s) => ({ ...s, [name]: next }),

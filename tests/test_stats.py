@@ -634,6 +634,32 @@ def test_body_hits_and_challenge_success_use_the_final_call_and_correct_subject(
     assert tally(row(rows, Stat.CHALLENGE_SUCCESS, team=None, kind=SubjectKind.PLAYER)) == (0, 0, 1)
 
 
+@pytest.mark.parametrize(
+    ("kind", "erring"),
+    [(ErrorKind.BODY_HIT, B2), (ErrorKind.NET_TOUCH, B2), (ErrorKind.NET_PLANE, A1)],
+)
+def test_a_non_hitter_error_counts_only_in_the_faulting_players_error_totals(
+    kind: ErrorKind, erring: Player
+) -> None:
+    ending = hit(A2, HARD, positions=BACK, error=fault(kind, erring))
+    own = replace(ending, error=fault(ErrorKind.TWO_BOUNCE, A2))
+    rows = stats(rally(*START, ending), rally(*START, own))
+    team = ROSTER.team_id_for(erring.id)
+
+    assert tally(row(rows, Stat.ERRORS, team=team, player=erring)) == (1, None, 0)
+    assert tally(row(rows, Stat.ERRORS, player=A2)) == (1, None, 0)
+    assert not any(r.stat is Stat.SHOT_ERRORS and r.subject.player_id == erring.id for r in rows)
+    assert tally(row(rows, Stat.SHOT_ERRORS, player=A2, shot_type=ShotType.DRIVE)) == (1, None, 0)
+    assert tally(row(rows, Stat.SHOT_DISADVANTAGE, player=A2, shot_type=ShotType.DRIVE)) == (
+        1,
+        1,
+        1,
+    )
+    assert tally(
+        row(rows, Stat.SHOT_ADVANTAGE, player=B1, team=TEAM_B, shot_type=ShotType.RETURN)
+    ) == (1, 1, 1)
+
+
 def test_unknown_hitter_is_reported_without_attributing_a_shot_to_either_partner() -> None:
     rows = stats(rally(*START, hit(None, HARD, positions=BACK), winner=TEAM_A))
     assert tally(row(rows, Stat.SHOT_TYPE_ATTEMPTS, kind=SubjectKind.PLAYER)) == (0, None, 1)
@@ -706,6 +732,8 @@ def test_full_match_computes_every_stat_and_shot_type() -> None:
         Stat.SERVES,
         Stat.RETURNS,
         Stat.SHOT_TYPE_ATTEMPTS,
+        Stat.SHOT_ERRORS,
+        Stat.ERRORS,
         Stat.OUTCOME_REASON,
         Stat.OPENING_END_SHOT,
         Stat.BODY_HIT_WINNERS,
