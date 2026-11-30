@@ -268,6 +268,8 @@ describe("annotateKeyAction", () => {
     expect(annotateKeyAction(press("0"))).toEqual({ type: "error", kind: null });
     expect(annotateKeyAction(press("g"))).toEqual({ type: "gap", parity: "odd" });
     expect(annotateKeyAction(press("c"))).toEqual({ type: "cycleCertainty" });
+    expect(annotateKeyAction(press("a"))).toEqual({ type: "acceptInferred" });
+    expect(annotateKeyAction(press("A"))).toEqual({ type: "acceptInferred" });
     expect(annotateKeyAction(press("Backspace"))).toEqual({ type: "deleteEntry" });
     expect(annotateKeyAction(press("Enter"))).toEqual({ type: "done" });
     expect(annotateKeyAction(press("ArrowDown"))).toEqual({ type: "shot", direction: 1 });

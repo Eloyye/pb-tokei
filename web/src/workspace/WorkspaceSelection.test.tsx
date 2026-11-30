@@ -13,6 +13,7 @@ import type {
   PlayerTrackingFramesOut,
   PlayerTrackingOut,
   PlaySegment,
+  Shot,
   ShotPosition,
   TeamEnd,
   TrackPlayersIn,
@@ -774,6 +775,69 @@ describe("Workspace Shot chip editing", () => {
     fireEvent.keyDown(chip, { key: "e" });
     expect(chip.getAttribute("aria-checked")).toBe("false");
     expect(chip.closest(".insp-row")?.querySelector(".cert-observed")?.textContent).toBe("No");
+  });
+
+  it("A accepts the Inferred Server as Observed in one undo step, but not from a text input or the Score picker", async () => {
+    const games = sampleGames();
+    const score = { serving: 0, receiving: 0, server_number: 2 } as const;
+    games[0]!.rallies[0] = {
+      ...games[0]!.rallies[0]!,
+      score: inferred(score),
+      server_id: inferred("a1"),
+    };
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Server" }));
+    const savedRally = () => apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0];
+
+    fireEvent.keyDown(window, { key: "a" });
+    await waitFor(() => expect(savedRally()?.server_id).toEqual(observed("a1")));
+    const saves = apiMocks.replaceGames.mock.calls.length;
+    fireEvent.keyDown(window, { key: "a" });
+    expect(screen.getByText("Nothing to accept: the field is observed")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await waitFor(() => expect(savedRally()?.server_id).toEqual(inferred("a1")));
+    expect(apiMocks.replaceGames.mock.calls.length).toBe(saves + 1);
+
+    const input = document.createElement("input");
+    container.append(input);
+    input.focus();
+    fireEvent.keyDown(input, { key: "a" });
+    input.remove();
+    expect(screen.getByRole("button", { name: "Server", pressed: true })).toBeTruthy();
+    expect(apiMocks.replaceGames.mock.calls.length).toBe(saves + 1);
+
+    fireEvent.keyDown(window, { key: "S", code: "KeyS", shiftKey: true });
+    const slot = await screen.findByRole("textbox", { name: /serving/i });
+    expect(screen.getByRole("button", { name: "Score called", pressed: true })).toBeTruthy();
+    fireEvent.keyDown(slot, { key: "a" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(apiMocks.replaceGames.mock.calls.length).toBe(saves + 1);
+    expect(savedRally()?.score).toEqual(inferred(score));
+  });
+
+  it("A accepts the Inferred hitter at the Shot tab's field cursor", async () => {
+    const games = sampleGames();
+    const rally = games[0]!.rallies[0]!;
+    const [first, ...rest] = rally.entries;
+    games[0]!.rallies[0] = {
+      ...rally,
+      entries: [{ ...(first as Shot), hitter_id: inferred("a1") }, ...rest],
+    };
+    const { container } = renderAnnotateWorkspace(games);
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Hitter" }));
+    expect(screen.getByRole("button", { name: "Hitter", pressed: true })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "a" });
+    await waitFor(() =>
+      expect(apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0]?.entries[0]).toMatchObject({
+        hitter_id: observed("a1"),
+      }),
+    );
   });
 });
 
