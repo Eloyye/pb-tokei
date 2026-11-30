@@ -94,7 +94,7 @@ const GROUPS: [string, [string[], string][]][] = [
       [["⌘K", "Ctrl+K"], "Split Rally at playhead (when strictly inside the selected Rally)"],
       [["⇧P", "⇧2", "⇧X"], "Referee Call: Point / Second server / Side out (again clears)"],
       [["⇧S"], "Edit Score called: pick a chip or type into the slots"],
-      [["P", "S", "X"], "In the Score picker: Point / Second server / Side out score"],
+      [["P", "S", "X", "O"], "In the Score picker: Point / Second server / Side out / Opening"],
       [["Enter"], "In the Score picker with empty slots: accept the shown score as Observed"],
       [["Tab", "⇧Tab"], "Move between inline Rally editors"],
       [["⇧C"], "Challenge: challenger, original call, ruling"],

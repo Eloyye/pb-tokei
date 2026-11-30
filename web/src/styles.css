@@ -3714,6 +3714,10 @@ fieldset.transport-group {
   font-size: 11px;
 }
 
+.score-note.saved {
+  display: block;
+}
+
 .insp-row.chip-row,
 .chip-row-value,
 .chip-group {

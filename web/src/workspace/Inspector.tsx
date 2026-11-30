@@ -73,7 +73,13 @@ import {
 import { ChipGroup, type ChipOption } from "./ChipGroup";
 import { HelpTip } from "./HelpTip";
 import { Panel } from "./Panel";
-import { EMPTY_SLOTS, formatSlots, ScorePicker, type ScoreSlots } from "./ScorePicker";
+import {
+  EMPTY_SLOTS,
+  formatSlots,
+  ScorePicker,
+  type ScoreSlots,
+  savedScoreNote,
+} from "./ScorePicker";
 
 export type InspectorTab = "shot" | "rally";
 export type RallyEditor = "score" | "challenge";
@@ -798,6 +804,9 @@ function RallyTab({
     </Row>
   );
   const serverNumber = known(rally.score) ? rally.score.value.server_number : null;
+  const candidates = scoreCandidates(previous);
+  // Shown beside a saved score too, since filling the server number saves and closes the picker.
+  const scoreNote = savedScoreNote(candidates, previous?.score.value ?? null, rally.score.value);
   const calls = (["point", "second_server", "side_out"] as const).map((value) => ({
     value,
     label: REFEREE_CALL_LABELS[value],
@@ -863,7 +872,7 @@ function RallyTab({
       >
         {editor === "score" ? (
           <ScorePicker
-            candidates={scoreCandidates(previous)}
+            candidates={candidates}
             current={rally.score.value}
             previous={previous?.score.value ?? null}
             initial={scoreDraft ?? EMPTY_SLOTS}
@@ -872,6 +881,7 @@ function RallyTab({
               onEdit((c) => setRallyField(c, { field: "score", value }));
             }}
             onInvalid={(slots) => setInvalidScore({ rally, slots })}
+            onDiscardDraft={() => setInvalidScore(null)}
             onCancel={() => {
               setInvalidScore(null);
               closeScore(true);
@@ -884,7 +894,10 @@ function RallyTab({
             {formatSlots(scoreDraft)}
           </span>
         ) : (
-          <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
+          <>
+            <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
+            {scoreNote && <output className="score-note saved">{scoreNote}</output>}
+          </>
         )}
       </Row>
       {choiceRow("serving_team_id", "Serving Team", rally.serving_team_id, teamOptions)}

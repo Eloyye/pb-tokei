@@ -11,7 +11,7 @@ export const EMPTY_SLOTS: ScoreSlots = ["", "", ""];
 const SLOT_LABELS = ["Serving score", "Receiving score", "Server number"] as const;
 
 const CANDIDATE_CHIPS: Record<ScoreCandidate["outcome"], { label: string; key?: string }> = {
-  opening: { label: "Opening" },
+  opening: { label: "Opening", key: "O" },
   point: { label: "Point", key: "P" },
   second_server: { label: "Second server", key: "S" },
   side_out: { label: "Side out", key: "X" },
@@ -28,15 +28,33 @@ export function slotsScore(slots: ScoreSlots): Score | null {
   return slots.every((slot) => slot !== "") ? parseScore(slots.join("-")) : null;
 }
 
+/** The note for a Score called that isn't one of the legal candidates. */
+export function illegalScoreNote(previous: Score | null): string {
+  return previous === null
+    ? "Not the Game-opening 0-0-2"
+    : `Not a legal next score after ${format(previous)}`;
+}
+
+/** The note for a saved `score` that matches none of the `candidates`, else null. */
+export function savedScoreNote(
+  candidates: readonly ScoreCandidate[],
+  previous: Score | null,
+  score: Score | null,
+): string | null {
+  if (score === null || candidates.length === 0) return null;
+  return candidates.some((c) => sameScore(c.score, score)) ? null : illegalScoreNote(previous);
+}
+
 /** The slots as text, `?` for an empty one (e.g. `4-?-1`). */
 export function formatSlots(slots: ScoreSlots): string {
   return slots.map((slot) => slot || "?").join("-");
 }
 
 /**
- * The Score called editor: chips for the legal next scores (`P`, `S`, `X`) above three slots.
- * Digits fill the slots and move on as soon as no two-digit score is reachable; `Enter` with empty
- * slots accepts the current score (shown as the placeholders), recording it as Observed.
+ * The Score called editor: chips for the legal next scores (`P`, `S`, `X`, or `O` for the
+ * Game-opening 0-0-2) above three slots. Digits fill the slots and move on as soon as no two-digit
+ * score is reachable; `Enter` with empty slots accepts the current score (shown as the
+ * placeholders), recording it as Observed.
  */
 export function ScorePicker({
   candidates,
@@ -45,6 +63,7 @@ export function ScorePicker({
   initial,
   onSave,
   onInvalid,
+  onDiscardDraft,
   onCancel,
   onClose,
   onTab,
@@ -57,6 +76,8 @@ export function ScorePicker({
   initial: ScoreSlots;
   onSave: (score: Score) => void;
   onInvalid: (slots: ScoreSlots) => void;
+  /** Leaving with every slot empty: forget any invalid draft this picker reopened with. */
+  onDiscardDraft: () => void;
   onCancel: () => void;
   onClose: (restoreFocus: boolean) => void;
   onTab: (event: KeyboardEvent<HTMLInputElement>, save: () => boolean) => void;
@@ -68,9 +89,10 @@ export function ScorePicker({
   const group = useRef<HTMLFieldSetElement>(null);
   // A slot's first digit after it gains focus replaces what was there, as in any inline editor.
   const fresh = useRef(true);
+  // Set when a slot moved on by itself, so a habitual separator right after doesn't skip a slot.
+  const autoAdvanced = useRef(false);
   const finished = useRef(false);
   const accept = current ?? (candidates.length === 1 ? candidates[0]!.score : null);
-  const maxReachable = previous === null ? 99 : Math.max(previous.serving, previous.receiving) + 1;
 
   const focusSlot = (index: number) => {
     const input = inputs.current[index];
@@ -101,6 +123,7 @@ export function ScorePicker({
     if (finished.current) return false;
     if (from.every((slot) => slot === "")) {
       finished.current = true;
+      onDiscardDraft();
       return true;
     }
     const score = slotsScore(from);
@@ -126,28 +149,42 @@ export function ScorePicker({
     setInvalid(false);
     return next;
   };
-  /** Puts a slot's new digits in place, then moves on (or saves) once the slot is complete. */
-  const fill = (index: number, digits: string) => {
+  /** Whether a one-digit slot could still become a reachable two-digit score. */
+  const mayGrow = (value: string) => {
+    // With no previous score, any score is possible: always wait for a second digit.
+    if (previous === null) return true;
+    const maxReachable = Math.max(previous.serving, previous.receiving) + 1;
+    return value !== "0" && Number(value) * 10 <= maxReachable;
+  };
+  /** Puts a score slot's new digits in place, then moves on once the slot is complete. */
+  const fill = (index: 0 | 1, digits: string) => {
     fresh.current = false;
-    if (index === 2) {
-      const digit = digits.slice(-1);
-      if (digit === "1" || digit === "2") commit(update(2, digit));
-      return;
-    }
     const value = digits.slice(0, 2);
     update(index, value);
-    const twoDigitReachable =
-      value.length === 1 && value !== "0" && Number(value) * 10 <= maxReachable;
-    if (!twoDigitReachable) focusSlot(index + 1);
+    if (value.length === 2 || !mayGrow(value)) {
+      focusSlot(index + 1);
+      autoAdvanced.current = true;
+    }
+  };
+  /** The server number is exactly `1` or `2`, and filling it saves. */
+  const fillServer = (value: string) => {
+    fresh.current = false;
+    if (value === "1" || value === "2") commit(update(2, value));
   };
   const typeDigit = (index: number, digit: string) => {
+    if (index === 2) {
+      fillServer(digit);
+      return;
+    }
     const slot = slots[index]!;
-    fill(index, fresh.current || slot.length >= 2 ? digit : slot + digit);
+    fill(index as 0 | 1, fresh.current || slot.length >= 2 ? digit : slot + digit);
   };
 
   const onKeyDown = (index: number, event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     const { key } = event;
+    const justAdvanced = autoAdvanced.current;
+    autoAdvanced.current = false;
     if (key === "Tab") {
       onTab(event, () => save());
       return;
@@ -188,6 +225,8 @@ export function ScorePicker({
     }
     if (NEXT_SLOT_KEYS.has(key) || (key === "ArrowLeft" && index > 0)) {
       event.preventDefault();
+      // `4-2-1` typed with dashes: the slot already moved on after the 4, so the dash does nothing.
+      if (justAdvanced && key !== "ArrowRight" && slots[index] === "") return;
       focusSlot(key === "ArrowLeft" ? index - 1 : Math.min(index + 1, 2));
       return;
     }
@@ -212,9 +251,16 @@ export function ScorePicker({
       focusSlot(2);
       return;
     }
+    if (index === 2) {
+      // Only an exact 1 or 2: pasting `12` must not record server 2.
+      const server = value.trim();
+      if (server === "") update(2, "");
+      else fillServer(server);
+      return;
+    }
     const digits = value.replace(/\D/g, "");
     const slot = slots[index]!;
-    if (digits !== "" && !slot.startsWith(digits)) fill(index, digits);
+    if (digits !== "" && !slot.startsWith(digits)) fill(index as 0 | 1, digits);
     else update(index, digits);
   };
 
@@ -293,13 +339,7 @@ export function ScorePicker({
           </span>
         ))}
       </span>
-      {illegal && (
-        <output className="score-note">
-          {previous === null
-            ? "Not the Game-opening 0-0-2"
-            : `Not a legal next score after ${format(previous)}`}
-        </output>
-      )}
+      {illegal && <output className="score-note">{illegalScoreNote(previous)}</output>}
     </fieldset>
   );
 }
