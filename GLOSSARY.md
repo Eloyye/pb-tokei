@@ -29,7 +29,7 @@ The doubles category of a Match or Team, derived from its Players' genders: Men'
 _Avoid_: Event, division
 
 **Rally**:
-Everything from a Serve until the ball is dead; the unit every stat is counted in.
+Everything from a Serve until the ball is dead; the unit every stat is counted in. Its frames start when the Server begins the service motion (the ball drop or backswing) and end on the frame the ball becomes dead: the second bounce on one side, the first bounce out, the ball staying on the hitter's side of the net, the ball hitting a Player, or the fault itself. The Referee Call, any Challenge and its review, and the celebration afterwards fall outside those frames. A Rally stopped before the ball is dead and replayed (a stray ball, a referee stoppage) is not a Rally; only the replay is recorded.
 _Avoid_: Point (for a Rally in general), exchange
 
 **Point**:
