@@ -372,6 +372,35 @@ describe("InspectorPanel", () => {
     expect(score.value).toBe("3-1-2");
   });
 
+  it("collapses the open Challenge form on a second row click and discards its draft", () => {
+    const onEdit = vi.fn<(edit: AnnotateEdit) => void>();
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={onEdit} />);
+    const trigger = screen.getByRole("button", { name: "Challenge", expanded: false });
+    clickLikeBrowser(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const form = screen.getByRole("form", { name: "Challenge" });
+    fireEvent.change(within(form).getByLabelText("Original call"), { target: { value: "Out" } });
+
+    clickLikeBrowser(trigger);
+    expect(screen.queryByRole("form", { name: "Challenge" })).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(onEdit).not.toHaveBeenCalled();
+
+    clickLikeBrowser(trigger);
+    const reopened = screen.getByRole("form", { name: "Challenge" });
+    const call = within(reopened).getByLabelText("Original call");
+    expect(call).toHaveProperty("value", "");
+    fireEvent.change(call, { target: { value: "In" } });
+
+    const refereeCall = screen.getByRole("button", { name: "Referee Call" });
+    clickLikeBrowser(refereeCall);
+    expect(refereeCall.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("form", { name: "Challenge" })).toBe(reopened);
+    expect(call).toHaveProperty("value", "In");
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
   it("records a Challenge from its form, and Esc cancels a form", () => {
     const edits: AnnotateEdit[] = [];
     const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };

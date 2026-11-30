@@ -139,7 +139,10 @@ function Row({
   children: ReactNode;
   keys?: ReactNode;
   issues?: readonly RuleIssue[];
-  triggerProps?: Pick<ComponentPropsWithRef<"button">, "ref" | "onKeyDown" | "tabIndex">;
+  triggerProps?: Pick<
+    ComponentPropsWithRef<"button">,
+    "ref" | "onKeyDown" | "tabIndex" | "aria-expanded"
+  >;
   readOnly?: boolean;
   chips?: boolean;
 }) {
@@ -660,13 +663,17 @@ function RallyTab({
     onCloseEditor("score");
     if (restoreFocus) labels.current.score?.focus();
   };
-  const row = (field: RallyField) => ({
+  const challengeOpen = editor === "challenge";
+  const closeChallenge = () => onCloseEditor("challenge");
+  const toggleChallenge = () => {
+    if (challengeOpen) closeChallenge();
+    else openEditor("challenge");
+  };
+  // Moving the field cursor alone preserves any open Challenge draft.
+  const row = (field: RallyField, onClick = () => onCursor(at(field))) => ({
     cursor: cursor === at(field),
     issues: issuesFor(field),
-    onClick: () => {
-      if (field === "challenge") openEditor("challenge");
-      else onCursor(at(field));
-    },
+    onClick,
   });
   const tabBetweenEditors = (
     field: "score" | RallyChoiceField,
@@ -847,7 +854,12 @@ function RallyTab({
           }}
         />
       </Row>
-      <Row label="Challenge" {...row("challenge")} keys={<Keys keys={["⇧C"]} />}>
+      <Row
+        label="Challenge"
+        {...row("challenge", toggleChallenge)}
+        keys={<Keys keys={["⇧C"]} />}
+        triggerProps={{ "aria-expanded": challengeOpen }}
+      >
         {rally.challenge ? (
           <span className="val cert-observed">
             {playerName(roster, rally.challenge.challenger_id.value)} ·{" "}
@@ -858,14 +870,14 @@ function RallyTab({
           <span className="val cert-observed">None</span>
         )}
       </Row>
-      {editor === "challenge" && (
+      {challengeOpen && (
         <ChallengeForm
           challenge={rally.challenge}
           roster={roster}
-          onCancel={() => onCloseEditor("challenge")}
+          onCancel={closeChallenge}
           onSave={(challenge) => {
             onEdit((c) => setChallenge(c, challenge));
-            onCloseEditor("challenge");
+            closeChallenge();
           }}
         />
       )}
