@@ -99,6 +99,12 @@ function annotated(): AnnotateEdit {
   return state;
 }
 
+/** The score called cell of the Rallies panel row labelled `label` (e.g. "R2"). */
+function rallyScoreCell(label: string): Element {
+  const row = screen.getAllByRole("button").find((r) => r.textContent?.includes(label))!;
+  return row.querySelector(".sc")!;
+}
+
 describe("RalliesPanel", () => {
   it("lists Rallies by Game with status, score and Done count, and selects on click", () => {
     const { games } = annotated();
@@ -124,6 +130,60 @@ describe("RalliesPanel", () => {
     expect(screen.getByRole("button", { pressed: true }).textContent).toContain("600–…");
     fireEvent.click(first);
     expect(onSelectRally).toHaveBeenCalledWith(0, 0);
+  });
+
+  it("shows an Inferred score called dimmed and italic until it is confirmed as Observed", () => {
+    const state = annotated();
+    const score = inferred({ serving: 0, receiving: 0, server_number: 2 as const });
+    state.games[0]!.rallies[1]!.score = score;
+    const panel = (games: AnnotateEdit["games"]) => (
+      <RalliesPanel
+        focused={false}
+        games={games}
+        selection={state.selection}
+        roster={ROSTER}
+        onSelectRally={vi.fn<(game: number, rally: number) => void>()}
+        onSelectGame={vi.fn<() => void>()}
+        onAddUnseen={vi.fn<() => void>()}
+        onAddGame={vi.fn<() => void>()}
+        onDeleteGame={vi.fn<() => void>()}
+      />
+    );
+    const { rerender } = render(panel(state.games));
+    expect(rallyScoreCell("R2").classList.contains("cert-inferred")).toBe(true);
+    expect(rallyScoreCell("R2").textContent).toBe("0-0-2");
+
+    const confirmed = setRallyField(
+      { ...state, selection: { game: 0, rally: 1, entry: null }, roster: ROSTER, frame: 600 },
+      { field: "score", value: score.value },
+    );
+    rerender(panel(confirmed.games));
+    expect(rallyScoreCell("R2").classList.contains("cert-inferred")).toBe(false);
+    expect(rallyScoreCell("R2").classList.contains("cert-observed")).toBe(true);
+    expect(rallyScoreCell("R2").textContent).toBe("0-0-2");
+  });
+
+  it("shows an Unknown score called as a dashed swatch and a dash", () => {
+    const state = annotated();
+    state.games[0]!.rallies[0]!.score = UNKNOWN;
+    state.games[0]!.rallies[0]!.serving_team_id = UNKNOWN;
+    render(
+      <RalliesPanel
+        focused={false}
+        games={state.games}
+        selection={state.selection}
+        roster={ROSTER}
+        onSelectRally={vi.fn<(game: number, rally: number) => void>()}
+        onSelectGame={vi.fn<() => void>()}
+        onAddUnseen={vi.fn<() => void>()}
+        onAddGame={vi.fn<() => void>()}
+        onDeleteGame={vi.fn<() => void>()}
+      />,
+    );
+    const cell = rallyScoreCell("R1");
+    expect(cell.classList.contains("cert-unknown")).toBe(true);
+    expect(cell.textContent).toBe("—");
+    expect(cell.querySelector(".swatch.unknown")).toBeTruthy();
   });
 });
 
