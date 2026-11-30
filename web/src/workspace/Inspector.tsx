@@ -20,7 +20,6 @@ import {
   type AnnotateContext,
   type AnnotateEdit,
   CONTACT_KIND_LABELS,
-  cycleContactZone,
   cycleSettled,
   ERROR_LABELS,
   markRallyInProgress,
@@ -35,11 +34,13 @@ import {
   selectedEntry,
   selectedRally,
   setChallenge,
+  setContactKind,
+  setContactZone,
   setErrorPlayer,
+  setFlag,
   setHitter,
   setRallyField,
-  switchHitterTeam,
-  toggleFlag,
+  setShotClass,
   ZONE_LABELS,
 } from "../lib/annotate";
 import {
@@ -88,6 +89,31 @@ const REFEREE_CALL_SHORTCUTS: Record<RefereeCall, { hint: string; key: string }>
   second_server: { hint: "⇧2", key: "Shift+2" },
   side_out: { hint: "⇧X", key: "Shift+X" },
 };
+
+const SHOT_CLASS_CHIPS = (
+  [
+    ["soft", "S"],
+    ["hard", "H"],
+    ["lob", "L"],
+    ["overhead", "O"],
+  ] as const
+).map(([value, key]) => ({ value, label: SHOT_CLASS_LABELS[value], shortcut: { hint: key, key } }));
+
+const CONTACT_KIND_CHIPS = (
+  [
+    ["volley", "V"],
+    ["bounce", "B"],
+  ] as const
+).map(([value, key]) => ({
+  value,
+  label: CONTACT_KIND_LABELS[value],
+  shortcut: { hint: key, key },
+}));
+
+const CONTACT_ZONE_CHIPS = (["frontcourt", "midcourt", "backcourt"] as const).map((value) => ({
+  value,
+  label: ZONE_LABELS[value],
+}));
 
 const WINNER_SOURCE_LABELS: Record<WinnerSource, string> = {
   challenge: "Challenge",
@@ -331,14 +357,17 @@ export function InspectorPanel({
   );
 }
 
-function playerLabel(roster: Roster, id: string): ReactNode {
-  const team = teamKey(roster, roster.players.find((p) => p.id === id)?.team_id ?? null);
-  return (
-    <>
-      {team && <span className={`swatch team-${team}`} />}
-      {playerName(roster, id)}
-    </>
-  );
+function playerChipOptions(roster: Roster): ChipOption<string>[] {
+  return roster.players.map(({ id, name, team }) => ({
+    value: id,
+    title: name,
+    label: (
+      <>
+        <span className={`swatch team-${team}`} />
+        {surname(name)}
+      </>
+    ),
+  }));
 }
 
 function teamLabel(roster: Roster, id: string): ReactNode {
@@ -389,12 +418,27 @@ function ShotTab({
     cursor: cursor === at(field),
     issues: issuesFor(field),
   });
-  const click = (field: ShotField, edit?: (ctx: AnnotateContext) => AnnotateEdit) => () => {
-    onCursor(at(field));
-    if (edit) onEdit(edit);
-  };
-  const shotClass = shot.shot_class.value;
-  const kind = shot.contact_kind.value;
+  const choiceRow = <T extends string | boolean>(
+    field: ShotField,
+    label: string,
+    fact: Fact<T>,
+    options: readonly ChipOption<T>[],
+    setValue: (ctx: AnnotateContext, value: T | null) => AnnotateEdit,
+    { help, hints }: { help?: ReactNode; hints?: ReactNode } = {},
+  ) => (
+    <Row label={label} {...row(field)} chips help={help} onClick={() => onCursor(at(field))}>
+      <ChipGroup
+        label={label}
+        fact={fact}
+        options={options}
+        onChoose={(value) => {
+          onCursor(at(field));
+          onEdit((ctx) => setValue(ctx, value));
+        }}
+      />
+      {hints}
+    </Row>
+  );
   const errorKind = shot.error?.kind.value ?? null;
   const errorKeys: Record<string, string> = {
     net: "1",
@@ -433,17 +477,11 @@ function ShotTab({
         </div>
       </div>
       <div className="sect">Recorded</div>
-      <Row
-        label="Hitter"
-        {...row("hitter_id")}
-        onClick={click("hitter_id", switchHitterTeam)}
-        keys={<Keys keys={["X", "⇧H"]} />}
-      >
-        <FactValue fact={shot.hitter_id} format={(id) => playerLabel(roster, id)} />
-      </Row>
-      <Row
-        label="Shot Class"
-        help={
+      {choiceRow("hitter_id", "Hitter", shot.hitter_id, playerChipOptions(roster), setHitter, {
+        hints: <Keys keys={["X", "⇧H"]} />,
+      })}
+      {choiceRow("shot_class", "Shot Class", shot.shot_class, SHOT_CLASS_CHIPS, setShotClass, {
+        help: (
           <HelpTip label="Shot Class help" title="Soft or Hard?">
             <p>
               <b>Soft:</b> descending as it crosses the net and landing (or, for a Volley, would
@@ -453,62 +491,40 @@ function ShotTab({
               <b>Hard:</b> anything else that isn't a Lob or Overhead.
             </p>
           </HelpTip>
-        }
-        {...row("shot_class")}
-        onClick={click("shot_class")}
-        keys={
-          <Keys
-            keys={["S", "H", "L", "O"]}
-            lit={
-              shotClass === null
-                ? []
-                : [{ soft: "S", hard: "H", lob: "L", overhead: "O" }[shotClass]]
-            }
-          />
-        }
-      >
-        <FactValue fact={shot.shot_class} format={(v) => SHOT_CLASS_LABELS[v]} />
-      </Row>
-      <Row
-        label="Contact Kind"
-        {...row("contact_kind")}
-        onClick={click("contact_kind")}
-        keys={<Keys keys={["V", "B"]} lit={kind === null ? [] : [kind === "volley" ? "V" : "B"]} />}
-      >
-        <FactValue fact={shot.contact_kind} format={(v) => CONTACT_KIND_LABELS[v]} />
-      </Row>
-      <Row
-        label="Contact Zone"
-        {...row("contact_zone")}
-        onClick={click("contact_zone", cycleContactZone)}
-        keys={
-          <span className="keys">
-            <span className="hint">from hitter · click</span>
-          </span>
-        }
-      >
-        <FactValue fact={shot.contact_zone} format={(v) => ZONE_LABELS[v]} />
-      </Row>
-      <Row
-        label="Erne"
-        {...row("erne")}
-        onClick={click("erne", (c) => toggleFlag(c, "erne"))}
-        keys={<Keys keys={["E"]} lit={shot.erne.value ? ["E"] : []} />}
-      >
-        <FactValue fact={shot.erne} format={(v) => (v ? "Yes" : "No")} />
-      </Row>
-      <Row
-        label="ATP"
-        {...row("atp")}
-        onClick={click("atp", (c) => toggleFlag(c, "atp"))}
-        keys={<Keys keys={["T"]} lit={shot.atp.value ? ["T"] : []} />}
-      >
-        <FactValue fact={shot.atp} format={(v) => (v ? "Yes" : "No")} />
-      </Row>
+        ),
+      })}
+      {choiceRow(
+        "contact_kind",
+        "Contact Kind",
+        shot.contact_kind,
+        CONTACT_KIND_CHIPS,
+        setContactKind,
+      )}
+      {choiceRow(
+        "contact_zone",
+        "Contact Zone",
+        shot.contact_zone,
+        CONTACT_ZONE_CHIPS,
+        setContactZone,
+      )}
+      {choiceRow(
+        "erne",
+        "Erne",
+        shot.erne,
+        [{ value: true, label: "Erne", shortcut: { hint: "E", key: "E" } }],
+        (ctx, value) => setFlag(ctx, "erne", value),
+      )}
+      {choiceRow(
+        "atp",
+        "ATP",
+        shot.atp,
+        [{ value: true, label: "ATP", shortcut: { hint: "T", key: "T" } }],
+        (ctx, value) => setFlag(ctx, "atp", value),
+      )}
       <Row
         label="Landing"
         {...row("landing")}
-        onClick={click("landing")}
+        onClick={() => onCursor(at("landing"))}
         keys={
           <span className="keys">
             <span className="hint">click court / video</span>
@@ -520,7 +536,7 @@ function ShotTab({
       <Row
         label="Error"
         {...row("error")}
-        onClick={click("error")}
+        onClick={() => onCursor(at("error"))}
         keys={
           <Keys
             keys={["1", "2", "3", "4", "5", "0"]}
@@ -701,16 +717,7 @@ function RallyTab({
     value,
     label: teamLabel(roster, value),
   }));
-  const playerOptions = roster.players.map(({ id, name, team }) => ({
-    value: id,
-    title: name,
-    label: (
-      <>
-        <span className={`swatch team-${team}`} />
-        {surname(name)}
-      </>
-    ),
-  }));
+  const playerOptions = playerChipOptions(roster);
   const choiceRow = (
     field: RallyChoiceField,
     label: string,

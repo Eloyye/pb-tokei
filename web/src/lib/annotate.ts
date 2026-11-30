@@ -1222,39 +1222,69 @@ export const ZONE_LABELS: Record<Zone, string> = {
   backcourt: "Backcourt",
 };
 
-export function setShotClass(ctx: AnnotateContext, value: ShotClass): AnnotateEdit {
+export function setShotClass(ctx: AnnotateContext, value: ShotClass | null): AnnotateEdit {
   return editShot(
     ctx,
-    (s) => ({ ...s, shot_class: observed(value) }),
-    () => `Shot Class: ${SHOT_CLASS_LABELS[value]}`,
+    (s) => ({ ...s, shot_class: value === null ? UNKNOWN : observed(value) }),
+    () => `Shot Class: ${value === null ? "Unknown" : SHOT_CLASS_LABELS[value]}`,
   );
 }
 
-export function setContactKind(ctx: AnnotateContext, value: ContactKind): AnnotateEdit {
+export function setContactKind(ctx: AnnotateContext, value: ContactKind | null): AnnotateEdit {
   return editShot(
     ctx,
-    (s) => ({ ...s, contact_kind: observed(value) }),
-    () => `Contact Kind: ${CONTACT_KIND_LABELS[value]}`,
+    (s) => ({ ...s, contact_kind: value === null ? UNKNOWN : observed(value) }),
+    () => `Contact Kind: ${value === null ? "Unknown" : CONTACT_KIND_LABELS[value]}`,
   );
 }
 
-export function toggleFlag(ctx: AnnotateContext, flag: "erne" | "atp"): AnnotateEdit {
+function editFlag(
+  ctx: AnnotateContext,
+  flag: "erne" | "atp",
+  choose: (current: boolean | null) => boolean | null,
+): AnnotateEdit {
   const label = flag === "erne" ? "Erne" : "ATP";
   return editShot(
     ctx,
-    (s) => ({ ...s, [flag]: observed(!(s[flag].value ?? false)) }),
-    (s) => `${label} ${s[flag].value ? "on" : "off"}`,
+    (s) => {
+      const value = choose(s[flag].value);
+      return { ...s, [flag]: value === null ? UNKNOWN : observed(value) };
+    },
+    (s) => `${label} ${s[flag].value === null ? "Unknown" : s[flag].value ? "on" : "off"}`,
   );
 }
 
-/** Sets the hitter (Observed), keeping the Contact Zone and the hitter's own Error in step. */
-function withHitter(shot: Shot, hitter: string): Shot {
+export function setFlag(
+  ctx: AnnotateContext,
+  flag: "erne" | "atp",
+  value: boolean | null,
+): AnnotateEdit {
+  return editFlag(ctx, flag, () => value);
+}
+
+export function toggleFlag(ctx: AnnotateContext, flag: "erne" | "atp"): AnnotateEdit {
+  return editFlag(ctx, flag, (current) => !current);
+}
+
+/** Sets or clears the hitter, keeping the Contact Zone and the hitter's own Error in step. */
+function withHitter(shot: Shot, hitter: string | null): Shot {
   const previous = shot.hitter_id.value;
-  const error =
-    shot.error && shot.error.kind.value !== "body_hit" && shot.error.player_id.value === previous
-      ? { ...shot.error, player_id: { ...shot.error.player_id, value: hitter } }
-      : shot.error;
-  const next = { ...shot, hitter_id: observed(hitter), error };
+  let error = shot.error;
+  if (error && error.kind.value !== "body_hit" && error.player_id.value === previous) {
+    const player = error.player_id;
+    if (hitter !== null) {
+      error = {
+        ...error,
+        player_id: known(player) ? { ...player, value: hitter } : inferred(hitter),
+      };
+    } else if (player.certainty === "inferred") {
+      error = { ...error, player_id: UNKNOWN };
+    }
+  }
+  const next = { ...shot, hitter_id: hitter === null ? UNKNOWN : observed(hitter), error };
+  if (hitter === null && sameFact(shot.contact_zone, contactZoneFor(shot))) {
+    return { ...next, contact_zone: UNKNOWN };
+  }
   return { ...next, contact_zone: syncedZone(next) };
 }
 
@@ -1294,8 +1324,8 @@ export function switchHitterTeam(ctx: AnnotateContext): AnnotateEdit {
   );
 }
 
-/** Sets the hitter directly (clicking a Player in the Inspector). */
-export function setHitter(ctx: AnnotateContext, playerId: string): AnnotateEdit {
+/** Sets or clears the hitter directly in the Inspector. */
+export function setHitter(ctx: AnnotateContext, playerId: string | null): AnnotateEdit {
   return editShot(
     ctx,
     (s) => withHitter(s, playerId),
@@ -1543,17 +1573,12 @@ export function cycleSettled(ctx: AnnotateContext, playerId: string): AnnotateEd
   );
 }
 
-/** Clicking Contact Zone: Frontcourt → Midcourt → Backcourt (Observed), set by hand. */
-export function cycleContactZone(ctx: AnnotateContext): AnnotateEdit {
-  const order: Zone[] = ["frontcourt", "midcourt", "backcourt"];
+/** Sets or clears the Shot's Contact Zone by hand. */
+export function setContactZone(ctx: AnnotateContext, value: Zone | null): AnnotateEdit {
   return editShot(
     ctx,
-    (s) => {
-      const current = s.contact_zone.value;
-      const next = order[(current === null ? -1 : order.indexOf(current)) + 1] ?? order[0]!;
-      return { ...s, contact_zone: observed(next) };
-    },
-    (s) => `Contact Zone: ${ZONE_LABELS[s.contact_zone.value!]}`,
+    (s) => ({ ...s, contact_zone: value === null ? UNKNOWN : observed(value) }),
+    () => `Contact Zone: ${value === null ? "Unknown" : ZONE_LABELS[value]}`,
   );
 }
 
