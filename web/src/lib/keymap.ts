@@ -203,6 +203,7 @@ export type AnnotateAction =
   | { type: "gap"; parity: "odd" | "even" }
   | { type: "deleteEntry" }
   | { type: "cycleCertainty" }
+  | { type: "acceptInferred" }
   | { type: "shot"; direction: 1 | -1 }
   | { type: "rally"; direction: 1 | -1 }
   | { type: "cursor"; direction: 1 | -1 }
@@ -290,6 +291,8 @@ export function annotateKeyAction(event: KeyInput): AnnotateAction | null {
       return { type: "gap", parity: "odd" };
     case "c":
       return { type: "cycleCertainty" };
+    case "a":
+      return { type: "acceptInferred" };
     case "backspace":
       return { type: "deleteEntry" };
     case "enter":

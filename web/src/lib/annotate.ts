@@ -1972,7 +1972,7 @@ export const RALLY_FIELDS: RallyField[] = [
   "status",
 ];
 
-/** Facts `C` can cycle: Observed → Inferred → Unknown → Observed. */
+/** Rally facts `C` can cycle (Observed → Inferred → Unknown → Observed) and `A` can accept. */
 const CYCLABLE_RALLY: ReadonlySet<RallyField> = new Set([
   "score",
   "serving_team_id",
@@ -2002,6 +2002,72 @@ function stashKey(selection: Selection, games: readonly Game[], field: string): 
   return `${games[selection.game]?.number}:${rally?.number}:${selection.entry ?? "rally"}:${field}`;
 }
 
+/**
+ * The focused field's Fact and how to write a new one back, or why it has no certainty. `apply`
+ * takes `Fact<unknown>`, so the compiler no longer checks the value's type: only pass it a value
+ * read from this same field (its own value, or one the `C` stash took from it).
+ */
+type FocusedFact =
+  | { fact: Fact<unknown>; apply: (next: Fact<unknown>) => AnnotateEdit }
+  | { reason: string };
+
+function focusedFact(
+  ctx: AnnotateContext,
+  tab: "shot" | "rally",
+  field: ShotField | RallyField,
+): FocusedFact {
+  if (tab === "shot") {
+    const shot = selectedShot(ctx.games, ctx.selection);
+    if (!shot) return { reason: "Select a Shot first" };
+    if (field === "error") {
+      const error = shot.error;
+      if (!error) return { reason: "No Error on this Shot" };
+      return {
+        fact: error.kind,
+        apply: (kind) =>
+          editShot(
+            ctx,
+            (s) => ({ ...s, error: { ...error, kind: kind as typeof error.kind } }),
+            () => "",
+          ),
+      };
+    }
+    const name = field as Exclude<ShotField, "error">;
+    return {
+      fact: shot[name] ?? UNKNOWN,
+      apply: (next) =>
+        editShot(
+          ctx,
+          (s) => ({ ...s, [name]: next }),
+          () => "",
+        ),
+    };
+  }
+  const rally = selectedRally(ctx.games, ctx.selection);
+  if (!rally) return { reason: "Select a Rally first" };
+  if (!CYCLABLE_RALLY.has(field as RallyField)) {
+    const reason =
+      field === "winner_id"
+        ? "The winner is worked out from its sources"
+        : "This field has no certainty";
+    return { reason };
+  }
+  const name = field as "score";
+  return {
+    fact: rally[name] as Fact<unknown>,
+    apply: (next) =>
+      editRally(ctx, (r) => {
+        const updated = { ...r, [name]: next } as Rally;
+        if (next.value !== null && r.cleared_start_fields?.some((cleared) => cleared === field)) {
+          updated.cleared_start_fields = r.cleared_start_fields.filter(
+            (cleared) => cleared !== field,
+          );
+        }
+        return updated;
+      }),
+  };
+}
+
 /** `C` on the focused field. Returns the edit and the updated stash. */
 export function cycleCertainty(
   ctx: AnnotateContext,
@@ -2009,62 +2075,36 @@ export function cycleCertainty(
   field: ShotField | RallyField,
   stash: Stash,
 ): { edit: AnnotateEdit; stash: Stash } {
+  const focused = focusedFact(ctx, tab, field);
+  if ("reason" in focused) return { edit: unchanged(ctx, focused.reason), stash };
   const key = stashKey(ctx.selection, ctx.games, field);
+  const cycled = cycleFact(focused.fact, stash.get(key));
+  if (!cycled) {
+    return { edit: unchanged(ctx, "Nothing to restore: set a value with its key"), stash };
+  }
   const nextStash = new Map(stash);
-  const finish = <T>(fact: Fact<T>, apply: (next: Fact<T>) => AnnotateEdit) => {
-    const cycled = cycleFact(fact, stash.get(key) as T | undefined);
-    if (!cycled) {
-      return { edit: unchanged(ctx, "Nothing to restore: set a value with its key"), stash };
-    }
-    if (cycled.stash === undefined) nextStash.delete(key);
-    else nextStash.set(key, cycled.stash);
-    const edit = apply(cycled.fact);
-    return { edit: { ...edit, message: `Certainty: ${cycled.fact.certainty}` }, stash: nextStash };
-  };
-  if (tab === "shot") {
-    const shot = selectedShot(ctx.games, ctx.selection);
-    if (!shot) return { edit: unchanged(ctx, "Select a Shot first"), stash };
-    if (field === "error") {
-      const error = shot.error;
-      if (!error) return { edit: unchanged(ctx, "No Error on this Shot"), stash };
-      return finish(error.kind, (kind) =>
-        editShot(
-          ctx,
-          (s) => ({ ...s, error: { ...error, kind } }),
-          () => "",
-        ),
-      );
-    }
-    const name = field as Exclude<ShotField, "error">;
-    return finish<unknown>(shot[name] ?? UNKNOWN, (next) =>
-      editShot(
-        ctx,
-        (s) => ({ ...s, [name]: next }),
-        () => "",
-      ),
-    );
+  if (cycled.stash === undefined) nextStash.delete(key);
+  else nextStash.set(key, cycled.stash);
+  const edit = focused.apply(cycled.fact);
+  return { edit: { ...edit, message: `Certainty: ${cycled.fact.certainty}` }, stash: nextStash };
+}
+
+/**
+ * `A` on the focused field: an Inferred value becomes Observed with the same value. Observed and
+ * Unknown fields, and the derived Winner, are left as they are.
+ */
+export function acceptInferred(
+  ctx: AnnotateContext,
+  tab: "shot" | "rally",
+  field: ShotField | RallyField,
+): AnnotateEdit {
+  const focused = focusedFact(ctx, tab, field);
+  if ("reason" in focused) return unchanged(ctx, focused.reason);
+  if (focused.fact.certainty !== "inferred") {
+    return unchanged(ctx, `Nothing to accept: the field is ${focused.fact.certainty}`);
   }
-  const rally = selectedRally(ctx.games, ctx.selection);
-  if (!rally) return { edit: unchanged(ctx, "Select a Rally first"), stash };
-  if (!CYCLABLE_RALLY.has(field as RallyField)) {
-    const reason =
-      field === "winner_id"
-        ? "The winner is worked out from its sources"
-        : "This field has no certainty to cycle";
-    return { edit: unchanged(ctx, reason), stash };
-  }
-  const name = field as "score";
-  return finish(rally[name] as Fact<unknown>, (next) =>
-    editRally(ctx, (r) => {
-      const updated = { ...r, [name]: next } as Rally;
-      if (next.value !== null && r.cleared_start_fields?.some((cleared) => cleared === field)) {
-        updated.cleared_start_fields = r.cleared_start_fields.filter(
-          (cleared) => cleared !== field,
-        );
-      }
-      return updated;
-    }),
-  );
+  const edit = focused.apply({ ...focused.fact, certainty: "observed" });
+  return { ...edit, message: "Certainty: observed" };
 }
 
 /** Whether the playhead is parked on the selected Shot's contact frame. */

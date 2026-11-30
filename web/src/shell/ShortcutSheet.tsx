@@ -129,6 +129,7 @@ const GROUPS: [string, [string[], string][]][] = [
       [["Drag dot"], "Fix this Shot's position (no Calibration needed)"],
       [["Tab", "⇧Tab"], "Move the field cursor"],
       [["C"], "Cycle the field's certainty: Observed → Inferred → Unknown"],
+      [["A"], "Accept the field's Inferred value as Observed"],
       [["Esc"], "Close a form, cancel Player placement, or deselect the Shot then the Rally"],
       [["⌘Z", "⇧⌘Z"], "Undo / redo"],
     ],

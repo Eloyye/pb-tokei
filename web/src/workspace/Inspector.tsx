@@ -261,7 +261,7 @@ function Row({
 
 /**
  * The Inspector: the selected Shot's facts (and Positions at contact, and a Derived preview) or
- * the selected Rally's, each row with its keys. The blue row is the field cursor `C` acts on.
+ * the selected Rally's, each row with its keys. The blue row is the field cursor `C` and `A` act on.
  */
 export function InspectorPanel({
   focused,

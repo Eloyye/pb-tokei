@@ -191,7 +191,7 @@ Rows show the field label, its value or choices, and any key hints.
 - Status
 - Shot issues in this Rally (#13): clickable rows (`Shot <N|?>: <message>`) that select the Shot, seek to its contact frame, switch to the Shot tab, and focus the offending field
 
-**Field cursor.** The last field set keeps focus (blue row highlight). `Tab` / `Shift+Tab` move it. `C` acts on it. No other key depends on the cursor.
+**Field cursor.** The last field set keeps focus (blue row highlight). `Tab` / `Shift+Tab` move it. `C` and `A` act on it. No other key depends on the cursor.
 
 ## Facts: Observed, Inferred, Unknown
 
@@ -204,6 +204,8 @@ One rule, used everywhere:
 | Unknown | The word "Unknown" in a dashed empty slot |
 
 `C` cycles the focused field: Observed → Inferred → Unknown → Observed. Going to Unknown clears the value, as the Rally Log requires. Coming back restores the stashed value. The winner can't be cycled: it is worked out from its sources.
+
+`A` accepts the focused field: an Inferred value becomes Observed with the same value, in one undo step (for example a pre-filled Server or Returner you can see on video). On an Observed or Unknown field, or on the winner, `A` does nothing.
 
 Model confidence (Review only) is a separate channel: an amber outline and a percentage. Certainty and confidence never share a visual channel.
 
@@ -358,6 +360,7 @@ This is the Annotate and Review keymap. **Today** marks the inputs that work in 
 | Observation Gap after current Shot (a leading gap before any Shot): odd / even; again removes, the other key flips | `G` / `Shift+G` | ✓ |
 | Delete Shot or Observation Gap | `Backspace` | ✓ (in Calibrate: remove the Play Segment) |
 | Cycle certainty of focused field | `C` | ✓ (in Calibrate, `C` confirms a Landmark) |
+| Accept the focused field's Inferred value as Observed | `A` | ✓ |
 | Referee Call: point / second server / side out (again clears) | `Shift+P` / `Shift+2` / `Shift+X` | ✓ |
 | Expand or collapse Challenge | `Shift+C` | ✓ |
 | Mark Rally Done (Review: accept), go to next | `Enter` | ✓ in Annotate |
