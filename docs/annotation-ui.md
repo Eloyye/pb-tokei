@@ -154,19 +154,19 @@ Two tabs: **Shot** and **Rally**. Setting a field switches to the tab that owns 
 
 The title shows the Shot or Rally, its frame and timecode, and counts. When a Shot follows an Observation Gap, the title says its number is unknown. When the playhead isn't on the selected Shot's contact (stepping on to watch where the ball lands, say), the title shows the offset and a **Move contact here** button.
 
-Each row has three parts: label, value, then key hints on the right. A key hint lights up when it matches the current value.
+Rows show the field label, its value or choices, and any key hints.
 
 **Shot tab**
 
+- Click a chip to set a recorded value and click the selected chip again to clear it to Unknown. A solid selection is Observed and an italic selection is Inferred. Each click is one undo step. Clicking a row label moves the field cursor.
 - Recorded:
-  - Hitter (`X` swaps to the partner, `Shift+H` or clicking the row switches to the other Team; both Observed)
-  - Shot Class (`S H L O`), with a collapsible Soft/Hard checklist under it (open by default, remembered per browser):
+  - Hitter (one chip per Player; `X` swaps to the partner and `Shift+H` switches to the other Team)
+  - Shot Class (`S H L O`), with a Soft/Hard help tip:
     - **Soft:** descending as it crosses the net and landing (or, for a Volley, would land) in the opponent's Frontcourt.
     - **Hard:** anything else that isn't a Lob or Overhead.
   - Contact Kind (`V B`)
-  - Contact Zone (follows the hitter's position; click to set it by hand when the position is Unknown)
-  - Erne (`E`)
-  - ATP (`T`)
+  - Contact Zone (fills in from the hitter's position and can be set by hand using the Zone chips)
+  - Erne (`E`) and ATP (`T`). Clicking the active chip clears to Unknown. The keys toggle between Yes and No.
   - Landing (click the court, or click the ground bounce on the Monitor video; `Alt`+click over a Player)
   - Error (`1`–`5`, `0` clears). The Error's Player defaults to the hitter, except for a Body Hit, where it is the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between the opponents and `3` again between the hitter and partner; the row's picker sets any Player.
 - Positions at contact, with a **Sync from tracking** button that re-pulls Player Tracking for the Shot (undoable): one row per Player with Team swatch, name, `(x, |y| ft, Zone)` in certainty style, and a clickable Settled badge (`Settled` / `Moving` / `Unknown`, ADR 0012).

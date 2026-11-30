@@ -10,7 +10,7 @@ export interface ChipOption<T> {
 }
 
 /** Inline enum editor. Activating the checked chip clears the fact. */
-export function ChipGroup<T extends string>({
+export function ChipGroup<T extends string | boolean>({
   label,
   fact,
   options,
@@ -63,7 +63,7 @@ export function ChipGroup<T extends string>({
         /* oxlint-disable jsx-a11y/prefer-tag-over-role */
         return (
           <button
-            key={value}
+            key={String(value)}
             type="button"
             role="radio"
             aria-checked={checked}

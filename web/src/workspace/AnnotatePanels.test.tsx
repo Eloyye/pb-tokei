@@ -11,6 +11,7 @@ import {
   markRallyStart,
   NO_SELECTION,
   type Selection,
+  selectedShot,
   setRallyField,
 } from "../lib/annotate";
 import { FIT_COURT } from "../lib/courtView";
@@ -179,8 +180,11 @@ describe("InspectorPanel", () => {
     // The playhead (150) is off the contact (120).
     expect(screen.getByText("+30 f")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Move contact here" })).toBeTruthy();
-    const hitter = screen.getByRole("button", { name: "Hitter" }).closest(".insp-row")!;
-    expect(hitter.querySelector(".val.cert-inferred")?.textContent).toContain("Anna Bright");
+    const hitters = within(screen.getByRole("radiogroup", { name: "Hitter" }));
+    expect(hitters.getAllByRole("radio")).toHaveLength(4);
+    const bright = hitters.getByRole("radio", { name: "Bright", checked: true });
+    expect(bright.classList.contains("cert-inferred")).toBe(true);
+    expect(bright.querySelector(".swatch.team-a")).toBeTruthy();
     // The cursor row (index 1: Shot Class) is highlighted.
     expect(
       screen.getByRole("button", { name: "Shot Class" }).closest(".insp-row")!.className,
@@ -211,11 +215,70 @@ describe("InspectorPanel", () => {
     expect(document.activeElement).toBe(helpButton);
   });
 
-  it("toggles Erne and cycles Settled by clicking", () => {
+  it.each([
+    ["Hitter", "hitter_id", "Kim", "b2"],
+    ["Shot Class", "shot_class", "Hard H", "hard"],
+    ["Contact Kind", "contact_kind", "Volley V", "volley"],
+    ["Contact Zone", "contact_zone", "Midcourt", "midcourt"],
+    ["Erne", "erne", "Erne E", true],
+    ["ATP", "atp", "ATP T", true],
+  ] as const)("sets and clears %s with one edit per click", (label, field, option, value) => {
     const edits: AnnotateEdit[] = [];
     render(<InspectorHarness initial={onFirstShot()} onEditSpy={(e) => edits.push(e)} />);
-    fireEvent.click(screen.getByRole("button", { name: "Erne" }));
-    expect(edits.at(-1)!.message).toBe("Erne on");
+    const trigger = screen.getByRole("button", { name: label });
+    const group = within(screen.getByRole("radiogroup", { name: label }));
+    const chip = group.getByRole("radio", { name: option, checked: false });
+
+    clickLikeBrowser(trigger);
+    expect(trigger.getAttribute("aria-pressed")).toBe("true");
+    expect(edits).toHaveLength(0);
+
+    clickLikeBrowser(chip);
+    expect(edits).toHaveLength(1);
+    expect(selectedShot(edits[0]!.games, edits[0]!.selection)?.[field]).toEqual(observed(value));
+    expect(chip.getAttribute("aria-checked")).toBe("true");
+    expect(chip.classList.contains("cert-observed")).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+
+    clickLikeBrowser(chip);
+    expect(edits).toHaveLength(2);
+    expect(selectedShot(edits[1]!.games, edits[1]!.selection)?.[field]).toEqual(UNKNOWN);
+    expect(group.queryByRole("radio", { checked: true })).toBeNull();
+  });
+
+  it("updates the position-derived Contact Zone when the Hitter chip changes", () => {
+    render(<InspectorHarness initial={onFirstShot()} />);
+    const hitters = within(screen.getByRole("radiogroup", { name: "Hitter" }));
+    const zones = within(screen.getByRole("radiogroup", { name: "Contact Zone" }));
+    const kim = hitters.getByRole("radio", { name: "Kim" });
+    expect(zones.getByRole("radio", { name: "Backcourt", checked: true })).toBeTruthy();
+
+    clickLikeBrowser(kim);
+    expect(zones.getByRole("radio", { name: "Frontcourt", checked: true })).toBeTruthy();
+
+    clickLikeBrowser(kim);
+    expect(zones.queryByRole("radio", { checked: true })).toBeNull();
+  });
+
+  it.each([
+    ["Erne", "E"],
+    ["ATP", "T"],
+  ])("shows Observed No and Unknown separately for %s", (label, key) => {
+    render(<InspectorHarness initial={onFirstShot()} />);
+    const trigger = screen.getByRole("button", { name: label });
+    const row = within(trigger.closest<HTMLElement>(".insp-row")!);
+    const chip = row.getByRole("radio", { name: `${label} ${key}`, checked: false });
+    expect(row.getByText("No").classList.contains("cert-observed")).toBe(true);
+
+    clickLikeBrowser(chip);
+    expect(row.queryByText("No")).toBeNull();
+    clickLikeBrowser(chip);
+    expect(row.getByText("Unknown").classList.contains("cert-unknown")).toBe(true);
+  });
+
+  it("cycles Settled by clicking", () => {
+    const edits: AnnotateEdit[] = [];
+    render(<InspectorHarness initial={onFirstShot()} onEditSpy={(e) => edits.push(e)} />);
     fireEvent.click(screen.getAllByRole("button", { name: "Moving" })[0]!);
     expect(edits.at(-1)!.message).toMatch(/Settled Unknown/);
   });
