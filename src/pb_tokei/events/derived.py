@@ -58,14 +58,15 @@ TARGET_TIE_TOLERANCE_FT = 1e-9
 _HITTER_ERROR_KINDS = frozenset(
     {ErrorKind.NET, ErrorKind.OUT, ErrorKind.KITCHEN_FAULT, ErrorKind.DOUBLE_HIT}
 )
-"""Legacy Error Kinds attributed to the hitter when the Error's Player is Unknown."""
+"""Error Kinds attributed to the hitter when the Error's Player is Unknown."""
 
-_FAULT_ERROR_KINDS = _HITTER_ERROR_KINDS | {
+_NON_WINNER_ERROR_KINDS = _HITTER_ERROR_KINDS | {
     ErrorKind.NET_TOUCH,
     ErrorKind.NET_PLANE,
     ErrorKind.SERVICE_FAULT,
     ErrorKind.TWO_BOUNCE,
 }
+"""Known Error Kinds that rule out a Winner, which a Body Hit can still produce."""
 
 
 class ShotType(StrEnum):
@@ -561,7 +562,7 @@ def _walk(
 # --- How Shots end ------------------------------------------------------------------------
 
 
-def _overturned(rally: Rally) -> bool:
+def is_overturned(rally: Rally) -> bool:
     return rally.challenge is not None and rally.challenge.ruling.value is Ruling.OVERTURNED
 
 
@@ -577,7 +578,11 @@ def _team_at_fault(roster: MatchRoster, error: Error) -> TeamId | None:
 
 
 def error_is_hitter(error: Error, hitter: PlayerId | None) -> bool | None:
-    """Whether this Error belongs to the Shot's hitter, if the attribution is known."""
+    """Whether the Error belongs to the hitter.
+
+    None means the Error's Player is Unknown with no default for its kind, or the Error names
+    a Player but the hitter is Unknown.
+    """
     erring = error.player_id.value
     if erring is None:
         return True if error.kind.value in _HITTER_ERROR_KINDS else None
@@ -606,7 +611,7 @@ def resolve_serving_team(rally: Rally, roster: MatchRoster) -> TeamId | None:
 def resolve_rally_winner(rally: Rally, roster: MatchRoster) -> TeamId | None:
     """The Rally's winner, falling back to its last Shot's Error when the call stands."""
     winner = rally.winner_id.value
-    if winner is None and not _overturned(rally):
+    if winner is None and not is_overturned(rally):
         last = rally.entries[-1] if rally.entries else None
         if isinstance(last, Shot) and last.error is not None:
             at_fault = _team_at_fault(roster, last.error)
@@ -632,10 +637,10 @@ def _is_winner(rally: Rally, roster: MatchRoster, derived: DerivedShot, last: in
     if hitter_team is None:
         return None
     error = derived.shot.error
-    if _overturned(rally) or error is None:
+    if is_overturned(rally) or error is None:
         return _won_by(rally, hitter_team)
     kind = error.kind.value
-    if kind in _FAULT_ERROR_KINDS:
+    if kind in _NON_WINNER_ERROR_KINDS:
         return False
     # A Body Hit, or an Error of Unknown kind: whoever's Error it is lost the Rally.
     at_fault = _team_at_fault(roster, error)
@@ -661,7 +666,7 @@ def _winner_target(rally: Rally, roster: MatchRoster, derived: DerivedShot) -> P
         return None
     shot = derived.shot
     opponents = roster.team_players(roster.other_team_id(hitter_team))
-    if shot.error is not None and not _overturned(rally):
+    if shot.error is not None and not is_overturned(rally):
         # A Body Hit (or an Error of Unknown kind) on an opponent: that opponent is the Target.
         erring = shot.error.player_id.value
         return erring if erring in {p.id for p in opponents} else None
@@ -714,7 +719,7 @@ def _is_put_away(
 ) -> bool | None:
     if derived.is_attack is not True:
         return derived.is_attack
-    if derived.entry_index == last and not _overturned(rally):
+    if derived.entry_index == last and not is_overturned(rally):
         error = derived.shot.error
         if error is not None and (own := error_is_hitter(error, derived.hitter_id)) is not True:
             return own
@@ -729,7 +734,7 @@ def _is_put_away(
     hitter_team = derived.hitter_team_id
     if hitter_team is None:
         return None
-    if _overturned(rally):
+    if is_overturned(rally):
         return _won_by(rally, hitter_team)
     error = next_shot.shot.error
     if error is None:

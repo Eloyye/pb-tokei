@@ -1410,7 +1410,7 @@ describe("Shot entry", () => {
     expect(selectedRally(cleared.games, cleared.selection)?.winner_id).toEqual(UNKNOWN);
   });
 
-  it("infers the Rally winner from the Player who committed Net Touch", () => {
+  it("infers the Rally winner from the Player who committed Net Touch and keeps the attribution on repeat", () => {
     const base = run([
       [100, markRallyStart],
       [120, (c) => addShot(c, snapshot)],
@@ -1420,6 +1420,11 @@ describe("Shot entry", () => {
     expect(selectedShot(base.games, base.selection)?.hitter_id).toEqual(inferred("a1"));
     expect(selectedRally(base.games, base.selection)?.winner_id).toEqual(inferred("A"));
     expect(selectedRally(base.games, base.selection)?.winner_source).toBe("play");
+    const repeated = setError(ctx(base.games, base.selection), "net_touch");
+    expect(selectedShot(repeated.games, repeated.selection)?.error?.player_id).toEqual(
+      observed("b2"),
+    );
+    expect(selectedRally(repeated.games, repeated.selection)?.winner_id).toEqual(inferred("A"));
   });
 
   it("Kitchen Fault defaults to the hitter and repeats cycle to the partner", () => {

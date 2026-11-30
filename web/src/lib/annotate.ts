@@ -1399,7 +1399,8 @@ function recomputeInferredErrorPlayer(
 
 /**
  * `1`–`9`: the Shot's Error. The Error's Player defaults to the hitter, or for a Body Hit to the
- * opponent nearest the landing; pressing `5` or `3` again cycles the Player. `0` (null) clears.
+ * opponent nearest the landing. Repeating `5` or `3` cycles the Player and repeating `6`–`9`
+ * keeps the Player. `0` (null) clears.
  */
 export function setError(ctx: AnnotateContext, kind: ErrorKind | null): AnnotateEdit {
   const { roster } = ctx;
@@ -1416,6 +1417,15 @@ export function setError(ctx: AnnotateContext, kind: ErrorKind | null): Annotate
     (s) => {
       const hitter = s.hitter_id.value;
       const current = s.error;
+      if (
+        current?.kind.value === kind &&
+        (kind === "net_touch" ||
+          kind === "net_plane" ||
+          kind === "service_fault" ||
+          kind === "two_bounce")
+      ) {
+        return { ...s, error: { ...current, kind: observed(kind) } };
+      }
       const repeat =
         current?.kind.value === kind && current.player_id.value !== null && hitter !== null;
       let player: Fact<string> = UNKNOWN;
@@ -1433,8 +1443,6 @@ export function setError(ctx: AnnotateContext, kind: ErrorKind | null): Annotate
         } else if (kind === "kitchen_fault" && repeat) {
           const other = current!.player_id.value === hitter ? partnerOf(roster, hitter) : hitter;
           player = other === null ? current!.player_id : observed(other);
-        } else if (repeat) {
-          player = current!.player_id;
         } else {
           player = inferred(hitter);
         }

@@ -69,6 +69,7 @@ from pb_tokei.rally_log import (
     team_end_at,
     zone_for_y,
 )
+from pb_tokei.rally_log.schema import migrate
 
 TOURNAMENT = Tournament(TournamentId(new_id()), "Test Open", Tour.PPA)
 P1 = Player(PlayerId(new_id()), "Server One", Handedness.RIGHT)
@@ -892,6 +893,10 @@ def test_migrating_shots_preserves_existing_facts_and_accepts_new_faults(tmp_pat
         )
         with pytest.raises(duckdb.ConstraintException):
             conn.execute("UPDATE shots SET error_kind = 'invalid' WHERE has_error")
+        table = "SELECT table_oid FROM duckdb_tables() WHERE table_name = 'shots'"
+        before = conn.execute(table).fetchone()
+        migrate(conn)
+        assert conn.execute(table).fetchone() == before
 
     with RallyLog.open(path) as log:
         shot = log.get_games(match.id)[0].rallies[0].shots[-1]

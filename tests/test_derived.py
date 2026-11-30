@@ -573,8 +573,14 @@ def test_a_body_hit_is_a_winner_when_it_hits_an_opponent() -> None:
     assert last(derive(hit(A1), who_unknown)).is_winner is None
 
 
-def test_net_touch_after_an_opponents_shot_gives_the_rally_to_the_hitters_team() -> None:
-    shot = bang(A2, error=error(ErrorKind.NET_TOUCH, B2))
+@pytest.mark.parametrize(
+    "kind",
+    [ErrorKind.NET_TOUCH, ErrorKind.NET_PLANE, ErrorKind.SERVICE_FAULT, ErrorKind.TWO_BOUNCE],
+)
+def test_a_fault_after_an_opponents_shot_gives_the_rally_to_the_hitters_team(
+    kind: ErrorKind,
+) -> None:
+    shot = bang(A2, error=error(kind, B2))
     ending = rally(*serve_return(), shot)
     assert resolve_rally_winner(ending, ROSTER) == TEAM_A
     derived = derive_rally(ending, ROSTER)

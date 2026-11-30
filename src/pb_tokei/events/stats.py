@@ -38,6 +38,7 @@ from .derived import (
     TeamStatus,
     derive_match,
     error_is_hitter,
+    is_overturned,
     resolve_attack_exchange,
     resolve_rally_winner,
 )
@@ -318,8 +319,7 @@ class _RallyStats:
             self.serving_team = roster.other_team_id(roster.team_id_for(self.returner))
         self.receiving_team = self._opponent(self.serving_team)
         self.winner = resolve_rally_winner(self.rally, roster)
-        challenge = self.rally.challenge
-        self.overturned = challenge is not None and challenge.ruling.value is Ruling.OVERTURNED
+        self.overturned = is_overturned(self.rally)
 
     def _opening_hitter(self, number: int, recorded: PlayerId | None) -> PlayerId | None:
         shot = self.by_number.get(number)

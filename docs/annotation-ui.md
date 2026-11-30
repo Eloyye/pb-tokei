@@ -168,7 +168,7 @@ Rows show the field label, its value or choices, and any key hints.
   - Contact Zone (fills in from the hitter's position and can be set by hand using the Zone chips)
   - Erne (`E`), ATP (`T`), and Net Cord. Clicking the active chip clears to Unknown. The keys toggle between Yes and No.
   - Landing (click the court, or click the ground bounce on the Monitor video; `Alt`+click over a Player)
-  - Error. Click a kind chip or press `1`–`9`. Click the selected kind again or press `0` to clear the Error. The Player defaults to the hitter, or for a Body Hit to the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between opponents and `3` again between the hitter and partner. The Player chips set or clear the attribution.
+  - Error. Click a kind chip or press `1`–`9`. Click the selected kind again or press `0` to clear the Error. The Player defaults to the hitter, or for a Body Hit to the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between opponents and `3` again between the hitter and partner. Repeating the same kind with `6`–`9` keeps the current Error's Player. The Player chips set or clear the attribution.
 - Positions at contact, with a **Sync from tracking** button that re-pulls Player Tracking for the Shot (undoable): one row per Player with Team swatch, name, `(x, |y| ft, Zone)` in certainty style, and a clickable Settled badge (`Settled` / `Moving` / `Unknown`, ADR 0012).
 - Derived, computed and never stored: Shot Type, Rally Phase, Team Status, labeled "Derived · computed, never stored".
 
