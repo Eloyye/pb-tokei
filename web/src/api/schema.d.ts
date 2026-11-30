@@ -286,9 +286,9 @@ export interface paths {
     get: operations["getGames"];
     /**
      * Replace Games
-     * @description Replaces all of a Match's Games, Rallies, Shots and Observation Gaps, leaving its Play
-     *     Segments, Calibrations, Player anchors and Team ends. 422 if a frame is outside the video
-     *     or a Team or Player isn't in the Match.
+     * @description Replaces all of a Match's Games, Rallies, Lets, Shots and Observation Gaps, leaving
+     *     its Play Segments, Calibrations, Player anchors and Team ends. 422 if a frame is outside
+     *     the video or a Team or Player isn't in the Match.
      */
     put: operations["replaceGames"];
     post?: never;
@@ -1436,6 +1436,22 @@ export interface components {
       k1: number;
     };
     /**
+     * LetIO
+     * @description An attempt the referee replayed before the Rally, with optional inclusive frames.
+     */
+    LetIO: {
+      /** End Frame */
+      end_frame?: number | null;
+      reason: components["schemas"]["LetReason"];
+      /** Start Frame */
+      start_frame?: number | null;
+    };
+    /**
+     * LetReason
+     * @enum {string}
+     */
+    LetReason: "service_net_cord" | "obstruction" | "referee_stoppage" | "unknown";
+    /**
      * MatchDetailOut
      * @description A Match, plus its recorded video metadata, roster IDs, and fix command.
      */
@@ -1967,6 +1983,8 @@ export interface components {
       end_frame: number | null;
       /** Entries */
       entries: (components["schemas"]["ShotIO"] | components["schemas"]["GapIO"])[];
+      /** Lets */
+      lets?: components["schemas"]["LetIO"][];
       /** Manual Winner Id */
       manual_winner_id?: string | null;
       /** Number */

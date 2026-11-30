@@ -2,6 +2,7 @@ import type {
   Certainty,
   CourtPoint,
   Game,
+  Let,
   MatchDetail,
   MatchPlayer,
   ObservationGap,
@@ -101,6 +102,10 @@ export function shotsOf(rally: Rally): Shot[] {
   return rally.entries.filter(isShot);
 }
 
+export function letsOf(rally: Rally): readonly Let[] {
+  return rally.lets ?? [];
+}
+
 /** A Rally's frames are known. Unseen Rallies have neither start nor end. */
 export function isFramed(rally: Rally): boolean {
   return rally.start_frame !== null;
@@ -122,6 +127,7 @@ export function newRally(number: number, startFrame: number | null = null): Rall
     winner_source: null,
     scoreboard_winner_id: UNKNOWN,
     entries: [],
+    lets: [],
   };
 }
 

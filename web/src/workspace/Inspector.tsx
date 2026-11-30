@@ -10,6 +10,8 @@ import type {
   Challenge,
   ErrorKind,
   Game,
+  Let,
+  LetReason,
   Rally,
   RefereeCall,
   Ruling,
@@ -19,8 +21,10 @@ import type {
 import {
   type AnnotateContext,
   type AnnotateEdit,
+  addLet,
   CONTACT_KIND_LABELS,
   cycleSettled,
+  editLet,
   ERROR_LABELS,
   markRallyInProgress,
   RALLY_FIELDS,
@@ -63,6 +67,7 @@ import {
   formatScore,
   isShot,
   known,
+  letsOf,
   observed,
   playerName,
   type Roster,
@@ -139,6 +144,12 @@ const CALL_OPTIONS = CALL_PRESETS.map((value) => ({ value, label: value }));
 const RULING_OPTIONS: readonly ChipOption<Ruling>[] = [
   { value: "upheld", label: "Upheld" },
   { value: "overturned", label: "Overturned" },
+];
+const LET_REASON_OPTIONS: readonly ChipOption<LetReason>[] = [
+  { value: "service_net_cord", label: "Service net-cord" },
+  { value: "obstruction", label: "Obstruction" },
+  { value: "referee_stoppage", label: "Referee stoppage" },
+  { value: "unknown", label: "Unknown" },
 ];
 const ERROR_CHIP_LABELS: Record<ErrorKind, string> = {
   net: "Net",
@@ -958,6 +969,7 @@ function RallyTab({
           }}
         />
       )}
+      <LetRows lets={letsOf(rally)} onEdit={onEdit} />
       {choiceRow(
         "winner_id",
         "Winner",
@@ -1011,6 +1023,87 @@ function shotFieldIndex(field: ShotField): number {
 
 function rallyFieldIndex(field: RallyField): number {
   return RALLY_FIELDS.indexOf(field);
+}
+
+function LetRows({
+  lets,
+  onEdit,
+}: {
+  lets: readonly Let[];
+  onEdit: (edit: (ctx: AnnotateContext) => AnnotateEdit) => void;
+}) {
+  return (
+    <>
+      <Row label="Lets" cursor={false} readOnly chips>
+        <button
+          type="button"
+          className="button"
+          onClick={() => onEdit(addLet)}
+          onKeyDown={inlineButtonKeys}
+        >
+          Add Let
+        </button>
+      </Row>
+      {lets.length > 0 && (
+        <div className="insp-subrows">
+          {lets.map((attempt, index) => {
+            const label = `Let ${index + 1}`;
+            return (
+              <Row key={label} label={label} cursor={false} readOnly chips>
+                <ChipGroup
+                  label={`${label} reason`}
+                  fact={observed(attempt.reason)}
+                  options={LET_REASON_OPTIONS}
+                  onChoose={(reason) => {
+                    if (reason !== null) onEdit((ctx) => editLet(ctx, index, { reason }));
+                  }}
+                  onKeyDown={allowNativeTab}
+                />
+                {(["start", "end"] as const).map((edge) => {
+                  const field = `${edge}_frame` as const;
+                  const frame = attempt[field];
+                  return (
+                    <span className="let-frame" key={edge}>
+                      <button
+                        type="button"
+                        className="button"
+                        aria-label={`Set ${label} ${edge} from the playhead`}
+                        title={`Set ${label} ${edge} from the playhead`}
+                        onClick={() => onEdit((ctx) => editLet(ctx, index, { [field]: ctx.frame }))}
+                        onKeyDown={inlineButtonKeys}
+                      >
+                        {edge === "start" ? "Start" : "End"} · {frame ?? "—"}
+                      </button>
+                      {frame != null && (
+                        <button
+                          type="button"
+                          className="button"
+                          aria-label={`Clear ${label} ${edge}`}
+                          onClick={() => onEdit((ctx) => editLet(ctx, index, { [field]: null }))}
+                          onKeyDown={inlineButtonKeys}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="button"
+                  aria-label={`Remove ${label}`}
+                  onClick={() => onEdit((ctx) => editLet(ctx, index, null))}
+                  onKeyDown={inlineButtonKeys}
+                >
+                  Remove
+                </button>
+              </Row>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
 }
 
 function ChallengeFields({

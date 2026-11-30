@@ -31,6 +31,8 @@ from pb_tokei.rally_log import (
     ErrorKind,
     Game,
     Handedness,
+    Let,
+    LetReason,
     Match,
     MatchId,
     MatchRoster,
@@ -203,6 +205,17 @@ def test_wilson_interval() -> None:
 
 def test_no_matches_returns_no_rows() -> None:
     assert compute_stats(iter(())) == ()
+
+
+def test_lets_leave_all_rally_and_shot_stats_unchanged() -> None:
+    first = rally(*START, hit(A2), winner=TEAM_A)
+    second = rally(replace(SERVE, error=fault(ErrorKind.OUT, A1)), winner=TEAM_B)
+    replayed = replace(
+        first,
+        lets=(Let(LetReason.SERVICE_NET_CORD), Let(LetReason.OBSTRUCTION)),
+    )
+
+    assert stats(replayed, second) == stats(first, second)
 
 
 def test_serve_and_return_counts_and_rates_respect_challenges_gaps_and_rally_status() -> None:
