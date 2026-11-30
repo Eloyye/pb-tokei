@@ -330,6 +330,25 @@ describe("InspectorPanel", () => {
     },
   );
 
+  it("saves Score called on blur when its row is clicked again, then reopens it", () => {
+    const edits: AnnotateEdit[] = [];
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const trigger = screen.getByRole("button", { name: "Score called" });
+    clickLikeBrowser(trigger);
+    fireEvent.change(screen.getByRole("textbox", { name: "Score called" }), {
+      target: { value: "3-1-2" },
+    });
+
+    clickLikeBrowser(trigger);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[0]!.score).toEqual(
+      observed({ serving: 3, receiving: 1, server_number: 2 }),
+    );
+    const score = screen.getByRole("textbox", { name: "Score called" }) as HTMLInputElement;
+    expect(score.value).toBe("3-1-2");
+  });
+
   it("moves an open dropdown to another Rally row when that row is clicked", () => {
     const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
     render(<InspectorHarness initial={initial} tab="rally" />);

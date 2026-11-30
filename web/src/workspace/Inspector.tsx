@@ -648,35 +648,38 @@ function RallyTab({
   });
   const inlineRow = (
     field: InlineRallyField,
-  ): Pick<ComponentPropsWithRef<typeof Row>, "cursor" | "issues" | "onClick" | "triggerProps"> => ({
-    ...row(field),
-    onClick: () => {
-      // Clicking an open dropdown's row collapses it rather than reopening it (#152).
-      if (editor === field && field !== "score") closeEditor(field, true);
-      else openEditor(field);
-    },
-    triggerProps: {
-      ref: (button) => {
-        if (button) triggers.current[field] = button;
-        else delete triggers.current[field];
+  ): Pick<ComponentPropsWithRef<typeof Row>, "cursor" | "issues" | "onClick" | "triggerProps"> => {
+    // Clicking an open dropdown's row collapses it (#152). Its mousedown keeps focus in the menu,
+    // so the menu's blur can't close it just before the click would reopen it.
+    const menuOpen = editor === field && field !== "score";
+    return {
+      ...row(field),
+      onClick: () => {
+        if (menuOpen) closeEditor(field, true);
+        else openEditor(field);
       },
-      tabIndex: editor === field ? -1 : undefined,
-      "aria-haspopup": field === "score" ? undefined : "menu",
-      "aria-expanded": field === "score" ? undefined : editor === field,
-      // Keep focus in the open menu, so its blur doesn't close it just before the click toggles it.
-      onMouseDown: (event) => {
-        if (editor === field && field !== "score") event.preventDefault();
+      triggerProps: {
+        ref: (button) => {
+          if (button) triggers.current[field] = button;
+          else delete triggers.current[field];
+        },
+        tabIndex: editor === field ? -1 : undefined,
+        "aria-haspopup": field === "score" ? undefined : "menu",
+        "aria-expanded": field === "score" ? undefined : editor === field,
+        onMouseDown: (event) => {
+          if (menuOpen) event.preventDefault();
+        },
+        onKeyDown: (event) => {
+          if (event.key === "Tab") {
+            const next = nextInlineEditor(field, event);
+            if (next) openEditor(next);
+          } else if (event.key === "Enter" || event.key === " ") {
+            event.stopPropagation();
+          }
+        },
       },
-      onKeyDown: (event) => {
-        if (event.key === "Tab") {
-          const next = nextInlineEditor(field, event);
-          if (next) openEditor(next);
-        } else if (event.key === "Enter" || event.key === " ") {
-          event.stopPropagation();
-        }
-      },
-    },
-  });
+    };
+  };
   const teamOptions = [roster.teamA, roster.teamB].map((id) => ({
     id,
     label: teamPlayers(roster, id)
