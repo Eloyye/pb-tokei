@@ -3692,6 +3692,11 @@ fieldset.transport-group {
   max-width: 100%;
 }
 
+.let-frame {
+  display: inline-flex;
+  gap: 4px;
+}
+
 .choice-chip {
   display: inline-flex;
   align-items: center;

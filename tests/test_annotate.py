@@ -1480,6 +1480,7 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "winner_source": "challenge",
         "manual_winner_id": team_a,
         "cleared_start_fields": [],
+        "lets": [],
         "scoreboard_winner_id": fact(team_b),
         "entries": [shot, {"type": "gap", "missing": "odd"}],
     }
@@ -1498,6 +1499,7 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "winner_source": None,
         "manual_winner_id": None,
         "cleared_start_fields": ["server_id"],
+        "lets": [],
         "scoreboard_winner_id": unknown(),
         "entries": [],
     }
@@ -1533,10 +1535,14 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
         json=[{"start_frame": 0, "end_frame": 500, "camera_view": "main"}],
     )
 
-    games = [
-        a_game(db, match_id),
-        {"number": 2, "start_frame": None, "end_frame": None, "rallies": []},
+    game = a_game(db, match_id)
+    game["rallies"][0]["lets"] = [
+        {"reason": "service_net_cord", "start_frame": 0, "end_frame": 5},
+        {"reason": "obstruction", "start_frame": 10, "end_frame": None},
+        {"reason": "unknown", "start_frame": None, "end_frame": None},
+        {"reason": "referee_stoppage", "start_frame": None, "end_frame": 99},
     ]
+    games = [game, {"number": 2, "start_frame": None, "end_frame": None, "rallies": []}]
     response = client.put(f"/api/matches/{match_id}/games", json=games[::-1])
 
     assert response.status_code == 200
@@ -1566,6 +1572,35 @@ def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
         },
         {"number": 2, "rallies": []},
     ]
+
+
+def test_games_accept_omitted_lets_and_frame_bounds(client: TestClient, db: Path) -> None:
+    match_id = add_match(db)
+    game = a_game(db, match_id)
+    del game["rallies"][0]["lets"]
+    game["rallies"][1]["lets"] = [{"reason": "unknown"}]
+
+    response = client.put(f"/api/matches/{match_id}/games", json=[game])
+
+    assert response.status_code == 200
+    first, second = response.json()[0]["rallies"]
+    assert first["lets"] == []
+    assert second["lets"] == [{"reason": "unknown", "start_frame": None, "end_frame": None}]
+
+
+def test_let_frames_outside_the_video_are_refused(
+    client: TestClient, db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    match_id = add_match(db)
+    set_video(db, match_id, footage(tmp_path, converted=True))
+    monkeypatch.setattr("pb_tokei.annotate.app.video_frame_count", lambda _path: 161)
+    game = a_game(db, match_id)
+    game["rallies"][1]["lets"] = [{"reason": "obstruction", "end_frame": 161}]
+
+    response = client.put(f"/api/matches/{match_id}/games", json=[game])
+
+    assert response.status_code == 422
+    assert "Rally 2 Let 1 end frame 161 is outside the video" in response.json()["detail"]
 
 
 def test_games_accept_a_legacy_manual_winner_without_the_chip_fields(

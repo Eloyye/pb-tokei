@@ -25,6 +25,7 @@ from .model import (
     Gender,
     Handedness,
     Landmark,
+    LetReason,
     OperatorWorkspace,
     Parity,
     RallyStatus,
@@ -809,6 +810,17 @@ CREATE TABLE IF NOT EXISTS calibrations (
     calibration_landmarks_table("calibration_landmarks"),
     games_table("games"),
     rallies_table("rallies"),
+    f"""
+CREATE TABLE IF NOT EXISTS rally_lets (
+    {_RALLY_KEY},
+    rally_number INTEGER NOT NULL,
+    let_number INTEGER NOT NULL CHECK (let_number > 0),
+    reason VARCHAR NOT NULL {_one_of("reason", LetReason)},
+    start_frame INTEGER CHECK (start_frame >= 0),
+    end_frame INTEGER CHECK (end_frame >= 0),
+    CHECK (start_frame <= end_frame),
+    PRIMARY KEY (match_id, game_number, rally_number, let_number)
+)""",
     shots_table("shots"),
     shot_positions_table("shot_positions"),
     f"""
@@ -826,17 +838,14 @@ GAME_TABLES = [
     "shot_positions",
     "observation_gaps",
     "shots",
+    "rally_lets",
     "rallies",
     "games",
 ]
 
 # Rewritten as a unit when a Match is saved, children first.
 MATCH_CONTENT_TABLES = [
-    "shot_positions",
-    "observation_gaps",
-    "shots",
-    "rallies",
-    "games",
+    *GAME_TABLES,
     "play_segments",
     "calibration_landmarks",
     "calibrations",

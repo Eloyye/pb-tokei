@@ -39,6 +39,8 @@ from .model import (
     Gender,
     Handedness,
     Landmark,
+    Let,
+    LetReason,
     Match,
     MatchGames,
     MatchId,
@@ -1220,7 +1222,7 @@ class RallyLog:
         self._db.execute("UPDATE matches SET reviewed = FALSE WHERE id = ?", [match_id])
 
     def replace_games(self, match_id: MatchId, games: Sequence[Game]) -> None:
-        """Replaces all of a Match's Games, Rallies, Shots, positions and Observation Gaps,
+        """Replaces all of a Match's Games, Rallies, Lets, Shots, positions and Observation Gaps,
         leaving its Play Segments, Calibrations, Player anchors and Team ends as they are.
 
         Changes clear Review. Replaying an unchanged, reviewed snapshot preserves its Review.
@@ -1444,10 +1446,22 @@ class RallyLog:
 
     def _insert_games(self, m: MatchId, games: Sequence[Game]) -> None:
         self._many("games", [[m, g.number, g.start_frame, g.end_frame] for g in games])
-        rallies, shots, positions, gaps = [], [], [], []
+        rallies, lets, shots, positions, gaps = [], [], [], [], []
         for game in games:
             for rally in game.rallies:
                 rallies.append([m, game.number, *_rally_row(rally)])
+                for number, let in enumerate(rally.lets, start=1):
+                    lets.append(
+                        [
+                            m,
+                            game.number,
+                            rally.number,
+                            number,
+                            let.reason.value,
+                            let.start_frame,
+                            let.end_frame,
+                        ]
+                    )
                 for log_position, entry in enumerate(rally.entries):
                     key = [m, game.number, rally.number, log_position]
                     if isinstance(entry, ObservationGap):
@@ -1464,6 +1478,7 @@ class RallyLog:
                             ]
                         )
         self._many("rallies", rallies)
+        self._many("rally_lets", lets)
         self._many("shots", shots)
         self._many("shot_positions", positions)
         self._many("observation_gaps", gaps)
@@ -1499,13 +1514,26 @@ class RallyLog:
         ):
             shots[mid, game, rally][pos] = ObservationGap(Parity(missing))
 
+        lets: defaultdict[tuple[MatchId, int, int], list[Let]] = defaultdict(list)
+        for mid, game, rally, reason, start, end in self._all(
+            "SELECT match_id, game_number, rally_number, reason, start_frame, end_frame "
+            f"FROM rally_lets WHERE {where} ORDER BY let_number",
+            param,
+        ):
+            lets[mid, game, rally].append(Let(LetReason(reason), start, end))
+
         rallies: defaultdict[tuple[MatchId, int], list[Rally]] = defaultdict(list)
         for mid, game, number, *row in self._all(
             f"SELECT * FROM rallies WHERE {where} ORDER BY match_id, game_number, number", param
         ):
             entries = shots[mid, game, number]
             rallies[mid, game].append(
-                _read_rally(number, row, tuple(entries[p] for p in sorted(entries)))
+                _read_rally(
+                    number,
+                    row,
+                    tuple(entries[p] for p in sorted(entries)),
+                    tuple(lets.get((mid, game, number), ())),
+                )
             )
 
         games: defaultdict[MatchId, list[Game]] = defaultdict(list)
@@ -1683,7 +1711,10 @@ def _rally_row(rally: Rally) -> list[Any]:
 
 
 def _read_rally(
-    number: int, row: Sequence[Any], entries: tuple[Shot | ObservationGap, ...]
+    number: int,
+    row: Sequence[Any],
+    entries: tuple[Shot | ObservationGap, ...],
+    lets: tuple[Let, ...],
 ) -> Rally:
     (
         start_frame,
@@ -1740,6 +1771,7 @@ def _read_rally(
         status=RallyStatus(status),
         manual_winner_id=None if manual_winner is None else TeamId(manual_winner),
         cleared_start_fields=tuple(RallyStartField(field) for field in cleared_start_fields),
+        lets=lets,
     )
 
 

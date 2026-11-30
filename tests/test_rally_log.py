@@ -28,6 +28,8 @@ from pb_tokei.rally_log import (
     Gender,
     Handedness,
     Landmark,
+    Let,
+    LetReason,
     Match,
     MatchId,
     MatchNotFound,
@@ -1099,6 +1101,50 @@ def test_rally_status_and_scoreboard_winner_round_trip(log: RallyLog) -> None:
     assert rallies[1].status is RallyStatus.IN_PROGRESS
     assert rallies[2].status is RallyStatus.EMPTY
     assert rallies[2].scoreboard_winner_id == UNKNOWN
+
+
+def test_opening_a_log_without_lets_adds_the_table_and_preserves_rallies(tmp_path: Path) -> None:
+    path = tmp_path / "before_lets.duckdb"
+    match = small_match()
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("DROP TABLE rally_lets")
+
+    with RallyLog.open(path) as log:
+        assert log.get_games(match.id) == match.games
+        (game,) = match.games
+        first, *rest = game.rallies
+        lets = (Let(LetReason.OBSTRUCTION), Let(LetReason.REFEREE_STOPPAGE, 0, 0))
+        edited = replace(game, rallies=(replace(first, lets=lets), *rest))
+        log.replace_games(match.id, (edited,))
+
+    with RallyLog.open(path) as log:
+        assert log.load_match_games([match.id])[match.id].games == (edited,)
+        log.replace_games(match.id, match.games)
+        assert log.get_games(match.id) == match.games
+
+
+@pytest.mark.parametrize(
+    ("start_frame", "lets", "message"),
+    [
+        (None, (Let(LetReason.UNKNOWN, end_frame=-1),), "before frame 0"),
+        (None, (Let(LetReason.UNKNOWN, 10, 9),), "before it starts"),
+        (None, (Let(LetReason.UNKNOWN, end_frame=2**31),), "too large to store"),
+        (None, (Let(LetReason.UNKNOWN, 10), Let(LetReason.UNKNOWN, end_frame=9)), "earlier Let"),
+        (None, (Let(LetReason.UNKNOWN, 0, 10), Let(LetReason.UNKNOWN, 10)), "earlier Let"),
+        (10, (Let(LetReason.UNKNOWN, 9, 10),), "before the Rally starts"),
+    ],
+)
+def test_invalid_let_frames_are_rejected(
+    log: RallyLog, start_frame: int | None, lets: tuple[Let, ...], message: str
+) -> None:
+    match = small_match()
+    log.save_match(match)
+    with pytest.raises(ValueError, match=message):
+        log.replace_games(match.id, (Game(1, (Rally(1, start_frame=start_frame, lets=lets),)),))
+    assert log.get_games(match.id) == match.games
 
 
 def test_legacy_observed_winner_in_play_moves_to_its_own_field(tmp_path: Path) -> None:

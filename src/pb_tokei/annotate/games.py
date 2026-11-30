@@ -1,4 +1,4 @@
-"""HTTP models for a Match's Games, Rallies, Shots and Observation Gaps (`/games`).
+"""HTTP models for a Match's Games, Rallies, Lets, Shots and Observation Gaps (`/games`).
 
 Every fact travels as `{value, certainty}` with `value` null exactly when the certainty is
 Unknown, and a Rally's entries as a list tagged `type: "shot"` or `type: "gap"`. Requests and
@@ -22,6 +22,8 @@ from pb_tokei.rally_log import (
     ErrorKind,
     Fact,
     Game,
+    Let,
+    LetReason,
     ObservationGap,
     Parity,
     PlayerId,
@@ -124,6 +126,14 @@ class ChallengeIO(BaseModel):
     ruling: FactIO[Ruling]
 
 
+class LetIO(BaseModel):
+    """An attempt the referee replayed before the Rally, with optional inclusive frames."""
+
+    reason: LetReason
+    start_frame: int | None = Field(default=None, ge=0)
+    end_frame: int | None = Field(default=None, ge=0)
+
+
 EntryIO = Annotated[ShotIO | GapIO, Field(discriminator="type")]
 
 
@@ -142,6 +152,7 @@ class RallyIO(BaseModel):
     winner_source: WinnerSource | None
     manual_winner_id: UUID | None = None
     cleared_start_fields: list[RallyStartField] = Field(default_factory=list)
+    lets: list[LetIO] = Field(default_factory=list)
     scoreboard_winner_id: FactIO[UUID]
     entries: list[EntryIO]
 
@@ -190,6 +201,11 @@ def frames_in(games: Iterable[GameIO]) -> Iterable[tuple[str, int]]:
                 yield f"{where} start", rally.start_frame
             if rally.end_frame is not None:
                 yield f"{where} end", rally.end_frame
+            for number, let in enumerate(rally.lets, start=1):
+                if let.start_frame is not None:
+                    yield f"{where} Let {number} start", let.start_frame
+                if let.end_frame is not None:
+                    yield f"{where} Let {number} end", let.end_frame
             for entry in rally.entries:
                 if isinstance(entry, ShotIO) and entry.contact_frame.value is not None:
                     yield f"{where} Shot contact", entry.contact_frame.value
@@ -295,6 +311,7 @@ def _rally(r: RallyIO) -> Rally:
         winner_source=r.winner_source,
         manual_winner_id=None if manual_winner is None else TeamId(manual_winner),
         cleared_start_fields=tuple(r.cleared_start_fields),
+        lets=tuple(Let(let.reason, let.start_frame, let.end_frame) for let in r.lets),
         entries=tuple(
             _shot(e) if isinstance(e, ShotIO) else ObservationGap(e.missing) for e in r.entries
         ),
@@ -326,6 +343,10 @@ def _rally_io(r: Rally) -> RallyIO:
         winner_source=r.winner_source,
         manual_winner_id=r.manual_winner_id,
         cleared_start_fields=list(r.cleared_start_fields),
+        lets=[
+            LetIO(reason=let.reason, start_frame=let.start_frame, end_frame=let.end_frame)
+            for let in r.lets
+        ],
         scoreboard_winner_id=FactIO[UUID].from_domain(r.scoreboard_winner_id),
         entries=[
             _shot_io(e) if isinstance(e, Shot) else GapIO(type="gap", missing=e.missing)

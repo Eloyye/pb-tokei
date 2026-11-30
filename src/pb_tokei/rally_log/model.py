@@ -429,6 +429,22 @@ class Challenge:
     ruling: Fact[Ruling] = _unknown()
 
 
+class LetReason(StrEnum):
+    SERVICE_NET_CORD = "service_net_cord"
+    OBSTRUCTION = "obstruction"
+    REFEREE_STOPPAGE = "referee_stoppage"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class Let:
+    """An attempt the referee replayed, with optional inclusive frame bounds."""
+
+    reason: LetReason
+    start_frame: int | None = None
+    end_frame: int | None = None
+
+
 @dataclass(frozen=True)
 class Rally:
     number: int  # 1-based within its Game
@@ -450,6 +466,7 @@ class Rally:
     # Winner in play entered by the operator, independent of the effective winner.
     manual_winner_id: TeamId | None = None
     cleared_start_fields: tuple[RallyStartField, ...] = ()
+    lets: tuple[Let, ...] = ()  # in the order replayed, before this Rally
 
     @property
     def shots(self) -> tuple[Shot, ...]:
@@ -536,6 +553,7 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
                         f"{where} ends (frame {rally.end_frame}) before it starts "
                         f"(frame {rally.start_frame})"
                     )
+            _check_let_frames(rally, where, storable)
             team(rally.serving_team_id.value, f"{where} Serving Team")
             team(rally.winner_id.value, f"{where} winner")
             team(rally.scoreboard_winner_id.value, f"{where} scoreboard winner")
@@ -562,6 +580,29 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
                             f"{where} position: Player {player_id} is not in Match "
                             f"{roster.match_id}"
                         )
+
+
+def _check_let_frames(
+    rally: Rally, where: str, storable: Callable[[int | None, str], None]
+) -> None:
+    previous_frame = -1
+    for number, let in enumerate(rally.lets, start=1):
+        label = f"{where} Let {number}"
+        start, end = let.start_frame, let.end_frame
+        if start is not None and end is not None and end < start:
+            raise ValueError(f"{label} ends (frame {end}) before it starts (frame {start})")
+        known_frames = [frame for frame in (start, end) if frame is not None]
+        if not known_frames:
+            continue
+        first, last = known_frames[0], known_frames[-1]
+        if first < 0:
+            raise ValueError(f"{label} has a frame before frame 0: {first}")
+        storable(last, f"{label} frame")
+        if first <= previous_frame:
+            raise ValueError(f"{label} overlaps or comes before an earlier Let")
+        if rally.start_frame is not None and last >= rally.start_frame:
+            raise ValueError(f"{label} must be before the Rally starts (frame {rally.start_frame})")
+        previous_frame = last
 
 
 def _check_game_spans(games: Iterable[Game], storable: Callable[[int | None, str], None]) -> None:

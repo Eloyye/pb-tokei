@@ -1535,9 +1535,9 @@ def create_app(
 
     @app.put("/api/matches/{match_id}/games", operation_id="replaceGames")
     def replace_games(match_id: UUID, body: list[GameIO], rally_log: OpenLog) -> list[GameIO]:
-        """Replaces all of a Match's Games, Rallies, Shots and Observation Gaps, leaving its Play
-        Segments, Calibrations, Player anchors and Team ends. 422 if a frame is outside the video
-        or a Team or Player isn't in the Match."""
+        """Replaces all of a Match's Games, Rallies, Lets, Shots and Observation Gaps, leaving
+        its Play Segments, Calibrations, Player anchors and Team ends. 422 if a frame is outside
+        the video or a Team or Player isn't in the Match."""
         mid = MatchId(match_id)
         _summary, video = rally_log.lookup_for_write(match_id)
         if video.status is VideoStatus.READY and video.converted_path is not None:

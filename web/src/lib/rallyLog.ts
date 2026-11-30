@@ -122,6 +122,7 @@ export function newRally(number: number, startFrame: number | null = null): Rall
     winner_source: null,
     scoreboard_winner_id: UNKNOWN,
     entries: [],
+    lets: [],
   };
 }
 

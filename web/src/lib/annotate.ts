@@ -4,6 +4,7 @@ import type {
   CourtPoint,
   ErrorKind,
   Game,
+  Let,
   Parity,
   Rally,
   RallyEntry,
@@ -339,6 +340,13 @@ function lastShotFrame(rally: Rally): number | null {
   return shotsOf(rally).at(-1)?.contact_frame.value ?? null;
 }
 
+function lastLetFrame(rally: Rally): number | null {
+  const last = rally.lets?.findLast(
+    (replay) => replay.end_frame != null || replay.start_frame != null,
+  );
+  return last?.end_frame ?? last?.start_frame ?? null;
+}
+
 export type RallyEdge = "start" | "end";
 
 type RallyEdgeLimits =
@@ -383,6 +391,11 @@ function rallyEdgeLimits(
     const label = `G${gameNumber} R${other.number}`;
     const limit = start && other.end_frame === null ? `the start of ${label}` : label;
     outerReason = `Stopped ${start ? "after" : "before"} ${limit} (frame ${boundary})`;
+  }
+  const letEnd = start ? lastLetFrame(rally) : null;
+  if (letEnd !== null && letEnd >= outerFrame) {
+    outerFrame = letEnd + 1;
+    outerReason = `Stopped after this Rally's last Let (frame ${outerFrame})`;
   }
 
   let innerFrame = start ? (rally.end_frame ?? Infinity) : rally.start_frame;
@@ -466,6 +479,13 @@ export function rallyStartTarget(
     return {
       targetsSelectedRally: false,
       disabledReason: "Move the playhead to or before this Rally’s end",
+    };
+  }
+  const letEnd = lastLetFrame(rally);
+  if (letEnd !== null && frame <= letEnd) {
+    return {
+      targetsSelectedRally: true,
+      disabledReason: `A Rally must start after its last Let (frame ${letEnd})`,
     };
   }
   const first = firstShotFrame(rally);
@@ -1098,6 +1118,67 @@ export function setChallengeField<K extends keyof Challenge>(
   const challenge = selectedRally(ctx.games, ctx.selection)?.challenge;
   if (!challenge) return unchanged(ctx, "No Challenge to change");
   return setChallenge(ctx, { ...challenge, [field]: value === null ? UNKNOWN : observed(value) });
+}
+
+export function addLet(ctx: AnnotateContext): AnnotateEdit {
+  return updateLets(ctx, (lets) => [
+    ...lets,
+    { reason: "unknown", start_frame: null, end_frame: null },
+  ]);
+}
+
+/** Patch one Let, or remove it. One call produces one undoable change. */
+export function editLet(
+  ctx: AnnotateContext,
+  index: number,
+  change: Partial<Let> | null,
+): AnnotateEdit {
+  return updateLets(ctx, (lets) => {
+    const replay = lets[index];
+    if (!replay) return lets;
+    if (change === null) return lets.toSpliced(index, 1);
+    const next = { ...replay, ...change };
+    if (
+      next.reason === replay.reason &&
+      next.start_frame === replay.start_frame &&
+      next.end_frame === replay.end_frame
+    ) {
+      return lets;
+    }
+    return lets.with(index, next);
+  });
+}
+
+function updateLets(ctx: AnnotateContext, change: (lets: Let[]) => Let[]): AnnotateEdit {
+  const { game: gameIndex, rally: rallyIndex } = ctx.selection;
+  const game = ctx.games[gameIndex];
+  const rally = rallyIndex === null ? undefined : game?.rallies[rallyIndex];
+  if (!game || !rally || rallyIndex === null) return unchanged(ctx, "Select a Rally first");
+  const current = rally.lets ?? [];
+  const lets = change(current);
+  if (lets === current) return unchanged(ctx, "");
+
+  const lastFrame = Math.min(ctx.lastFrame ?? Infinity, 2 ** 31 - 1);
+  let previous = -1;
+  for (const [index, replay] of lets.entries()) {
+    const start = replay.start_frame ?? replay.end_frame;
+    const end = replay.end_frame ?? replay.start_frame;
+    if (start == null || end == null) continue;
+    const label = `Let ${index + 1}`;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > lastFrame) {
+      return unchanged(ctx, `${label} frames must be within the video`);
+    }
+    if (end < start) return unchanged(ctx, `${label} ends before it starts`);
+    if (start <= previous) return unchanged(ctx, `${label} must follow the earlier Lets`);
+    if (rally.start_frame !== null && end >= rally.start_frame) {
+      return unchanged(ctx, `${label} must end before the Rally starts`);
+    }
+    previous = end;
+  }
+
+  // Lets describe attempts before this Rally, so editing them leaves its recorded facts alone.
+  const rallies = game.rallies.with(rallyIndex, { ...rally, lets });
+  return { ...unchanged(ctx, ""), games: ctx.games.with(gameIndex, { ...game, rallies }) };
 }
 
 // --- Shots --------------------------------------------------------------------------------

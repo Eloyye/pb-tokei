@@ -962,6 +962,63 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("records Lets from the Rally Inspector and undoes each edit separately", async () => {
+    const { container, video } = renderAnnotateWorkspace();
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
+    const panel = within(screen.getByRole("tabpanel"));
+    const click = (name: string) => fireEvent.click(panel.getByRole("button", { name }));
+    const latest = () => apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0]?.lets;
+    const added = { reason: "unknown", start_frame: null, end_frame: null };
+    const obstruction = { ...added, reason: "obstruction" };
+    const started = { ...obstruction, start_frame: 60 };
+    const ended = { ...started, end_frame: 61 };
+
+    click("Add Let");
+    await waitFor(() => expect(latest()).toEqual([added]));
+    click("Set Let 1 start from the playhead");
+    expect(screen.getByText("Let 1 must end before the Rally starts")).toBeTruthy();
+    expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1);
+    fireEvent.click(
+      within(screen.getByRole("radiogroup", { name: "Let 1 reason" })).getByRole("radio", {
+        name: "Obstruction",
+      }),
+    );
+    await waitFor(() => expect(latest()).toEqual([obstruction]));
+    fireEvent.keyDown(window, { key: "ArrowLeft", shiftKey: true });
+    expect(timeToFrame(video.currentTime)).toBe(60);
+    click("Set Let 1 start from the playhead");
+    await waitFor(() => expect(latest()).toEqual([started]));
+    click("Set Let 1 start from the playhead");
+    expect(apiMocks.replaceGames).toHaveBeenCalledTimes(3);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    click("Set Let 1 end from the playhead");
+    await waitFor(() => expect(latest()).toEqual([ended]));
+    click("Clear Let 1 start");
+    const endOnly = { ...ended, start_frame: null };
+    await waitFor(() => expect(latest()).toEqual([endOnly]));
+    click("Add Let");
+    await waitFor(() => expect(latest()).toEqual([endOnly, added]));
+    click("Remove Let 1");
+    await waitFor(() => expect(latest()).toEqual([added]));
+    expect(apiMocks.replaceGames).toHaveBeenCalledTimes(7);
+
+    for (const expected of [
+      [endOnly, added],
+      [endOnly],
+      [ended],
+      [started],
+      [obstruction],
+      [added],
+      [],
+    ]) {
+      fireEvent.keyDown(container, { key: "z", metaKey: true });
+      await waitFor(() => expect(latest()).toEqual(expected));
+    }
+    expect(screen.queryByRole("radiogroup", { name: "Let 1 reason" })).toBeNull();
+  });
+
   it("keeps Error number shortcuts, including repeated Kitchen Fault and zero to clear", async () => {
     const { container } = renderAnnotateWorkspace();
     const list = within(container.querySelector<HTMLElement>(".rally-list")!);
