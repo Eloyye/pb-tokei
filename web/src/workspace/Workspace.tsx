@@ -43,6 +43,7 @@ import {
   mergeIntoPreviousGame,
   deleteRally,
   deselectSelection,
+  EMPTY_CHALLENGE,
   insertUnseenRally,
   markRallyDone,
   markRallyInProgress,
@@ -64,6 +65,7 @@ import {
   selectedRally,
   selectedShot,
   selectRally,
+  setChallenge,
   setContactKind,
   setError,
   setLanding,
@@ -333,6 +335,8 @@ export function Workspace({
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("shot");
   const [cursor, setCursor] = useState<Record<InspectorTab, number>>({ shot: 0, rally: 0 });
   const [editor, setEditor] = useState<RallyEditor | null>(null);
+  // Undo can remove the Challenge while its rows are expanded.
+  if (editor === "challenge" && !currentRally?.challenge) setEditor(null);
   // The editor belongs to the selected Rally and its Inspector tab.
   const changeRallySelection = (next: Selection) => {
     if (next.game !== current.game || next.rally !== current.rally) setEditor(null);
@@ -585,6 +589,14 @@ export function Workspace({
         ? SHOT_FIELDS.indexOf(field as ShotField)
         : RALLY_FIELDS.indexOf(field as RallyField);
     if (index >= 0) setCursor((c) => ({ ...c, [tab]: index }));
+  };
+
+  const toggleChallenge = () => {
+    if (!currentRally) return recording.notify("Select a Rally first");
+    focusField("rally", "challenge");
+    if (editor === "challenge") return setEditor(null);
+    if (!currentRally.challenge) annotateEdit((ctx) => setChallenge(ctx, EMPTY_CHALLENGE));
+    setEditor("challenge");
   };
 
   /** Maps a Monitor click on the playhead frame to court feet and sets the selected Shot's landing. */
@@ -857,10 +869,8 @@ export function Workspace({
         changeRallySelection(activeSelection);
         focusField("rally", "score");
         return setEditor("score");
-      case "challengeForm":
-        if (!currentRally) return recording.notify("Select a Rally first");
-        focusField("rally", "challenge");
-        return setEditor("challenge");
+      case "toggleChallenge":
+        return toggleChallenge();
       case "unseenRally":
         focusField("rally", "score");
         return edit(insertUnseenRally);
@@ -1631,6 +1641,7 @@ export function Workspace({
                 editor={editor}
                 onOpenEditor={setEditor}
                 onCloseEditor={(field) => setEditor((active) => (active === field ? null : active))}
+                onToggleChallenge={toggleChallenge}
                 onEdit={(edit) => annotateEdit(edit)}
                 onMoveContactHere={() => {
                   if (current.entry === null) return;

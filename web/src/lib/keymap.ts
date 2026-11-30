@@ -183,7 +183,7 @@ export type AnnotateAction =
   | { type: "splitRally" }
   | { type: "refereeCall"; call: "point" | "second_server" | "side_out" }
   | { type: "editScore" }
-  | { type: "challengeForm" }
+  | { type: "toggleChallenge" }
   | { type: "unseenRally" }
   | { type: "deleteRally" }
   | { type: "done" }
@@ -209,7 +209,7 @@ export type AnnotateAction =
   | { type: "cursor"; direction: 1 | -1 }
   | { type: "escape" };
 
-const ERROR_KEYS = {
+export const ERROR_KEYS = {
   "1": "net",
   "2": "out",
   "3": "kitchen_fault",
@@ -242,7 +242,7 @@ export function annotateKeyAction(event: KeyInput): AnnotateAction | null {
       case "KeyS":
         return { type: "editScore" };
       case "KeyC":
-        return { type: "challengeForm" };
+        return { type: "toggleChallenge" };
       case "KeyU":
         return { type: "unseenRally" };
       case "KeyH":

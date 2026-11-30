@@ -1,6 +1,5 @@
 import {
   type ComponentPropsWithRef,
-  type FormEvent,
   type KeyboardEvent,
   type ReactNode,
   useEffect,
@@ -9,6 +8,7 @@ import {
 } from "react";
 import type {
   Challenge,
+  ErrorKind,
   Game,
   Rally,
   RefereeCall,
@@ -34,8 +34,10 @@ import {
   selectedEntry,
   selectedRally,
   setChallenge,
+  setChallengeField,
   setContactKind,
   setContactZone,
+  setError,
   setErrorPlayer,
   setFlag,
   setHitter,
@@ -52,6 +54,7 @@ import {
   teamStatuses,
 } from "../lib/derived";
 import { formatTimecode } from "../lib/frames";
+import { ERROR_KEYS } from "../lib/keymap";
 import type { RuleIssue } from "../lib/ruleChecks";
 import { manualWinner } from "../lib/sideout";
 import {
@@ -124,6 +127,25 @@ const WINNER_SOURCE_LABELS: Record<WinnerSource, string> = {
 };
 
 const CALL_PRESETS = ["Out", "In", "Kitchen fault", "Fault on serve"];
+const OTHER_CALL = "other";
+const CALL_OPTIONS = CALL_PRESETS.map((value) => ({ value, label: value }));
+const RULING_OPTIONS: readonly ChipOption<Ruling>[] = [
+  { value: "upheld", label: "Upheld" },
+  { value: "overturned", label: "Overturned" },
+];
+const ERROR_CHIP_LABELS: Record<ErrorKind, string> = {
+  net: "Net",
+  out: "Out",
+  kitchen_fault: "Kitchen",
+  double_hit: "Double",
+  body_hit: "Body",
+};
+const ERROR_OPTIONS = Object.entries(ERROR_KEYS).map(([key, value]) => ({
+  value,
+  label: ERROR_CHIP_LABELS[value],
+  title: ERROR_LABELS[value],
+  shortcut: { hint: key, key },
+}));
 
 /** A fact shown by how we know it: Observed plain, Inferred italic with `inf`, Unknown dashed. */
 export function FactValue<T>({ fact, format }: { fact: Fact<T>; format: (value: T) => ReactNode }) {
@@ -144,6 +166,15 @@ function Keys({ keys, lit = [] }: { keys: string[]; lit?: string[] }) {
       ))}
     </span>
   );
+}
+
+function allowNativeTab(event: KeyboardEvent) {
+  if (event.key === "Tab") event.stopPropagation();
+}
+
+function inlineButtonKeys(event: KeyboardEvent) {
+  allowNativeTab(event);
+  if (!event.shiftKey && (event.key === "Enter" || event.key === " ")) event.stopPropagation();
 }
 
 function Row({
@@ -167,7 +198,7 @@ function Row({
   issues?: readonly RuleIssue[];
   triggerProps?: Pick<
     ComponentPropsWithRef<"button">,
-    "ref" | "onKeyDown" | "tabIndex" | "aria-expanded"
+    "ref" | "onKeyDown" | "tabIndex" | "aria-expanded" | "aria-keyshortcuts"
   >;
   readOnly?: boolean;
   chips?: boolean;
@@ -223,6 +254,7 @@ export function InspectorPanel({
   editor,
   onOpenEditor,
   onCloseEditor,
+  onToggleChallenge,
   onEdit,
   onMoveContactHere,
   onSyncFromTracking,
@@ -242,6 +274,7 @@ export function InspectorPanel({
   editor: RallyEditor | null;
   onOpenEditor: (editor: RallyEditor) => void;
   onCloseEditor: (editor: RallyEditor) => void;
+  onToggleChallenge: () => void;
   onEdit: (edit: (ctx: AnnotateContext) => AnnotateEdit) => void;
   onMoveContactHere: () => void;
   onSyncFromTracking: () => void;
@@ -345,6 +378,7 @@ export function InspectorPanel({
             editor={editor}
             onOpenEditor={onOpenEditor}
             onCloseEditor={onCloseEditor}
+            onToggleChallenge={onToggleChallenge}
             onEdit={onEdit}
             onDeleteRally={onDeleteRally}
             issues={rallyIssues}
@@ -418,7 +452,7 @@ function ShotTab({
     cursor: cursor === at(field),
     issues: issuesFor(field),
   });
-  // The workspace handles Tab and Escape here. Rally's inline editors also manage native focus.
+  // The workspace handles Tab and Escape for these single-field Shot rows.
   const choiceRow = <T extends string | boolean>(
     field: ShotField,
     label: string,
@@ -451,14 +485,8 @@ function ShotTab({
       { caption: fact.value !== true && <FactValue fact={fact} format={() => "No"} /> },
     );
   };
-  const errorKind = shot.error?.kind.value ?? null;
-  const errorKeys: Record<string, string> = {
-    net: "1",
-    out: "2",
-    kitchen_fault: "3",
-    double_hit: "4",
-    body_hit: "5",
-  };
+  const error = shot.error;
+  const playerOptions = playerChipOptions(roster);
   const statuses = teamStatuses(roster, rally).get(index);
   const type = shotType(roster, rally, index);
   const phase = rallyPhase(roster, rally, index);
@@ -489,7 +517,7 @@ function ShotTab({
         </div>
       </div>
       <div className="sect">Recorded</div>
-      {choiceRow("hitter_id", "Hitter", shot.hitter_id, playerChipOptions(roster), setHitter, {
+      {choiceRow("hitter_id", "Hitter", shot.hitter_id, playerOptions, setHitter, {
         caption: <Keys keys={["X", "⇧H"]} />,
       })}
       {choiceRow("shot_class", "Shot Class", shot.shot_class, SHOT_CLASS_CHIPS, setShotClass, {
@@ -537,38 +565,37 @@ function ShotTab({
         label="Error"
         {...row("error")}
         onClick={() => onCursor(at("error"))}
-        keys={
-          <Keys
-            keys={["1", "2", "3", "4", "5", "0"]}
-            lit={errorKind === null ? [] : [errorKeys[errorKind]!]}
-          />
-        }
+        triggerProps={{ onKeyDown: inlineButtonKeys }}
+        chips
       >
-        {shot.error ? (
-          <span style={{ display: "inline-flex", gap: 4, alignItems: "center", minWidth: 0 }}>
-            <FactValue fact={shot.error.kind} format={(v) => ERROR_LABELS[v]} />
-            <select
-              aria-label="Error's Player"
-              value={shot.error.player_id.value ?? ""}
-              className={`val cert-${shot.error.player_id.certainty}`}
-              onClick={(event) => event.stopPropagation()}
-              onChange={(event) => {
-                const id = event.target.value;
-                if (id) onEdit((c) => setErrorPlayer(c, id));
-              }}
-            >
-              <option value="">Unknown</option>
-              {roster.players.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </span>
-        ) : (
-          <span className="val cert-observed">None</span>
-        )}
+        <ChipGroup
+          label="Error"
+          fact={error?.kind ?? UNKNOWN}
+          options={ERROR_OPTIONS}
+          onChoose={(value) => {
+            onCursor(at("error"));
+            onEdit((c) => setError(c, value));
+          }}
+          onKeyDown={allowNativeTab}
+        />
+        <kbd title="Clear Error">0</kbd>
       </Row>
+      {error && error.kind.value !== null && (
+        <div className="insp-subrows">
+          <Row label="Player" cursor={false} readOnly chips>
+            <ChipGroup
+              label="Error's Player"
+              fact={error.player_id}
+              options={playerOptions}
+              onChoose={(id) => {
+                onCursor(at("error"));
+                onEdit((c) => setErrorPlayer(c, id));
+              }}
+              onKeyDown={allowNativeTab}
+            />
+          </Row>
+        </div>
+      )}
       <div className="sect">
         Positions at contact
         <button
@@ -643,6 +670,7 @@ function RallyTab({
   editor,
   onOpenEditor,
   onCloseEditor,
+  onToggleChallenge,
   onEdit,
   onDeleteRally,
   issues,
@@ -657,6 +685,7 @@ function RallyTab({
   editor: RallyEditor | null;
   onOpenEditor: (editor: RallyEditor) => void;
   onCloseEditor: (editor: RallyEditor) => void;
+  onToggleChallenge: () => void;
   onEdit: (edit: (ctx: AnnotateContext) => AnnotateEdit) => void;
   onDeleteRally: () => void;
   issues: readonly RuleIssue[];
@@ -679,13 +708,11 @@ function RallyTab({
     onCloseEditor("score");
     if (restoreFocus) labels.current.score?.focus();
   };
-  const challengeOpen = editor === "challenge";
-  const closeChallenge = () => onCloseEditor("challenge");
-  const toggleChallenge = () => {
-    if (challengeOpen) closeChallenge();
-    else openEditor("challenge");
-  };
-  // Moving the field cursor alone preserves any open Challenge draft.
+  const challenge = rally.challenge;
+  const challengeOpen = editor === "challenge" && challenge !== null;
+  useEffect(() => {
+    if (challengeOpen) labels.current.challenge?.focus();
+  }, [challengeOpen]);
   const row = (field: RallyField, onClick = () => onCursor(at(field))) => ({
     cursor: cursor === at(field),
     issues: issuesFor(field),
@@ -863,28 +890,39 @@ function RallyTab({
       </Row>
       <Row
         label="Challenge"
-        {...row("challenge", toggleChallenge)}
+        {...row("challenge", onToggleChallenge)}
         keys={<Keys keys={["⇧C"]} />}
-        triggerProps={{ "aria-expanded": challengeOpen }}
+        triggerProps={{
+          "aria-expanded": challengeOpen,
+          "aria-keyshortcuts": "Shift+C",
+          onKeyDown: inlineButtonKeys,
+          ref: (button) => {
+            labels.current.challenge = button;
+          },
+        }}
       >
-        {rally.challenge ? (
+        {challenge ? (
           <span className="val cert-observed">
-            {playerName(roster, rally.challenge.challenger_id.value)} ·{" "}
-            {rally.challenge.original_call.value ?? "call Unknown"} ·{" "}
-            {rally.challenge.ruling.value ?? "ruling Unknown"}
+            {playerName(roster, challenge.challenger_id.value)} ·{" "}
+            {challenge.original_call.value ?? "call Unknown"} ·{" "}
+            {challenge.ruling.value ?? "ruling Unknown"}
           </span>
         ) : (
           <span className="val cert-observed">None</span>
         )}
       </Row>
       {challengeOpen && (
-        <ChallengeForm
-          challenge={rally.challenge}
-          roster={roster}
-          onCancel={closeChallenge}
-          onSave={(challenge) => {
-            onEdit((c) => setChallenge(c, challenge));
-            closeChallenge();
+        <ChallengeFields
+          challenge={challenge}
+          players={playerOptions}
+          onEdit={(edit) => {
+            onCursor(at("challenge"));
+            onEdit(edit);
+          }}
+          onClear={() => {
+            onEdit((c) => setChallenge(c, null));
+            onCloseEditor("challenge");
+            labels.current.challenge?.focus();
           }}
         />
       )}
@@ -941,48 +979,6 @@ function shotFieldIndex(field: ShotField): number {
 
 function rallyFieldIndex(field: RallyField): number {
   return RALLY_FIELDS.indexOf(field);
-}
-
-/** Keeps the fact when its value didn't change, else Observed (or Unknown when cleared). */
-function edited<T>(current: Fact<T>, next: T | null, same: (a: T, b: T) => boolean): Fact<T> {
-  if (next === null) return current.value === null ? current : UNKNOWN;
-  if (current.value !== null && same(current.value, next)) return current;
-  return observed(next);
-}
-
-function eq<T>(a: T, b: T): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-function keepOrSet<T>(current: Fact<T> | undefined, next: T | null): Fact<T> {
-  return edited(current ?? UNKNOWN, next, eq);
-}
-
-/** Enter saves, Esc cancels: global shortcuts stay off while a form field has focus. */
-function useFormKeys(onSave: () => void, onCancel: () => void) {
-  const ref = useRef<HTMLFormElement>(null);
-  const latest = useRef({ onSave, onCancel });
-  useEffect(() => {
-    latest.current = { onSave, onCancel };
-  });
-  useEffect(() => {
-    const form = ref.current;
-    if (!form) return;
-    const listener = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        latest.current.onCancel();
-      } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
-        event.preventDefault();
-        event.stopPropagation();
-        latest.current.onSave();
-      }
-    };
-    form.addEventListener("keydown", listener);
-    return () => form.removeEventListener("keydown", listener);
-  }, []);
-  return ref;
 }
 
 function useAutofocus<T extends HTMLElement>() {
@@ -1057,107 +1053,127 @@ function ScoreEditor({
   );
 }
 
-function ChallengeForm({
+function ChallengeFields({
   challenge,
-  roster,
-  onSave,
-  onCancel,
+  players,
+  onEdit,
+  onClear,
 }: {
-  challenge: Challenge | null;
-  roster: Roster;
-  onSave: (challenge: Challenge | null) => void;
-  onCancel: () => void;
+  challenge: Challenge;
+  players: readonly ChipOption<string>[];
+  onEdit: (edit: (ctx: AnnotateContext) => AnnotateEdit) => void;
+  onClear: () => void;
 }) {
-  const first = useAutofocus<HTMLSelectElement>();
-  const [challenger, setChallenger] = useState(challenge?.challenger_id.value ?? "");
-  const currentCall = challenge?.original_call.value ?? "";
-  const [preset, setPreset] = useState(
-    currentCall === "" ? "" : CALL_PRESETS.includes(currentCall) ? currentCall : "other",
-  );
-  const [custom, setCustom] = useState(CALL_PRESETS.includes(currentCall) ? "" : currentCall);
-  const [ruling, setRuling] = useState<Ruling | "">(challenge?.ruling.value ?? "");
-  const save = () => {
-    const call = preset === "other" ? custom.trim() : preset;
-    onSave({
-      challenger_id: keepOrSet(challenge?.challenger_id, challenger || null),
-      original_call: keepOrSet(challenge?.original_call, call || null),
-      ruling: keepOrSet(challenge?.ruling, ruling || null),
-    });
-  };
-  const formRef = useFormKeys(save, onCancel);
+  const choose = <K extends keyof Challenge>(field: K, value: Challenge[K]["value"]) =>
+    onEdit((ctx) => setChallengeField(ctx, field, value));
+
   return (
-    <form
-      className="insp-form"
-      aria-label="Challenge"
-      ref={formRef}
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault();
-        save();
-      }}
-    >
-      <label>
-        Challenger
-        <select
-          ref={first}
-          value={challenger}
-          onChange={(event) => setChallenger(event.target.value)}
+    <div className="insp-subrows">
+      <Row label="Challenger" cursor={false} readOnly chips>
+        <ChipGroup
+          label="Challenger"
+          fact={challenge.challenger_id}
+          options={players}
+          onChoose={(id) => choose("challenger_id", id)}
+          onKeyDown={allowNativeTab}
+        />
+      </Row>
+      <Row label="Original call" cursor={false} readOnly chips>
+        <OriginalCallChips
+          fact={challenge.original_call}
+          onChoose={(call) => choose("original_call", call)}
+        />
+      </Row>
+      <Row label="Ruling" cursor={false} readOnly chips>
+        <ChipGroup
+          label="Ruling"
+          fact={challenge.ruling}
+          options={RULING_OPTIONS}
+          onChoose={(ruling) => choose("ruling", ruling)}
+          onKeyDown={allowNativeTab}
+        />
+        <button
+          type="button"
+          className="button challenge-clear"
+          aria-label="Clear Challenge"
+          onClick={onClear}
+          onKeyDown={inlineButtonKeys}
         >
-          <option value="">Unknown</option>
-          {roster.players.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Original call
-        <select value={preset} onChange={(event) => setPreset(event.target.value)}>
-          <option value="">Unknown</option>
-          {CALL_PRESETS.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-          <option value="other">Other…</option>
-        </select>
-      </label>
-      {preset === "other" && (
-        <label>
-          Call
-          <input
-            value={custom}
-            onChange={(event) => setCustom(event.target.value)}
-            placeholder="What was called"
-          />
-        </label>
+          Clear
+        </button>
+      </Row>
+    </div>
+  );
+}
+
+function OriginalCallChips({
+  fact,
+  onChoose,
+}: {
+  fact: Fact<string>;
+  onChoose: (call: string | null) => void;
+}) {
+  const [choosingOther, setChoosingOther] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const custom = fact.value !== null && !CALL_PRESETS.includes(fact.value) ? fact.value : null;
+  const showOther = choosingOther || custom !== null;
+  useEffect(() => {
+    if (choosingOther) input.current?.focus();
+  }, [choosingOther]);
+
+  return (
+    <>
+      <ChipGroup
+        label="Original call"
+        fact={
+          choosingOther
+            ? observed(OTHER_CALL)
+            : custom === null
+              ? fact
+              : { ...fact, value: OTHER_CALL }
+        }
+        options={[
+          ...CALL_OPTIONS,
+          // Reactivating Other should handle the draft before input blur can commit it.
+          { value: OTHER_CALL, label: "Other…", keepFocusOnMouseDown: showOther },
+        ]}
+        onChoose={(call) => {
+          if (call === OTHER_CALL) return setChoosingOther(true);
+          setChoosingOther(false);
+          if (call === null && choosingOther) return;
+          if (call !== fact.value) onChoose(call);
+        }}
+        onKeyDown={allowNativeTab}
+      />
+      {showOther && (
+        <input
+          key={custom}
+          ref={input}
+          className="challenge-call-input"
+          aria-label="Other original call"
+          placeholder="What was called"
+          defaultValue={custom ?? ""}
+          onBlur={(event) => {
+            const text = event.currentTarget.value.trim();
+            event.currentTarget.value = text;
+            setChoosingOther(false);
+            if (text === "" && custom === null) return;
+            if ((text || null) !== fact.value) onChoose(text || null);
+          }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.currentTarget.value = custom ?? "";
+              setChoosingOther(false);
+              event.currentTarget.blur();
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            }
+          }}
+        />
       )}
-      <label>
-        Ruling
-        <select value={ruling} onChange={(event) => setRuling(event.target.value as Ruling | "")}>
-          <option value="">Unknown</option>
-          <option value="upheld">Upheld</option>
-          <option value="overturned">Overturned</option>
-        </select>
-      </label>
-      <div className="btns">
-        {challenge && (
-          <button
-            type="button"
-            className="button"
-            onClick={() => onSave(null)}
-            style={{ marginRight: "auto" }}
-          >
-            Clear Challenge
-          </button>
-        )}
-        <button type="button" className="button" onClick={onCancel}>
-          Cancel <kbd>Esc</kbd>
-        </button>
-        <button type="submit" className="button primary">
-          Save <kbd>Enter</kbd>
-        </button>
-      </div>
-    </form>
+    </>
   );
 }

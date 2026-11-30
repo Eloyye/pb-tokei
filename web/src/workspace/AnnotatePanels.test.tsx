@@ -7,11 +7,14 @@ import {
   type AnnotateContext,
   type AnnotateEdit,
   addShot,
+  EMPTY_CHALLENGE,
   markRallyEnd,
   markRallyStart,
   NO_SELECTION,
   type Selection,
+  selectedRally,
   selectedShot,
+  setChallenge,
   setRallyField,
 } from "../lib/annotate";
 import { FIT_COURT } from "../lib/courtView";
@@ -136,6 +139,11 @@ function InspectorHarness({
   const [tab, setTab] = useState<InspectorTab>(initialTab);
   const [editor, setEditor] = useState<RallyEditor | null>(null);
   const [cursor, setCursor] = useState({ shot: 1, rally: 0 });
+  const onEdit = (edit: (ctx: AnnotateContext) => AnnotateEdit) => {
+    const next = edit({ ...state, roster: ROSTER, frame: 150 });
+    onEditSpy?.(next);
+    setState(next);
+  };
   return (
     <InspectorPanel
       focused={false}
@@ -150,11 +158,13 @@ function InspectorHarness({
       editor={editor}
       onOpenEditor={setEditor}
       onCloseEditor={(field) => setEditor((active) => (active === field ? null : active))}
-      onEdit={(edit) => {
-        const next = edit({ ...state, roster: ROSTER, frame: 150 });
-        onEditSpy?.(next);
-        setState(next);
+      onToggleChallenge={() => {
+        if (editor === "challenge") return setEditor(null);
+        if (!selectedRally(state.games, state.selection)?.challenge)
+          onEdit((ctx) => setChallenge(ctx, EMPTY_CHALLENGE));
+        setEditor("challenge");
       }}
+      onEdit={onEdit}
       onMoveContactHere={vi.fn<() => void>()}
       onSyncFromTracking={vi.fn<() => void>()}
       onDeleteRally={vi.fn<() => void>()}
@@ -435,55 +445,182 @@ describe("InspectorPanel", () => {
     expect(score.value).toBe("3-1-2");
   });
 
-  it("collapses the open Challenge form on a second row click and discards its draft", () => {
-    const onEdit = vi.fn<(edit: AnnotateEdit) => void>();
+  it("creates, edits, collapses and clears a Challenge with one edit per change", () => {
+    const edits: AnnotateEdit[] = [];
     const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
-    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={onEdit} />);
+    initial.games[0]!.rallies[0]!.manual_winner_id = "A";
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    const latest = () => edits.at(-1)!.games[0]!.rallies[0]!;
+    const panel = within(screen.getByRole("tabpanel"));
+    const chip = (group: string, name: string) =>
+      within(panel.getByRole("radiogroup", { name: group })).getByRole("radio", { name });
     const trigger = screen.getByRole("button", { name: "Challenge", expanded: false });
+    const row = within(trigger.closest<HTMLElement>(".insp-row")!);
+    expect(row.getByText("None")).toBeTruthy();
     clickLikeBrowser(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    const form = screen.getByRole("form", { name: "Challenge" });
-    fireEvent.change(within(form).getByLabelText("Original call"), { target: { value: "Out" } });
+    expect(edits).toHaveLength(1);
+    expect(latest().challenge).toEqual(EMPTY_CHALLENGE);
+    expect(
+      within(screen.getByRole("radiogroup", { name: "Challenger" })).getAllByRole("radio"),
+    ).toHaveLength(4);
 
+    clickLikeBrowser(chip("Challenger", "Lee"));
+    expect(edits).toHaveLength(2);
+    expect(latest().challenge?.challenger_id).toEqual(observed("b1"));
+    clickLikeBrowser(chip("Original call", "Out"));
+    expect(edits).toHaveLength(3);
+    expect(latest().challenge?.original_call).toEqual(observed("Out"));
+    clickLikeBrowser(chip("Ruling", "Overturned"));
+    expect(edits).toHaveLength(4);
+    expect(latest()).toMatchObject({
+      challenge: {
+        ...EMPTY_CHALLENGE,
+        challenger_id: observed("b1"),
+        original_call: observed("Out"),
+        ruling: observed("overturned"),
+      },
+      winner_id: observed("B"),
+      winner_source: "challenge",
+    });
+
+    clickLikeBrowser(chip("Original call", "Other…"));
+    const custom = screen.getByRole<HTMLInputElement>("textbox", { name: "Other original call" });
+    expect(document.activeElement).toBe(custom);
+    expect(edits).toHaveLength(4);
+    fireEvent.input(custom, { target: { value: "  Double bounce  " } });
+    fireEvent.keyDown(custom, { key: "Enter" });
+    expect(edits).toHaveLength(5);
+    expect(latest().challenge?.original_call).toEqual(observed("Double bounce"));
+
+    const committedInput = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Other original call",
+    });
+    committedInput.focus();
+    fireEvent.input(committedInput, { target: { value: "Foot fault" } });
     clickLikeBrowser(trigger);
-    expect(screen.queryByRole("form", { name: "Challenge" })).toBeNull();
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(onEdit).not.toHaveBeenCalled();
-
+    expect(screen.queryByRole("radiogroup", { name: "Challenger" })).toBeNull();
+    expect(row.getByText("Cara Lee · Foot fault · overturned")).toBeTruthy();
+    expect(edits).toHaveLength(6);
     clickLikeBrowser(trigger);
-    const reopened = screen.getByRole("form", { name: "Challenge" });
-    const call = within(reopened).getByLabelText("Original call");
-    expect(call).toHaveProperty("value", "");
-    fireEvent.change(call, { target: { value: "In" } });
+    expect(chip("Original call", "Other…").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("textbox", { name: "Other original call" })).toHaveProperty(
+      "value",
+      "Foot fault",
+    );
+    expect(edits).toHaveLength(6);
 
-    const refereeCall = screen.getByRole("button", { name: "Referee Call" });
-    clickLikeBrowser(refereeCall);
-    expect(refereeCall.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("form", { name: "Challenge" })).toBe(reopened);
-    expect(call).toHaveProperty("value", "In");
+    clickLikeBrowser(screen.getByRole("button", { name: "Clear Challenge" }));
+    expect(edits).toHaveLength(7);
+    expect(latest()).toMatchObject({
+      challenge: null,
+      winner_id: observed("A"),
+      winner_source: "play",
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(row.getByText("None")).toBeTruthy();
+  });
+
+  it("sets and clears an Error and its Player with chips", () => {
+    const edits: AnnotateEdit[] = [];
+    render(<InspectorHarness initial={onFirstShot()} onEditSpy={(e) => edits.push(e)} />);
+    const shot = () => edits.at(-1)!.games[0]!.rallies[0]!.entries[0]!;
+    const error = screen.getByRole("radiogroup", { name: "Error" });
+    expect(
+      within(error)
+        .getAllByRole("radio")
+        .map((radio) => radio.textContent),
+    ).toEqual(["Net1", "Out2", "Kitchen3", "Double4", "Body5"]);
+    const playerGroup = "Error's Player";
+    expect(screen.queryByRole("radiogroup", { name: playerGroup })).toBeNull();
+    const net = within(error).getByRole("radio", { name: "Net 1" });
+    clickLikeBrowser(net);
+    expect(edits).toHaveLength(1);
+    expect(shot()).toMatchObject({ error: { kind: observed("net"), player_id: inferred("a1") } });
+    const players = within(screen.getByRole("radiogroup", { name: playerGroup }));
+    expect(players.getAllByRole("radio")).toHaveLength(4);
+    expect(
+      players
+        .getByRole("radio", { name: "Bright", checked: true })
+        .classList.contains("cert-inferred"),
+    ).toBe(true);
+
+    const johns = players.getByRole("radio", { name: "Johns" });
+    clickLikeBrowser(johns);
+    expect(edits).toHaveLength(2);
+    expect(shot()).toMatchObject({ error: { kind: observed("net"), player_id: observed("a2") } });
+    clickLikeBrowser(johns);
+    expect(edits).toHaveLength(3);
+    expect(shot()).toMatchObject({ error: { kind: observed("net"), player_id: UNKNOWN } });
+    clickLikeBrowser(net);
+    expect(edits).toHaveLength(4);
+    expect(shot()).toMatchObject({ error: null });
+    expect(screen.queryByRole("radiogroup", { name: playerGroup })).toBeNull();
+    expect(within(error).queryByRole("radio", { checked: true })).toBeNull();
+  });
+
+  it("keeps a saved preset when Other is left blank, clicked again, or escaped", () => {
+    const onEdit = vi.fn<(edit: AnnotateEdit) => void>();
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    initial.games[0]!.rallies[0]!.challenge = {
+      ...EMPTY_CHALLENGE,
+      original_call: observed("Out"),
+    };
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={onEdit} />);
+    clickLikeBrowser(screen.getByRole("button", { name: "Challenge" }));
+    const group = within(screen.getByRole("radiogroup", { name: "Original call" }));
+    const other = group.getByRole("radio", { name: "Other…" });
+    const challenger = within(screen.getByRole("radiogroup", { name: "Challenger" })).getByRole(
+      "radio",
+      { name: "Bright" },
+    );
+    const inputName = { name: "Other original call" };
+
+    clickLikeBrowser(other);
+    act(() => challenger.focus());
+    expect(group.getByRole("radio", { name: "Out", checked: true })).toBeTruthy();
+    expect(screen.queryByRole("textbox", inputName)).toBeNull();
+
+    clickLikeBrowser(other);
+    clickLikeBrowser(other);
+    expect(group.getByRole("radio", { name: "Out", checked: true })).toBeTruthy();
+    expect(screen.queryByRole("textbox", inputName)).toBeNull();
+
+    clickLikeBrowser(other);
+    const input = screen.getByRole("textbox", inputName);
+    fireEvent.input(input, { target: { value: "Double bounce" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(group.getByRole("radio", { name: "Out", checked: true })).toBeTruthy();
+    expect(screen.queryByRole("textbox", inputName)).toBeNull();
     expect(onEdit).not.toHaveBeenCalled();
   });
 
-  it("records a Challenge from its form, and Esc cancels a form", () => {
+  it.each(["clear", "replace"] as const)("can %s a saved custom call", (action) => {
     const edits: AnnotateEdit[] = [];
     const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    initial.games[0]!.rallies[0]!.challenge = {
+      ...EMPTY_CHALLENGE,
+      original_call: observed("Double bounce"),
+    };
     render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
-    fireEvent.click(screen.getByRole("button", { name: "Challenge" }));
-    let form = screen.getByRole("form", { name: "Challenge" });
-    fireEvent.keyDown(within(form).getByLabelText("Challenger"), { key: "Escape" });
-    expect(screen.queryByRole("form", { name: "Challenge" })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Challenge" }));
-    form = screen.getByRole("form", { name: "Challenge" });
-    fireEvent.change(within(form).getByLabelText("Challenger"), { target: { value: "b1" } });
-    fireEvent.change(within(form).getByLabelText("Original call"), { target: { value: "Out" } });
-    fireEvent.change(within(form).getByLabelText("Ruling"), { target: { value: "upheld" } });
-    fireEvent.click(within(form).getByRole("button", { name: /Save/ }));
-    expect(edits.at(-1)!.games[0]!.rallies[0]!.challenge).toEqual({
-      challenger_id: observed("b1"),
-      original_call: observed("Out"),
-      ruling: observed("upheld"),
-    });
+    clickLikeBrowser(screen.getByRole("button", { name: "Challenge" }));
+    const inputName = { name: "Other original call" };
+    const input = screen.getByRole("textbox", inputName);
+    const call = within(screen.getByRole("radiogroup", { name: "Original call" }));
+    expect(call.getByRole("radio", { name: "Other…", checked: true })).toBeTruthy();
+    if (action === "clear") {
+      input.focus();
+      fireEvent.input(input, { target: { value: "  " } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    } else {
+      clickLikeBrowser(call.getByRole("radio", { name: "Out" }));
+    }
+    expect(screen.queryByRole("textbox", inputName)).toBeNull();
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[0]!.challenge?.original_call).toEqual(
+      action === "clear" ? UNKNOWN : observed("Out"),
+    );
   });
 
   it("keeps the Winner in play visible when the Referee Call takes precedence", () => {
@@ -1032,6 +1169,7 @@ describe("rule check UI surfaces", () => {
         editor={null}
         onOpenEditor={vi.fn<() => void>()}
         onCloseEditor={vi.fn<() => void>()}
+        onToggleChallenge={vi.fn<() => void>()}
         onEdit={vi.fn<() => void>()}
         onMoveContactHere={vi.fn<() => void>()}
         onSyncFromTracking={vi.fn<() => void>()}
@@ -1059,6 +1197,7 @@ describe("rule check UI surfaces", () => {
         editor={null}
         onOpenEditor={vi.fn<() => void>()}
         onCloseEditor={vi.fn<() => void>()}
+        onToggleChallenge={vi.fn<() => void>()}
         onEdit={vi.fn<() => void>()}
         onMoveContactHere={vi.fn<() => void>()}
         onSyncFromTracking={vi.fn<() => void>()}
@@ -1188,6 +1327,7 @@ describe("rule check UI surfaces", () => {
         editor={null}
         onOpenEditor={vi.fn<() => void>()}
         onCloseEditor={vi.fn<() => void>()}
+        onToggleChallenge={vi.fn<() => void>()}
         onEdit={vi.fn<() => void>()}
         onMoveContactHere={vi.fn<() => void>()}
         onSyncFromTracking={vi.fn<() => void>()}
@@ -1214,6 +1354,7 @@ describe("rule check UI surfaces", () => {
         editor={null}
         onOpenEditor={vi.fn<() => void>()}
         onCloseEditor={vi.fn<() => void>()}
+        onToggleChallenge={vi.fn<() => void>()}
         onEdit={vi.fn<() => void>()}
         onMoveContactHere={vi.fn<() => void>()}
         onSyncFromTracking={vi.fn<() => void>()}

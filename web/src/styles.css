@@ -3474,7 +3474,6 @@ fieldset.transport-group {
   inset: 0;
 }
 
-.insp-row select,
 .rally-score-editor,
 .insp-row .keys,
 .insp-row .help-tip-btn {
@@ -3624,26 +3623,12 @@ fieldset.transport-group {
   font-size: 10px;
 }
 
-.insp-form {
-  display: grid;
-  gap: 6px;
-  margin: 4px 10px 8px;
-  padding: 8px;
-  border: 1px solid var(--accent);
-  border-radius: 4px;
-  background: var(--app);
+.insp-subrows {
+  margin-left: 10px;
+  border-left: 1px solid var(--line-2);
 }
 
-.insp-form label {
-  display: grid;
-  grid-template-columns: 96px 1fr;
-  align-items: center;
-  gap: 6px;
-  color: var(--dim);
-}
-
-.insp-form select,
-.insp-form input,
+.challenge-call-input,
 .rally-score-editor {
   min-width: 0;
   padding: 3px 4px;
@@ -3659,7 +3644,11 @@ fieldset.transport-group {
   max-width: 10em;
 }
 
-.insp-form input[aria-invalid="true"],
+.challenge-call-input {
+  width: 12em;
+  max-width: 100%;
+}
+
 .rally-score-editor[aria-invalid="true"] {
   border-color: var(--fail);
 }
@@ -3749,14 +3738,8 @@ fieldset.transport-group {
   overflow-wrap: anywhere;
 }
 
-.insp-form .btns {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.insp-form .btns .button {
-  padding: 2px 10px;
+.challenge-clear {
+  padding: 2px 6px;
 }
 
 .rally-list {

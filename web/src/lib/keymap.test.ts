@@ -244,7 +244,7 @@ describe("annotateKeyAction", () => {
       call: "side_out",
     });
     expect(annotateKeyAction(shift("KeyS"))).toEqual({ type: "editScore" });
-    expect(annotateKeyAction(shift("KeyC"))).toEqual({ type: "challengeForm" });
+    expect(annotateKeyAction(shift("KeyC"))).toEqual({ type: "toggleChallenge" });
     expect(annotateKeyAction(shift("KeyU"))).toEqual({ type: "unseenRally" });
     expect(annotateKeyAction(shift("KeyH"))).toEqual({ type: "switchTeam" });
     expect(annotateKeyAction(shift("KeyG"))).toEqual({ type: "gap", parity: "even" });
