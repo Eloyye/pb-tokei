@@ -7,6 +7,7 @@ export interface ChipOption<T> {
   title?: string;
   shortcut?: { hint: string; key: string };
   dimmed?: boolean;
+  keepFocusOnMouseDown?: boolean;
 }
 
 /** Inline enum editor. Activating the checked chip clears the fact. */
@@ -57,7 +58,8 @@ export function ChipGroup<T extends string>({
         onKeyDown?.(event);
       }}
     >
-      {options.map(({ value, label: name, title, shortcut, dimmed }, index) => {
+      {options.map((option, index) => {
+        const { value, label: name, title, shortcut, dimmed, keepFocusOnMouseDown } = option;
         const checked = index === selected;
         // A native radio cannot clear itself when activated again.
         /* oxlint-disable jsx-a11y/prefer-tag-over-role */
@@ -71,6 +73,7 @@ export function ChipGroup<T extends string>({
             title={title}
             tabIndex={index === Math.max(0, selected) ? 0 : -1}
             className={`choice-chip${checked ? ` cert-${fact.certainty}` : ""}${dimmed ? " dimmed" : ""}`}
+            onMouseDown={keepFocusOnMouseDown ? (event) => event.preventDefault() : undefined}
             onClick={(event) => {
               if (event.detail > 0) event.currentTarget.blur();
               onChoose(checked ? null : value);

@@ -497,6 +497,69 @@ describe("InspectorPanel", () => {
     expect(within(error).queryByRole("radio", { checked: true })).toBeNull();
   });
 
+  it("keeps a saved preset when Other is left blank, clicked again, or escaped", () => {
+    const onEdit = vi.fn<(edit: AnnotateEdit) => void>();
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    initial.games[0]!.rallies[0]!.challenge = {
+      ...EMPTY_CHALLENGE,
+      original_call: observed("Out"),
+    };
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={onEdit} />);
+    clickLikeBrowser(screen.getByRole("button", { name: "Challenge" }));
+    const group = within(screen.getByRole("radiogroup", { name: "Original call" }));
+    const other = group.getByRole("radio", { name: "Other…" });
+    const challenger = within(screen.getByRole("radiogroup", { name: "Challenger" })).getByRole(
+      "radio",
+      { name: "Bright" },
+    );
+    const inputName = { name: "Other original call" };
+
+    clickLikeBrowser(other);
+    act(() => challenger.focus());
+    expect(group.getByRole("radio", { name: "Out", checked: true })).toBeTruthy();
+    expect(screen.queryByRole("textbox", inputName)).toBeNull();
+
+    clickLikeBrowser(other);
+    clickLikeBrowser(other);
+    expect(group.getByRole("radio", { name: "Out", checked: true })).toBeTruthy();
+    expect(screen.queryByRole("textbox", inputName)).toBeNull();
+
+    clickLikeBrowser(other);
+    const input = screen.getByRole("textbox", inputName);
+    fireEvent.input(input, { target: { value: "Double bounce" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(group.getByRole("radio", { name: "Out", checked: true })).toBeTruthy();
+    expect(screen.queryByRole("textbox", inputName)).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it.each(["clear", "replace"] as const)("can %s a saved custom call", (action) => {
+    const edits: AnnotateEdit[] = [];
+    const initial = { ...annotated(), selection: { game: 0, rally: 0, entry: null } };
+    initial.games[0]!.rallies[0]!.challenge = {
+      ...EMPTY_CHALLENGE,
+      original_call: observed("Double bounce"),
+    };
+    render(<InspectorHarness initial={initial} tab="rally" onEditSpy={(e) => edits.push(e)} />);
+    clickLikeBrowser(screen.getByRole("button", { name: "Challenge" }));
+    const inputName = { name: "Other original call" };
+    const input = screen.getByRole("textbox", inputName);
+    const call = within(screen.getByRole("radiogroup", { name: "Original call" }));
+    expect(call.getByRole("radio", { name: "Other…", checked: true })).toBeTruthy();
+    if (action === "clear") {
+      input.focus();
+      fireEvent.input(input, { target: { value: "  " } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    } else {
+      clickLikeBrowser(call.getByRole("radio", { name: "Out" }));
+    }
+    expect(screen.queryByRole("textbox", inputName)).toBeNull();
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.games[0]!.rallies[0]!.challenge?.original_call).toEqual(
+      action === "clear" ? UNKNOWN : observed("Out"),
+    );
+  });
+
   it("keeps the Winner in play visible when the Referee Call takes precedence", () => {
     const state = annotated();
     const selection = { game: 0, rally: 0, entry: null };

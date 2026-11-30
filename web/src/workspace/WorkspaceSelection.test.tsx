@@ -829,9 +829,16 @@ describe("Workspace Shot and Rally deselection", () => {
     toggle();
     const trigger = screen.getByRole("button", { name: "Challenge", expanded: true });
     expect(document.activeElement).toBe(trigger);
-    await waitFor(() => expect(latest()).toMatchObject({ ruling: { value: null } }));
+    const emptyChallenge = {
+      challenger_id: { value: null, certainty: "unknown" },
+      original_call: { value: null, certainty: "unknown" },
+      ruling: { value: null, certainty: "unknown" },
+    };
+    await waitFor(() => expect(latest()).toEqual(emptyChallenge));
     toggle();
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText("Unknown · call Unknown · ruling Unknown")).toBeTruthy();
+    expect(saves).toHaveLength(1);
     toggle();
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(
@@ -846,7 +853,7 @@ describe("Workspace Shot and Rally deselection", () => {
     undo();
     await waitFor(() => expect(latest()?.ruling).toEqual(observed("upheld")));
     undo();
-    await waitFor(() => expect(latest()).toMatchObject({ ruling: { value: null } }));
+    await waitFor(() => expect(latest()).toEqual(emptyChallenge));
     undo();
     await waitFor(() => expect(latest()).toBeNull());
     expect(trigger.getAttribute("aria-expanded")).toBe("false");

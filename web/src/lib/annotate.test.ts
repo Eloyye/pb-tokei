@@ -26,7 +26,9 @@ import {
   selectedRally,
   selectedShot,
   setChallenge,
+  setChallengeField,
   setError,
+  setErrorPlayer,
   setLanding,
   setRallyField,
   setRallyEdge,
@@ -155,6 +157,34 @@ describe("editing Rally fields", () => {
       winner_id: observed("A"),
       winner_source: "play",
     });
+  });
+
+  it("edits the Ruling without changing the other Challenge facts and recomputes the Winner", () => {
+    const challenge = {
+      challenger_id: inferred("b1"),
+      original_call: observed("Out"),
+      ruling: observed("upheld" as const),
+    };
+    const context = withRally({ challenge, manual_winner_id: "A" });
+    const overturned = setChallengeField(context, "ruling", "overturned");
+    expect(selectedRally(overturned.games, selection)).toMatchObject({
+      challenge: { ...challenge, ruling: observed("overturned") },
+      winner_id: observed("B"),
+      winner_source: "challenge",
+    });
+    const cleared = setChallengeField(ctx(overturned.games, selection), "ruling", null);
+    expect(selectedRally(cleared.games, selection)).toMatchObject({
+      challenge: { ...challenge, ruling: UNKNOWN },
+      winner_id: observed("A"),
+      winner_source: "play",
+    });
+  });
+
+  it("keeps the Rally unchanged when there is no Challenge to edit", () => {
+    const context = withRally();
+    const edit = setChallengeField(context, "ruling", "upheld");
+    expect(edit.games).toBe(context.games);
+    expect(edit.message).toBe("No Challenge to change");
   });
 
   it.each([
@@ -1280,6 +1310,24 @@ describe("Shot entry", () => {
     const cleared = setError(ctx(byHand.games, byHand.selection), null);
     expect(selectedRally(cleared.games, cleared.selection)!.winner_id).toEqual(observed("A"));
     expect(selectedRally(cleared.games, cleared.selection)!.winner_source).toBe("play");
+  });
+
+  it("clears Error attribution without clearing its kind", () => {
+    const shot = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, snapshot)],
+    ]);
+    const withoutError = setErrorPlayer(ctx(shot.games, shot.selection), null);
+    expect(withoutError.games).toBe(shot.games);
+    expect(withoutError.message).toBe("No Error to change");
+
+    const withError = setError(ctx(shot.games, shot.selection), "net");
+    const cleared = setErrorPlayer(ctx(withError.games, withError.selection), null);
+    expect(selectedShot(cleared.games, cleared.selection)?.error).toEqual({
+      kind: observed("net"),
+      player_id: UNKNOWN,
+    });
+    expect(selectedRally(cleared.games, cleared.selection)?.winner_id).toEqual(UNKNOWN);
   });
 
   it("Kitchen Fault defaults to the hitter and repeats cycle to the partner", () => {

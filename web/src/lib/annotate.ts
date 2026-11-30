@@ -1093,11 +1093,11 @@ export function setChallenge(ctx: AnnotateContext, challenge: Challenge | null):
 export function setChallengeField<K extends keyof Challenge>(
   ctx: AnnotateContext,
   field: K,
-  fact: Challenge[K],
+  value: Challenge[K]["value"],
 ): AnnotateEdit {
   const challenge = selectedRally(ctx.games, ctx.selection)?.challenge;
   if (!challenge) return unchanged(ctx, "No Challenge to change");
-  return setChallenge(ctx, { ...challenge, [field]: fact });
+  return setChallenge(ctx, { ...challenge, [field]: value === null ? UNKNOWN : observed(value) });
 }
 
 // --- Shots --------------------------------------------------------------------------------

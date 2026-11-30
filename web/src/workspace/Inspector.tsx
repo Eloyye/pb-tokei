@@ -102,10 +102,7 @@ const WINNER_SOURCE_LABELS: Record<WinnerSource, string> = {
 
 const CALL_PRESETS = ["Out", "In", "Kitchen fault", "Fault on serve"];
 const OTHER_CALL = "other";
-const CALL_OPTIONS = [
-  ...CALL_PRESETS.map((value) => ({ value, label: value })),
-  { value: OTHER_CALL, label: "Other…" },
-];
+const CALL_OPTIONS = CALL_PRESETS.map((value) => ({ value, label: value }));
 const RULING_OPTIONS: readonly ChipOption<Ruling>[] = [
   { value: "upheld", label: "Upheld" },
   { value: "overturned", label: "Overturned" },
@@ -1063,8 +1060,8 @@ function ChallengeFields({
   onEdit: (edit: (ctx: AnnotateContext) => AnnotateEdit) => void;
   onClear: () => void;
 }) {
-  const choose = <K extends keyof Challenge>(field: K, fact: Challenge[K]) =>
-    onEdit((ctx) => setChallengeField(ctx, field, fact));
+  const choose = <K extends keyof Challenge>(field: K, value: Challenge[K]["value"]) =>
+    onEdit((ctx) => setChallengeField(ctx, field, value));
 
   return (
     <div className="insp-subrows">
@@ -1073,14 +1070,14 @@ function ChallengeFields({
           label="Challenger"
           fact={challenge.challenger_id}
           options={players}
-          onChoose={(id) => choose("challenger_id", id === null ? UNKNOWN : observed(id))}
+          onChoose={(id) => choose("challenger_id", id)}
           onKeyDown={allowNativeTab}
         />
       </Row>
       <Row label="Original call" cursor={false} readOnly chips>
         <OriginalCallChips
           fact={challenge.original_call}
-          onChoose={(call) => choose("original_call", call === null ? UNKNOWN : observed(call))}
+          onChoose={(call) => choose("original_call", call)}
         />
       </Row>
       <Row label="Ruling" cursor={false} readOnly chips>
@@ -1088,7 +1085,7 @@ function ChallengeFields({
           label="Ruling"
           fact={challenge.ruling}
           options={RULING_OPTIONS}
-          onChoose={(ruling) => choose("ruling", ruling === null ? UNKNOWN : observed(ruling))}
+          onChoose={(ruling) => choose("ruling", ruling)}
           onKeyDown={allowNativeTab}
         />
         <button
@@ -1131,10 +1128,16 @@ function OriginalCallChips({
               ? fact
               : { ...fact, value: OTHER_CALL }
         }
-        options={CALL_OPTIONS}
+        options={[
+          ...CALL_OPTIONS,
+          // Reactivating Other should handle the draft before input blur can commit it.
+          { value: OTHER_CALL, label: "Other…", keepFocusOnMouseDown: showOther },
+        ]}
         onChoose={(call) => {
-          setChoosingOther(call === OTHER_CALL);
-          if (call !== OTHER_CALL && call !== fact.value) onChoose(call);
+          if (call === OTHER_CALL) return setChoosingOther(true);
+          setChoosingOther(false);
+          if (call === null && choosingOther) return;
+          if (call !== fact.value) onChoose(call);
         }}
         onKeyDown={allowNativeTab}
       />
@@ -1149,8 +1152,8 @@ function OriginalCallChips({
           onBlur={(event) => {
             const text = event.currentTarget.value.trim();
             event.currentTarget.value = text;
-            if (text === "" && custom === null) return;
             setChoosingOther(false);
+            if (text === "" && custom === null) return;
             if ((text || null) !== fact.value) onChoose(text || null);
           }}
           onKeyDown={(event) => {
