@@ -1,9 +1,18 @@
+import json
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from pb_tokei.rally_log import Score
-from pb_tokei.rulebooks import RULEBOOKS, ChallengeContext, ChallengeCost
+from pb_tokei.rulebooks import (
+    RULEBOOKS,
+    ChallengeContext,
+    ChallengeCost,
+    FailedChallengePolicy,
+    TechnicalFoulEffect,
+)
 
 
 def test_app_challenge_penalty_is_unconfirmed() -> None:
@@ -45,3 +54,26 @@ def test_failed_challenge_cost_uses_allowances(
     policy = RULEBOOKS[rulebook_id].failed_challenge
     assert policy is not None
     assert policy(replace(ChallengeContext(False, False, False, False), **allowances)) is expected
+
+
+_SHARED_CASES = json.loads(
+    (Path(__file__).parents[1] / "web/src/lib/rulebook-cases.json").read_text()
+)
+
+
+@pytest.mark.parametrize("case", _SHARED_CASES["technical_foul"])
+def test_technical_foul_matches_the_shared_cases(case: dict[str, Any]) -> None:
+    # web/src/lib/rulebooks.test.ts asserts the same cases against the annotation app's copy.
+    effect = TechnicalFoulEffect(case["effect"])
+    assert effect(Score(**case["score"]), case["offender_serving"]) == Score(**case["expected"])
+
+
+@pytest.mark.parametrize("case", _SHARED_CASES["failed_challenge"])
+def test_failed_challenge_matches_the_shared_cases(case: dict[str, Any]) -> None:
+    policy = FailedChallengePolicy(case["policy"])
+    assert policy(ChallengeContext(**case["context"])) is ChallengeCost(case["cost"])
+
+
+def test_the_shared_cases_cover_every_named_rule() -> None:
+    assert {c["effect"] for c in _SHARED_CASES["technical_foul"]} == set(TechnicalFoulEffect)
+    assert {c["policy"] for c in _SHARED_CASES["failed_challenge"]} == set(FailedChallengePolicy)

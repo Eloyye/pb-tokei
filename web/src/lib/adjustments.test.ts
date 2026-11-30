@@ -6,6 +6,7 @@ import {
   deleteRally,
   editAdjustment,
   insertUnseenRally,
+  markRallyStart,
   mergeIntoPreviousGame,
   NO_SELECTION,
   type Selection,
@@ -13,7 +14,6 @@ import {
 } from "./annotate";
 import { nestRallies, newGame } from "./games";
 import { adjustmentsOf, newRally, newShot, observed, type Roster } from "./rallyLog";
-import { failedChallengeCost, technicalFoulScore } from "./rulebooks";
 import { normalizeGame, resolveWinner, scoreCandidates, stepsBefore } from "./sideout";
 import { ROSTER } from "./testRoster";
 
@@ -84,43 +84,6 @@ function upheldBy(player: string): Challenge {
     ruling: observed("upheld"),
   };
 }
-
-describe("Rulebook score effects", () => {
-  it("scores a Technical Foul by award or deduction", () => {
-    expect(technicalFoulScore("award_opponent_point", score(4, 7, 2), true)).toEqual(
-      score(4, 8, 2),
-    );
-    expect(technicalFoulScore("award_opponent_point", score(4, 7, 1), false)).toEqual(
-      score(5, 7, 1),
-    );
-    expect(technicalFoulScore("deduct_point_or_award_at_zero", score(4, 7, 2), true)).toEqual(
-      score(3, 7, 2),
-    );
-    expect(technicalFoulScore("deduct_point_or_award_at_zero", score(0, 7, 2), true)).toEqual(
-      score(0, 8, 2),
-    );
-    expect(technicalFoulScore("deduct_point_or_award_at_zero", score(4, 0, 1), false)).toEqual(
-      score(5, 0, 1),
-    );
-  });
-
-  it("prices a failed Challenge from the Team's allowances", () => {
-    const none = {
-      free_challenge_available: false,
-      timeout_available: false,
-      prior_warning: false,
-      prior_mark_or_foul: false,
-    };
-    expect(failedChallengeCost("ppa_2025", { ...none, prior_warning: true })).toBe("point_penalty");
-    expect(failedChallengeCost("ppa_2025", none)).toBe("none");
-    expect(failedChallengeCost("mlp_2025", { ...none, free_challenge_available: true })).toBe(
-      "none",
-    );
-    expect(failedChallengeCost("mlp_2025", none)).toBe("point_penalty");
-    expect(failedChallengeCost("upa", { ...none, timeout_available: true })).toBe("timeout");
-    expect(failedChallengeCost("upa", { ...none, prior_mark_or_foul: true })).toBe("point_penalty");
-  });
-});
 
 describe("side-out pre-fill across Adjustments", () => {
   it("applies a Technical Foul that awards the opponents a point (PPA 2026)", () => {
@@ -198,6 +161,20 @@ describe("side-out pre-fill across Adjustments", () => {
     });
   });
 
+  it("pre-fills a Score Correction even after an Unknown score", () => {
+    const g = game(
+      [rally(1), rally(2)],
+      [adjustment({ kind: "score_correction", team_id: "A", score: score(5, 3, 1) })],
+    );
+    const [, r2] = normalizeGame(g, rules(PPA_2026), -1).rallies;
+    expect(facts(r2!)).toEqual({
+      score: score(5, 3, 1),
+      serving: "A",
+      server: null,
+      returner: null,
+    });
+  });
+
   it("expects no Rally after a Retirement", () => {
     const g = game([opening(), rally(2)], [adjustment({ kind: "retirement", team_id: "B" })]);
     const [, r2] = normalizeGame(g, rules(PPA_2026), -1).rallies;
@@ -262,6 +239,16 @@ function ctx(games: Game[], selection: Selection = NO_SELECTION, frame = 0): Ann
 
 const afters = (g: Game) => adjustmentsOf(g).map((a) => [a.kind, a.after_rally]);
 
+const followed = (g: Game) =>
+  adjustmentsOf(g).map((a) => [
+    a.team_id,
+    a.after_rally,
+    g.rallies[a.after_rally - 1]!.start_frame,
+  ]);
+
+const remark = (games: Game[], index: number, frame: number) =>
+  markRallyStart(ctx(games, { game: 0, rally: index, entry: null }, frame)).games[0]!;
+
 describe("Adjustment edits", () => {
   it("adds, edits and deletes an Adjustment in one step each, re-pre-filling what follows", () => {
     const games = [normalizeGame(game([opening(), rally(2)]), rules(PPA_2026), -1)];
@@ -289,6 +276,14 @@ describe("Adjustment edits", () => {
     const deleted = editAdjustment(ctx(otherTeam.games), 0, 0, null);
     expect(adjustmentsOf(deleted.games[0]!)).toEqual([]);
     expect(deleted.games[0]!.rallies[1]!.score.value).toEqual(score(1, 0, 2));
+  });
+
+  it("starts a Score Correction after the last Rally from the score that Rally leads to", () => {
+    const games = [normalizeGame(game([opening()]), rules(PPA_2026), -1)];
+    const added = addAdjustment(ctx(games), 0, 1);
+    const corrected = editAdjustment(ctx(added.games), 0, 0, { kind: "score_correction" });
+    // A won Rally 1's Point at 0-0-2.
+    expect(adjustmentsOf(corrected.games[0]!)[0]!.score).toEqual(score(1, 0, 2));
   });
 
   it("adds to an empty Game before its first Rally", () => {
@@ -341,6 +336,38 @@ describe("Adjustment edits", () => {
     ]);
   });
 
+  it("keeps each Adjustment after the same Rally when a re-marked start moves it", () => {
+    const each = [1, 2, 3, 4].map((n) =>
+      adjustment({ kind: "technical_foul", team_id: n % 2 ? "A" : "B", after_rally: n }),
+    );
+    const rallies = [rally(1), rally(2), rally(3), rally(4)];
+
+    // Rally 3 now starts before Rally 2: its Adjustment moves up with it.
+    const earlier = remark([game(rallies, each)], 2, 1700);
+    expect(earlier.rallies.map((r) => r.start_frame)).toEqual([1000, 1700, 2000, 4000]);
+    expect(followed(earlier)).toEqual([
+      ["A", 1, 1000],
+      ["A", 2, 1700],
+      ["B", 3, 2000],
+      ["B", 4, 4000],
+    ]);
+
+    // Mirror: an open-ended Rally 1 starts after Rally 2.
+    const open = [rally(1, { end_frame: null }), ...rallies.slice(1)];
+    const later = remark([game(open, each)], 0, 2700);
+    expect(later.rallies.map((r) => r.start_frame)).toEqual([2000, 2700, 3000, 4000]);
+    expect(followed(later)).toEqual([
+      ["B", 1, 2000],
+      ["A", 2, 2700],
+      ["A", 3, 3000],
+      ["B", 4, 4000],
+    ]);
+
+    // A start that keeps the Rally in place changes nothing.
+    const inPlace = remark([game(rallies, each)], 1, 1900);
+    expect(adjustmentsOf(inPlace)).toEqual(each);
+  });
+
   it("keeps Adjustments after their Rally when Games merge", () => {
     const first = game(
       [rally(1), rally(2)],
@@ -389,5 +416,22 @@ describe("Adjustment edits", () => {
     expect(adjustmentsOf(nested[0]!)).toEqual([correction]);
     expect(nested[1]!.rallies.map((r) => r.start_frame)).toEqual([2100, 2500]);
     expect(adjustmentsOf(nested[1]!)).toEqual([pregame, { ...tf, after_rally: 1 }]);
+  });
+
+  it("treats an Adjustment past the last Rally as after the last when re-nesting", () => {
+    const past = adjustment({ kind: "retirement", after_rally: 5 });
+    const games: Game[] = [
+      {
+        ...newGame(1, { start_frame: 0, end_frame: 1999 }, [
+          { ...newRally(1, 100), end_frame: 200 },
+          { ...newRally(2, 2100), end_frame: 2200 },
+        ]),
+        adjustments: [past],
+      },
+      newGame(2, { start_frame: 2000, end_frame: 3999 }),
+    ];
+    const { games: nested } = nestRallies(games, rules(PPA_2026), NO_SELECTION);
+    expect(adjustmentsOf(nested[0]!)).toEqual([]);
+    expect(adjustmentsOf(nested[1]!)).toEqual([{ ...past, after_rally: 1 }]);
   });
 });

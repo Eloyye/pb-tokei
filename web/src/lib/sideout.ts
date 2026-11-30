@@ -592,6 +592,18 @@ function applySteps(
     if (step.type === "end") return { expected: NOTHING, box: null };
     const before = next.score.value;
     const serving = next.serving_team_id.value ?? servingTeam;
+    if (step.type === "correction" && (before === null || serving === null)) {
+      // A Score Correction states the whole score and Serving Team, so it re-anchors pre-fill
+      // even after an Unknown score; who serves and returns stays Unknown.
+      next = {
+        score: inferred(step.score),
+        serving_team_id: inferred(step.serving_team_id),
+        server_id: UNKNOWN,
+        returner_id: UNKNOWN,
+      };
+      nextBox = null;
+      continue;
+    }
     const after =
       before === null || serving === null ? null : scoreThrough(roster, before, serving, [step]);
     if (after === null || before === null) {

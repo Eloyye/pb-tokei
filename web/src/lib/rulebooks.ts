@@ -2,7 +2,8 @@ import type { FailedChallengePolicy, Score, TechnicalFoulEffect } from "../api/c
 
 /**
  * The Rulebook rules pre-fill applies (ADR 0018). Which rule a Rulebook uses comes from the API
- * (`MatchDetail.rules`); what each named rule does mirrors `src/pb_tokei/rulebooks.py`.
+ * (`MatchDetail.rules`); what each named rule does mirrors `src/pb_tokei/rulebooks.py`, and both
+ * suites assert `rulebook-cases.json` so the two can't drift.
  */
 
 export type ChallengeCost = "none" | "timeout" | "point_penalty";

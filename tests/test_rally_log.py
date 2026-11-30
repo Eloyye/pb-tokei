@@ -1286,6 +1286,31 @@ def test_legacy_observed_winner_in_play_moves_to_its_own_field(tmp_path: Path) -
         assert log.get_games(match.id)[0].rallies[0].manual_winner_id is None
 
 
+def test_orphan_cleanup_keeps_a_team_and_player_referenced_only_by_an_adjustment(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "adjustment_refs.duckdb"
+    match = small_match()
+    lone = Player(PlayerId(new_id()), "Lone Player", Handedness.RIGHT)
+    other_team = Team(TeamId(new_id()), (P1.id, P3.id))
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(replace(match, games=(replace(match.games[0], adjustments=()),)))
+        log.save_player(lone)
+        log.save_team(other_team)
+    # Simulate an old Rally Log whose Adjustment names a Team and Player outside the roster.
+    with duckdb.connect(str(path)) as conn:
+        conn.execute(
+            "INSERT INTO game_adjustments (match_id, game_number, adjustment_number, kind, "
+            "team_id, player_id, after_rally) VALUES (?, 1, 1, 'technical_foul', ?, ?, 0)",
+            [match.id, other_team.id, lone.id],
+        )
+    with RallyLog.open(path) as log:
+        log.delete_orphans(team_ids=[other_team.id], player_ids=[lone.id])
+        assert log.get_team(other_team.id) == other_team
+        assert log.get_player(lone.id) == lone
+
+
 def test_orphan_cleanup_keeps_a_team_referenced_only_by_winner_in_play(tmp_path: Path) -> None:
     path = tmp_path / "winner_team.duckdb"
     match = small_match()

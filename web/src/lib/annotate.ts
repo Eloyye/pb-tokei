@@ -66,7 +66,7 @@ import {
   UNKNOWN,
   withAllPositions,
 } from "./rallyLog";
-import { manualWinner, normalizeGame } from "./sideout";
+import { manualWinner, nextSideoutState, normalizeGame } from "./sideout";
 
 /**
  * Rally and Shot entry in the Annotate workspace (#12): every key's edit to the Match's Games as
@@ -214,7 +214,7 @@ function withGame(
       ...game,
       rallies: renumberRallies(rallies),
       ...(newIndexOf && adjustments.length > 0
-        ? { adjustments: followRallies(adjustments, newIndexOf) }
+        ? { adjustments: followRallies(adjustments, game.rallies.length, newIndexOf) }
         : {}),
     },
     ctx.roster,
@@ -814,7 +814,11 @@ function splitRallyAt(ctx: AnnotateContext): AnnotateEdit {
     {
       ...game,
       rallies: renumberRallies(rallies),
-      adjustments: followRallies(adjustmentsOf(game), afterInsertAt(rallyIndex)),
+      adjustments: followRallies(
+        adjustmentsOf(game),
+        game.rallies.length,
+        afterInsertAt(rallyIndex),
+      ),
     },
     roster,
     rallyIndex,
@@ -934,10 +938,16 @@ export function mergeIntoPreviousGame(ctx: AnnotateContext, gameIndex: number): 
       // The merged Game's Adjustments follow its Rallies, after the previous Game's last.
       adjustments: [
         ...adjustmentsOf(previous),
-        ...adjustmentsOf(game).map((adjustment) => ({
-          ...adjustment,
-          after_rally: adjustment.after_rally + previous.rallies.length,
-        })),
+        ...followRallies(
+          adjustmentsOf(game),
+          game.rallies.length,
+          (i) => i + previous.rallies.length,
+        ).map((adjustment) =>
+          // Before this Game's first Rally becomes after the previous Game's last.
+          adjustment.after_rally === 0
+            ? { ...adjustment, after_rally: previous.rallies.length }
+            : adjustment,
+        ),
       ],
     },
     ctx.roster,
@@ -1262,8 +1272,7 @@ export function addAdjustment(
 
 /**
  * Patches one of a Game's Adjustments, or deletes it (`change` null): one undo step. Choosing a
- * Score Correction starts its score from the score expected after the Rally before it; another
- * kind drops the score. Changing the Team drops a Player who isn't on it.
+ * Score Correction starts its score from `correctionStart`; another kind drops the score. Changing the Team drops a Player who isn't on it.
  */
 export function editAdjustment(
   ctx: AnnotateContext,
@@ -1286,7 +1295,7 @@ export function editAdjustment(
   }
   const next: Adjustment = { ...adjustment, ...change };
   if (next.kind !== "score_correction") next.score = null;
-  else if (!next.score) next.score = correctionStart(game, after);
+  else if (!next.score) next.score = correctionStart(ctx.roster, game, after);
   if (next.player_id && teamOf(ctx.roster, next.player_id) !== next.team_id) next.player_id = null;
   if (
     next.kind === adjustment.kind &&
@@ -1313,9 +1322,21 @@ function sameScoreOrNull(a: Score | null, b: Score | null): boolean {
   );
 }
 
-/** A Score Correction's first score: the Rally after it's score, else 0-0-2. */
-function correctionStart(game: Game, afterRally: number): Score {
-  return game.rallies[afterRally]?.score.value ?? { serving: 0, receiving: 0, server_number: 2 };
+/**
+ * A Score Correction's first score: the next Rally's score when it has one, else the score after
+ * the Rally before it (or that Rally's own score while its winner is Unknown), else 0-0-2.
+ */
+function correctionStart(roster: Roster, game: Game, afterRally: number): Score {
+  const next = game.rallies[afterRally]?.score.value;
+  if (next) return next;
+  const previous = game.rallies[afterRally - 1];
+  const score = previous?.score.value ?? null;
+  const serving = previous?.serving_team_id.value ?? null;
+  const winner = previous?.winner_id.value ?? null;
+  if (score !== null && serving !== null && winner !== null) {
+    return nextSideoutState(roster, score, serving, winner).score;
+  }
+  return score ?? { serving: 0, receiving: 0, server_number: 2 };
 }
 
 /** Replaces a Game's Adjustments and re-pre-fills the Rallies after `afterRally`. */

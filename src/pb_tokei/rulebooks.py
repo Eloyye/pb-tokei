@@ -38,7 +38,8 @@ def _deduct_point_or_award_at_zero(score: Score, offender_serving: bool) -> Scor
 
 class TechnicalFoulEffect(StrEnum):
     """What a Technical Foul does to the score. Named so the annotation app can apply the same
-    rule when it pre-fills a score (`web/src/lib/rulebooks.ts`)."""
+    rule when it pre-fills a score (`web/src/lib/rulebooks.ts`); both copies are tested against
+    `web/src/lib/rulebook-cases.json`."""
 
     AWARD_OPPONENT_POINT = "award_opponent_point"
     DEDUCT_POINT_OR_AWARD_AT_ZERO = "deduct_point_or_award_at_zero"
