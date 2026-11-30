@@ -1,6 +1,6 @@
 # Faults, Lets, Adjustments and Rulebooks
 
-_Extends [ADR 0001](0001-rally-log-is-the-seam.md), [ADR 0003](0003-judgments-are-derived-by-rule.md), [ADR 0013](0013-rally-status-and-scoreboard-winner.md) and [ADR 0017](0017-games-have-frame-spans.md)._
+_Extends [ADR 0001](0001-rally-log-is-the-seam.md), [ADR 0003](0003-judgments-are-derived-by-rule.md), [ADR 0013](0013-rally-status-and-scoreboard-winner.md) and [ADR 0017 (Games have frame spans)](0017-games-have-frame-spans.md)._
 
 The Rally Log could only say how a Rally ended through five Error Kinds tied to the last Shot, and could not say anything about what happened between Rallies. Several real events had nowhere to go:
 
@@ -25,7 +25,7 @@ The operator records what was seen and what the referee did: a Net Cord flag on 
 - the cost of an upheld (failed) Challenge: nothing, a timeout, or a point penalty;
 - the effect of a Technical Foul.
 
-A point penalty under side-out scoring depends on who is serving, so these effects are rules, not numbers, and live in code. The Roster File takes an optional `rulebook` key; a Match created without one gets the latest Rulebook for its Tour, and that id is stored. Adding a newer Rulebook later therefore never changes how an older Tournament is read.
+A point penalty under side-out scoring depends on who is serving, so these effects are rules, not numbers, and live in code. The Roster File takes an optional `rulebook` key; a Tournament created without one gets the latest Rulebook for its Tour, and that id is stored. Later Matches of the same Tournament use the stored id. Adding a newer Rulebook later therefore never changes how an older Tournament is read.
 
 ### 3. In-rally faults are new Error Kinds on the last Shot
 
@@ -37,7 +37,7 @@ Every Shot gains a `net_cord: Fact[bool]` flag beside `erne` and `atp`. Rules ch
 
 ### 4. Lets are recorded on the Rally that was played
 
-A Rally gains a list of Lets, each with a reason (Service Net-Cord, Obstruction, Referee Stoppage, Unknown) and optional frames. A Let is never a Rally and never counts in Rally stats; the list has no length limit. A net-cord Serve under a Rulebook without `service_let` is not a Let but an ordinary Rally with Net Cord on its Serve.
+A Rally gains a list of Lets, each with a reason (service net-cord, obstruction, referee stoppage, unknown) and optional frames. A Let is recorded only when the referee actually replayed the attempt. A Let is never a Rally and never counts in Rally stats; the list has no length limit. A net-cord Serve under a Rulebook without `service_let` is not a Let but an ordinary Rally with Net Cord on its Serve.
 
 ### 5. Adjustments are a list on each Game
 
@@ -53,10 +53,10 @@ The Challenge already records its ruling. What an upheld Challenge costs follows
 
 Like every rules check, these never block saving or Mark Done:
 
-1. a Serve with Net Cord followed by a Return, under a Rulebook with `service_let`;
-2. a Let with reason Service Net-Cord under a Rulebook without `service_let`;
+1. a Serve with Net Cord and no Error on it (so it landed in and was played on), under a Rulebook with `service_let`, whether or not a Return follows;
+2. a Let with reason service net-cord under a Rulebook without `service_let`;
 3. a Rally's score that does not follow from the Rally before it, the Adjustments after that Rally, and any failed-Challenge cost;
-4. a Service Fault on a Shot other than Shot 1, or a Two-Bounce Error on a Shot other than 2 or 3;
+4. a Service Fault on a Shot other than Shot 1, except Shot 2 when the Error's Player is on the Receiving Team (the wrong Returner hit the Return); or a Two-Bounce Error on a Shot other than 2 or 3;
 5. a Rally or Adjustment after a Retirement or Forfeit.
 
 ### 8. Entry in the annotation app

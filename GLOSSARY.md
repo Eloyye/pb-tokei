@@ -31,10 +31,10 @@ An Adjustment for a conduct or administrative violation by a Team, outside any R
 An Adjustment in which the referee fixes a wrong score or server number.
 
 **Retirement**:
-An Adjustment in which a Team stops playing, ending the Game and the Match.
+An Adjustment in which a Team stops playing during a Game, after at least one of its Rallies, for injury or any other reason, ending the Game and the Match.
 
 **Forfeit**:
-An Adjustment in which a Team does not play or is defaulted.
+An Adjustment in which a Team loses a Game without it being played, before any Rally of that Game (`after_rally` 0); stopping once play has started is a Retirement.
 
 **Franchise**:
 An MLP club of four or more Players that fields different Teams in different Matches.
@@ -49,11 +49,11 @@ The doubles category of a Match or Team, derived from its Players' genders: Men'
 _Avoid_: Event, division
 
 **Rally**:
-Everything from a Serve until the ball is dead; the unit every stat is counted in. Its frames start when the Server begins the service motion (the ball drop or backswing) and end on the frame the ball becomes dead: the second bounce on one side, the first bounce out, the ball staying on the hitter's side of the net, the ball hitting a Player, or the fault itself. The Referee Call, any Challenge and its review, and the celebration afterwards fall outside those frames. A Rally stopped before the ball is dead and replayed (a stray ball, a referee stoppage, a net-cord Serve under a Rulebook that calls it a let) is not a Rally; it is recorded as a Let on the replay.
+Everything from a Serve until the ball is dead; the unit every stat is counted in. Its frames start when the Server begins the service motion (the ball drop or backswing) and end on the frame the ball becomes dead: the second bounce on one side, the first bounce out, the ball staying on the hitter's side of the net, the ball hitting a Player, or the fault itself. The Referee Call, any Challenge and its review, and the celebration afterwards fall outside those frames. A Rally stopped before the ball is dead and replayed (a stray ball, a referee stoppage, a net-cord Serve the referee replays as a let) is not a Rally; it is recorded as a Let on the replay.
 _Avoid_: Point (for a Rally in general), exchange
 
 **Let**:
-A Rally attempt stopped and replayed, recorded on the Rally that was finally played, with its reason: Service Net-Cord, Obstruction (a stray ball or object on court), Referee Stoppage, or Unknown. There is no limit to how many Lets a Rally has, and a Let never counts in Rally stats.
+A Rally attempt the referee stopped and replayed, recorded on the Rally that was finally played, with its reason: service net-cord (the referee replayed a Serve that had Net Cord), obstruction (a stray ball or object on court), referee stoppage (any other stoppage the referee made), or unknown. There is no limit to how many Lets a Rally has, and a Let never counts in Rally stats.
 _Avoid_: replay (that is the Rally after the Let)
 
 **Point**:
@@ -229,7 +229,7 @@ A flag on a Shot that passes around the net post rather than over the net.
 _Avoid_: around the post
 
 **Net Cord**:
-A flag on a Shot that touches the top of the net on its way over. On the Serve, the Rulebook decides whether it is a Let or in play.
+A flag on a Shot that touches the top of the net on its way over. On a Serve that lands in, the Rulebook says whether it should be a Let or in play; the referee's call decides what was recorded.
 _Avoid_: let (that is the replay, not the touch)
 
 **Crossover**:
