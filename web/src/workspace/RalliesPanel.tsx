@@ -14,7 +14,7 @@ const STATUS_LABEL: Record<RallyStatus, string> = {
 
 /**
  * The Match's Rallies grouped by Game: status, number, the Serving Team's colour and the score
- * called. Clicking a row (or `PgUp`/`PgDn`) moves to that Rally.
+ * called in its certainty style. Clicking a row (or `PgUp`/`PgDn`) moves to that Rally.
  */
 export function RalliesPanel({
   focused,
@@ -124,7 +124,7 @@ export function RalliesPanel({
                 >
                   <span className={`st ${rally.status}`}>{STATUS_MARK[rally.status]}</span>
                   <span className="num">R{rally.number}</span>
-                  <span className={`sc ${rally.score.value === null ? "unk" : ""}`}>
+                  <span className={`sc cert-${rally.score.certainty}`}>
                     <span className={`swatch ${team ? `team-${team}` : "unknown"}`} />
                     {formatScore(rally.score)}
                   </span>
