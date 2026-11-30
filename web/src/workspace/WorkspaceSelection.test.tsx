@@ -732,9 +732,8 @@ describe("Workspace Shot chip editing", () => {
       waitFor(() => {
         const saved = apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0]?.entries[0];
         expect(saved).toMatchObject({ error: kind === null ? null : { kind: observed(kind) } });
-        expect(group.queryByRole("radio", { name: selectedChip, checked: true })).toEqual(
-          selectedChip === undefined ? null : expect.any(HTMLElement),
-        );
+        const checked = group.queryByRole("radio", { name: selectedChip, checked: true });
+        expect(checked !== null).toBe(selectedChip !== undefined);
       });
 
     for (const [name, kind] of faults) {

@@ -531,7 +531,17 @@ describe("InspectorPanel", () => {
       within(error)
         .getAllByRole("radio")
         .map((radio) => radio.textContent),
-    ).toEqual(["Net1", "Out2", "Kitchen3", "Double4", "Body5"]);
+    ).toEqual([
+      "Net1",
+      "Out2",
+      "Kitchen3",
+      "Double4",
+      "Body5",
+      "Touch6",
+      "Plane7",
+      "Serve8",
+      "Two-bounce9",
+    ]);
     const playerGroup = "Error's Player";
     expect(screen.queryByRole("radiogroup", { name: playerGroup })).toBeNull();
     const net = within(error).getByRole("radio", { name: "Net 1" });
