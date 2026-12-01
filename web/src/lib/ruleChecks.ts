@@ -107,27 +107,50 @@ export type RallyIssueField = Extract<
   | "lets"
   | "winner_id"
 >;
-export type RuleIssueField = ShotIssueField | RallyIssueField | "adjustment";
-
-export interface RuleIssue {
-  /** Deterministic key built from `(gameNumber, rallyNumber, entryIndex, code, field)`. */
+interface RuleIssueBase {
+  /** Deterministic key built from the issue's location and code. */
   id: string;
   code: RuleIssueCode;
   severity: RuleSeverity;
   gameIndex: number;
-  rallyIndex: number;
   gameNumber: number;
+  /** Concise human-readable explanation using GLOSSARY.md vocabulary and Player/Team names. */
+  message: string;
+}
+
+interface InspectorIssue extends RuleIssueBase {
+  rallyIndex: number;
   rallyNumber: number;
   /** Index into `rally.entries` for Shot-level issues, or `null` for Rally-level issues. */
   entryIndex: number | null;
-  /** Index into `game.adjustments` for Adjustment issues. */
-  adjustmentIndex?: number;
   /** `shot.contact_frame.value` for Shot-level issues, or `null`. */
   shotFrame: number | null;
   /** Target Inspector row key on the Shot or Rally tab. */
-  field: RuleIssueField;
-  /** Concise human-readable explanation using GLOSSARY.md vocabulary and Player/Team names. */
-  message: string;
+  field: ShotIssueField | RallyIssueField;
+}
+
+export interface AdjustmentIssue extends RuleIssueBase {
+  field: "adjustment";
+  adjustmentIndex: number;
+  /** The preceding Rally's index and number, or -1 and 0 before the Game's first Rally. */
+  rallyIndex: number;
+  rallyNumber: number;
+  entryIndex: null;
+  shotFrame: null;
+}
+
+export type RuleIssue = InspectorIssue | AdjustmentIssue;
+
+export function isAdjustmentIssue(issue: RuleIssue): issue is AdjustmentIssue {
+  return issue.field === "adjustment";
+}
+
+export function adjustmentRallySelection(issue: AdjustmentIssue): Selection {
+  return {
+    game: issue.gameIndex,
+    rally: issue.rallyIndex < 0 ? null : issue.rallyIndex,
+    entry: null,
+  };
 }
 
 export interface IssueCounts {
@@ -165,7 +188,7 @@ export interface TimelineRallyMarker {
 
 interface TimelineAdjustmentMarker {
   frame: number;
-  issue: RuleIssue;
+  issue: AdjustmentIssue;
 }
 
 const OUTCOME_LABELS: Record<SideoutOutcome, string> = {
@@ -228,9 +251,9 @@ function makeIssue(
   shotFrame: number | null,
   code: RuleIssueCode,
   severity: RuleSeverity,
-  field: RuleIssueField,
+  field: InspectorIssue["field"],
   message: string,
-): RuleIssue {
+): InspectorIssue {
   return {
     id: `${gameNumber}:${rallyNumber}:${entryIndex ?? "rally"}:${code}:${field}`,
     code,
@@ -253,7 +276,7 @@ function fieldRank(issue: RuleIssue): number {
 }
 
 function issueEntryRank(issue: RuleIssue): number {
-  return issue.adjustmentIndex === undefined ? (issue.entryIndex ?? -1) : Number.POSITIVE_INFINITY;
+  return isAdjustmentIssue(issue) ? Number.POSITIVE_INFINITY : (issue.entryIndex ?? -1);
 }
 
 function compareIssues(a: RuleIssue, b: RuleIssue): number {
@@ -262,7 +285,7 @@ function compareIssues(a: RuleIssue, b: RuleIssue): number {
   const aEntry = issueEntryRank(a);
   const bEntry = issueEntryRank(b);
   if (aEntry !== bEntry) return aEntry - bEntry;
-  if (a.adjustmentIndex !== undefined && b.adjustmentIndex !== undefined) {
+  if (isAdjustmentIssue(a) && isAdjustmentIssue(b)) {
     return a.adjustmentIndex - b.adjustmentIndex;
   }
   const aRank = fieldRank(a);
@@ -372,12 +395,14 @@ function checkShots(
     const errorPlayer = error !== null && known(error.player_id) ? error.player_id.value : null;
     const errorTeam = errorPlayer === null ? null : teamOf(roster, errorPlayer);
     const receivingTeamFault = servingTeam !== null && errorTeam === otherTeam(roster, servingTeam);
+    const netCord = shot.net_cord;
 
     if (
       shotNum === 1 &&
       roster.rules?.service_let === true &&
-      shot.net_cord?.value === true &&
-      known(shot.net_cord) &&
+      netCord !== undefined &&
+      known(netCord) &&
+      netCord.value === true &&
       error === null
     ) {
       emit(
@@ -741,24 +766,21 @@ function checkExpectedScore(
   if (matchingScores.some((state) => servingTeam === null || servingTeam === state.serving_team_id))
     return;
 
-  const scoreLabel = (state: ScoreState) => formatScoreValue(state.score);
-  const withTeam = (state: ScoreState) =>
-    `${scoreLabel(state)} (${teamName(roster, state.serving_team_id)})`;
   const teamMismatch = matchingScores.length > 0;
+  const showTeam = teamMismatch || expected.length === 1;
+  const describeScore = (value: Score | null, team: string | null) => {
+    if (value === null) return team === null ? "Unknown" : teamName(roster, team);
+    const label = formatScoreValue(value);
+    return showTeam && team !== null ? `${label} (${teamName(roster, team)})` : label;
+  };
   const labels = [
-    ...new Set(expected.map(teamMismatch || expected.length === 1 ? withTeam : scoreLabel)),
+    ...new Set(expected.map((state) => describeScore(state.score, state.serving_team_id))),
   ];
-  const actual =
-    score === null
-      ? teamName(roster, servingTeam!)
-      : servingTeam !== null && (teamMismatch || expected.length === 1)
-        ? withTeam({ score, serving_team_id: servingTeam })
-        : formatScoreValue(score);
   emit(
     "score_sequence",
     "amber",
     teamMismatch ? "serving_team_id" : "score",
-    `${context}, expected ${labels.join(" or ")}, got ${actual}.`,
+    `${context}, expected ${labels.join(" or ")}, got ${describeScore(score, servingTeam)}.`,
   );
 }
 
@@ -1237,20 +1259,18 @@ function checkMatchEnd(games: readonly Game[], out: RuleIssue[]): MatchEnd | nul
       }
       if (message !== undefined) {
         out.push({
-          ...makeIssue(
-            gameIndex,
-            afterRally - 1,
-            game.number,
-            afterRally,
-            null,
-            null,
-            code,
-            "red",
-            "adjustment",
-            message,
-          ),
           id: `${game.number}:adjustment:${adjustmentIndex}:${code}`,
+          gameIndex,
+          gameNumber: game.number,
+          rallyIndex: afterRally - 1,
+          rallyNumber: afterRally,
+          entryIndex: null,
+          shotFrame: null,
+          field: "adjustment",
           adjustmentIndex,
+          code,
+          severity: "red",
+          message,
         });
       }
     }
@@ -1319,7 +1339,7 @@ export function rallyIssueKey(gameIndex: number, rallyIndex: number): string {
 export function countIssuesByRally(issues: readonly RuleIssue[]): Map<string, IssueCounts> {
   const map = new Map<string, IssueCounts>();
   for (const issue of issues) {
-    if (issue.adjustmentIndex !== undefined) continue;
+    if (isAdjustmentIssue(issue)) continue;
     const key = rallyIssueKey(issue.gameIndex, issue.rallyIndex);
     const counts = map.get(key) ?? { red: 0, amber: 0 };
     if (issue.severity === "red") counts.red += 1;
@@ -1351,7 +1371,7 @@ export function timelineIssueMarkers(
   const adjustments: TimelineAdjustmentMarker[] = [];
 
   for (const issue of issues) {
-    if (issue.adjustmentIndex !== undefined) {
+    if (isAdjustmentIssue(issue)) {
       const game = games[issue.gameIndex];
       if (!game) continue;
       const adjustment = adjustmentsOf(game)[issue.adjustmentIndex];
@@ -1443,11 +1463,10 @@ export interface IssueNavigationContext {
 }
 
 function matchesFocus(issue: RuleIssue, ctx: IssueNavigationContext): boolean {
-  if (issue.adjustmentIndex !== undefined) {
+  if (isAdjustmentIssue(issue)) {
+    const { game, rally, entry } = adjustmentRallySelection(issue);
     return (
-      issue.gameIndex === ctx.selection.game &&
-      ctx.selection.entry === null &&
-      (issue.rallyIndex < 0 ? null : issue.rallyIndex) === ctx.selection.rally
+      game === ctx.selection.game && rally === ctx.selection.rally && entry === ctx.selection.entry
     );
   }
   if (
@@ -1532,9 +1551,8 @@ export function nextRuleIssue(
 
 /** Concise status bar hint shown when jumping to a rule issue. */
 export function formatIssueHint(issue: RuleIssue, index: number, total: number): string {
-  const location =
-    issue.adjustmentIndex === undefined
-      ? `G${issue.gameNumber} R${issue.rallyNumber}`
-      : `G${issue.gameNumber}`;
+  const location = isAdjustmentIssue(issue)
+    ? `G${issue.gameNumber}`
+    : `G${issue.gameNumber} R${issue.rallyNumber}`;
   return `Issue ${index + 1}/${total} · ${location} · ${issue.message}`;
 }

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Adjustment, AdjustmentKind } from "../api/client";
 import { ADJUSTMENT_KIND_LABELS } from "../lib/annotate";
 import { observed, parseScore, type Roster, teamKey, teamPlayers, UNKNOWN } from "../lib/rallyLog";
-import type { RuleIssue } from "../lib/ruleChecks";
+import type { AdjustmentIssue } from "../lib/ruleChecks";
 import { ChipGroup, type ChipOption } from "./ChipGroup";
 
 const KIND_CHIPS: readonly ChipOption<AdjustmentKind>[] = (
@@ -40,7 +40,7 @@ export function AdjustmentRow({
   onChange,
 }: {
   adjustment: Adjustment;
-  issue?: RuleIssue;
+  issue?: AdjustmentIssue;
   roster: Roster;
   onChange: (change: Partial<Omit<Adjustment, "after_rally">> | null) => void;
 }) {

@@ -1,7 +1,13 @@
 import type { Adjustment, Game, RallyStatus } from "../api/client";
 import type { Selection } from "../lib/annotate";
 import { adjustmentsOf, formatScore, type Roster, teamKey } from "../lib/rallyLog";
-import { countIssuesByRally, rallyIssueKey, type RuleIssue } from "../lib/ruleChecks";
+import {
+  type AdjustmentIssue,
+  countIssuesByRally,
+  isAdjustmentIssue,
+  rallyIssueKey,
+  type RuleIssue,
+} from "../lib/ruleChecks";
 import { AdjustmentRow } from "./AdjustmentRow";
 import type { OpenContextMenu } from "./contextMenuItems";
 import { Panel, PanelTitle } from "./Panel";
@@ -52,9 +58,9 @@ export function RalliesPanel({
   const all = games.flatMap((g) => g.rallies);
   const done = all.filter((r) => r.status === "done").length;
   const countsByRally = issues ? countIssuesByRally(issues) : null;
-  const adjustmentIssues = new Map<string, RuleIssue>();
+  const adjustmentIssues = new Map<string, AdjustmentIssue>();
   for (const issue of issues ?? []) {
-    if (issue.adjustmentIndex !== undefined) {
+    if (isAdjustmentIssue(issue)) {
       adjustmentIssues.set(`${issue.gameIndex}:${issue.adjustmentIndex}`, issue);
     }
   }

@@ -60,7 +60,7 @@ import {
 } from "../lib/derived";
 import { formatTimecode } from "../lib/frames";
 import { ERROR_KEYS } from "../lib/keymap";
-import type { RuleIssue } from "../lib/ruleChecks";
+import { isAdjustmentIssue, type RuleIssue } from "../lib/ruleChecks";
 import { type BetweenStep, manualWinner, scoreCandidates, stepsBefore } from "../lib/sideout";
 import {
   type Fact,
@@ -314,7 +314,7 @@ export function InspectorPanel({
             i.gameIndex === selection.game &&
             i.rallyIndex === selection.rally &&
             i.entryIndex === null &&
-            i.adjustmentIndex === undefined,
+            !isAdjustmentIssue(i),
         );
   const rallyShotIssues =
     selection.rally === null

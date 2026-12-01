@@ -16,6 +16,7 @@ import {
   countIssues,
   countIssuesByRally,
   formatIssueHint,
+  isAdjustmentIssue,
   type IssueNavigationContext,
   KITCHEN_LINE_Y_FT,
   KITCHEN_SIDELINE_X_FT,
@@ -147,6 +148,8 @@ describe("Rulebook and fault checks", () => {
       { kind: "service_fault", num: 3, player: "b1", code: "service_fault_shot_number" },
       { kind: "two_bounce", num: 1, player: "a1", code: "two_bounce_shot_number" },
       { kind: "two_bounce", num: 2, player: "b2", code: null },
+      { kind: "two_bounce", num: 2, player: null, code: null },
+      { kind: "two_bounce", num: 2, player: "b1", code: "two_bounce_rule" },
       { kind: "two_bounce", num: 3, player: "a1", code: null },
       { kind: "two_bounce", num: 4, player: "b2", code: "two_bounce_shot_number" },
     ] as const)("checks $kind by $player on Shot $num", ({ kind, num, player, code }) => {
@@ -155,7 +158,7 @@ describe("Rulebook and fault checks", () => {
       entries[num - 1] = shot(1010 + num - 1, {
         hitter_id: observed(hitter),
         contact_kind: observed(kind === "two_bounce" ? "volley" : "bounce"),
-        error: { kind: observed(kind), player_id: observed(player) },
+        error: { kind: observed(kind), player_id: player === null ? UNKNOWN : observed(player) },
       });
       const r = rally(1, {
         entries,
@@ -165,7 +168,7 @@ describe("Rulebook and fault checks", () => {
       const issue = expect.objectContaining({
         code,
         severity: "red",
-        field: "error",
+        field: code === "two_bounce_rule" ? "contact_kind" : "error",
         entryIndex: num - 1,
       });
       expect(checkGames([game([r])])).toEqual(code === null ? [] : [issue]);
@@ -246,12 +249,12 @@ describe("Rulebook and fault checks", () => {
           { ...game([r1], 2), adjustments: [adjustment("technical_foul", { after_rally: 0 })] },
         ]);
         expect(
-          issues.map(({ code, severity, gameNumber, rallyNumber, adjustmentIndex }) => [
-            code,
-            severity,
-            gameNumber,
-            rallyNumber,
-            adjustmentIndex,
+          issues.map((issue) => [
+            issue.code,
+            issue.severity,
+            issue.gameNumber,
+            issue.rallyNumber,
+            isAdjustmentIssue(issue) ? issue.adjustmentIndex : undefined,
           ]),
         ).toEqual([
           ["after_match_end", "red", 1, afterRally, 1],
@@ -273,6 +276,30 @@ describe("Rulebook and fault checks", () => {
       },
     );
   });
+});
+
+function adjustmentMarkerFrames(sourceGame: Game, terminal: Adjustment): number[] {
+  const games = [{ ...sourceGame, adjustments: [terminal] }];
+  return timelineIssueMarkers(games, checkMatch(games, ROSTER)).adjustments.map(
+    ({ frame }) => frame,
+  );
+}
+
+it("anchors Adjustment issue markers to the best available frame", () => {
+  const first = rally(1);
+  const second = rally(2);
+  const forfeit = adjustment("forfeit");
+  const retirement = adjustment("retirement", { after_rally: 0 });
+  expect(adjustmentMarkerFrames(game([first]), { ...forfeit, frame: 1400 })).toEqual([1400]);
+  expect(adjustmentMarkerFrames(game([first, second]), forfeit)).toEqual([1300]);
+  const open = { ...first, end_frame: null };
+  expect(adjustmentMarkerFrames(game([open, second]), forfeit)).toEqual([2000]);
+  expect(adjustmentMarkerFrames(game([open]), forfeit)).toEqual([1000]);
+  expect(adjustmentMarkerFrames(game([first]), retirement)).toEqual([1000]);
+  expect(adjustmentMarkerFrames(game([]), retirement)).toEqual([0]);
+  expect(
+    adjustmentMarkerFrames({ ...game([]), start_frame: null, end_frame: null }, retirement),
+  ).toEqual([]);
 });
 
 describe("ruleChecks: Shot-level checks", () => {

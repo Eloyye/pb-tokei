@@ -126,9 +126,11 @@ import {
 import { isShot, positionsFromTracking, rosterOf, shotsOf, teamKey } from "../lib/rallyLog";
 import { findResumeRally } from "../lib/rallyProgress";
 import {
+  adjustmentRallySelection,
   checkMatch,
   countIssues,
   formatIssueHint,
+  isAdjustmentIssue,
   nextRuleIssue,
   type RuleIssue,
 } from "../lib/ruleChecks";
@@ -739,12 +741,8 @@ export function Workspace({
     const index = ruleIssues.findIndex((i) => i.id === issue.id);
     lastJumpedIssueIdRef.current = issue.id;
     setEditor(null);
-    if (issue.adjustmentIndex !== undefined) {
-      changeRallySelection({
-        game: issue.gameIndex,
-        rally: issue.rallyIndex < 0 ? null : issue.rallyIndex,
-        entry: null,
-      });
+    if (isAdjustmentIssue(issue)) {
+      changeRallySelection(adjustmentRallySelection(issue));
       setFocused("rallies");
       document.getElementById(issue.id)?.focus();
     } else if (issue.entryIndex !== null) {
