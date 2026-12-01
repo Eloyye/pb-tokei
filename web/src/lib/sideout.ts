@@ -548,15 +548,15 @@ export function stepsBefore(roster: Roster, game: Game, index: number): BetweenS
 
 /**
  * The score and Serving Team after `steps`, from `score` with `servingTeamId` serving; null when
- * the Rulebook can't say or the Game ends.
+ * the Rulebook can't say or the Game ends. A Score Correction can establish an Unknown score.
  */
 export function scoreThrough(
   roster: Roster,
-  score: Score,
+  score: Score | null,
   servingTeamId: string,
   steps: readonly BetweenStep[],
 ): { score: Score; serving_team_id: string } | null {
-  let state = { score, serving_team_id: servingTeamId };
+  let state = score === null ? null : { score, serving_team_id: servingTeamId };
   for (const step of steps) {
     if (step.type === "end") return null;
     if (step.type === "correction") {
@@ -564,11 +564,13 @@ export function scoreThrough(
       continue;
     }
     const effect = roster.rules?.technical_foul;
-    if (!effect) return null;
-    state = {
-      ...state,
-      score: technicalFoulScore(effect, state.score, step.offender === state.serving_team_id),
-    };
+    state =
+      effect && state
+        ? {
+            ...state,
+            score: technicalFoulScore(effect, state.score, step.offender === state.serving_team_id),
+          }
+        : null;
   }
   return state;
 }

@@ -1110,6 +1110,75 @@ describe("Workspace Shot and Rally deselection", () => {
     expect(screen.queryByRole("radiogroup", { name: "Let 1 reason" })).toBeNull();
   });
 
+  it("shows a Rulebook issue on the Serve and still saves it when the Rally is marked Done", async () => {
+    const games = sampleGames();
+    const game = games[0]!;
+    game.start_frame = 0;
+    game.end_frame = 400;
+    const rally = game.rallies[0]!;
+    rally.entries = [
+      {
+        ...newShot(120),
+        shot_number: inferred(1),
+        hitter_id: observed("a1"),
+        landing: observed({ x: 4, y: 18 }),
+      },
+    ];
+    renderWorkspace("annotate", games, {
+      match: {
+        ...MATCH,
+        rules: {
+          service_let: true,
+          failed_challenge: "upa",
+          technical_foul: "award_opponent_point",
+        },
+      },
+    });
+    const pin = await screen.findByRole("button", { name: "Shot 1 at frame 120" });
+    fireEvent.pointerDown(pin, { pointerId: 1, clientX: 120 });
+    fireEvent.pointerUp(pin, { pointerId: 1, clientX: 120 });
+    fireEvent.click(
+      within(screen.getByRole("radiogroup", { name: "Net Cord" })).getByRole("radio", {
+        name: "Net Cord",
+      }),
+    );
+    const issue = await screen.findByRole("button", { name: /Shot issue.*should have been a Let/ });
+    fireEvent.click(issue);
+    expect(screen.getByRole("button", { name: "Net Cord", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("tabpanel").textContent).toContain(
+      "Net Cord on the Serve should have been a Let",
+    );
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => {
+      const saved = apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0];
+      expect(saved?.status).toBe("done");
+      expect(saved?.entries[0]).toMatchObject({ net_cord: observed(true) });
+    });
+  });
+
+  it("takes an Issues lane marker to the offending Adjustment in a Game without Rallies", async () => {
+    const games: Game[] = [
+      {
+        number: 1,
+        start_frame: 0,
+        end_frame: 400,
+        rallies: [],
+        adjustments: [
+          { kind: "forfeit", team_id: "B", after_rally: 0, frame: null },
+          { kind: "technical_foul", team_id: "A", after_rally: 0, frame: 100 },
+        ],
+      },
+    ];
+    renderAnnotateWorkspace(games);
+    const issue = await screen.findByRole("button", {
+      name: /Adjustment issue in Game 1.*after the Match ended with a Forfeit/,
+    });
+    fireEvent.click(issue);
+    const row = screen.getByRole("group", { name: "Technical Foul after Rally 0" });
+    expect(document.activeElement).toBe(row);
+    expect(row.textContent).toContain("recorded after the Match ended with a Forfeit");
+  });
+
   it("keeps Error number shortcuts, including repeated Kitchen Fault and zero to clear", async () => {
     const { container } = renderAnnotateWorkspace();
     const list = within(container.querySelector<HTMLElement>(".rally-list")!);

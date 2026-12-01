@@ -14,7 +14,14 @@ import {
 } from "./annotate";
 import { nestRallies, newGame } from "./games";
 import { adjustmentsOf, newRally, newShot, observed, type Roster } from "./rallyLog";
-import { normalizeGame, resolveWinner, scoreCandidates, stepsBefore } from "./sideout";
+import {
+  type BetweenStep,
+  normalizeGame,
+  resolveWinner,
+  scoreCandidates,
+  scoreThrough,
+  stepsBefore,
+} from "./sideout";
 import { ROSTER } from "./testRoster";
 
 const PPA_2025: RulebookRules = {
@@ -84,6 +91,26 @@ function upheldBy(player: string): Challenge {
     ruling: observed("upheld"),
   };
 }
+
+describe("scoreThrough", () => {
+  const original = score(1, 0, 2);
+  const corrected = { score: score(4, 2, 1), serving_team_id: "B" };
+  const correction: BetweenStep = { type: "correction", ...corrected };
+  const foul: BetweenStep = { type: "foul", offender: "A" };
+
+  it("uses a Score Correction to establish the score and Serving Team after an Unknown score", () => {
+    expect(scoreThrough(rules(PPA_2026), null, "A", [correction])).toEqual(corrected);
+    expect(scoreThrough(rules(PPA_2026), null, "A", [foul])).toBeNull();
+  });
+
+  it("uses a Score Correction after a Technical Foul whose effect is Unknown", () => {
+    expect(scoreThrough(rules(null), original, "A", [foul, correction])).toEqual(corrected);
+  });
+
+  it("has no score after a terminal Adjustment even when a Score Correction follows it", () => {
+    expect(scoreThrough(rules(PPA_2026), original, "A", [{ type: "end" }, correction])).toBeNull();
+  });
+});
 
 describe("side-out pre-fill across Adjustments", () => {
   it("applies a Technical Foul that awards the opponents a point (PPA 2026)", () => {

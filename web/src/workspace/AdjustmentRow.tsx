@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Adjustment, AdjustmentKind } from "../api/client";
 import { ADJUSTMENT_KIND_LABELS } from "../lib/annotate";
 import { observed, parseScore, type Roster, teamKey, teamPlayers, UNKNOWN } from "../lib/rallyLog";
+import type { AdjustmentIssue } from "../lib/ruleChecks";
 import { ChipGroup, type ChipOption } from "./ChipGroup";
 
 const KIND_CHIPS: readonly ChipOption<AdjustmentKind>[] = (
@@ -34,10 +35,12 @@ function formatScore(score: Adjustment["score"]): string {
  */
 export function AdjustmentRow({
   adjustment,
+  issue,
   roster,
   onChange,
 }: {
   adjustment: Adjustment;
+  issue?: AdjustmentIssue;
   roster: Roster;
   onChange: (change: Partial<Omit<Adjustment, "after_rally">> | null) => void;
 }) {
@@ -61,7 +64,12 @@ export function AdjustmentRow({
     title: p.name,
   }));
   return (
-    <fieldset className="adj-row" aria-label={`${label} after Rally ${adjustment.after_rally}`}>
+    <fieldset
+      className="adj-row"
+      aria-label={`${label} after Rally ${adjustment.after_rally}`}
+      id={issue?.id}
+      tabIndex={issue ? -1 : undefined}
+    >
       <div className="adj-head">
         <span className="adj-mark" aria-hidden="true">
           ⚑
@@ -101,6 +109,7 @@ export function AdjustmentRow({
           onSave={(score) => onChange({ score })}
         />
       )}
+      {issue && <div className={`badge ${issue.severity}`}>{issue.message}</div>}
     </fieldset>
   );
 }

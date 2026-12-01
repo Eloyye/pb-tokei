@@ -1218,7 +1218,7 @@ function ShotMarks({
 function IssueMarks({ rallyLog, view }: { rallyLog: TimelineRallies; view: FrameRange }) {
   const issues = rallyLog.issues;
   if (!issues || issues.length === 0) return null;
-  const { rallies, shots } = timelineIssueMarkers(rallyLog.games, issues);
+  const { rallies, shots, adjustments } = timelineIssueMarkers(rallyLog.games, issues);
   return (
     <>
       {rallies.map((marker) => (
@@ -1246,6 +1246,18 @@ function IssueMarks({ rallyLog, view }: { rallyLog: TimelineRallies; view: Frame
           aria-label={`Shot issue at frame ${marker.shotFrame}: ${marker.tooltip}`}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={() => rallyLog.onSelectIssue?.(marker.primaryIssue)}
+        />
+      ))}
+      {adjustments.map(({ frame, issue }) => (
+        <button
+          key={issue.id}
+          type="button"
+          className={`issue-tri ${issue.severity}`}
+          style={{ left: `${toPercent(view, frame)}%` }}
+          title={issue.message}
+          aria-label={`Adjustment issue in Game ${issue.gameNumber}: ${issue.message}`}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => rallyLog.onSelectIssue?.(issue)}
         />
       ))}
     </>

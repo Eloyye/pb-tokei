@@ -1,7 +1,13 @@
 import type { Adjustment, Game, RallyStatus } from "../api/client";
 import type { Selection } from "../lib/annotate";
 import { adjustmentsOf, formatScore, type Roster, teamKey } from "../lib/rallyLog";
-import { countIssuesByRally, rallyIssueKey, type RuleIssue } from "../lib/ruleChecks";
+import {
+  type AdjustmentIssue,
+  countIssuesByRally,
+  isAdjustmentIssue,
+  rallyIssueKey,
+  type RuleIssue,
+} from "../lib/ruleChecks";
 import { AdjustmentRow } from "./AdjustmentRow";
 import type { OpenContextMenu } from "./contextMenuItems";
 import { Panel, PanelTitle } from "./Panel";
@@ -52,6 +58,12 @@ export function RalliesPanel({
   const all = games.flatMap((g) => g.rallies);
   const done = all.filter((r) => r.status === "done").length;
   const countsByRally = issues ? countIssuesByRally(issues) : null;
+  const adjustmentIssues = new Map<string, AdjustmentIssue>();
+  for (const issue of issues ?? []) {
+    if (isAdjustmentIssue(issue)) {
+      adjustmentIssues.set(`${issue.gameIndex}:${issue.adjustmentIndex}`, issue);
+    }
+  }
   const adjustmentRows = (gi: number, afterRally: number) =>
     adjustmentsOf(games[gi]!).map(
       (adjustment, index) =>
@@ -59,6 +71,7 @@ export function RalliesPanel({
           <AdjustmentRow
             key={`adj-${index}`}
             adjustment={adjustment}
+            issue={adjustmentIssues.get(`${gi}:${index}`)}
             roster={roster}
             onChange={(change) => onEditAdjustment?.(gi, index, change)}
           />

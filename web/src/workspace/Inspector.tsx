@@ -60,7 +60,7 @@ import {
 } from "../lib/derived";
 import { formatTimecode } from "../lib/frames";
 import { ERROR_KEYS } from "../lib/keymap";
-import type { RuleIssue } from "../lib/ruleChecks";
+import { isAdjustmentIssue, type RuleIssue } from "../lib/ruleChecks";
 import { type BetweenStep, manualWinner, scoreCandidates, stepsBefore } from "../lib/sideout";
 import {
   type Fact,
@@ -313,7 +313,8 @@ export function InspectorPanel({
           (i) =>
             i.gameIndex === selection.game &&
             i.rallyIndex === selection.rally &&
-            i.entryIndex === null,
+            i.entryIndex === null &&
+            !isAdjustmentIssue(i),
         );
   const rallyShotIssues =
     selection.rally === null
@@ -977,7 +978,7 @@ function RallyTab({
           }}
         />
       )}
-      <LetRows lets={letsOf(rally)} onEdit={onEdit} />
+      <LetRows lets={letsOf(rally)} onEdit={onEdit} row={row("lets")} />
       {choiceRow(
         "winner_id",
         "Winner",
@@ -1036,13 +1037,15 @@ function rallyFieldIndex(field: RallyField): number {
 function LetRows({
   lets,
   onEdit,
+  row,
 }: {
   lets: readonly Let[];
   onEdit: (edit: (ctx: AnnotateContext) => AnnotateEdit) => void;
+  row: Pick<ComponentPropsWithRef<typeof Row>, "cursor" | "issues" | "onClick">;
 }) {
   return (
     <>
-      <Row label="Lets" cursor={false} readOnly chips>
+      <Row label="Lets" {...row} chips>
         <button
           type="button"
           className="button"

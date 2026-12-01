@@ -1965,6 +1965,7 @@ export type RallyField =
   | "returner_id"
   | "referee_call"
   | "challenge"
+  | "lets"
   | "winner_id"
   | "scoreboard_winner_id"
   | "status";
@@ -1988,6 +1989,7 @@ export const RALLY_FIELDS: RallyField[] = [
   "returner_id",
   "referee_call",
   "challenge",
+  "lets",
   "winner_id",
   "scoreboard_winner_id",
   "status",
