@@ -10,13 +10,21 @@ Statistics on professional side-out-scored doubles pickleball (PPA, APP, MLP), d
 
 Create a Match in the local annotation app, fetch its broadcast, and annotate it Rally by Rally. Every Rally ends up in a Rally Log (a DuckDB file), and stats are derived from the Rally Log by rule. The words used throughout (Match, Rally, Play Segment, Calibration…) are defined in the [Glossary](GLOSSARY.md).
 
+## What's new in v0.3.0
+
+- **Games on the Timeline.** Set and resize Game spans to group framed Rallies by the Game that contains them. Game, Rally, and Play Segment edges snap to nearby edges and the playhead.
+- **Faster annotation.** Edit Rally and Shot fields with inline chips. Use the Score picker to choose a suggested score or type the Score called. The Rallies panel shows score certainty, and `A` confirms the focused Inferred value as Observed. The app can infer a Rally's winner from the next Rally's Observed score.
+- **Tournament Rulebooks.** Record in-rally faults, Net Cord, Lets, and between-Rally Adjustments such as score corrections and technical fouls. The app uses the selected Rulebook for score pre-fill and flags inconsistencies on the Issues track. [Rulebook and Rally Log design](docs/adr/0018-faults-lets-adjustments-and-rulebooks.md)
+- **Player Tracking queue.** Queue individual Play Segments for tracking from the calibration workspace and follow their progress in the app.
+
+After updating the checkout, run `uv run pb-tokei dev update` to rebuild the app. When you open a Rally Log from `v0.2.0`, the app migrates it automatically and assigns a default Rulebook to each Tournament based on its Tour.
+
 ## Status
 
 Works today:
 
 - **Footage**: download a broadcast with `yt-dlp` and convert it to constant 60 fps for frame-exact seeking.
-- **Matches**: set up a Match, with its Tournament, Teams and MLP Franchises, in the annotation app or from a Roster File.
-- **Matches**: create, edit or delete a Match in the app. Players have handedness and gender, and each Match gets a date and a Discipline worked out from its Players.
+- **Matches**: create, edit or delete Matches in the app, or create them from a Roster File. Record the Tournament, Teams, MLP Franchises, Match date, Player handedness, and Player gender. The app derives the Discipline from the Players.
 - **Home**: a Match list you can filter by Match Stage, beside the Continue Match: where you left off, what's next in its Pipeline, operator time and Game progress.
 - **Workspace**: a Premiere-style workspace (Calibrate, Annotate, Review) with frame-by-frame playback, a zoomable Timeline with draggable edges, context menus, and keyboard controls throughout.
 - **Calibrate**: mark and split Play Segments and their Camera View, fit the court from up to 12 Landmarks, and follow Camera Motion through each Play Segment.
@@ -30,7 +38,7 @@ Progress by milestone:
 |---|---|---|
 | [1: Ingest](https://github.com/Eloyye/pb-tokei/issues/3) | Footage download, 60 fps conversion, Match setup, the Rally Log | ✅ Done |
 | [2: Manual Gold Annotation](https://github.com/Eloyye/pb-tokei/issues/8) | Calibration, Play Segments, Player positions, Rally and Shot entry, rule checks | ✅ Done |
-| [3: Event Processing and the first dashboard page](https://github.com/Eloyye/pb-tokei/issues/15) | Derived facts, Shot Outcome rules, Team and Player stats, the Match report, the rest of the dashboard | 🚧 In progress |
+| [3: Event Processing and the first dashboard page](https://github.com/Eloyye/pb-tokei/issues/15) | Derived facts, Shot Outcome rules, Team and Player stats, the Match report, the rest of the dashboard | ✅ Done |
 | [4: Benchmarks](https://github.com/Eloyye/pb-tokei/issues/21) | An annotated Gold Set and a benchmark harness | Planned |
 | [5: Assisted pre-fill](https://github.com/Eloyye/pb-tokei/issues/24) | Models that pre-fill the Rally Log for an operator to review | Planned |
 | [Later](https://github.com/Eloyye/pb-tokei/issues/31) | Ball tracking, Player movement, deferred decisions | Planned |
