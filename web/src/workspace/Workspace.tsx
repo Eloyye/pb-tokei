@@ -739,7 +739,15 @@ export function Workspace({
     const index = ruleIssues.findIndex((i) => i.id === issue.id);
     lastJumpedIssueIdRef.current = issue.id;
     setEditor(null);
-    if (issue.entryIndex !== null) {
+    if (issue.adjustmentIndex !== undefined) {
+      changeRallySelection({
+        game: issue.gameIndex,
+        rally: issue.rallyIndex < 0 ? null : issue.rallyIndex,
+        entry: null,
+      });
+      setFocused("rallies");
+      document.getElementById(issue.id)?.focus();
+    } else if (issue.entryIndex !== null) {
       changeRallySelection({
         game: issue.gameIndex,
         rally: issue.rallyIndex,

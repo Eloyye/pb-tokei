@@ -1,5 +1,6 @@
 import type { Game, Rally, Score, Shot } from "../api/client";
 import {
+  ADJUSTMENT_KIND_LABELS,
   RALLY_FIELDS,
   REFEREE_CALL_LABELS,
   type RallyField,
@@ -9,10 +10,12 @@ import {
 } from "./annotate";
 import { boundsOf, gameHoldingRally, rallySpan } from "./games";
 import {
+  adjustmentsOf,
   isGap,
   isRosterTeam,
   isShot,
   known,
+  letsOf,
   otherTeam,
   partnerOf,
   playerName,
@@ -22,14 +25,18 @@ import {
 } from "./rallyLog";
 import {
   applyBoxStep,
+  type BetweenStep,
   type Box,
   boxParityPlayer,
   isOpeningScore,
   nextSideoutOutcomes,
   nextSideoutState,
+  OPENING,
   refereeCallWinner,
   type SideoutOutcome,
   sameScore,
+  scoreThrough,
+  stepsBefore,
 } from "./sideout";
 
 /**
@@ -59,6 +66,12 @@ export type RuleIssueCode =
   | "non_final_error"
   | "error_winner_mismatch"
   | "missing_landing"
+  | "serve_should_be_let"
+  | "service_let_not_allowed"
+  | "service_fault_shot_number"
+  | "two_bounce_shot_number"
+  | "after_match_end"
+  | "match_end_position"
   | "negative_score"
   | "server_wrong_team"
   | "returner_wrong_team"
@@ -79,7 +92,10 @@ export type RuleIssueCode =
   | "rally_outside_games"
   | "game_without_bounds";
 
-export type ShotIssueField = Extract<ShotField, "hitter_id" | "contact_kind" | "landing" | "error">;
+export type ShotIssueField = Extract<
+  ShotField,
+  "hitter_id" | "contact_kind" | "landing" | "error" | "net_cord"
+>;
 export type RallyIssueField = Extract<
   RallyField,
   | "frames"
@@ -88,9 +104,10 @@ export type RallyIssueField = Extract<
   | "server_id"
   | "returner_id"
   | "referee_call"
+  | "lets"
   | "winner_id"
 >;
-export type RuleIssueField = ShotIssueField | RallyIssueField;
+export type RuleIssueField = ShotIssueField | RallyIssueField | "adjustment";
 
 export interface RuleIssue {
   /** Deterministic key built from `(gameNumber, rallyNumber, entryIndex, code, field)`. */
@@ -103,6 +120,8 @@ export interface RuleIssue {
   rallyNumber: number;
   /** Index into `rally.entries` for Shot-level issues, or `null` for Rally-level issues. */
   entryIndex: number | null;
+  /** Index into `game.adjustments` for Adjustment issues. */
+  adjustmentIndex?: number;
   /** `shot.contact_frame.value` for Shot-level issues, or `null`. */
   shotFrame: number | null;
   /** Target Inspector row key on the Shot or Rally tab. */
@@ -142,6 +161,11 @@ export interface TimelineRallyMarker {
   primaryIssue: RuleIssue;
   issues: RuleIssue[];
   tooltip: string;
+}
+
+interface TimelineAdjustmentMarker {
+  frame: number;
+  issue: RuleIssue;
 }
 
 const OUTCOME_LABELS: Record<SideoutOutcome, string> = {
@@ -228,12 +252,19 @@ function fieldRank(issue: RuleIssue): number {
     : SHOT_FIELDS.indexOf(issue.field as ShotField);
 }
 
+function issueEntryRank(issue: RuleIssue): number {
+  return issue.adjustmentIndex === undefined ? (issue.entryIndex ?? -1) : Number.POSITIVE_INFINITY;
+}
+
 function compareIssues(a: RuleIssue, b: RuleIssue): number {
   if (a.gameNumber !== b.gameNumber) return a.gameNumber - b.gameNumber;
   if (a.rallyNumber !== b.rallyNumber) return a.rallyNumber - b.rallyNumber;
-  const aEntry = a.entryIndex ?? -1;
-  const bEntry = b.entryIndex ?? -1;
+  const aEntry = issueEntryRank(a);
+  const bEntry = issueEntryRank(b);
   if (aEntry !== bEntry) return aEntry - bEntry;
+  if (a.adjustmentIndex !== undefined && b.adjustmentIndex !== undefined) {
+    return a.adjustmentIndex - b.adjustmentIndex;
+  }
   const aRank = fieldRank(a);
   const bRank = fieldRank(b);
   if (aRank !== bRank) return aRank - bRank;
@@ -336,6 +367,47 @@ function checkShots(
     seenAnyShot = true;
 
     const shotNum = known(shot.shot_number) ? shot.shot_number.value : null;
+    const error = shot.error;
+    const errorKind = error !== null && known(error.kind) ? error.kind.value : null;
+    const errorPlayer = error !== null && known(error.player_id) ? error.player_id.value : null;
+    const errorTeam = errorPlayer === null ? null : teamOf(roster, errorPlayer);
+    const receivingTeamFault = servingTeam !== null && errorTeam === otherTeam(roster, servingTeam);
+
+    if (
+      shotNum === 1 &&
+      roster.rules?.service_let === true &&
+      shot.net_cord?.value === true &&
+      known(shot.net_cord) &&
+      error === null
+    ) {
+      emit(
+        "serve_should_be_let",
+        "amber",
+        "net_cord",
+        "Net Cord on the Serve should have been a Let under this Rulebook.",
+      );
+    }
+    if (
+      errorKind === "service_fault" &&
+      shotNum !== null &&
+      shotNum !== 1 &&
+      (shotNum !== 2 || (servingTeam !== null && errorTeam === servingTeam))
+    ) {
+      emit(
+        "service_fault_shot_number",
+        "red",
+        "error",
+        `Service Fault on Shot ${shotNum}; it can only occur on the Serve or be called against the Receiving Team on the Return.`,
+      );
+    }
+    if (errorKind === "two_bounce" && shotNum !== null && shotNum !== 2 && shotNum !== 3) {
+      emit(
+        "two_bounce_shot_number",
+        "red",
+        "error",
+        `Two-Bounce Error on Shot ${shotNum}; it can only occur on Shot 2 or 3.`,
+      );
+    }
 
     // Check 2: Serve hitter != Rally.server_id (Amber; suppressed if Check 1 fired).
     if (
@@ -357,6 +429,7 @@ function checkShots(
     if (
       !flaggedAlternation &&
       shotNum === 2 &&
+      !(errorKind === "service_fault" && receivingTeamFault) &&
       hitterId !== null &&
       rallyReturner !== null &&
       hitterId !== rallyReturner
@@ -372,7 +445,11 @@ function checkShots(
     const isVolley = known(shot.contact_kind) && shot.contact_kind.value === "volley";
 
     // Check 4: Two-bounce rule — Shots 2 and 3 must be Bounces (Red).
-    if (isVolley && (shotNum === 2 || shotNum === 3)) {
+    if (
+      isVolley &&
+      (shotNum === 2 || shotNum === 3) &&
+      !(errorKind === "two_bounce" && (errorPlayer === null || errorPlayer === hitterId))
+    ) {
       emit(
         "two_bounce_rule",
         "red",
@@ -647,6 +724,74 @@ function checkWinnerAgreement(roster: Roster, rally: Rally, emit: RallyEmitter):
 
 type SameTurnOutcome = Exclude<SideoutOutcome, "side_out">;
 
+type ScoreState = NonNullable<ReturnType<typeof scoreThrough>>;
+
+function checkExpectedScore(
+  roster: Roster,
+  expected: readonly ScoreState[],
+  score: Score | null,
+  servingTeam: string | null,
+  context: string,
+  emit: RallyEmitter,
+): void {
+  if (expected.length === 0 || (score === null && servingTeam === null)) return;
+  const matchingScores = expected.filter(
+    (state) => score === null || sameScore(state.score, score),
+  );
+  if (matchingScores.some((state) => servingTeam === null || servingTeam === state.serving_team_id))
+    return;
+
+  const scoreLabel = (state: ScoreState) => formatScoreValue(state.score);
+  const withTeam = (state: ScoreState) =>
+    `${scoreLabel(state)} (${teamName(roster, state.serving_team_id)})`;
+  const teamMismatch = matchingScores.length > 0;
+  const labels = [
+    ...new Set(expected.map(teamMismatch || expected.length === 1 ? withTeam : scoreLabel)),
+  ];
+  const actual =
+    score === null
+      ? teamName(roster, servingTeam!)
+      : servingTeam !== null && (teamMismatch || expected.length === 1)
+        ? withTeam({ score, serving_team_id: servingTeam })
+        : formatScoreValue(score);
+  emit(
+    "score_sequence",
+    "amber",
+    teamMismatch ? "serving_team_id" : "score",
+    `${context}, expected ${labels.join(" or ")}, got ${actual}.`,
+  );
+}
+
+function checkAdjustedScore(
+  roster: Roster,
+  prev: Rally | undefined,
+  steps: readonly BetweenStep[],
+  score: Score | null,
+  servingTeam: string | null,
+  emit: RallyEmitter,
+): void {
+  const prevScore = prev ? validScore(prev) : OPENING.score.value;
+  const prevServing = prev ? knownTeam(roster, prev.serving_team_id) : servingTeam;
+  const teams = prevServing === null ? [roster.teamA, roster.teamB] : [prevServing];
+  const winner = prev ? knownTeam(roster, prev.winner_id) : null;
+  const expected = teams.flatMap((team) => {
+    const starts =
+      prev && prevScore
+        ? winner === null
+          ? nextSideoutOutcomes(roster, prevScore, team)
+          : [nextSideoutState(roster, prevScore, team, winner)]
+        : [{ score: prevScore, serving_team_id: team }];
+    return starts.flatMap((start) => {
+      const state = scoreThrough(roster, start.score, start.serving_team_id, steps);
+      return state === null ? [] : [state];
+    });
+  });
+  const context = prev
+    ? `After Rally ${prev.number} and the events that followed`
+    : "After pre-game Adjustments";
+  checkExpectedScore(roster, expected, score, servingTeam, context, emit);
+}
+
 /** Infers the expected side-out outcome after `prev` when at least one adjacent score is Unknown. */
 function outcomeWithoutBothScores(
   prevServing: string,
@@ -696,9 +841,15 @@ function checkAdjacentTransition(
   rally: Rally,
   score: Score | null,
   servingTeam: string | null,
+  steps: readonly BetweenStep[],
   flags: { serverFlagged: boolean; returnerFlagged: boolean },
   emit: RallyEmitter,
 ): void {
+  if (steps.length > 0) {
+    checkAdjustedScore(roster, prev, steps, score, servingTeam, emit);
+    // A foul can move the Returner, and a Score Correction can change the service turn.
+    return;
+  }
   const prevScore = validScore(prev);
   const prevServing = knownTeam(roster, prev.serving_team_id);
   const prevWinner = knownTeam(roster, prev.winner_id);
@@ -709,33 +860,19 @@ function checkAdjacentTransition(
 
   // 11b: Score & Serving Team transition when both scores and Serving Teams are known.
   if (prevScore !== null && score !== null) {
-    if (prevWinner !== null) {
-      const step = nextSideoutState(roster, prevScore, prevServing, prevWinner);
-      if (!sameScore(score, step.score) || servingTeam !== step.serving_team_id) {
-        const field: RallyIssueField = sameScore(score, step.score) ? "serving_team_id" : "score";
-        emit(
-          "score_sequence",
-          "amber",
-          field,
-          `After Rally ${prev.number} (${formatScoreValue(prevScore)}, ${OUTCOME_LABELS[step.outcome]}), expected ${formatScoreValue(step.score)} (${teamName(roster, step.serving_team_id)}), got ${formatScoreValue(score)} (${teamName(roster, servingTeam)}).`,
-        );
-      }
-    } else {
-      const [pointStep, lossStep] = nextSideoutOutcomes(roster, prevScore, prevServing);
-      const matchesPoint =
-        sameScore(score, pointStep.score) && servingTeam === pointStep.serving_team_id;
-      const matchesLoss =
-        sameScore(score, lossStep.score) && servingTeam === lossStep.serving_team_id;
-      if (!matchesPoint && !matchesLoss) {
-        const scoreMatchesOne =
-          sameScore(score, pointStep.score) || sameScore(score, lossStep.score);
-        const field: RallyIssueField = scoreMatchesOne ? "serving_team_id" : "score";
-        const message = scoreMatchesOne
-          ? `After Rally ${prev.number} (${formatScoreValue(prevScore)}), expected ${formatScoreValue(pointStep.score)} (${teamName(roster, pointStep.serving_team_id)}) or ${formatScoreValue(lossStep.score)} (${teamName(roster, lossStep.serving_team_id)}), got ${formatScoreValue(score)} (${teamName(roster, servingTeam)}).`
-          : `After Rally ${prev.number} (${formatScoreValue(prevScore)}), expected ${formatScoreValue(pointStep.score)} or ${formatScoreValue(lossStep.score)}, got ${formatScoreValue(score)}.`;
-        emit("score_sequence", "amber", field, message);
-      }
-    }
+    const expected =
+      prevWinner === null
+        ? nextSideoutOutcomes(roster, prevScore, prevServing)
+        : [nextSideoutState(roster, prevScore, prevServing, prevWinner)];
+    const outcome = expected.length === 1 ? `, ${OUTCOME_LABELS[expected[0]!.outcome]}` : "";
+    checkExpectedScore(
+      roster,
+      expected,
+      score,
+      servingTeam,
+      `After Rally ${prev.number} (${formatScoreValue(prevScore)}${outcome})`,
+      emit,
+    );
   } else {
     // 11c: Serving Team continuity when either score is Unknown.
     const expectedOutcome = outcomeWithoutBothScores(
@@ -894,7 +1031,13 @@ function checkCrossGapMonotonicity(
 }
 
 /** Runs Shot-level and Rally-level rule checks across one Game. */
-function checkGame(roster: Roster, gameIndex: number, game: Game, out: RuleIssue[]): void {
+function checkGame(
+  roster: Roster,
+  gameIndex: number,
+  game: Game,
+  playableRallies: number,
+  out: RuleIssue[],
+): void {
   const evenRight = new Map<string, string>();
   let legalServingBox: Box | null = null;
   let lastKnownScoreIdx: number | null = null;
@@ -926,7 +1069,25 @@ function checkGame(roster: Roster, gameIndex: number, game: Game, out: RuleIssue
     checkRefereeCallServerNumber(rally, emit);
     checkWinnerAgreement(roster, rally, emit);
 
-    if (ri === 0 && score !== null && !isOpeningScore(score)) {
+    if (
+      roster.rules?.service_let === false &&
+      letsOf(rally).some((attempt) => attempt.reason === "service_net_cord")
+    ) {
+      emit(
+        "service_let_not_allowed",
+        "amber",
+        "lets",
+        "This Rulebook plays a net-cord Serve that lands in, but a Service net-cord Let was recorded.",
+      );
+    }
+
+    // Once the Match ends, there is no legal score for another Rally.
+    if (ri >= playableRallies) continue;
+
+    const steps = stepsBefore(roster, game, ri);
+    if (ri === 0 && steps.length > 0) {
+      checkAdjustedScore(roster, undefined, steps, score, servingTeam, emit);
+    } else if (ri === 0 && score !== null && !isOpeningScore(score)) {
       emit(
         "game_opening_score",
         "amber",
@@ -942,12 +1103,15 @@ function checkGame(roster: Roster, gameIndex: number, game: Game, out: RuleIssue
         rally,
         score,
         servingTeam,
+        steps,
         flags,
         emit,
       );
     }
 
-    legalServingBox = nextLegalBox(roster, game.rallies, ri, legalServingBox);
+    // The plain side-out transition can't establish court positions across Adjustments.
+    legalServingBox =
+      steps.length > 0 ? null : nextLegalBox(roster, game.rallies, ri, legalServingBox);
     if (score !== null && servingTeam !== null && legalServingBox !== null) {
       checkServingBoxParity(
         roster,
@@ -961,6 +1125,8 @@ function checkGame(roster: Roster, gameIndex: number, game: Game, out: RuleIssue
       );
     }
 
+    // A point penalty can reverse the score, and a Score Correction can reset it entirely.
+    if (steps.length > 0) lastKnownScoreIdx = null;
     if (score !== null && servingTeam !== null) {
       if (lastKnownScoreIdx !== null && lastKnownScoreIdx < ri - 1) {
         checkCrossGapMonotonicity(
@@ -1042,6 +1208,75 @@ function checkGameBounds(games: readonly Game[], gameIndex: number, out: RuleIss
   });
 }
 
+interface MatchEnd {
+  label: string;
+  gameIndex: number;
+  afterRally: number;
+}
+
+/** Checks the position of terminal Adjustments and everything recorded after them in the Match. */
+function checkMatchEnd(games: readonly Game[], out: RuleIssue[]): MatchEnd | null {
+  let endedBy: MatchEnd | null = null;
+  for (const [gameIndex, game] of games.entries()) {
+    for (const [adjustmentIndex, adjustment] of adjustmentsOf(game).entries()) {
+      const { kind, after_rally: afterRally } = adjustment;
+      const label = ADJUSTMENT_KIND_LABELS[kind];
+      const where = afterRally === 0 ? "before the first Rally" : `after Rally ${afterRally}`;
+      let code: RuleIssueCode = "match_end_position";
+      let message: string | undefined;
+      if (endedBy !== null) {
+        code = "after_match_end";
+        message = `${label} ${where} is recorded after the Match ended with a ${endedBy.label}.`;
+      } else if (kind === "retirement" || kind === "forfeit") {
+        endedBy = { label, gameIndex, afterRally };
+        if (kind === "retirement" && afterRally === 0) {
+          message = "A Retirement must follow at least one Rally in its Game.";
+        } else if (kind === "forfeit" && afterRally !== 0) {
+          message = `Forfeit after Rally ${afterRally}; a Forfeit must come before the first Rally of its Game.`;
+        }
+      }
+      if (message !== undefined) {
+        out.push({
+          ...makeIssue(
+            gameIndex,
+            afterRally - 1,
+            game.number,
+            afterRally,
+            null,
+            null,
+            code,
+            "red",
+            "adjustment",
+            message,
+          ),
+          id: `${game.number}:adjustment:${adjustmentIndex}:${code}`,
+          adjustmentIndex,
+        });
+      }
+    }
+    if (endedBy !== null) {
+      const firstAfter = endedBy.gameIndex === gameIndex ? endedBy.afterRally : 0;
+      for (let ri = firstAfter; ri < game.rallies.length; ri++) {
+        out.push(
+          makeIssue(
+            gameIndex,
+            ri,
+            game.number,
+            game.rallies[ri]!.number,
+            null,
+            null,
+            "after_match_end",
+            "red",
+            "frames",
+            `Rally recorded after the Match ended with a ${endedBy.label}.`,
+          ),
+        );
+      }
+    }
+  }
+  return endedBy;
+}
+
 /**
  * Evaluates all rule checks across every Game and Rally of a Match, returning issues in
  * canonical chronological order: Game.number → Rally.number → Rally-level (Inspector field order)
@@ -1049,9 +1284,17 @@ function checkGameBounds(games: readonly Game[], gameIndex: number, out: RuleIss
  */
 export function checkMatch(games: readonly Game[], roster: Roster): RuleIssue[] {
   const out: RuleIssue[] = [];
+  const matchEnd = checkMatchEnd(games, out);
   for (let gi = 0; gi < games.length; gi++) {
+    const game = games[gi]!;
+    const playableRallies =
+      !matchEnd || gi < matchEnd.gameIndex
+        ? game.rallies.length
+        : gi === matchEnd.gameIndex
+          ? matchEnd.afterRally
+          : 0;
     checkGameBounds(games, gi, out);
-    checkGame(roster, gi, games[gi]!, out);
+    checkGame(roster, gi, game, playableRallies, out);
   }
   out.sort(compareIssues);
   return out;
@@ -1076,6 +1319,7 @@ export function rallyIssueKey(gameIndex: number, rallyIndex: number): string {
 export function countIssuesByRally(issues: readonly RuleIssue[]): Map<string, IssueCounts> {
   const map = new Map<string, IssueCounts>();
   for (const issue of issues) {
+    if (issue.adjustmentIndex !== undefined) continue;
     const key = rallyIssueKey(issue.gameIndex, issue.rallyIndex);
     const counts = map.get(key) ?? { red: 0, amber: 0 };
     if (issue.severity === "red") counts.red += 1;
@@ -1091,17 +1335,37 @@ function primaryOf(group: readonly RuleIssue[]): RuleIssue {
 
 /**
  * Merges rule issues into clickable Timeline markers: one triangle per offending Shot (with known
- * contact frame) and one bar per offending framed or open-ended Rally (Unseen Rallies omitted).
+ * contact frame), one bar per offending framed or open-ended Rally, and one triangle per
+ * offending Adjustment with a frame or a neighboring Rally or Game boundary to anchor it.
  */
 export function timelineIssueMarkers(
   games: readonly Game[],
   issues: readonly RuleIssue[],
-): { shots: TimelineShotMarker[]; rallies: TimelineRallyMarker[] } {
+): {
+  shots: TimelineShotMarker[];
+  rallies: TimelineRallyMarker[];
+  adjustments: TimelineAdjustmentMarker[];
+} {
   const shotGroups = new Map<string, RuleIssue[]>();
   const rallyGroups = new Map<string, RuleIssue[]>();
+  const adjustments: TimelineAdjustmentMarker[] = [];
 
   for (const issue of issues) {
-    if (issue.entryIndex !== null) {
+    if (issue.adjustmentIndex !== undefined) {
+      const game = games[issue.gameIndex];
+      if (!game) continue;
+      const adjustment = adjustmentsOf(game)[issue.adjustmentIndex];
+      if (!adjustment) continue;
+      const before = game.rallies[issue.rallyIndex];
+      const after = game.rallies[issue.rallyIndex + 1];
+      const frame =
+        adjustment.frame ??
+        before?.end_frame ??
+        after?.start_frame ??
+        before?.start_frame ??
+        game.start_frame;
+      if (frame != null) adjustments.push({ frame, issue });
+    } else if (issue.entryIndex !== null) {
       if (issue.shotFrame === null) continue;
       const key = `${issue.gameIndex}:${issue.rallyIndex}:${issue.entryIndex}`;
       const list = shotGroups.get(key);
@@ -1168,7 +1432,7 @@ export function timelineIssueMarkers(
     });
   }
 
-  return { shots, rallies };
+  return { shots, rallies, adjustments };
 }
 
 export interface IssueNavigationContext {
@@ -1179,6 +1443,13 @@ export interface IssueNavigationContext {
 }
 
 function matchesFocus(issue: RuleIssue, ctx: IssueNavigationContext): boolean {
+  if (issue.adjustmentIndex !== undefined) {
+    return (
+      issue.gameIndex === ctx.selection.game &&
+      ctx.selection.entry === null &&
+      (issue.rallyIndex < 0 ? null : issue.rallyIndex) === ctx.selection.rally
+    );
+  }
   if (
     issue.gameIndex !== ctx.selection.game ||
     issue.rallyIndex !== ctx.selection.rally ||
@@ -1247,7 +1518,7 @@ export function nextRuleIssue(
   const posOf = (issue: RuleIssue): readonly number[] => [
     issue.gameIndex,
     issue.rallyIndex,
-    issue.entryIndex ?? -1,
+    issueEntryRank(issue),
     fieldRank(issue),
   ];
 
@@ -1261,5 +1532,9 @@ export function nextRuleIssue(
 
 /** Concise status bar hint shown when jumping to a rule issue. */
 export function formatIssueHint(issue: RuleIssue, index: number, total: number): string {
-  return `Issue ${index + 1}/${total} · G${issue.gameNumber} R${issue.rallyNumber} · ${issue.message}`;
+  const location =
+    issue.adjustmentIndex === undefined
+      ? `G${issue.gameNumber} R${issue.rallyNumber}`
+      : `G${issue.gameNumber}`;
+  return `Issue ${index + 1}/${total} · ${location} · ${issue.message}`;
 }

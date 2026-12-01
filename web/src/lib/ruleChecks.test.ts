@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
-import type { Game, ObservationGap, Rally, Score, Shot, ShotPosition } from "../api/client";
+import type {
+  Adjustment,
+  Challenge,
+  Game,
+  ObservationGap,
+  Rally,
+  RulebookRules,
+  Score,
+  Shot,
+  ShotPosition,
+} from "../api/client";
 import { inferred, newRally, newShot, numberShots, observed, UNKNOWN } from "./rallyLog";
 import {
   checkMatch,
   countIssues,
   countIssuesByRally,
   formatIssueHint,
+  type IssueNavigationContext,
   KITCHEN_LINE_Y_FT,
   KITCHEN_SIDELINE_X_FT,
   KITCHEN_STRICT_Y_FT,
@@ -51,6 +62,218 @@ function rally(number: number, fields: Partial<Rally> = {}): Rally {
 function game(rallies: Rally[], number = 1): Game {
   return { number, start_frame: 0, end_frame: 2 ** 31 - 1, rallies };
 }
+
+const MLP_2025: RulebookRules = {
+  service_let: true,
+  failed_challenge: "mlp_2025",
+  technical_foul: "award_opponent_point",
+};
+const APP_2025: RulebookRules = {
+  service_let: false,
+  failed_challenge: null,
+  technical_foul: "deduct_point_or_award_at_zero",
+};
+const RULEBOOKS = [
+  { name: "MLP 2025", rules: MLP_2025 },
+  { name: "APP 2025", rules: APP_2025 },
+];
+
+function adjustment(kind: Adjustment["kind"], fields: Partial<Adjustment> = {}): Adjustment {
+  return {
+    kind,
+    team_id: "A",
+    player_id: null,
+    after_rally: 1,
+    frame: null,
+    score: null,
+    ...fields,
+  };
+}
+
+function scoredRally(number: number, value: Score, team = "A"): Rally {
+  return rally(number, {
+    score: observed(value),
+    serving_team_id: observed(team),
+    winner_id: observed(team),
+  });
+}
+
+describe("Rulebook and fault checks", () => {
+  const netCordServe = shot(1010, { net_cord: observed(true) });
+
+  it.each(RULEBOOKS)(
+    "applies the $name Let rule to a net-cord Serve and a recorded Let",
+    ({ rules }) => {
+      const check = (fields: Partial<Rally>) =>
+        checkMatch([game([rally(1, fields)])], { ...ROSTER, rules });
+      const serveIssue = expect.objectContaining({
+        code: "serve_should_be_let",
+        severity: "amber",
+        entryIndex: 0,
+        field: "net_cord",
+      });
+      for (const entries of [[netCordServe], [netCordServe, shot(1020)]]) {
+        expect(check({ entries })).toEqual(rules.service_let ? [serveIssue] : []);
+      }
+      expect(
+        check({
+          entries: [{ ...netCordServe, error: { kind: observed("out"), player_id: UNKNOWN } }],
+        }),
+      ).toEqual([]);
+      expect(
+        check({ entries: [shot(1010), { ...netCordServe, contact_frame: observed(1020) }] }),
+      ).toEqual([]);
+      const letIssue = expect.objectContaining({
+        code: "service_let_not_allowed",
+        severity: "amber",
+        field: "lets",
+      });
+      expect(
+        check({ lets: [{ reason: "service_net_cord", start_frame: null, end_frame: null }] }),
+      ).toEqual(rules.service_let ? [] : [letIssue]);
+      expect(
+        check({ lets: [{ reason: "obstruction", start_frame: null, end_frame: null }] }),
+      ).toEqual([]);
+      expect(checkMatch([game([rally(1, { entries: [netCordServe] })])], ROSTER)).toEqual([]);
+    },
+  );
+
+  describe.each(RULEBOOKS)("under $name", ({ rules }) => {
+    const checkGames = (games: Game[]) => checkMatch(games, { ...ROSTER, rules });
+    it.each([
+      { kind: "service_fault", num: 1, player: "a1", code: null },
+      { kind: "service_fault", num: 2, player: "b2", code: null },
+      { kind: "service_fault", num: 2, player: "a1", code: "service_fault_shot_number" },
+      { kind: "service_fault", num: 3, player: "b1", code: "service_fault_shot_number" },
+      { kind: "two_bounce", num: 1, player: "a1", code: "two_bounce_shot_number" },
+      { kind: "two_bounce", num: 2, player: "b2", code: null },
+      { kind: "two_bounce", num: 3, player: "a1", code: null },
+      { kind: "two_bounce", num: 4, player: "b2", code: "two_bounce_shot_number" },
+    ] as const)("checks $kind by $player on Shot $num", ({ kind, num, player, code }) => {
+      const entries = Array.from({ length: num }, (_, i) => shot(1010 + i));
+      const hitter = num % 2 === 0 ? "b2" : "a1";
+      entries[num - 1] = shot(1010 + num - 1, {
+        hitter_id: observed(hitter),
+        contact_kind: observed(kind === "two_bounce" ? "volley" : "bounce"),
+        error: { kind: observed(kind), player_id: observed(player) },
+      });
+      const r = rally(1, {
+        entries,
+        serving_team_id: observed("A"),
+        returner_id: observed(kind === "service_fault" && player === "b2" ? "b1" : "b2"),
+      });
+      const issue = expect.objectContaining({
+        code,
+        severity: "red",
+        field: "error",
+        entryIndex: num - 1,
+      });
+      expect(checkGames([game([r])])).toEqual(code === null ? [] : [issue]);
+    });
+
+    it("applies a Technical Foul and a Score Correction in recorded order", () => {
+      const opening = scoredRally(1, score(0, 0, 2));
+      const foul = adjustment("technical_foul");
+      const correction = adjustment("score_correction", { team_id: "B", score: score(4, 2, 1) });
+      const check = (adjustments: Adjustment[], next: Rally, previous = opening) =>
+        checkMatch([{ ...game([previous, next]), adjustments }], { ...ROSTER, rules });
+      const mismatch = [
+        expect.objectContaining({ code: "score_sequence", severity: "amber", rallyNumber: 2 }),
+      ];
+      const afterFoul = rules === MLP_2025 ? score(1, 1, 2) : score(0, 0, 2);
+      expect(check([foul], scoredRally(2, afterFoul))).toEqual([]);
+      expect(check([foul], scoredRally(2, score(1, 0, 2)))).toEqual(mismatch);
+      expect(check([foul, correction], scoredRally(2, score(4, 2, 1), "B"), rally(1))).toEqual([]);
+      expect(check([foul, correction], scoredRally(2, score(4, 2, 2), "B"), rally(1))).toEqual(
+        mismatch,
+      );
+      const afterCorrectionAndFoul = rules === MLP_2025 ? score(5, 2, 1) : score(4, 1, 1);
+      expect(check([correction, foul], scoredRally(2, afterCorrectionAndFoul, "B"))).toEqual([]);
+      expect(check([correction, foul], scoredRally(2, score(4, 2, 1), "B"))).toEqual(mismatch);
+    });
+
+    it("checks the opening score after a pre-game Adjustment", () => {
+      const adjustments = [adjustment("technical_foul", { team_id: "B", after_rally: 0 })];
+      const check = (r: Rally) => checkGames([{ ...game([r]), adjustments }]);
+      expect(check(scoredRally(1, score(1, 0, 2)))).toEqual([]);
+      expect(check(scoredRally(1, score(0, 0, 2)))).toEqual([
+        expect.objectContaining({
+          code: "score_sequence",
+          severity: "amber",
+          rallyNumber: 1,
+        }),
+      ]);
+    });
+
+    it("includes the failed-Challenge cost before the next Rally", () => {
+      const challenge: Challenge = {
+        challenger_id: observed("b1"),
+        original_call: observed("out"),
+        ruling: observed("upheld"),
+      };
+      const first = { ...scoredRally(1, score(0, 0, 2)), challenge };
+      const second = { ...scoredRally(2, score(1, 0, 2)), challenge };
+      const check = (serving: number) =>
+        checkMatch([game([first, second, scoredRally(3, score(serving, 0, 2))])], {
+          ...ROSTER,
+          rules,
+        });
+      expect(check(rules === MLP_2025 ? 3 : 2)).toEqual([]);
+      expect(check(rules === MLP_2025 ? 2 : 3)).toEqual([
+        expect.objectContaining({
+          code: "score_sequence",
+          severity: "amber",
+          rallyNumber: 3,
+        }),
+      ]);
+    });
+
+    it.each(["retirement", "forfeit"] as const)(
+      "flags Rallies and Adjustments after a %s",
+      (kind) => {
+        const r1 = scoredRally(1, score(0, 0, 2));
+        const afterRally = kind === "retirement" ? 1 : 0;
+        const terminal = adjustment(kind, { after_rally: afterRally });
+        const valid = { ...game(afterRally === 1 ? [r1] : []), adjustments: [terminal] };
+        expect(checkGames([valid])).toEqual([]);
+        const firstIllegalRally = afterRally === 1 ? scoredRally(2, score(1, 0, 2)) : r1;
+        const issues = checkGames([
+          {
+            ...valid,
+            rallies: [...valid.rallies, firstIllegalRally],
+            adjustments: [terminal, adjustment("technical_foul", { after_rally: afterRally })],
+          },
+          { ...game([r1], 2), adjustments: [adjustment("technical_foul", { after_rally: 0 })] },
+        ]);
+        expect(
+          issues.map(({ code, severity, gameNumber, rallyNumber, adjustmentIndex }) => [
+            code,
+            severity,
+            gameNumber,
+            rallyNumber,
+            adjustmentIndex,
+          ]),
+        ).toEqual([
+          ["after_match_end", "red", 1, afterRally, 1],
+          ["after_match_end", "red", 1, afterRally + 1, undefined],
+          ["after_match_end", "red", 2, 0, 0],
+          ["after_match_end", "red", 2, 1, undefined],
+        ]);
+        expect(
+          checkGames([
+            { ...game([r1]), adjustments: [{ ...terminal, after_rally: 1 - afterRally }] },
+          ]),
+        ).toContainEqual(
+          expect.objectContaining({
+            code: "match_end_position",
+            severity: "red",
+            field: "adjustment",
+          }),
+        );
+      },
+    );
+  });
+});
 
 describe("ruleChecks: Shot-level checks", () => {
   it("Check 1: flags Serve hit by Receiving Team and re-anchors forward without cascading", () => {
@@ -1077,7 +1300,7 @@ describe("ruleChecks: merging, counts, and chronological F8 cycling", () => {
     let ctx = {
       selection: { game: 0, rally: null as number | null, entry: null as number | null },
       inspectorTab: "shot" as "shot" | "rally",
-      focusedField: undefined as ReturnType<typeof checkMatch>[number]["field"] | undefined,
+      focusedField: undefined as IssueNavigationContext["focusedField"],
       lastIssueId: null as string | null,
     };
     for (let step = 0; step < issues.length + 1; step++) {
@@ -1090,7 +1313,7 @@ describe("ruleChecks: merging, counts, and chronological F8 cycling", () => {
           entry: next.issue.entryIndex,
         },
         inspectorTab: next.issue.entryIndex === null ? "rally" : "shot",
-        focusedField: next.issue.field,
+        focusedField: next.issue.field === "adjustment" ? undefined : next.issue.field,
         lastIssueId: next.issue.id,
       };
     }

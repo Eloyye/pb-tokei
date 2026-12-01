@@ -52,6 +52,12 @@ export function RalliesPanel({
   const all = games.flatMap((g) => g.rallies);
   const done = all.filter((r) => r.status === "done").length;
   const countsByRally = issues ? countIssuesByRally(issues) : null;
+  const adjustmentIssues = new Map<string, RuleIssue>();
+  for (const issue of issues ?? []) {
+    if (issue.adjustmentIndex !== undefined) {
+      adjustmentIssues.set(`${issue.gameIndex}:${issue.adjustmentIndex}`, issue);
+    }
+  }
   const adjustmentRows = (gi: number, afterRally: number) =>
     adjustmentsOf(games[gi]!).map(
       (adjustment, index) =>
@@ -59,6 +65,7 @@ export function RalliesPanel({
           <AdjustmentRow
             key={`adj-${index}`}
             adjustment={adjustment}
+            issue={adjustmentIssues.get(`${gi}:${index}`)}
             roster={roster}
             onChange={(change) => onEditAdjustment?.(gi, index, change)}
           />
