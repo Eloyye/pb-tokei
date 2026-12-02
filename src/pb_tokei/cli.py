@@ -180,6 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument(
         "--no-browser", action="store_true", help="Don't open the app in a browser."
     )
+    annotate.add_argument("--exit-with-parent", action="store_true", help=argparse.SUPPRESS)
 
     demo = subparsers.add_parser("demo-match", help="Write a synthetic Match for the report.")
     demo.add_argument(
@@ -671,6 +672,7 @@ def _run_annotate(args: argparse.Namespace) -> int:
             db_path,
             port=args.port,
             open_browser=not args.no_browser,
+            exit_with_parent=args.exit_with_parent,
             on_started=None if db_path is None else lambda: write_last_rally_log(db_path),
         )
     except FrontEndNotBuiltError as exc:

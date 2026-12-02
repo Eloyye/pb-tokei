@@ -61,6 +61,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/jobs": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Jobs */
+    get: operations["listJobs"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/leaderboard": {
     parameters: {
       query?: never;
@@ -772,6 +789,31 @@ export interface components {
      * @enum {string}
      */
     AnnotationMode: "gold" | "assisted";
+    /**
+     * BackgroundJobKind
+     * @enum {string}
+     */
+    BackgroundJobKind: "footage" | "camera_motion" | "player_tracking";
+    /**
+     * BackgroundJobOut
+     * @description One active or queued background job across footage, camera motion, and player tracking.
+     */
+    BackgroundJobOut: {
+      kind: components["schemas"]["BackgroundJobKind"];
+      /** Label */
+      label: string;
+      /**
+       * Match Id
+       * Format: uuid
+       */
+      match_id: string;
+      state: components["schemas"]["BackgroundJobState"];
+    };
+    /**
+     * BackgroundJobState
+     * @enum {string}
+     */
+    BackgroundJobState: "running" | "queued";
     /**
      * CalibrationIn
      * @description One Calibration's clicked Landmarks; its Camera View is given by the URL.
@@ -2798,6 +2840,26 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  listJobs: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BackgroundJobOut"][];
         };
       };
     };

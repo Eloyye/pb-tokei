@@ -129,6 +129,12 @@ def stream_subprocess(
 
         _emit_lines(stdout_buf, on_stdout_line, flush=True)
         _emit_lines(stderr_buf, on_stderr_line, flush=True)
+        while proc.poll() is None:
+            if cancel is not None and cancel.is_set():
+                _terminate_process(proc)
+                raise CommandCancelledError("Command cancelled")
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_POLL_INTERVAL_S)
     except BaseException:
         if proc.poll() is None:
             _terminate_process(proc)
@@ -137,6 +143,8 @@ def stream_subprocess(
         sel.close()
         proc.stdout.close()
         proc.stderr.close()
+        if cancel is not None and cancel.is_set() and proc.poll() is None:
+            _terminate_process(proc)
         proc.wait()
 
     if cancel is not None and cancel.is_set():

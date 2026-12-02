@@ -36,6 +36,7 @@ from pb_tokei.annotate.footage_jobs import (
 )
 from pb_tokei.annotate.frontend import STATIC_DIR
 from pb_tokei.annotate.games import GameIO, frames_in, games_from_domain
+from pb_tokei.annotate.jobs import BackgroundJobKind, BackgroundJobOut
 from pb_tokei.annotate.match_setup import (
     CreatedMatchOut,
     CreateMatchIn,
@@ -643,8 +644,8 @@ class _OpenRallyLog:
 
     def close(self) -> None:
         self.motion.close()
-        self.players.close()
         self.footage.close()
+        self.players.close()
 
     def video(self, source_video: SourceVideo | None) -> _VideoState:
         return _VideoState(source_video, self.db_file)
@@ -1021,6 +1022,29 @@ def create_app(
     @app.get("/api/rally-log", operation_id="getRallyLog")
     def get_rally_log() -> RallyLogOut:
         return rally_log_out()
+
+    @app.get("/api/jobs", operation_id="listJobs")
+    def list_jobs(response: Response) -> list[BackgroundJobOut]:
+        response.headers["Cache-Control"] = "no-store"
+        current = rally_logs.current
+        if current is None:
+            return []
+        jobs: list[BackgroundJobOut] = []
+        for kind, items in (
+            (BackgroundJobKind.FOOTAGE, current.footage.active_jobs()),
+            (BackgroundJobKind.CAMERA_MOTION, current.motion.active_jobs()),
+            (BackgroundJobKind.PLAYER_TRACKING, current.players.active_jobs()),
+        ):
+            for item in items:
+                jobs.append(
+                    BackgroundJobOut(
+                        kind=kind,
+                        match_id=item.match_id,
+                        label=item.label,
+                        state=item.state,
+                    )
+                )
+        return jobs
 
     @app.post("/api/rally-log", operation_id="openRallyLog")
     def open_rally_log(body: OpenRallyLogIn) -> RallyLogOut:
