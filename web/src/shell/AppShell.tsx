@@ -47,11 +47,12 @@ export function AppShell() {
   useEffect(() => {
     // Capture keys before they reach the page's shortcut handlers.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (settingsOpen) {
+      const dialog = settingsDialog.current;
+      if (dialog?.open) {
         event.stopPropagation();
         if (event.key === "Escape") {
           event.preventDefault();
-          settingsDialog.current?.close();
+          dialog.close();
         }
         return;
       }
@@ -76,7 +77,7 @@ export function AppShell() {
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (settingsOpen) event.stopPropagation();
+      if (settingsDialog.current?.open) event.stopPropagation();
     };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
@@ -84,7 +85,7 @@ export function AppShell() {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };
-  }, [helpOpen, pickerOpen, settingsOpen]);
+  }, [helpOpen, pickerOpen]);
 
   return (
     <OpenHelpContext.Provider value={openHelp}>

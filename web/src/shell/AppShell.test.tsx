@@ -112,10 +112,10 @@ describe("AppShell", () => {
         fireEvent.keyUp(dialog, { key: " ", code: "Space" });
         expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
         fireEvent.keyDown(dialog, { key: "Escape" });
-        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         expect(shortcut).not.toHaveBeenCalled();
         fireEvent.keyDown(settings, { key: "ArrowRight" });
         expect(shortcut).toHaveBeenCalledOnce();
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       } finally {
         window.removeEventListener("keydown", shortcut);
         window.removeEventListener("keyup", shortcut);
