@@ -302,6 +302,18 @@ The Landmarks clicked in one Camera View (each recording the frame it was clicke
 **Camera Motion**:
 The derived frame-by-frame homography tracking how a Camera View pans and zooms relative to its Calibration's reference frame within a Play Segment, with the camera lens's distortion; combined with the Calibration's Landmark fit, it maps each frame to the court, or maps to nothing when a frame cannot be registered.
 
+**Vision Task**:
+One run of a neural model over one Play Segment's frames, producing a cached output that does not depend on Calibration, such as Player Tracking Layer 1.
+_Avoid_: job, inference run
+
+**Task Kind**:
+Which Vision Task it is (`player_layer1`, `landmarks` or `ball`), each with its own versioned output schema and cache key.
+_Avoid_: model, task type
+
+**Compute Backend**:
+Where a Vision Task runs: `local` (CUDA, MPS or CPU on the operator's machine) or `cloud` (a serverless GPU).
+_Avoid_: remote, device (a device is the hardware inside one Compute Backend)
+
 **Roster File**:
 The hand-written TOML file that sets up one Match: its Tournament, Teams, Players and optional Franchise Match and source video.
 
