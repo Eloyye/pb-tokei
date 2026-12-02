@@ -12,7 +12,7 @@ from datetime import UTC
 from enum import StrEnum
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Literal, Self
 from uuid import UUID
 
 import duckdb
@@ -86,6 +86,7 @@ from .model import (
     check_player_anchors,
     check_team_ends,
     check_video_frames,
+    check_video_sha256,
     match_discipline,
     new_id,
 )
@@ -404,8 +405,9 @@ class RallyLog:
                     source_video_id,
                     source_video_path,
                     source_video_frames,
+                    source_video_sha256,
                     annotation_mode
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (id) DO UPDATE SET
                     tournament_id = excluded.tournament_id,
                     team_a_id = excluded.team_a_id,
@@ -431,6 +433,16 @@ class RallyLog:
                         ) THEN matches.source_video_frames
                         ELSE NULL
                     END,
+                    source_video_sha256 = CASE
+                        WHEN excluded.source_video_sha256 IS NOT NULL
+                            THEN excluded.source_video_sha256
+                        WHEN excluded.source_video_path IS NULL OR (
+                            excluded.source_video_url = matches.source_video_url
+                            AND excluded.source_video_id = matches.source_video_id
+                            AND excluded.source_video_path = matches.source_video_path
+                        ) THEN matches.source_video_sha256
+                        ELSE NULL
+                    END,
                     annotation_mode = excluded.annotation_mode
                 """,
                 [
@@ -444,6 +456,7 @@ class RallyLog:
                     None if video is None else video.video_id,
                     None if video is None else str(video.path),
                     match.source_video_frames,
+                    match.source_video_sha256,
                     match.annotation_mode,
                 ],
             )
@@ -803,18 +816,31 @@ class RallyLog:
             )
 
     def set_match_source_video(
-        self, match_id: MatchId, source_video: SourceVideo, *, frames: int | None = None
+        self,
+        match_id: MatchId,
+        source_video: SourceVideo,
+        *,
+        frames: int | None = None,
+        sha256: str | None = None,
     ) -> None:
         """Records the downloaded broadcast video against an existing Match."""
         check_video_frames(frames)
+        check_video_sha256(sha256)
         self._require_match(match_id)
         self._db.execute(
             """
             UPDATE matches SET source_video_url = ?, source_video_id = ?,
-                source_video_path = ?, source_video_frames = ?
+                source_video_path = ?, source_video_frames = ?, source_video_sha256 = ?
             WHERE id = ?
             """,
-            [source_video.url, source_video.video_id, str(source_video.path), frames, match_id],
+            [
+                source_video.url,
+                source_video.video_id,
+                str(source_video.path),
+                frames,
+                sha256,
+                match_id,
+            ],
         )
 
     def set_match_video_frames(
@@ -830,16 +856,44 @@ class RallyLog:
         changed or missing source leaves the row untouched so an old probe cannot overwrite it.
         """
         check_video_frames(frames)
+        self._set_source_video_fact(
+            match_id, "source_video_frames", frames, expected_source=expected_source
+        )
+
+    def set_match_video_sha256(
+        self,
+        match_id: MatchId,
+        sha256: str | None,
+        *,
+        expected_source: SourceVideo | None = None,
+    ) -> None:
+        """Sets the converted video's sha256, or clears it with None.
+
+        Guarded like `set_match_video_frames`, so a hash of an old video cannot overwrite it.
+        """
+        check_video_sha256(sha256)
+        self._set_source_video_fact(
+            match_id, "source_video_sha256", sha256, expected_source=expected_source
+        )
+
+    def _set_source_video_fact(
+        self,
+        match_id: MatchId,
+        column: Literal["source_video_frames", "source_video_sha256"],
+        value: object,
+        *,
+        expected_source: SourceVideo | None,
+    ) -> None:
         self._require_match(match_id)
         if expected_source is not None:
             self._db.execute(
-                """
-                UPDATE matches SET source_video_frames = ?
+                f"""
+                UPDATE matches SET {column} = ?
                 WHERE id = ? AND source_video_url = ? AND source_video_id = ?
                       AND source_video_path = ?
                 """,
                 [
-                    frames,
+                    value,
                     match_id,
                     expected_source.url,
                     expected_source.video_id,
@@ -848,15 +902,15 @@ class RallyLog:
             )
             return
         updated = self._db.execute(
-            """
-            UPDATE matches SET source_video_frames = ?
+            f"""
+            UPDATE matches SET {column} = ?
             WHERE id = ? AND (? IS NULL OR source_video_path IS NOT NULL)
             RETURNING id
             """,
-            [frames, match_id, frames],
+            [value, match_id, value],
         ).fetchone()
         if updated is None:
-            raise ValueError("Source video frames require a recorded source video")
+            raise ValueError("Converted video facts require a recorded source video")
 
     def upsert_operator_session(
         self, match_id: MatchId, session: OperatorSession
@@ -933,7 +987,8 @@ class RallyLog:
     def _match_summaries(self, where: str, *params: Any) -> list[MatchSummary]:
         rows = self._all(
             f"""
-            SELECT m.id, m.date, t.id, t.name, m.source_video_frames, m.annotation_mode,
+            SELECT m.id, m.date, t.id, t.name, m.source_video_frames, m.source_video_sha256,
+                m.annotation_mode,
                 COALESCE(ot.calibrate_seconds, 0), COALESCE(ot.annotate_seconds, 0),
                 COALESCE(ot.review_seconds, 0),
                 pa1.name, pa2.name, pb1.name, pb2.name,
@@ -982,6 +1037,7 @@ class RallyLog:
                 tournament=tournament_name,
                 annotation_mode=AnnotationMode(mode),
                 source_video_frames=frames,
+                source_video_sha256=sha256,
                 operator_time=OperatorTimeSummary(calibrate, annotate, review),
                 team_a=_pair(a1, a2),
                 team_b=_pair(b1, b2),
@@ -1007,6 +1063,7 @@ class RallyLog:
                 tournament_id,
                 tournament_name,
                 frames,
+                sha256,
                 mode,
                 calibrate,
                 annotate,
@@ -1044,11 +1101,12 @@ class RallyLog:
             video_id,
             video_path,
             video_frames,
+            video_sha256,
             mode,
         ) = self._one(
             "SELECT tournament_id, team_a_id, team_b_id, franchise_match_id, date, "
             "source_video_url, source_video_id, source_video_path, "
-            "source_video_frames, annotation_mode "
+            "source_video_frames, source_video_sha256, annotation_mode "
             "FROM matches WHERE id = ?",
             match_id,
         )
@@ -1064,6 +1122,7 @@ class RallyLog:
             date=match_date,
             source_video=source_video,
             source_video_frames=video_frames,
+            source_video_sha256=video_sha256,
             annotation_mode=AnnotationMode(mode),
             games=self._load_games(match_id),
             play_segments=self._load_play_segments(match_id),
