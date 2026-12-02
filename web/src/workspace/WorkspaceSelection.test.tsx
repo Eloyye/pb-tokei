@@ -29,6 +29,7 @@ import {
   observed,
   UNKNOWN,
 } from "../lib/rallyLog";
+import { SETTINGS_KEY } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
 import { ShortcutSheet } from "../shell/ShortcutSheet";
@@ -325,6 +326,51 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it("saves the clamped Rallies width and the active Court slot's orientation", () => {
+  const original = localStorage.getItem(SETTINGS_KEY);
+  localStorage.setItem(
+    SETTINGS_KEY,
+    JSON.stringify({
+      version: 1,
+      panelSizes: { side: 380, bottom: 250, rallies: 355 },
+      courtLayout: { swapped: false, orientation: { main: "horizontal", side: "horizontal" } },
+    }),
+  );
+  const write = vi.spyOn(localStorage, "setItem");
+  try {
+    const initial = renderAnnotateWorkspace();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Resize the Rallies panel (355 px)" }), {
+      key: "ArrowRight",
+    });
+    const gutter = screen.getByRole("button", { name: "Resize the Rallies panel (360 px)" });
+    expect(write).toHaveBeenCalledOnce();
+    fireEvent.keyDown(gutter, { key: "ArrowRight" });
+    expect(write).toHaveBeenCalledOnce();
+
+    const monitor = initial.container.querySelector<HTMLElement>('[data-panel="monitor"]')!;
+    fireEvent.click(within(monitor).getByRole("button", { name: "Swap Court and Monitor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Horizontal" }));
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null")).toEqual({
+      version: 1,
+      panelSizes: { side: 380, bottom: 250, rallies: 360 },
+      courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
+    });
+    initial.unmount();
+
+    const { container } = renderAnnotateWorkspace();
+    expect(screen.getByRole("button", { name: "Resize the Rallies panel (360 px)" })).toBeTruthy();
+    expect(container.querySelector('[data-panel="court"].area-main')).toBeTruthy();
+    expect(
+      screen.getByRole("img", { name: "Court diagram" }).getAttribute("data-orientation"),
+    ).toBe("vertical");
+  } finally {
+    cleanup();
+    write.mockRestore();
+    if (original === null) localStorage.removeItem(SETTINGS_KEY);
+    else localStorage.setItem(SETTINGS_KEY, original);
+  }
 });
 
 describe("Court Player Tracking banner", () => {
