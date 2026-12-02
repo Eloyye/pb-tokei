@@ -7,7 +7,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, resetLayout, updateSettings, useSettings } from "../lib/settings";
 import { AppShell } from "./AppShell";
@@ -53,6 +53,7 @@ function renderShell(Page = () => <div>Home content</div>, initialPath = "/") {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 describe("rallyLogFileName", () => {
@@ -94,6 +95,9 @@ describe("AppShell", () => {
       window.addEventListener("keydown", shortcut);
       window.addEventListener("keyup", shortcut);
       try {
+        fireEvent.keyDown(settings, { key: "Enter" });
+        fireEvent.keyDown(settings, { key: " " });
+        expect(shortcut).not.toHaveBeenCalled();
         fireEvent.click(settings);
         const dialog = screen.getByRole("dialog", { name: "Settings" });
         expect(dialog.hasAttribute("open")).toBe(true);
@@ -109,19 +113,45 @@ describe("AppShell", () => {
 
         fireEvent.keyDown(dialog, { key: "?" });
         fireEvent.keyDown(dialog, { key: "ArrowRight" });
-        fireEvent.keyUp(dialog, { key: " ", code: "Space" });
+        fireEvent.keyDown(window, { key: "ArrowRight" });
+        fireEvent.keyUp(window, { key: " ", code: "Space" });
+        const reset = screen.getByRole("button", { name: "Reset layout" });
+        const onControlKey = vi.fn<(event: KeyboardEvent) => void>();
+        reset.addEventListener("keydown", onControlKey);
+        reset.addEventListener("keyup", onControlKey);
+        fireEvent.keyDown(reset, { key: " " });
+        fireEvent.keyUp(reset, { key: " " });
+        expect(onControlKey).toHaveBeenCalledTimes(2);
         expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
         fireEvent.keyDown(dialog, { key: "Escape" });
         expect(shortcut).not.toHaveBeenCalled();
         fireEvent.keyDown(settings, { key: "ArrowRight" });
         expect(shortcut).toHaveBeenCalledOnce();
-        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(screen.queryByRole("dialog")).toBeNull();
+        fireEvent.click(settings);
+        expect(screen.getByRole("dialog", { name: "Settings" }).hasAttribute("open")).toBe(true);
       } finally {
         window.removeEventListener("keydown", shortcut);
         window.removeEventListener("keyup", shortcut);
       }
     },
   );
+
+  it("shows the Rally Log picker after Settings closes if the Rally Log became unavailable", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    const queryClient = renderShell();
+
+    await screen.findByText("demo.duckdb");
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const settings = screen.getByRole("dialog", { name: "Settings" });
+    act(() => queryClient.setQueryData(["rally-log"], { path: null, recent: [] }));
+
+    expect(screen.getAllByRole("dialog")).toEqual([settings]);
+    fireEvent.keyDown(settings, { key: "Escape" });
+
+    expect(await screen.findByRole("dialog", { name: "Rally Log" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
 
   it("resets panel sizes and Court layout on the open page", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });

@@ -15,16 +15,29 @@ export function SettingsDialog({
     if (dialog && !dialog.open) dialog.showModal();
   }, [dialogRef]);
 
+  const close = () => {
+    dialogRef.current?.close();
+    onClose();
+  };
+
   return (
     <dialog
       ref={dialogRef}
       className="sheet-card settings-card"
       aria-labelledby="settings-title"
       onClose={onClose}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          close();
+        }
+      }}
+      onKeyUp={(event) => event.stopPropagation()}
     >
       <header>
         <h2 id="settings-title">Settings</h2>
-        <button type="button" className="button" onClick={() => dialogRef.current?.close()}>
+        <button type="button" className="button" onClick={close}>
           Close <kbd>Esc</kbd>
         </button>
       </header>

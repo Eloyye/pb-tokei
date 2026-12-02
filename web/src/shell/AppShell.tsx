@@ -17,6 +17,7 @@ import { RallyLogPicker } from "./RallyLogPicker";
 import { SettingsDialog } from "./SettingsDialog";
 import { ShortcutSheet } from "./ShortcutSheet";
 
+/** The frame around every page, with keyboard shortcuts, Settings, and the Rally Log picker. */
 export function AppShell() {
   const [helpOpen, setHelpOpen] = useState(false);
   const openHelp = useCallback(() => setHelpOpen(true), []);
@@ -33,6 +34,7 @@ export function AppShell() {
     refetchOnWindowFocus: "always",
   });
   const noRallyLog = rallyLog.data !== undefined && rallyLog.data.path === null;
+  // The Rally Log query can finish while Settings is open.
   const pickerOpen = !settingsOpen && (pickerChoice ?? noRallyLog);
 
   // Another tab switched Rally Log: look again, so this tab can tell it is now stale.
@@ -45,17 +47,17 @@ export function AppShell() {
   );
 
   useEffect(() => {
-    // Capture keys before they reach the page's shortcut handlers.
-    const onKeyDown = (event: KeyboardEvent) => {
+    const captureOutsideSettings = (event: KeyboardEvent) => {
       const dialog = settingsDialog.current;
-      if (dialog?.open) {
+      if (!dialog?.open) return false;
+      if (!(event.target instanceof Node && dialog.contains(event.target))) {
         event.stopPropagation();
-        if (event.key === "Escape") {
-          event.preventDefault();
-          dialog.close();
-        }
-        return;
       }
+      return true;
+    };
+    // Capture phase keeps keys outside the dialogs from reaching the workspace shortcuts.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (captureOutsideSettings(event)) return;
       if (pickerOpen) {
         // Typing, Enter and Esc are left to the picker's own field, form and dialog.
         if (event.key !== "Tab") event.stopPropagation();
@@ -76,14 +78,11 @@ export function AppShell() {
         setHelpOpen(true);
       }
     };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (settingsDialog.current?.open) event.stopPropagation();
-    };
     window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("keyup", captureOutsideSettings, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("keyup", captureOutsideSettings, true);
     };
   }, [helpOpen, pickerOpen]);
 
@@ -212,9 +211,11 @@ function TopBar({
           aria-haspopup="dialog"
           title="Settings"
           onKeyDown={(event) => {
+            // Workspace shortcuts would consume the button's native keyboard activation.
             if (event.key === "Enter" || event.key === " ") event.stopPropagation();
           }}
           onClick={(event) => {
+            // Some browsers leave focus on the page after a click. Focus the gear for modal return.
             event.currentTarget.focus();
             onSettings();
           }}

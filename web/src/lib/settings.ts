@@ -86,18 +86,18 @@ function persistSettings(storage: Storage, settings: Settings): void {
 }
 
 function loadSettings(): Settings {
-  let storage: Storage;
-  let sizes: string | null;
-  let court: string | null;
   try {
-    storage = window.localStorage;
+    const storage = window.localStorage;
     persistedValue = storage.getItem(SETTINGS_KEY);
-    if (persistedValue !== null) return parseSettings(persistedValue);
-    sizes = storage.getItem(LEGACY_SIZES_KEY);
-    court = storage.getItem(LEGACY_COURT_KEY);
+    return persistedValue === null ? migrateLayout(storage) : parseSettings(persistedValue);
   } catch {
     return DEFAULT_SETTINGS;
   }
+}
+
+function migrateLayout(storage: Storage): Settings {
+  const sizes = storage.getItem(LEGACY_SIZES_KEY);
+  const court = storage.getItem(LEGACY_COURT_KEY);
   if (sizes === null && court === null) return DEFAULT_SETTINGS;
 
   const migrated = {
@@ -157,6 +157,7 @@ export function useSettings(): Settings {
 }
 
 export function updateSettings(update: (current: Settings) => Settings): void {
+  // A tab can save before this one receives its storage event.
   refreshSettings();
   const settings = update(snapshot);
   if (settings === snapshot) return;
