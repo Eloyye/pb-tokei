@@ -307,7 +307,7 @@ One run of a neural model over one Play Segment's frames, producing a cached out
 _Avoid_: job, inference run
 
 **Task Kind**:
-Which Vision Task it is (`player_layer1`, `landmarks` or `ball`), each with its own versioned output schema and cache key.
+Which Vision Task it is (`player_layer1`; `landmarks` and `ball` are planned), each with its own versioned output schema and cache key.
 _Avoid_: model, task type
 
 **Compute Backend**:

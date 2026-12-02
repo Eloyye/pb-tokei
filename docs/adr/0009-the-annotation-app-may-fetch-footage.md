@@ -1,5 +1,7 @@
 # The annotation app may fetch footage
 
+_Amended by [ADR 0019](0019-vision-tasks-may-run-on-a-serverless-gpu.md): `pb_tokei.cloud` may also touch the network, to upload Play Segments and run Vision Tasks on a serverless GPU._
+
 Previously, the annotation app only displayed the terminal command needed to download or convert a Match's video, requiring the operator to leave the app before annotating. To let an operator's workflow stay inside the annotation app, the server may now run footage downloads and 60 fps conversions as background jobs.
 
 - **Explicit start only:** download and conversion jobs are started only by an explicit operator click (**Fetch** or **Convert**). Opening a Match never triggers network traffic or encoding on its own.

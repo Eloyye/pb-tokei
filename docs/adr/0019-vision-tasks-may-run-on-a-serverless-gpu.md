@@ -18,7 +18,9 @@ Each Task Kind (`player_layer1`, later `landmarks` and `ball`) has its own versi
 
 ### 2. `pb_tokei.cloud` is the second module allowed to touch the network
 
-This amends ADR 0009. `pb_tokei.cloud` talks to object storage and the GPU platform. `pb_tokei.footage` stays the only module that downloads footage. No other module touches the network.
+This amends ADR 0009. `pb_tokei.cloud` is the only module that uploads to object storage or talks to the GPU platform. `pb_tokei.footage` stays the only module that downloads footage. `pb_tokei.player_vision` fetches model weights on first use, as ADR 0012 already says. No other module touches the network.
+
+Credentials for the bucket and the GPU platform come only from environment variables or the platform's own config file. They are never written to `state.json`, the Rally Log folder, the cache folder or logs, and never sent to the browser. The bucket key can only put and get objects under its own prefix. It cannot list the bucket or change its settings.
 
 Choosing **Track on cloud** is the explicit operator action that allows the upload. Opening a Match or queuing a local item never uploads anything.
 
@@ -28,26 +30,33 @@ This amends ADR 0017 (Player Tracking queues Play Segments). The backend is chos
 
 - Local items keep the single worker, one Play Segment at a time.
 - Cloud items go to a separate dispatcher that runs up to 4 at once.
-- The dispatcher saves submitted cloud job ids in the cache folder, never in the Rally Log. After a server restart it picks those jobs up again and fetches their results. Local items are still lost on restart.
+- Each backend keeps its own order. Moving an item, and **Track all untracked** putting the playhead Play Segment first, reorder only items of the same backend.
+- Cancelling a cloud item, or changing its Play Segment's bounds or Camera View, cancels the remote job and discards any result it returns.
+- The dispatcher saves submitted cloud job ids in the Rally Log's cache folder, never in the Rally Log. After a server restart it picks those jobs up again and fetches their results. Local items are still lost on restart.
+- Switching Rally Logs stops polling the old Rally Log's cloud jobs without cancelling them. They resume the next time that Rally Log is opened.
 
 ### 4. The Layer 1 key uses a content hash of the video
 
 This amends ADR 0012. The Layer 1 cache key replaces the source video's name, size and mtime with the sha256 of the converted video. Local and cloud results for the same video then share one key.
 
+The server hashes each converted video once and memoizes the hash on its path, size and mtime, as `camera_motion` already does for frame counts. A changed size or mtime only triggers a new hash. Neither is part of the key.
+
 The key leaves out the device, because CUDA and MPS results are interchangeable. The payload records which device produced it.
 
 ### 5. Footage in the cloud is private, partial and short-lived
 
-The local server cuts each Play Segment's range from the converted video by stream copy at keyframes, with no re-encode and no downscale. It uploads each range once to a private bucket under a content-addressed key. Uploaded ranges expire after 14 days. Full Matches are never uploaded.
+The local server cuts each Play Segment's range from the converted video by stream copy, with no re-encode and no downscale. A stream copy starts on a keyframe, every 30 frames in converted video, so the cut starts at the keyframe before the Play Segment's first frame and runs past its last frame. Each job carries the cut's first absolute frame. The worker maps clip frames back to Rally Log frames and samples the same frames a local run would. It uploads each range once to a private bucket under a content-addressed key. Uploaded ranges expire after 14 days. Full Matches are never uploaded.
 
-The worker returns only the Task Kind's payload and writes it to the bucket under its cache key. The local server submits, polls and fetches. A result stays in the bucket until its cache key changes.
+The worker returns only the Task Kind's payload and writes it to the bucket under its cache key. The local server submits, polls and fetches. Results are not footage and do not expire. A result stays in the bucket until its cache key changes, and results under an old key are then deleted.
 
 ### 6. Cost guardrails
 
 - A spend limit on the GPU platform, about $20 a month.
 - A timeout on each job.
 - At most 4 containers at once.
-- Before a batch starts, the app shows a cost estimate and refuses a batch above a set threshold.
+- Before a batch starts, the app shows a cost estimate and refuses a batch above a threshold.
+
+The job timeout and the refusal threshold are settings in `pb_tokei.cloud`. The issue that builds the guardrails picks their defaults and records them there.
 
 ## Considered Options
 
