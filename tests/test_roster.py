@@ -1,3 +1,4 @@
+import hashlib
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -174,6 +175,7 @@ def test_new_add_list_round_trip(
     assert match.source_video is not None
     assert match.source_video.path == Path("footage/abc.mp4")
     assert match.source_video_frames == 216_000
+    assert match.source_video_sha256 == hashlib.sha256(b"").hexdigest()
 
 
 def test_roster_video_path_recording_rules(
@@ -235,6 +237,9 @@ def test_match_add_warns_when_roster_video_is_missing(
     code, _, err = run(capsys, "match", "add", str(missing_roster), "--db", str(db))
     assert code == 0
     assert "warning: source video not found" in err
+    with RallyLog.open(db) as log:
+        [missing] = log.list_matches()
+    assert missing.source_video_sha256 is None
 
     present_roster = write(
         tmp_path,

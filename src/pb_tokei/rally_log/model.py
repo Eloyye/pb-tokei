@@ -873,6 +873,11 @@ def check_video_frames(frames: int | None) -> None:
         raise ValueError("Source video frame count must be positive")
 
 
+def check_video_sha256(sha256: str | None) -> None:
+    if sha256 is not None and re.fullmatch("[0-9a-f]{64}", sha256) is None:
+        raise ValueError("Source video sha256 must be 64 lowercase hex digits")
+
+
 class AnnotationMode(StrEnum):
     GOLD = "gold"
     ASSISTED = "assisted"
@@ -1072,6 +1077,7 @@ class Match:
     team_ends: tuple[TeamEnd, ...] = ()
     annotation_mode: AnnotationMode = AnnotationMode.GOLD
     source_video_frames: int | None = None
+    source_video_sha256: str | None = None
     date: datetime.date | None = None
 
     def __post_init__(self) -> None:
@@ -1081,6 +1087,9 @@ class Match:
         check_video_frames(self.source_video_frames)
         if self.source_video_frames is not None and self.source_video is None:
             raise ValueError("Source video frames require a recorded source video")
+        check_video_sha256(self.source_video_sha256)
+        if self.source_video_sha256 is not None and self.source_video is None:
+            raise ValueError("Source video sha256 requires a recorded source video")
         check_play_segments(self.play_segments)
         check_calibrations(self.calibrations)
         check_player_anchors(self.player_anchors)
@@ -1145,6 +1154,7 @@ class MatchSummary:
     date: datetime.date | None = field(default=None, kw_only=True)
     annotation_mode: AnnotationMode = field(default=AnnotationMode.GOLD, kw_only=True)
     source_video_frames: int | None = field(default=None, kw_only=True)
+    source_video_sha256: str | None = field(default=None, kw_only=True)
     operator_time: OperatorTimeSummary = field(default_factory=OperatorTimeSummary, kw_only=True)
     franchise_match_id: FranchiseMatchId | None = None
     discipline: Discipline | None = field(default=None, kw_only=True)
@@ -1156,6 +1166,11 @@ class MatchSummary:
     calibrations: tuple[Calibration, ...] = ()
     reviewed: bool = False
     last_worked_at: datetime.datetime | None = None
+
+    def __post_init__(self) -> None:
+        check_video_sha256(self.source_video_sha256)
+        if self.source_video_sha256 is not None and self.source_video is None:
+            raise ValueError("Source video sha256 requires a recorded source video")
 
     @property
     def has_video(self) -> bool:

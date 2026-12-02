@@ -221,6 +221,7 @@ def test_list_jobs_reports_running_and_queued_across_all_services(
             pose_model="fake-pose",
             sample_frames=(),
             detections={},
+            device=DeviceKind.CPU,
         )
 
     monkeypatch.setattr(players_mod, "extract_segment_detections", fake_extract_segment_detections)
@@ -290,7 +291,7 @@ def test_list_jobs_reports_running_and_queued_across_all_services(
         # 3. Player tracking: 1 running, 1 queued.
         seg1 = PlaySegment(0, 30, CameraView.MAIN)
         seg2 = PlaySegment(40, 70, CameraView.MAIN)
-        player_events = current.players.enqueue(m1, video_path, [seg1, seg2], device="cpu")
+        player_events = current.players.enqueue(m1, video_path, None, [seg1, seg2], device="cpu")
         assert player_started.wait(timeout=5.0)
 
         resp = client.get("/api/jobs")

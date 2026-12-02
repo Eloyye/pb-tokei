@@ -398,7 +398,13 @@ _setup_lock = Lock()
 match_write_lock = _setup_lock
 
 
-def set_up_match(log: RallyLog, roster: Roster, *, source_video_frames: int | None = None) -> Match:
+def set_up_match(
+    log: RallyLog,
+    roster: Roster,
+    *,
+    source_video_frames: int | None = None,
+    source_video_sha256: str | None = None,
+) -> Match:
     """Name-based Match setup for TOML Roster Files / CLI in one transaction.
 
     After trimming outer whitespace, an exact name reuses the stored Player, Franchise or
@@ -460,6 +466,7 @@ def set_up_match(log: RallyLog, roster: Roster, *, source_video_frames: int | No
             franchise_match=roster.franchise_match,
             video=roster.video,
             source_video_frames=source_video_frames,
+            source_video_sha256=source_video_sha256,
         )
 
 
@@ -588,6 +595,7 @@ def _finish_match_setup(
     franchise_match: RosterFranchiseMatch | None,
     video: SourceVideo | None = None,
     source_video_frames: int | None = None,
+    source_video_sha256: str | None = None,
 ) -> Match:
     if log.has_match(match_id):
         raise RosterError(f"Match {match_id} already exists")
@@ -649,6 +657,7 @@ def _finish_match_setup(
         date=date,
         source_video=video,
         source_video_frames=source_video_frames,
+        source_video_sha256=source_video_sha256,
     )
     for save in new:
         save()

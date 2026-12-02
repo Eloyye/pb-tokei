@@ -3,6 +3,8 @@ two-layer caching, device selection, HTTP API, and `pb-tokei track` CLI."""
 
 from __future__ import annotations
 
+import os
+import shutil
 import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +24,7 @@ from pb_tokei.annotate import players
 from pb_tokei.annotate.app import create_app
 from pb_tokei.calibration import CourtMapping, Homography, Lens, fit_landmarks
 from pb_tokei.camera_motion import CalibrationSpan, CameraMotion, CameraMotionCache, SpanMotion
+from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import (
     METHOD_VERSION,
     PlayerTrackingCache,
@@ -221,7 +224,9 @@ def test_court_projection_honors_adr_0011_lens_distortion() -> None:
     tracking = solve_match_tracking(
         roster=roster,
         segments=[seg],
-        layer1_by_segment={(0, 8): SegmentDetections(0, 8, 4, "d", "p", samples, dets)},
+        layer1_by_segment={
+            (0, 8): SegmentDetections(0, 8, 4, "d", "p", samples, dets, DeviceKind.CPU)
+        },
         court_mapping=mapping,
         player_anchors=[anchor],
     )
@@ -268,7 +273,9 @@ def test_filters_referees_and_spectators_but_keeps_ernes_and_operator_overrides(
     tracking = solve_match_tracking(
         roster=roster,
         segments=[seg],
-        layer1_by_segment={(0, 20): SegmentDetections(0, 20, 4, "d", "p", samples, dets)},
+        layer1_by_segment={
+            (0, 20): SegmentDetections(0, 20, 4, "d", "p", samples, dets, DeviceKind.CPU)
+        },
         court_mapping=mapping,
         player_anchors=anchors,
     )
@@ -347,7 +354,9 @@ def test_occlusion_cropped_feet_unmapped_and_unanchored_certainty_rules() -> Non
     tracking = solve_match_tracking(
         roster=roster,
         segments=[seg],
-        layer1_by_segment={(0, 100): SegmentDetections(0, 100, 4, "d", "p", samples, dets)},
+        layer1_by_segment={
+            (0, 100): SegmentDetections(0, 100, 4, "d", "p", samples, dets, DeviceKind.CPU)
+        },
         court_mapping=mapping,
         player_anchors=anchors,
     )
@@ -393,7 +402,9 @@ def test_cropped_feet_at_segment_end_yields_unknown() -> None:
     tracking = solve_match_tracking(
         roster=roster,
         segments=[seg],
-        layer1_by_segment={(0, 8): SegmentDetections(0, 8, 4, "d", "p", samples, dets)},
+        layer1_by_segment={
+            (0, 8): SegmentDetections(0, 8, 4, "d", "p", samples, dets, DeviceKind.CPU)
+        },
         court_mapping=mapping,
         player_anchors=[PlayerAnchor(0, a1, AnchorKind.IDENTITY, img.x, max(0.0, img.y - 0.05))],
     )
@@ -453,7 +464,7 @@ def test_live_cross_cut_and_replay_gap_and_team_end_flip() -> None:
             for f in samples
         }
         l1[(seg.start_frame, seg.end_frame)] = SegmentDetections(
-            seg.start_frame, seg.end_frame, 4, "d", "p", samples, dets
+            seg.start_frame, seg.end_frame, 4, "d", "p", samples, dets, DeviceKind.CPU
         )
 
     # Anchor ALL 4 Players ONLY once on frame 20 inside Seg 1 (no team_ends -> seeds Team A near!).
@@ -534,7 +545,9 @@ def test_piecewise_anchor_override_and_manual_position_anchor() -> None:
     tracking = solve_match_tracking(
         roster=roster,
         segments=[seg],
-        layer1_by_segment={(0, 40): SegmentDetections(0, 40, 4, "d", "p", samples, dets)},
+        layer1_by_segment={
+            (0, 40): SegmentDetections(0, 40, 4, "d", "p", samples, dets, DeviceKind.CPU)
+        },
         court_mapping=mapping,
         player_anchors=anchors,
     )
@@ -604,7 +617,9 @@ def test_settled_velocity_and_manual_anchor_rules() -> None:
     tracking = solve_match_tracking(
         roster=roster,
         segments=[seg],
-        layer1_by_segment={(0, 60): SegmentDetections(0, 60, 4, "d", "p", samples, dets)},
+        layer1_by_segment={
+            (0, 60): SegmentDetections(0, 60, 4, "d", "p", samples, dets, DeviceKind.CPU)
+        },
         court_mapping=mapping,
         player_anchors=anchors,
     )
@@ -666,7 +681,8 @@ def test_two_layer_cache_reuses_layer1_on_anchor_and_calibration_edits(tmp_path:
         pose_model=backend.pose_model,
     )
 
-    cache.track_match(video, roster, [seg], [cal], mapping, None, [], [], backend=backend)
+    sha256 = video_sha256(video)
+    cache.track_match(video, sha256, roster, [seg], [cal], mapping, None, [], [], backend=backend)
     calls_after_first = backend.calls
     assert calls_after_first == len(sample_frames_for_segment(0, 12, 4))
 
@@ -677,6 +693,7 @@ def test_two_layer_cache_reuses_layer1_on_anchor_and_calibration_edits(tmp_path:
     tweaked_cal = Calibration(CameraView.MAIN, 0, 4, MAIN.placed(4))
     tracking = cache.track_match(
         video,
+        sha256,
         roster,
         [seg],
         [tweaked_cal],
@@ -697,10 +714,37 @@ def test_two_layer_cache_reuses_layer1_on_anchor_and_calibration_edits(tmp_path:
         pose_model=backend.pose_model,
     )
     rebuilt = v2_cache.track_match(
-        video, roster, [seg], [cal], mapping, None, [anchor], [], backend=backend
+        video, sha256, roster, [seg], [cal], mapping, None, [anchor], [], backend=backend
     )
     assert backend.calls == calls_after_first * 2
     assert positions_at(rebuilt, 4)[a1].position.certainty is Certainty.OBSERVED
+
+
+def test_layer1_cache_follows_video_content_not_path_or_mtime(tmp_path: Path) -> None:
+    video = tmp_path / "match.60fps.mp4"
+    _write_dummy_video(video, n_frames=16)
+    seg = PlaySegment(0, 12, CameraView.MAIN)
+    backend = _FakeVisionBackend(device=DeviceKind.MPS)
+    cache = PlayerTrackingCache(
+        tmp_path / "cache", detector_model=backend.detector_model, pose_model=backend.pose_model
+    )
+    cache.get_or_extract_layer1(video, video_sha256(video), seg, backend)
+    calls = backend.calls
+
+    # A renamed copy elsewhere, with another mtime, reuses the cached detections.
+    copy = tmp_path / "elsewhere" / "renamed.mp4"
+    copy.parent.mkdir()
+    shutil.copyfile(video, copy)
+    os.utime(copy, ns=(1, 1))
+    hit = cache.get_or_extract_layer1(copy, video_sha256(copy), seg, backend)
+    assert backend.calls == calls
+    assert hit.device is DeviceKind.MPS
+    os.utime(video, ns=(2, 2))
+    assert cache.has_layer1(video_sha256(video), seg)
+
+    other = tmp_path / "other.60fps.mp4"
+    _write_dummy_video(other, n_frames=17)
+    assert not cache.has_layer1(video_sha256(other), seg)
 
 
 def test_select_device_picks_cuda_mps_cpu_and_validates_overrides(
@@ -956,8 +1000,8 @@ def test_partial_layer1_decode_raises_and_is_not_cached(tmp_path: Path) -> None:
     backend = _FakeVisionBackend(detector_model="fake-d", pose_model="fake-p")
 
     with pytest.raises(PlayerTrackingError, match="failed to decode|ended early"):
-        cache.get_or_extract_layer1(video, seg, backend)
-    assert not cache.has_layer1(video, seg)
+        cache.get_or_extract_layer1(video, video_sha256(video), seg, backend)
+    assert not cache.has_layer1(video_sha256(video), seg)
 
 
 def test_player_tracking_queue_orders_and_cancels_across_matches(
@@ -1129,11 +1173,11 @@ def test_player_tracking_prepends_batch_in_request_order(tmp_path: Path) -> None
     batch = [third, first, second]
     segments = [running, waiting, first, second, third]
     try:
-        service.enqueue(match_id, video, [running, waiting], device="auto")
+        service.enqueue(match_id, video, None, [running, waiting], device="auto")
         assert backend.started.wait(timeout=5)
-        service.enqueue(match_id, video, batch, device="auto", front=True)
+        service.enqueue(match_id, video, None, batch, device="auto", front=True)
 
-        queue = service.status(match_id, video, segments, set(segments)).queue
+        queue = service.status(match_id, video, None, segments, set(segments)).queue
         assert [item.start_frame for item in queue] == [
             segment.start_frame for segment in [running, *batch, waiting]
         ]
@@ -1331,8 +1375,8 @@ def test_player_tracking_rally_log_switch_drains_old_worker(tmp_path: Path) -> N
 
         assert switch.result(timeout=5).json()["path"] == str(next_db)
         assert active.done.is_set()
-        assert not old_log.players.cache.has_layer1(video, segment)
-        assert not old_log.players.cache.has_layer1(video, waiting)
+        assert not old_log.players.cache.has_layer1(video_sha256(video), segment)
+        assert not old_log.players.cache.has_layer1(video_sha256(video), waiting)
         assert client.get(f"/api/matches/{next_match}/player-tracking").json()["queue"] == []
 
 
@@ -1363,7 +1407,8 @@ def test_player_tracking_match_delete_cancels_its_items(tmp_path: Path) -> None:
         assert client.get(f"/api/matches/{other_match}/player-tracking").json()["queue"] == []
         assert (
             service.tracked_segments(
-                video, [PlaySegment(0, 16, CameraView.MAIN), PlaySegment(20, 36, CameraView.MAIN)]
+                video_sha256(video),
+                [PlaySegment(0, 16, CameraView.MAIN), PlaySegment(20, 36, CameraView.MAIN)],
             )
             == 0
         )
@@ -1384,6 +1429,8 @@ def test_cli_track_command_runs_engine_and_handles_errors(
     assert "Tracked 2 Play Segments" in out
     assert "CPU" in out
     assert fake_backend.calls > 0
+    with RallyLog.open(db) as log:
+        assert log.get_match_summary(match_id).source_video_sha256 == video_sha256(conv)
 
     # Missing match returns exit code 1 with clear message.
     bad_code = main(
@@ -1453,7 +1500,9 @@ def test_settled_inferred_certainty_during_brief_occlusion() -> None:
     tracking = solve_match_tracking(
         roster=roster,
         segments=[seg],
-        layer1_by_segment={(0, 40): SegmentDetections(0, 40, 4, "d", "p", samples, dets)},
+        layer1_by_segment={
+            (0, 40): SegmentDetections(0, 40, 4, "d", "p", samples, dets, DeviceKind.CPU)
+        },
         court_mapping=mapping,
         player_anchors=[PlayerAnchor(0, a1, AnchorKind.IDENTITY, img.x, max(0.0, img.y - 0.05))],
     )
@@ -1517,8 +1566,8 @@ def test_suppresses_same_person_partial_duplicate_and_prefers_cut_frame_tracklet
         roster=roster,
         segments=[seg1, seg2],
         layer1_by_segment={
-            (0, 16): SegmentDetections(0, 16, 4, "d", "p", s1_samples, s1_dets),
-            (17, 45): SegmentDetections(17, 45, 4, "d", "p", s2_samples, s2_dets),
+            (0, 16): SegmentDetections(0, 16, 4, "d", "p", s1_samples, s1_dets, DeviceKind.CPU),
+            (17, 45): SegmentDetections(17, 45, 4, "d", "p", s2_samples, s2_dets, DeviceKind.CPU),
         },
         court_mapping=mapping,
         player_anchors=[PlayerAnchor(0, a1, AnchorKind.IDENTITY, img.x, max(0.0, img.y - 0.05))],

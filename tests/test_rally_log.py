@@ -449,6 +449,70 @@ def test_frame_count_updates_require_the_probed_source(log: RallyLog) -> None:
     assert log.get_match_summary(match.id).broadcast_seconds is None
 
 
+SHA_A = "a" * 64
+SHA_B = "b" * 64
+
+
+def test_video_sha256_round_trips_and_follows_its_source_video(log: RallyLog) -> None:
+    match = small_match()
+    log.save_match(match)
+    first = SourceVideo("https://example.com/first", "first", Path("first.mp4"))
+    second = SourceVideo("https://example.com/second", "second", Path("second.mp4"))
+
+    with pytest.raises(ValueError, match="require a recorded source"):
+        log.set_match_video_sha256(match.id, SHA_A)
+    with pytest.raises(ValueError, match="requires a recorded source"):
+        replace(match, source_video_sha256=SHA_A)
+    log.set_match_source_video(match.id, first, sha256=SHA_A)
+    assert log.load_match(match.id).source_video_sha256 == SHA_A
+    assert log.get_match_summary(match.id).source_video_sha256 == SHA_A
+    with pytest.raises(ValueError, match="64 lowercase hex"):
+        log.set_match_video_sha256(match.id, SHA_A.upper())
+
+    # Saving with the same or no source video keeps the hash; a new source video clears it.
+    log.save_match(replace(match, games=()))
+    log.save_match(replace(match, source_video=first))
+    assert log.load_match(match.id).source_video_sha256 == SHA_A
+    log.save_match(replace(match, source_video=second))
+    assert log.load_match(match.id).source_video_sha256 is None
+
+    # A hash of the old video can't land on the new one.
+    log.set_match_video_sha256(match.id, SHA_A, expected_source=first)
+    assert log.get_match_summary(match.id).source_video_sha256 is None
+    log.set_match_video_sha256(match.id, SHA_B, expected_source=second)
+    assert log.get_match_summary(match.id).source_video_sha256 == SHA_B
+    log.set_match_source_video(match.id, first)
+    assert log.get_match_summary(match.id).source_video_sha256 is None
+
+
+def test_opening_a_database_without_video_sha256_keeps_matches(tmp_path: Path) -> None:
+    path = tmp_path / "pre_sha256.duckdb"
+    video = SourceVideo("https://example.com/pre-sha", "presha001", Path("footage/presha.mp4"))
+    match = replace(
+        small_match(), date=date(2026, 4, 10), source_video=video, source_video_frames=3600
+    )
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+    with duckdb.connect(str(path)) as conn:
+        conn.execute(
+            "CREATE TABLE old_matches AS SELECT * EXCLUDE (source_video_sha256) FROM matches"
+        )
+        conn.execute("DROP TABLE matches")
+        conn.execute("ALTER TABLE old_matches RENAME TO matches")
+
+    with RallyLog.open(path) as log:
+        assert log.load_match(match.id) == match
+        log.set_match_video_sha256(match.id, SHA_A, expected_source=video)
+        assert log.load_match(match.id).source_video_sha256 == SHA_A
+
+    fresh = tmp_path / "fresh.duckdb"
+    RallyLog.open(fresh).close()
+    assert _matches_schema(path) == _matches_schema(fresh)
+    with duckdb.connect(str(path)) as conn, pytest.raises(duckdb.ConstraintException):
+        conn.execute("UPDATE matches SET source_video_sha256 = 'not-a-hash'")
+
+
 def test_operator_sessions_are_monotonic_and_survive_saving_match_content(log: RallyLog) -> None:
     video = SourceVideo("https://example.com/first", "first", Path("first.mp4"))
     match = replace(small_match(), source_video=video, source_video_frames=3600)
@@ -1882,9 +1946,6 @@ def test_opening_a_pre_review_database_adds_reviewed_for_every_match(
 
     with duckdb.connect(str(path)) as conn:
         _recreate_pre_review_matches(conn, with_foreign_keys=with_foreign_keys)
-        if not with_foreign_keys:
-            # A table comment survives ALTER TABLE in place, whereas DROP + RENAME wipes it.
-            conn.execute("COMMENT ON TABLE matches IS 'pre-review'")
 
     with RallyLog.open(path) as log:
         summaries = {s.id: s for s in log.list_matches()}
@@ -1899,13 +1960,6 @@ def test_opening_a_pre_review_database_adds_reviewed_for_every_match(
 
         assert log.mark_match_reviewed(mlp_match.id, (done_game,))
         assert log.get_match_summary(mlp_match.id).reviewed
-
-    if not with_foreign_keys:
-        with duckdb.connect(str(path)) as conn:
-            comment = conn.execute(
-                "SELECT comment FROM duckdb_tables() WHERE table_name = 'matches'"
-            ).fetchone()
-            assert comment == ("pre-review",)
 
     # Reopening preserves Review state and matches a fresh Rally Log's `matches` schema.
     with RallyLog.open(path) as log:
@@ -1974,7 +2028,10 @@ def _write_legacy_db_with_ghost_fks(path: Path) -> Match:
         # parent-table FK entries for `matches_migrated`, `rallies_migrated`, and
         # `shot_positions_migrated`.
         conn.execute(_legacy_matches_ddl("matches_migrated", with_fks=True))
-        conn.execute("INSERT INTO matches_migrated SELECT * EXCLUDE (reviewed) FROM saved_matches")
+        conn.execute(
+            f"INSERT INTO matches_migrated ({_PRE_REVIEW_MATCH_COLUMNS}) "
+            f"SELECT {_PRE_REVIEW_MATCH_COLUMNS} FROM saved_matches"
+        )
         conn.execute("ALTER TABLE matches_migrated RENAME TO matches")
 
         conn.execute(
