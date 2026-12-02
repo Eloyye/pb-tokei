@@ -1,4 +1,7 @@
+import hashlib
 import json
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -18,12 +21,14 @@ from pb_tokei.annotate.app import CalibrationOut, create_app
 from pb_tokei.annotate.frontend import source_hash, stamp_bundle
 from pb_tokei.annotate.motion import CameraMotionStatus
 from pb_tokei.camera_motion import default_cache_dir
+from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import (
     PlayerTrackingCache,
     SegmentDetections,
     default_player_cache_dir,
     sample_frames_for_segment,
 )
+from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import (
     AnnotationMode,
     Calibration,
@@ -1739,7 +1744,7 @@ def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
     cache = PlayerTrackingCache(default_player_cache_dir(db))
     for done, segment in enumerate([main_seg, side_seg], start=1):
         cache.put_layer1(
-            video,
+            video_sha256(video),
             segment,
             SegmentDetections(
                 start_frame=segment.start_frame,
@@ -1749,9 +1754,41 @@ def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
                 pose_model=cache.pose_model,
                 sample_frames=sample_frames_for_segment(segment.start_frame, segment.end_frame),
                 detections={},
+                device=DeviceKind.CPU,
             ),
         )
         assert progress() == (2, 2, done)
+
+
+def test_listing_fills_a_missing_video_sha256_in_the_background(
+    client: TestClient, db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    match_id = add_match(db)
+    original = footage(tmp_path, converted=True)
+    set_video(db, match_id, original)
+    release = threading.Event()
+
+    def slow_sha256(path: Path) -> str:
+        assert release.wait(timeout=5)
+        return video_sha256(path)
+
+    monkeypatch.setattr("pb_tokei.annotate.app.video_sha256", slow_sha256)
+
+    # The listing answers while the hash is still being worked out.
+    [listed] = client.get("/api/matches").json()
+    assert listed["video_status"] == "ready"
+    with RallyLog.open(db) as log:
+        assert log.get_match_summary(match_id).source_video_sha256 is None
+
+    release.set()
+    expected = hashlib.sha256(VIDEO_BYTES).hexdigest()
+    deadline = time.monotonic() + 5
+    while True:
+        with RallyLog.open(db) as log:
+            if log.get_match_summary(match_id).source_video_sha256 == expected:
+                break
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
 
 
 def test_calibrate_progress_uses_only_cached_off_reference_registrations(
