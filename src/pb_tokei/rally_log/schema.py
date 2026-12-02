@@ -141,7 +141,6 @@ def _migrate_matches(db: duckdb.DuckDBPyConnection) -> None:
             "source_video_id",
             "source_video_path",
             "source_video_frames",
-            "source_video_sha256",
             "annotation_mode",
             "reviewed",
         )
