@@ -18,7 +18,12 @@ import duckdb
 from pydantic import BaseModel
 
 from pb_tokei.camera_motion import video_frame_count
-from pb_tokei.convert import ConvertProgress, FootageConversionError, convert_footage
+from pb_tokei.convert import (
+    ConvertProgress,
+    FootageConversionError,
+    convert_footage,
+    video_sha256,
+)
 from pb_tokei.footage import (
     DEFAULT_FOOTAGE_DIR,
     CommandCancelledError,
@@ -393,17 +398,19 @@ class FootageJobService:
                 raise CommandCancelledError("Footage job cancelled")
 
             frames = video_frame_count(converted.output_path)
-            if frames is not None:
+            sha256 = video_sha256(converted.output_path)
 
-                def record_frames(log: RallyLog) -> None:
-                    source = recorded or log.get_match_summary(job.match_id).source_video
-                    if (
-                        source is not None
-                        and resolve_video_path(source.path, self._db_file) == source_path
-                    ):
+            def record_converted(log: RallyLog) -> None:
+                source = recorded or log.get_match_summary(job.match_id).source_video
+                if (
+                    source is not None
+                    and resolve_video_path(source.path, self._db_file) == source_path
+                ):
+                    if frames is not None:
                         log.set_match_video_frames(job.match_id, frames, expected_source=source)
+                    log.set_match_video_sha256(job.match_id, sha256, expected_source=source)
 
-                self._write_match(job, record_frames)
+            self._write_match(job, record_converted)
 
             with self._lock:
                 if self._jobs.get(job.match_id) is job:

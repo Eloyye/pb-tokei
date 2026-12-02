@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -464,8 +465,11 @@ def test_failure_mid_conversion_leaves_source_video_recorded_and_retries_convert
     _wait_until(lambda: client.get(f"/api/matches/{match_id}/footage").json()["state"] == "idle")
 
     assert len(runner.download_calls) == dl_count_before
+    converted = tmp_path / "footage" / f"{_video_id_for_url(URL_A)}.60fps.mp4"
     with RallyLog.open(db) as log:
-        assert log.load_match(match_id).source_video_frames == 6000
+        match = log.load_match(match_id)
+        assert match.source_video_frames == 6000
+        assert match.source_video_sha256 == hashlib.sha256(converted.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("convert_only", [False, True])
@@ -509,6 +513,7 @@ def test_conversion_keeps_the_frame_count_of_a_replaced_source(
             match = log.load_match(match_id)
             assert match.source_video == replacement
             assert match.source_video_frames == 1200
+            assert match.source_video_sha256 is None
     finally:
         service.close()
 
