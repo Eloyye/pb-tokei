@@ -13,11 +13,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
 
 import duckdb
 from pydantic import BaseModel
 
+from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.camera_motion import video_frame_count
 from pb_tokei.convert import ConvertProgress, FootageConversionError, convert_footage
 from pb_tokei.footage import (
@@ -188,8 +188,8 @@ class FootageJobService:
                 return _idle_out(cookies)
             return self._to_out_locked(job, cookies)
 
-    def active_jobs(self) -> list[tuple[MatchId, str, Literal["running", "queued"]]]:
-        jobs: list[tuple[MatchId, str, Literal["running", "queued"]]] = []
+    def active_jobs(self) -> list[ActiveJob]:
+        jobs: list[ActiveJob] = []
         with self._lock:
             active = self._active
             if (
@@ -202,13 +202,25 @@ class FootageJobService:
                     if active.state is FootageJobState.DOWNLOADING
                     else "Converting footage"
                 )
-                jobs.append((active.match_id, label, "running"))
+                jobs.append(
+                    ActiveJob(
+                        match_id=active.match_id,
+                        label=label,
+                        state=BackgroundJobState.RUNNING,
+                    )
+                )
             for job in self._queue:
                 if not job.cancel.is_set():
                     label = (
                         "Convert footage" if job.convert_source is not None else "Download footage"
                     )
-                    jobs.append((job.match_id, label, "queued"))
+                    jobs.append(
+                        ActiveJob(
+                            match_id=job.match_id,
+                            label=label,
+                            state=BackgroundJobState.QUEUED,
+                        )
+                    )
         return jobs
 
     def enqueue(

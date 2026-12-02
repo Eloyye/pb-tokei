@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
+from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.player_tracking import (
@@ -292,27 +293,27 @@ class PlayerTrackingService:
             return 0
         return sum(self._cache.has_layer1(video_path, segment) for segment in segments)
 
-    def active_jobs(self) -> list[tuple[MatchId, str, Literal["running", "queued"]]]:
-        jobs: list[tuple[MatchId, str, Literal["running", "queued"]]] = []
+    def active_jobs(self) -> list[ActiveJob]:
+        jobs: list[ActiveJob] = []
         with self._lock:
             running = self._running
             if running is not None and not running.cancel.is_set():
                 seg = running.segment
                 jobs.append(
-                    (
-                        running.match_id,
-                        f"Player tracking ({seg.start_frame}-{seg.end_frame})",
-                        "running",
+                    ActiveJob(
+                        match_id=running.match_id,
+                        label=f"Player tracking ({seg.start_frame}-{seg.end_frame})",
+                        state=BackgroundJobState.RUNNING,
                     )
                 )
             for item in self._waiting:
                 if not item.cancel.is_set():
                     seg = item.segment
                     jobs.append(
-                        (
-                            item.match_id,
-                            f"Player tracking ({seg.start_frame}-{seg.end_frame})",
-                            "queued",
+                        ActiveJob(
+                            match_id=item.match_id,
+                            label=f"Player tracking ({seg.start_frame}-{seg.end_frame})",
+                            state=BackgroundJobState.QUEUED,
                         )
                     )
         return jobs

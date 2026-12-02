@@ -282,7 +282,7 @@ def test_list_jobs_reports_running_and_queued_across_all_services(
             lambda: (
                 motion_active_count == 2
                 and len(current.motion.active_jobs()) == 3
-                and sum(1 for _, _, st in current.motion.active_jobs() if st == "running") == 2
+                and sum(1 for job in current.motion.active_jobs() if job.state == "running") == 2
             ),
             message="2 running and 1 queued camera motion jobs",
         )
@@ -714,9 +714,9 @@ def test_stream_subprocess_cancels_child_that_closed_stdio_before_exiting(tmp_pa
         f"""
         import os, time
         from pathlib import Path
-        Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding="utf-8")
         os.close(1)
         os.close(2)
+        Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding="utf-8")
         time.sleep(60)
         """
     )
@@ -732,8 +732,23 @@ def test_stream_subprocess_cancels_child_that_closed_stdio_before_exiting(tmp_pa
 
     t = threading.Thread(target=trigger_cancel, daemon=True)
     t.start()
+    started = time.monotonic()
     with pytest.raises(CommandCancelledError):
         stream_subprocess([sys.executable, "-c", script], cancel=cancel)
+    assert time.monotonic() - started < 5.0
     t.join(timeout=5.0)
     child_pid = int(pid_file.read_text(encoding="utf-8").strip())
     assert _pid_is_gone(child_pid)
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+@pytest.mark.parametrize("with_cancel", [False, True])
+def test_stream_subprocess_reaps_child_that_closed_stdio_and_exited(
+    exit_code: int, with_cancel: bool
+) -> None:
+    script = (
+        f"import os, sys, time; os.close(1); os.close(2); time.sleep(0.2); sys.exit({exit_code})"
+    )
+    cancel = threading.Event() if with_cancel else None
+    result = stream_subprocess([sys.executable, "-c", script], cancel=cancel)
+    assert result.returncode == exit_code

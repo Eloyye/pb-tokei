@@ -9,10 +9,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
 
 from pydantic import BaseModel
 
+from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.calibration import CourtMapping, Lens, Matrix, assess
 from pb_tokei.camera_motion import (
     CameraMotionCache,
@@ -109,11 +109,16 @@ class CameraMotionFramesOut(BaseModel):
     unmapped: list[bool]
 
 
+class _JobPhase(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+
+
 @dataclass
 class _JobState:
     signature: str
-    running: bool = False
-    active: bool = False
+    phase: _JobPhase = _JobPhase.DONE
     error: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
@@ -151,12 +156,20 @@ class CameraMotionService:
             if job is not None:
                 job.cancel.set()
 
-    def active_jobs(self) -> list[tuple[MatchId, str, Literal["running", "queued"]]]:
+    def active_jobs(self) -> list[ActiveJob]:
         with self._lock:
             return [
-                (match_id, "Camera motion", "running" if job.active else "queued")
+                ActiveJob(
+                    match_id=match_id,
+                    label="Camera motion",
+                    state=(
+                        BackgroundJobState.RUNNING
+                        if job.phase is _JobPhase.RUNNING
+                        else BackgroundJobState.QUEUED
+                    ),
+                )
                 for match_id, job in self._jobs.items()
-                if job.running and not job.cancel.is_set()
+                if job.phase is not _JobPhase.DONE and not job.cancel.is_set()
             ]
 
     @property
@@ -264,7 +277,7 @@ class CameraMotionService:
         with self._lock:
             job = self._jobs.get(match_id)
             same_sig = job is not None and job.signature == sig
-            running = same_sig and job.running
+            running = same_sig and job.phase is not _JobPhase.DONE
             job_error = job.error if same_sig else None
 
         if running:
@@ -313,12 +326,16 @@ class CameraMotionService:
         started: _JobState | None = None
         with self._lock:
             existing = self._jobs.get(match_id)
-            if existing is not None and existing.running and existing.signature == sig:
+            if (
+                existing is not None
+                and existing.phase is not _JobPhase.DONE
+                and existing.signature == sig
+            ):
                 reused = existing
             elif not self._closed:
-                if existing is not None and existing.running:
+                if existing is not None and existing.phase is not _JobPhase.DONE:
                     existing.cancel.set()
-                started = _JobState(signature=sig, running=True)
+                started = _JobState(signature=sig, phase=_JobPhase.QUEUED)
                 self._jobs[match_id] = started
 
         if reused is not None:
@@ -355,7 +372,7 @@ class CameraMotionService:
                 with self._lock:
                     if state.cancel.is_set():
                         return
-                    state.active = True
+                    state.phase = _JobPhase.RUNNING
                 self._cache.track_match(video_path, segments, calibrations, cancel=state.cancel)
         except TrackingCancelledError:
             pass
@@ -363,8 +380,7 @@ class CameraMotionService:
             error = str(exc)
         finally:
             with self._lock:
-                state.active = False
-                state.running = False
+                state.phase = _JobPhase.DONE
                 if self._jobs.get(match_id) is state:
                     state.error = error
                 state.done.set()

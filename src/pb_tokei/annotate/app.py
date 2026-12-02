@@ -36,6 +36,7 @@ from pb_tokei.annotate.footage_jobs import (
 )
 from pb_tokei.annotate.frontend import STATIC_DIR
 from pb_tokei.annotate.games import GameIO, frames_in, games_from_domain
+from pb_tokei.annotate.jobs import BackgroundJobKind, BackgroundJobOut
 from pb_tokei.annotate.match_setup import (
     CreatedMatchOut,
     CreateMatchIn,
@@ -203,26 +204,6 @@ class VideoStatus(StrEnum):
     NONE = "none"
     NOT_CONVERTED = "not_converted"
     READY = "ready"
-
-
-class BackgroundJobKind(StrEnum):
-    FOOTAGE = "footage"
-    CAMERA_MOTION = "camera_motion"
-    PLAYER_TRACKING = "player_tracking"
-
-
-class BackgroundJobState(StrEnum):
-    RUNNING = "running"
-    QUEUED = "queued"
-
-
-class BackgroundJobOut(BaseModel):
-    """One active or queued background job across footage, camera motion, and player tracking."""
-
-    kind: BackgroundJobKind
-    match_id: UUID
-    label: str
-    state: BackgroundJobState
 
 
 class RecentRallyLogOut(BaseModel):
@@ -1054,13 +1035,13 @@ def create_app(
             (BackgroundJobKind.CAMERA_MOTION, current.motion.active_jobs()),
             (BackgroundJobKind.PLAYER_TRACKING, current.players.active_jobs()),
         ):
-            for match_id, label, state in items:
+            for item in items:
                 jobs.append(
                     BackgroundJobOut(
                         kind=kind,
-                        match_id=match_id,
-                        label=label,
-                        state=BackgroundJobState(state),
+                        match_id=item.match_id,
+                        label=item.label,
+                        state=item.state,
                     )
                 )
         return jobs
