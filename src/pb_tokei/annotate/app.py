@@ -675,7 +675,8 @@ class _VideoHasher:
                 path = next(iter(self._waiting))
                 match_id, source_video = self._waiting.pop(path)
                 self._running = path
-            with suppress(OSError):
+            # Best effort: a failure must not stop the worker, and the next read asks again.
+            with suppress(Exception):
                 self._record(match_id, source_video, video_sha256(path))
 
 
