@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -112,6 +113,7 @@ class CameraMotionFramesOut(BaseModel):
 class _JobState:
     signature: str
     running: bool = False
+    active: bool = False
     error: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
@@ -148,6 +150,14 @@ class CameraMotionService:
             job = self._jobs.pop(match_id, None)
             if job is not None:
                 job.cancel.set()
+
+    def active_jobs(self) -> list[tuple[MatchId, str, Literal["running", "queued"]]]:
+        with self._lock:
+            return [
+                (match_id, "Camera motion", "running" if job.active else "queued")
+                for match_id, job in self._jobs.items()
+                if job.running and not job.cancel.is_set()
+            ]
 
     @property
     def cache(self) -> CameraMotionCache:
@@ -342,14 +352,18 @@ class CameraMotionService:
         error: str | None = None
         try:
             with self._slots:
-                if not state.cancel.is_set():
-                    self._cache.track_match(video_path, segments, calibrations, cancel=state.cancel)
+                with self._lock:
+                    if state.cancel.is_set():
+                        return
+                    state.active = True
+                self._cache.track_match(video_path, segments, calibrations, cancel=state.cancel)
         except TrackingCancelledError:
             pass
         except Exception as exc:
             error = str(exc)
         finally:
             with self._lock:
+                state.active = False
                 state.running = False
                 if self._jobs.get(match_id) is state:
                     state.error = error

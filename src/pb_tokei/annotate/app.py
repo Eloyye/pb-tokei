@@ -205,6 +205,26 @@ class VideoStatus(StrEnum):
     READY = "ready"
 
 
+class BackgroundJobKind(StrEnum):
+    FOOTAGE = "footage"
+    CAMERA_MOTION = "camera_motion"
+    PLAYER_TRACKING = "player_tracking"
+
+
+class BackgroundJobState(StrEnum):
+    RUNNING = "running"
+    QUEUED = "queued"
+
+
+class BackgroundJobOut(BaseModel):
+    """One active or queued background job across footage, camera motion, and player tracking."""
+
+    kind: BackgroundJobKind
+    match_id: UUID
+    label: str
+    state: BackgroundJobState
+
+
 class RecentRallyLogOut(BaseModel):
     """A Rally Log opened before; `exists` is false once its file has gone (moved, deleted, or
     on a drive that isn't mounted)."""
@@ -643,8 +663,8 @@ class _OpenRallyLog:
 
     def close(self) -> None:
         self.motion.close()
-        self.players.close()
         self.footage.close()
+        self.players.close()
 
     def video(self, source_video: SourceVideo | None) -> _VideoState:
         return _VideoState(source_video, self.db_file)
@@ -1021,6 +1041,29 @@ def create_app(
     @app.get("/api/rally-log", operation_id="getRallyLog")
     def get_rally_log() -> RallyLogOut:
         return rally_log_out()
+
+    @app.get("/api/jobs", operation_id="listJobs")
+    def list_jobs(response: Response) -> list[BackgroundJobOut]:
+        response.headers["Cache-Control"] = "no-store"
+        current = rally_logs.current
+        if current is None:
+            return []
+        jobs: list[BackgroundJobOut] = []
+        for kind, items in (
+            (BackgroundJobKind.FOOTAGE, current.footage.active_jobs()),
+            (BackgroundJobKind.CAMERA_MOTION, current.motion.active_jobs()),
+            (BackgroundJobKind.PLAYER_TRACKING, current.players.active_jobs()),
+        ):
+            for match_id, label, state in items:
+                jobs.append(
+                    BackgroundJobOut(
+                        kind=kind,
+                        match_id=match_id,
+                        label=label,
+                        state=BackgroundJobState(state),
+                    )
+                )
+        return jobs
 
     @app.post("/api/rally-log", operation_id="openRallyLog")
     def open_rally_log(body: OpenRallyLogIn) -> RallyLogOut:

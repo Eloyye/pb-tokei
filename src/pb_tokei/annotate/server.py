@@ -26,6 +26,7 @@ def serve(
     *,
     port: int,
     open_browser: bool,
+    exit_with_parent: bool = False,
     static_dir: Path | None = None,
     web_dir: Path | None = None,
     on_started: Callable[[], object] | None = None,
@@ -51,12 +52,33 @@ def serve(
             daemon=True,
         )
         watcher.start()
+    if exit_with_parent:
+        threading.Thread(
+            target=_watch_parent_stdin,
+            args=(server,),
+            daemon=True,
+        ).start()
     try:
         server.run()
     finally:
         if watcher is not None:
             server.should_exit = True
             watcher.join(timeout=2.0)
+
+
+def _watch_parent_stdin(server: uvicorn.Server) -> None:
+    try:
+        if sys.stdin is None:
+            return
+        stream = getattr(sys.stdin, "buffer", sys.stdin)
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                return
+    except OSError, ValueError:
+        return
+    finally:
+        server.should_exit = True
 
 
 def _after_start(
