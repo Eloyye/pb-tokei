@@ -37,8 +37,8 @@ A clickable prototype with sample data and working keys lives in [design/annotat
 
 - **Top bar.** Holds the brand, a breadcrumb (`Home › Tournament › Teams`), the workspace tabs in the center, and on the right the open Rally Log's filename (full path on hover; click it to switch Rally Log, see below) and the **Settings** gear next to the `?` button. Settings opens a dialog over the current page and applies changes live. There is no menu bar. The active workspace uses the accent color and an underline.
 - **Panels** have a 28 px header with tab labels, and are separated by 4 px gutters. The panel last clicked gets a 1 px accent outline (Premiere's focused panel).
-- **Resizing.** Three splitters set the right column width, bottom row height, and Rallies panel width. Sizes are remembered per browser in `localStorage`.
-- **Panel swap.** In Annotate and Review, click **⇄** in either the Court or Monitor header or press backtick (`` ` ``) to put the Court in the wide left slot and the Monitor above the Inspector. The browser remembers the swap. Calibrate always shows the Monitor in the wide slot.
+- **Resizing.** Three splitters set the right column width, bottom row height, and Rallies panel width. Sizes are stored per browser in Settings.
+- **Panel swap.** In Annotate and Review, click **⇄** in either the Court or Monitor header or press backtick (`` ` ``) to put the Court in the wide left slot and the Monitor above the Inspector. Settings stores the swap per browser. Calibrate always shows the Monitor in the wide slot.
 - **Status bar** (24 px), left to right:
   - save state
   - the last action or hint
@@ -121,7 +121,7 @@ Playback pauses at the selected Rally's end frame when playback started at or be
 
 ## Court diagram
 
-A top-down Court with an orientation toggle in its header. The browser remembers the orientation for each slot. The side slot starts vertical, with the Main View camera's near end at the bottom and Team names above and below. The wide slot starts horizontal, with the near end on the right, the camera's left sideline at the bottom, and Team names to the left and right. The Zone labels and 12 ft ticks move to the top and bottom edges.
+A top-down Court with an orientation toggle in its header. Settings stores the orientation for each slot per browser. The side slot starts vertical, with the Main View camera's near end at the bottom and Team names above and below. The wide slot starts horizontal, with the near end on the right, the camera's left sideline at the bottom, and Team names to the left and right. The Zone labels and 12 ft ticks move to the top and bottom edges.
 
 - Scroll or pinch on a trackpad to zoom around the pointer, up to 8×. Hold `Space` and drag or drag with the middle mouse button to pan. Click **Fit** or double-click the surround outside the court lines to show the whole playing area. The zoom and pan reset when you switch Matches. These controls also work in Calibrate → Players.
 - The diagram draws the 32 × 64 ft playing area around the court (32 ft from the net, 16 ft from the centre line). A Player tracked beyond that area is drawn at its edge, and their dot's title gives the real position. Dots, labels, and line widths keep their size while you zoom.
@@ -317,7 +317,7 @@ Every change autosaves at once through the API. There is no Save button. The sta
 
 The shortcuts below are defaults. Rebind shortcuts in **Settings → Keyboard**. `Esc`, `Tab`, `Shift+Tab`, `?`, and undo and redo are locked. Mouse and trackpad gestures are fixed. The default playback bindings avoid plain letters and digits. Settings warns if you bind playback to a plain letter or digit or move a Shot-entry action off one. You can keep the change once any conflict is resolved.
 
-This is the Annotate and Review keymap. **Today** marks the inputs that work in the current app (✓). The remaining shortcuts are planned with the Assisted Annotation review (#30). Calibrate's own keys are under [Workspaces](#workspaces). The in-app `?` sheet lists live bindings, Court and Timeline gestures, and the Soft/Hard checklist. Context menus and tooltips also show live bindings. In the Settings keymap, bindings without Shift match the character (`event.key`). Bindings with Shift match the physical key (`event.code`), so `Shift+2` works on any layout. See [ADR 0019](adr/0019-settings-are-per-browser.md) for the Calibrate migration.
+This is the Annotate and Review keymap. **Today** marks the inputs that work in the current app (✓). The remaining shortcuts are planned with the Assisted Annotation review (#30). Calibrate's own keys are under [Workspaces](#workspaces). The in-app `?` sheet lists live bindings, Court and Timeline gestures, and the Soft/Hard checklist. Context menus and tooltips also show live bindings. In the Settings keymap, bindings without Shift match the character (`event.key`). Bindings with Shift match the physical key (`event.code`), so `Shift+2` works on any layout. Calibrate's `Shift+I` and `Shift+O` move from character matching to physical keys when they join the keymap registry. See [ADR 0019](adr/0019-settings-are-per-browser.md).
 
 | Action | Input | Today |
 |---|---|---|
