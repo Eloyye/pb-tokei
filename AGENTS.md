@@ -2,6 +2,12 @@
 
 ## Agent skills
 
+### pstack
+
+When a pstack skill reads or writes model settings in Codex, Claude Code, or Antigravity, use `docs/agents/pstack-models.md` as its settings file for this project.
+
+In Antigravity, use the native `self` subagent for pstack roles set to `inherit-parent`. When pstack calls `/swarm`, load `.agents/skills/swarm/SKILL.md` to run pstack’s swarm workflow.
+
 ### Issue tracker
 
 Issues are tracked in GitHub Issues (Eloyye/pb-tokei) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
