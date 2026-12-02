@@ -63,7 +63,7 @@ export interface CourtPlayerDot {
   y: number | null;
   certainty: Certainty;
   selected?: boolean;
-  /** The selected Shot's hitter: drawn with a white ring. */
+  /** The selected Shot's hitter: drawn with a contrasting ring. */
   hitter?: boolean;
 }
 

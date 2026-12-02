@@ -1,9 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
+    <script>
+      (() => {
+        try {
+          const settings = JSON.parse(localStorage.getItem("pb-tokei:settings"));
+          if (settings?.version !== 1) return;
+          const light =
+            settings.theme === "light" ||
+            (settings.theme === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+          if (light) {
+            document.documentElement.dataset.theme = "light";
+            document.querySelector('meta[name="color-scheme"]').content = "light";
+          }
+        } catch {
+          return;
+        }
+      })();
+    </script>
     <title>pb-tokei annotate</title>
   </head>
   <body>

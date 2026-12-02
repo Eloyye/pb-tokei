@@ -334,6 +334,7 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
     SETTINGS_KEY,
     JSON.stringify({
       version: 1,
+      theme: "light",
       panelSizes: { side: 380, bottom: 250, rallies: 355 },
       courtLayout: { swapped: false, orientation: { main: "horizontal", side: "horizontal" } },
     }),
@@ -354,6 +355,7 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
     fireEvent.click(screen.getByRole("button", { name: "Horizontal" }));
     expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null")).toEqual({
       version: 1,
+      theme: "light",
       panelSizes: { side: 380, bottom: 250, rallies: 360 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
     });

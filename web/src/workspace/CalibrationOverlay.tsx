@@ -88,8 +88,6 @@ export function CalibrationOverlay({
     const cx = pointer.x * video.videoWidth;
     const cy = pointer.y * video.videoHeight;
     context.imageSmoothingEnabled = false;
-    context.fillStyle = "#000";
-    context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(
       video,
       cx - span / 2,

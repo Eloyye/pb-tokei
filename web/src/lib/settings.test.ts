@@ -26,6 +26,7 @@ describe("Settings parsing", () => {
 
       expect(renderHook(useSettings).result.current).toEqual({
         version: 1,
+        theme: "dark",
         panelSizes: { side: 380, bottom: 250, rallies: 220 },
         courtLayout: { swapped: false, orientation: { main: "horizontal", side: "vertical" } },
       });
@@ -37,6 +38,7 @@ describe("Settings parsing", () => {
       SETTINGS_KEY,
       JSON.stringify({
         version: 1,
+        theme: "system",
         panelSizes: { side: 420, bottom: 9999, rallies: "wide", monitor: 100 },
         courtLayout: { swapped: true, orientation: { main: "vertical", side: "diagonal" } },
         extra: true,
@@ -46,9 +48,17 @@ describe("Settings parsing", () => {
 
     expect(renderHook(useSettings).result.current).toEqual({
       version: 1,
+      theme: "system",
       panelSizes: { side: 420, bottom: 440, rallies: 220 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "vertical" } },
     });
+  });
+
+  it.each([undefined, "sepia", "constructor", 3])("uses Dark for theme %j", async (theme) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, theme }));
+    const { useSettings } = await import("./settings");
+
+    expect(renderHook(useSettings).result.current.theme).toBe("dark");
   });
 });
 
@@ -63,6 +73,7 @@ describe("Layout migration", () => {
     const { result, unmount } = renderHook(useSettings);
     const migrated = {
       version: 1,
+      theme: "dark",
       panelSizes: { side: 430, bottom: 250, rallies: 275 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
     };
@@ -121,6 +132,7 @@ describe("useSettings", () => {
     const second = renderHook(useSettings);
     const modified = {
       ...DEFAULT_SETTINGS,
+      theme: "light",
       panelSizes: { ...DEFAULT_SETTINGS.panelSizes, side: 450 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
     } as const;
@@ -131,9 +143,10 @@ describe("useSettings", () => {
     expect(localStorage.getItem(SETTINGS_KEY)).toBe(JSON.stringify(modified));
 
     act(resetLayout);
-    expect(first.result.current).toEqual(DEFAULT_SETTINGS);
+    const restored = { ...DEFAULT_SETTINGS, theme: "light" };
+    expect(first.result.current).toEqual(restored);
     expect(second.result.current).toBe(first.result.current);
-    expect(localStorage.getItem(SETTINGS_KEY)).toBe(JSON.stringify(DEFAULT_SETTINGS));
+    expect(localStorage.getItem(SETTINGS_KEY)).toBe(JSON.stringify(restored));
   });
 
   it("reads the latest value across tabs and handles removal and clearing", async () => {
@@ -208,5 +221,38 @@ describe("useSettings", () => {
     });
     expect(result.current.panelSizes.side).toBe(450);
     expect(result.current.courtLayout.swapped).toBe(true);
+  });
+});
+
+describe("Theme", () => {
+  it("applies stored and cross-tab preferences and follows the system only when selected", async () => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, theme: "light" }));
+    const { setTheme, syncTheme } = await import("./settings");
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const matches = vi.spyOn(media, "matches", "get").mockReturnValue(false);
+    vi.spyOn(window, "matchMedia").mockReturnValue(media);
+    const root = document.documentElement;
+    const stop = syncTheme();
+
+    try {
+      expect(root.dataset.theme).toBe("light");
+      const incoming = JSON.stringify({ version: 1, theme: "system" });
+      localStorage.setItem(SETTINGS_KEY, incoming);
+      signalStorageChange(SETTINGS_KEY, incoming);
+      expect(root.dataset.theme).toBe("dark");
+
+      matches.mockReturnValue(true);
+      media.dispatchEvent(new Event("change"));
+      expect(root.dataset.theme).toBe("light");
+      expect(localStorage.getItem(SETTINGS_KEY)).toBe(incoming);
+
+      setTheme("dark");
+      expect(root.dataset.theme).toBe("dark");
+      media.dispatchEvent(new Event("change"));
+      expect(root.dataset.theme).toBe("dark");
+    } finally {
+      stop();
+      delete root.dataset.theme;
+    }
   });
 });
