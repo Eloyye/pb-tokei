@@ -1,6 +1,6 @@
 # Player Tracking queues Play Segments across Matches
 
-_Extends [ADR 0008](0008-one-rally-log-per-annotation-server.md) and [ADR 0012](0012-player-tracking-anchors-cache-and-settled.md)._
+_Extends [ADR 0008](0008-one-rally-log-per-annotation-server.md) and [ADR 0012](0012-player-tracking-anchors-cache-and-settled.md). Amended by [ADR 0019](0019-vision-tasks-may-run-on-a-serverless-gpu.md): each item carries a Compute Backend, and cloud items run on a separate dispatcher._
 
 The annotation server keeps one in-memory queue across the Matches in its open Rally Log. Each item tracks a single Play Segment and moves from queued to running, then to done, error, or cancelled. One worker takes the first waiting item, keeping inference on a single Play Segment at a time.
 
