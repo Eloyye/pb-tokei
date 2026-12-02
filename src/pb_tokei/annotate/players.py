@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 
 from pb_tokei import convert
+from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.player_tracking import (
@@ -232,7 +233,6 @@ class PlayerTrackingFramesOut(BaseModel):
 class _TrackingItem:
     match_id: MatchId
     video_path: Path
-    video_sha256: str | None
     segment: PlaySegment
     preference: DevicePreference
     id: UUID = field(default_factory=uuid4)
@@ -293,6 +293,31 @@ class PlayerTrackingService:
         if video_sha256 is None:
             return 0
         return sum(self._cache.has_layer1(video_sha256, segment) for segment in segments)
+
+    def active_jobs(self) -> list[ActiveJob]:
+        jobs: list[ActiveJob] = []
+        with self._lock:
+            running = self._running
+            if running is not None and not running.cancel.is_set():
+                seg = running.segment
+                jobs.append(
+                    ActiveJob(
+                        match_id=running.match_id,
+                        label=f"Player tracking ({seg.start_frame}-{seg.end_frame})",
+                        state=BackgroundJobState.RUNNING,
+                    )
+                )
+            for item in self._waiting:
+                if not item.cancel.is_set():
+                    seg = item.segment
+                    jobs.append(
+                        ActiveJob(
+                            match_id=item.match_id,
+                            label=f"Player tracking ({seg.start_frame}-{seg.end_frame})",
+                            state=BackgroundJobState.QUEUED,
+                        )
+                    )
+        return jobs
 
     def close(self) -> None:
         """Cancels all work and waits for the current worker before a Rally Log switch."""
@@ -432,7 +457,8 @@ class PlayerTrackingService:
     ) -> list[threading.Event]:
         """Queues segments in order, reusing the ticket for active duplicates.
 
-        With no known `video_sha256`, every segment is queued and the worker hashes the video.
+        `video_sha256` only skips segments already tracked; with none, every segment is queued.
+        The worker keys its result on the hash of the file as it is when it runs.
         """
         with self._lock:
             if self._closed:
@@ -451,7 +477,7 @@ class PlayerTrackingService:
                 ):
                     if item is not None:
                         self._cancel_item(item)
-                    item = _TrackingItem(match_id, video_path, video_sha256, segment, device)
+                    item = _TrackingItem(match_id, video_path, segment, device)
                     items[segment] = item
                     self._waiting.append(item)
                 if front and item.status is TrackingItemState.QUEUED:
@@ -536,7 +562,7 @@ class PlayerTrackingService:
         error = None
         try:
             if not item.cancel.is_set():
-                sha256 = item.video_sha256 or convert.video_sha256(item.video_path)
+                sha256 = convert.video_sha256(item.video_path)
                 if not self._cache.has_layer1(sha256, item.segment):
                     backend = self._get_backend(item.preference)
                     with self._lock:

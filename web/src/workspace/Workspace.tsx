@@ -105,15 +105,7 @@ import {
   segmentKeyAction,
   zoomKeyAction,
 } from "../lib/keymap";
-import {
-  clampSize,
-  type CourtSlot,
-  loadCourtLayout,
-  loadSizes,
-  type PanelSizes,
-  saveCourtLayout,
-  saveSizes,
-} from "../lib/layout";
+import { clampSize, type CourtSlot, type PanelSizes } from "../lib/layout";
 import {
   courtPointToImage,
   deletePlayerAnchor,
@@ -124,6 +116,7 @@ import {
   swapTeamPartners,
 } from "../lib/players";
 import { isShot, positionsFromTracking, rosterOf, shotsOf, teamKey } from "../lib/rallyLog";
+import { updateSettings, useSettings } from "../lib/settings";
 import { findResumeRally } from "../lib/rallyProgress";
 import {
   adjustmentRallySelection,
@@ -240,6 +233,21 @@ interface OpenMenu {
   selection?: MenuSelection;
 }
 
+function swapPanels(): void {
+  updateSettings((settings) => ({
+    ...settings,
+    courtLayout: { ...settings.courtLayout, swapped: !settings.courtLayout.swapped },
+  }));
+}
+
+function resize(key: keyof PanelSizes, value: number): void {
+  const size = clampSize(key, value);
+  updateSettings((settings) => {
+    if (settings.panelSizes[key] === size) return settings;
+    return { ...settings, panelSizes: { ...settings.panelSizes, [key]: size } };
+  });
+}
+
 /**
  * A Match open in one workspace: Monitor, Court and Inspector over Rallies and Timeline, with
  * resizable gutters. The player lives here so the Monitor and the Timeline share it.
@@ -269,7 +277,7 @@ export function Workspace({
   const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
   const [panningTimeline, setPanningTimeline] = useState(false);
   const [previousPosition, setPreviousPosition] = useState({ frame, totalFrames });
-  const [sizes, setSizes] = useState<PanelSizes>(loadSizes);
+  const { panelSizes: sizes, courtLayout } = useSettings();
   const [focused, setFocused] = useState<PanelId>("monitor");
   const gridRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
@@ -291,7 +299,6 @@ export function Workspace({
   const reviewing = workspace === "review";
   const showRuleChecks = annotating || reviewing;
   const [calibrateTab, setCalibrateTab] = useState<CalibrateTab>("landmarks");
-  const [courtLayout, setCourtLayout] = useState(loadCourtLayout);
   const [courtView, setCourtView] = useState<CourtView>(FIT_COURT);
   // Keydown records deferred playback ("play") or focused button activation ("control").
   // A pan changes either to "used", suppressing the release. Keyup or blur returns it to "up".
@@ -308,15 +315,20 @@ export function Workspace({
       return true;
     },
     toggleOrientation: () =>
-      setCourtLayout((layout) => ({
-        ...layout,
-        orientation: {
-          ...layout.orientation,
-          [courtSlot]: layout.orientation[courtSlot] === "vertical" ? "horizontal" : "vertical",
-        },
-      })),
+      updateSettings((settings) => {
+        const { orientation } = settings.courtLayout;
+        return {
+          ...settings,
+          courtLayout: {
+            ...settings.courtLayout,
+            orientation: {
+              ...orientation,
+              [courtSlot]: orientation[courtSlot] === "vertical" ? "horizontal" : "vertical",
+            },
+          },
+        };
+      }),
   };
-  const swapPanels = () => setCourtLayout((layout) => ({ ...layout, swapped: !layout.swapped }));
   const [calibrateSelectedPlayerId, setCalibrateSelectedPlayerId] = useState<string | null>(
     () => match.players[0]?.id ?? null,
   );
@@ -1162,8 +1174,6 @@ export function Workspace({
     setPreviousPosition(position);
     if (nextView !== view) setView(nextView);
   }
-  useEffect(() => saveSizes(sizes), [sizes]);
-  useEffect(() => saveCourtLayout(courtLayout), [courtLayout]);
 
   // Annotate pauses at the selected Rally's end frame, unless the Rally is Done or playback
   // started after it (docs/annotation-ui.md, "Monitor").
@@ -1372,8 +1382,6 @@ export function Workspace({
     return () => grid.removeEventListener("pointerdown", onPointerDown);
   }, []);
 
-  const resize = (key: keyof PanelSizes, value: number) =>
-    setSizes((s) => ({ ...s, [key]: clampSize(key, value) }));
   const gridRect = () => gridRef.current?.getBoundingClientRect();
 
   // Fixed per Match: a URL that changed on a later render would reload the video.

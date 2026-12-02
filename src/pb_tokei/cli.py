@@ -181,6 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument(
         "--no-browser", action="store_true", help="Don't open the app in a browser."
     )
+    annotate.add_argument("--exit-with-parent", action="store_true", help=argparse.SUPPRESS)
 
     demo = subparsers.add_parser("demo-match", help="Write a synthetic Match for the report.")
     demo.add_argument(
@@ -674,6 +675,7 @@ def _run_annotate(args: argparse.Namespace) -> int:
             db_path,
             port=args.port,
             open_browser=not args.no_browser,
+            exit_with_parent=args.exit_with_parent,
             on_started=None if db_path is None else lambda: write_last_rally_log(db_path),
         )
     except FrontEndNotBuiltError as exc:
@@ -745,9 +747,9 @@ def _run_track(
 
     progress_line = _CliProgressLine()
     try:
-        sha256 = summary.source_video_sha256
-        if sha256 is None:
-            sha256 = video_sha256(video_path)
+        # The recorded sha256 goes stale when the video is re-converted, so key on the file.
+        sha256 = video_sha256(video_path)
+        if sha256 != summary.source_video_sha256:
             with RallyLog.open(db_path) as log:
                 log.set_match_video_sha256(match_id, sha256, expected_source=summary.source_video)
         motion_cache = CameraMotionCache(default_cache_dir(db_path))

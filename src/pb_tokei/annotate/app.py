@@ -14,7 +14,7 @@ import shlex
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal
@@ -36,6 +36,7 @@ from pb_tokei.annotate.footage_jobs import (
 )
 from pb_tokei.annotate.frontend import STATIC_DIR
 from pb_tokei.annotate.games import GameIO, frames_in, games_from_domain
+from pb_tokei.annotate.jobs import BackgroundJobKind, BackgroundJobOut
 from pb_tokei.annotate.match_setup import (
     CreatedMatchOut,
     CreateMatchIn,
@@ -579,6 +580,31 @@ def _rows(matrix: Matrix) -> list[list[float]]:
     return [[float(v) for v in row] for row in matrix]
 
 
+@dataclass(frozen=True)
+class _MatchVideoInputs:
+    """What the Camera Motion and Player Tracking status routes read for one Match."""
+
+    match_id: MatchId
+    video_path: Path | None
+    video_sha256: str | None
+    segments: tuple[PlaySegment, ...]
+    calibrations: tuple[Calibration, ...]
+
+
+@dataclass(frozen=True)
+class _PlayerTrackingInputs:
+    """What the Player Tracking frames route reads for one Match."""
+
+    match_id: MatchId
+    video_path: Path | None
+    video_sha256: str | None
+    roster: MatchRoster
+    segments: tuple[PlaySegment, ...]
+    calibrations: tuple[Calibration, ...]
+    anchors: tuple[PlayerAnchor, ...]
+    team_ends: tuple[TeamEnd, ...]
+
+
 class _VideoState:
     """Where a Match's video stands on disk, resolved against the Rally Log's directory."""
 
@@ -615,10 +641,14 @@ class _VideoState:
 
     @property
     def sha256(self) -> str | None:
-        """The converted video's sha256 when known without reading the video."""
+        """The converted video's sha256 when known without reading the video.
+
+        The hash memoized for the file as it is now wins over the recorded one, which goes stale
+        when the video is re-converted or replaced.
+        """
         if self.status is not VideoStatus.READY or self.converted_path is None:
             return None
-        return self._recorded_sha256 or cached_video_sha256(self.converted_path)
+        return cached_video_sha256(self.converted_path) or self._recorded_sha256
 
     @property
     def ready_url(self) -> str | None:
@@ -638,22 +668,26 @@ class _VideoState:
 class _VideoHasher:
     """Hashes converted videos on one background worker, so a request never waits on hashing.
 
-    A path already waiting or being hashed is not queued again.
+    A path already waiting or being hashed is not queued again. A hash is recorded only when it
+    differs from the recorded one and the file kept its size and mtime while it was read, so a
+    video replaced mid-hash never overwrites the newer hash its footage job records.
     """
 
     def __init__(self, record: Callable[[MatchId, SourceVideo, str], None]) -> None:
         self._record = record
         self._lock = threading.Lock()
-        self._waiting: dict[Path, tuple[MatchId, SourceVideo]] = {}
+        self._waiting: dict[Path, tuple[MatchId, SourceVideo, str | None]] = {}
         self._running: Path | None = None
         self._worker: threading.Thread | None = None
         self._closed = False
 
-    def request(self, path: Path, match_id: MatchId, source_video: SourceVideo) -> None:
+    def request(
+        self, path: Path, match_id: MatchId, source_video: SourceVideo, recorded: str | None
+    ) -> None:
         with self._lock:
             if self._closed or path == self._running or path in self._waiting:
                 return
-            self._waiting[path] = (match_id, source_video)
+            self._waiting[path] = (match_id, source_video, recorded)
             if self._worker is None:
                 self._worker = threading.Thread(target=self._run, daemon=True)
                 self._worker.start()
@@ -673,11 +707,19 @@ class _VideoHasher:
                     self._running = self._worker = None
                     return
                 path = next(iter(self._waiting))
-                match_id, source_video = self._waiting.pop(path)
+                match_id, source_video, recorded = self._waiting.pop(path)
                 self._running = path
             # Best effort: a failure must not stop the worker, and the next read asks again.
             with suppress(Exception):
-                self._record(match_id, source_video, video_sha256(path))
+                before = path.stat()
+                sha256 = video_sha256(path)
+                after = path.stat()
+                unchanged = (before.st_size, before.st_mtime_ns) == (
+                    after.st_size,
+                    after.st_mtime_ns,
+                )
+                if unchanged and sha256 != recorded:
+                    self._record(match_id, source_video, sha256)
 
 
 class _OpenRallyLog:
@@ -707,21 +749,26 @@ class _OpenRallyLog:
 
     def close(self) -> None:
         self.motion.close()
-        self.players.close()
         self.footage.close()
+        self.players.close()
         self._hasher.close()
 
     def video(self, summary: MatchSummary) -> _VideoState:
-        """The Match's video on disk. A converted video with no recorded sha256 gets one hashed
-        in the background."""
+        """The Match's video on disk. A converted video this process has not hashed yet gets
+        hashed in the background, which fills a missing sha256 and replaces a stale one."""
         video = _VideoState(summary.source_video, self.db_file, summary.source_video_sha256)
         if (
             video.status is VideoStatus.READY
             and video.converted_path is not None
             and summary.source_video is not None
-            and summary.source_video_sha256 is None
+            and cached_video_sha256(video.converted_path) is None
         ):
-            self._hasher.request(video.converted_path, summary.id, summary.source_video)
+            self._hasher.request(
+                video.converted_path,
+                summary.id,
+                summary.source_video,
+                summary.source_video_sha256,
+            )
         return video
 
     def _record_video_sha256(
@@ -824,9 +871,7 @@ class _OpenRallyLog:
             games=games,
         )
 
-    def motion_inputs(
-        self, match_id: UUID
-    ) -> tuple[MatchId, Path | None, str | None, tuple[PlaySegment, ...], tuple[Calibration, ...]]:
+    def motion_inputs(self, match_id: UUID) -> _MatchVideoInputs:
         mid = MatchId(match_id)
 
         def load(
@@ -838,20 +883,9 @@ class _OpenRallyLog:
         summary, segments, calibrations = self.run(load)
         video = self.video(summary)
         video_path = video.converted_path if video.status is VideoStatus.READY else None
-        return mid, video_path, video.sha256, segments, calibrations
+        return _MatchVideoInputs(mid, video_path, video.sha256, segments, calibrations)
 
-    def player_tracking_inputs(
-        self, match_id: UUID
-    ) -> tuple[
-        MatchId,
-        Path | None,
-        str | None,
-        MatchRoster,
-        tuple[PlaySegment, ...],
-        tuple[Calibration, ...],
-        tuple[PlayerAnchor, ...],
-        tuple[TeamEnd, ...],
-    ]:
+    def player_tracking_inputs(self, match_id: UUID) -> _PlayerTrackingInputs:
         mid = MatchId(match_id)
 
         def load(
@@ -877,7 +911,9 @@ class _OpenRallyLog:
         summary, roster, segments, calibrations, anchors, team_ends = self.run(load)
         video = self.video(summary)
         video_path = video.converted_path if video.status is VideoStatus.READY else None
-        return mid, video_path, video.sha256, roster, segments, calibrations, anchors, team_ends
+        return _PlayerTrackingInputs(
+            mid, video_path, video.sha256, roster, segments, calibrations, anchors, team_ends
+        )
 
     def run[T](self, action: Callable[[RallyLog], T]) -> T:
         """Runs an action on the Rally Log: 404 for a missing record, 409 for an exact-name
@@ -1109,6 +1145,29 @@ def create_app(
     @app.get("/api/rally-log", operation_id="getRallyLog")
     def get_rally_log() -> RallyLogOut:
         return rally_log_out()
+
+    @app.get("/api/jobs", operation_id="listJobs")
+    def list_jobs(response: Response) -> list[BackgroundJobOut]:
+        response.headers["Cache-Control"] = "no-store"
+        current = rally_logs.current
+        if current is None:
+            return []
+        jobs: list[BackgroundJobOut] = []
+        for kind, items in (
+            (BackgroundJobKind.FOOTAGE, current.footage.active_jobs()),
+            (BackgroundJobKind.CAMERA_MOTION, current.motion.active_jobs()),
+            (BackgroundJobKind.PLAYER_TRACKING, current.players.active_jobs()),
+        ):
+            for item in items:
+                jobs.append(
+                    BackgroundJobOut(
+                        kind=kind,
+                        match_id=item.match_id,
+                        label=item.label,
+                        state=item.state,
+                    )
+                )
+        return jobs
 
     @app.post("/api/rally-log", operation_id="openRallyLog")
     def open_rally_log(body: OpenRallyLogIn) -> RallyLogOut:
@@ -1675,16 +1734,18 @@ def create_app(
 
     @app.get("/api/matches/{match_id}/camera-motion", operation_id="getCameraMotion")
     def get_camera_motion(match_id: UUID, rally_log: OpenLog) -> CameraMotionOut:
-        mid, video_path, _sha256, segments, calibrations = rally_log.motion_inputs(match_id)
-        return rally_log.motion.status(mid, video_path, segments, calibrations)
+        i = rally_log.motion_inputs(match_id)
+        return rally_log.motion.status(i.match_id, i.video_path, i.segments, i.calibrations)
 
     @app.post("/api/matches/{match_id}/camera-motion/track", operation_id="trackCameraMotion")
     def track_camera_motion(
         match_id: UUID, rally_log: OpenLog, wait: bool = False
     ) -> CameraMotionOut:
         """Tracks and caches Camera Motion for any uncached Calibration spans of the Match."""
-        mid, video_path, _sha256, segments, calibrations = rally_log.motion_inputs(match_id)
-        return rally_log.motion.trigger(mid, video_path, segments, calibrations, wait=wait)
+        i = rally_log.motion_inputs(match_id)
+        return rally_log.motion.trigger(
+            i.match_id, i.video_path, i.segments, i.calibrations, wait=wait
+        )
 
     @app.get("/api/matches/{match_id}/camera-motion/frames", operation_id="getCameraMotionFrames")
     def get_camera_motion_frames(
@@ -1694,10 +1755,10 @@ def create_app(
         end_frame: int = Query(ge=0),
     ) -> CameraMotionFramesOut:
         """Per-frame court-to-image matrices across an inclusive frame window."""
-        _mid, video_path, _sha256, segments, calibrations = rally_log.motion_inputs(match_id)
+        i = rally_log.motion_inputs(match_id)
         try:
             return rally_log.motion.frames(
-                video_path, segments, calibrations, start_frame, end_frame
+                i.video_path, i.segments, i.calibrations, start_frame, end_frame
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -1769,9 +1830,11 @@ def create_app(
     @app.get("/api/matches/{match_id}/player-tracking", operation_id="getPlayerTracking")
     def get_player_tracking(match_id: UUID, rally_log: OpenLog) -> PlayerTrackingOut:
         """Returns Match segment states and the ordered server-wide active queue."""
-        mid, video_path, sha256, segments, calibrations = rally_log.motion_inputs(match_id)
-        mapped = rally_log.motion.mapped_play_segments(video_path, segments, calibrations)
-        return rally_log.players.status(mid, video_path, sha256, segments, mapped)
+        i = rally_log.motion_inputs(match_id)
+        mapped = rally_log.motion.mapped_play_segments(i.video_path, i.segments, i.calibrations)
+        return rally_log.players.status(
+            i.match_id, i.video_path, i.video_sha256, i.segments, mapped
+        )
 
     @app.post("/api/matches/{match_id}/player-tracking/track", operation_id="trackPlayers")
     def track_players(
@@ -1782,8 +1845,9 @@ def create_app(
         """Queues a single Play Segment or all untracked, mapped Play Segments."""
         opts = TrackPlayersIn() if body is None else body
         with match_write_lock:
-            mid, video_path, sha256, segments, calibrations = rally_log.motion_inputs(match_id)
-            mapped = rally_log.motion.mapped_play_segments(video_path, segments, calibrations)
+            i = rally_log.motion_inputs(match_id)
+            segments, video_path = i.segments, i.video_path
+            mapped = rally_log.motion.mapped_play_segments(video_path, segments, i.calibrations)
             if video_path is None:
                 raise HTTPException(status_code=422, detail="Download and convert footage first")
             if opts.segment is None:
@@ -1811,7 +1875,12 @@ def create_app(
                 requested = [segment]
             try:
                 events = rally_log.players.enqueue(
-                    mid, video_path, sha256, requested, device=opts.device, front=opts.front
+                    i.match_id,
+                    video_path,
+                    i.video_sha256,
+                    requested,
+                    device=opts.device,
+                    front=opts.front,
                 )
             except RuntimeError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
@@ -1860,18 +1929,16 @@ def create_app(
         end_frame: int = Query(ge=0),
     ) -> PlayerTrackingFramesOut:
         """Windowed detections and resolved Player positions, Zones, and Settled facts."""
-        _mid, video_path, sha256, roster, segments, calibrations, anchors, team_ends = (
-            rally_log.player_tracking_inputs(match_id)
-        )
+        i = rally_log.player_tracking_inputs(match_id)
         try:
             return rally_log.players.frames(
-                video_path,
-                sha256,
-                roster,
-                segments,
-                calibrations,
-                anchors,
-                team_ends,
+                i.video_path,
+                i.video_sha256,
+                i.roster,
+                i.segments,
+                i.calibrations,
+                i.anchors,
+                i.team_ends,
                 start_frame,
                 end_frame,
             )

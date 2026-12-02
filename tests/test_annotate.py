@@ -17,7 +17,7 @@ from test_calibration import MAIN, SIDELINE
 
 from pb_tokei import camera_motion, main
 from pb_tokei.annotate import server
-from pb_tokei.annotate.app import CalibrationOut, create_app
+from pb_tokei.annotate.app import CalibrationOut, _VideoHasher, create_app
 from pb_tokei.annotate.frontend import source_hash, stamp_bundle
 from pb_tokei.annotate.motion import CameraMotionStatus
 from pb_tokei.camera_motion import default_cache_dir
@@ -1789,6 +1789,96 @@ def test_listing_fills_a_missing_video_sha256_in_the_background(
                 break
         assert time.monotonic() < deadline
         time.sleep(0.02)
+
+
+def test_listing_replaces_a_stale_recorded_video_sha256(
+    client: TestClient, db: Path, tmp_path: Path
+) -> None:
+    # A re-converted video keeps its path, so the recorded hash goes stale.
+    match_id = add_match(db)
+    set_video(db, match_id, footage(tmp_path, converted=True))
+    with RallyLog.open(db) as log:
+        source = log.get_match_summary(match_id).source_video
+        log.set_match_video_sha256(match_id, "0" * 64, expected_source=source)
+
+    client.get("/api/matches")
+
+    expected = hashlib.sha256(VIDEO_BYTES).hexdigest()
+    deadline = time.monotonic() + 5
+    while True:
+        with RallyLog.open(db) as log:
+            if log.get_match_summary(match_id).source_video_sha256 == expected:
+                break
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+def _hasher_source(path: Path) -> SourceVideo:
+    return SourceVideo("https://example.com/v", path.stem, path)
+
+
+def test_video_hasher_keeps_working_after_a_failed_record(tmp_path: Path) -> None:
+    first, second = tmp_path / "first.mp4", tmp_path / "second.mp4"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    recorded: dict[Path, str] = {}
+    done = threading.Event()
+
+    def record(_match_id: MatchId, source: SourceVideo, sha256: str) -> None:
+        if source.path == first:
+            raise RuntimeError("Rally Log went away")
+        recorded[source.path] = sha256
+        done.set()
+
+    hasher = _VideoHasher(record)
+    hasher.request(first, MatchId(uuid4()), _hasher_source(first), None)
+    hasher.request(second, MatchId(uuid4()), _hasher_source(second), None)
+    assert done.wait(timeout=5)
+    hasher.close()
+    assert recorded == {second: hashlib.sha256(b"second").hexdigest()}
+
+
+def test_video_hasher_hashes_a_path_once_while_it_is_queued_or_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"video")
+    started, release = threading.Event(), threading.Event()
+    calls: list[Path] = []
+
+    def slow_sha256(p: Path) -> str:
+        calls.append(p)
+        started.set()
+        assert release.wait(timeout=5)
+        return video_sha256(p)
+
+    monkeypatch.setattr("pb_tokei.annotate.app.video_sha256", slow_sha256)
+    hasher = _VideoHasher(lambda *_: None)
+    hasher.request(path, MatchId(uuid4()), _hasher_source(path), None)
+    assert started.wait(timeout=5)
+    hasher.request(path, MatchId(uuid4()), _hasher_source(path), None)
+    release.set()
+    hasher.close()
+    assert calls == [path]
+
+
+def test_video_hasher_skips_a_video_replaced_while_it_was_hashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"old video")
+    recorded: list[str] = []
+
+    def sha256_then_replace(p: Path) -> str:
+        sha256 = video_sha256(p)
+        p.write_bytes(b"newer, longer video")
+        return sha256
+
+    monkeypatch.setattr("pb_tokei.annotate.app.video_sha256", sha256_then_replace)
+    hasher = _VideoHasher(lambda _m, _s, sha256: recorded.append(sha256))
+    hasher.request(path, MatchId(uuid4()), _hasher_source(path), None)
+    hasher.close()
+    assert recorded == []
 
 
 def test_calibrate_progress_uses_only_cached_off_reference_registrations(

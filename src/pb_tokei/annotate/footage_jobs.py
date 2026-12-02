@@ -17,6 +17,7 @@ from pathlib import Path
 import duckdb
 from pydantic import BaseModel
 
+from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.camera_motion import video_frame_count
 from pb_tokei.convert import (
     ConvertProgress,
@@ -191,6 +192,41 @@ class FootageJobService:
             if job is None or _error_superseded_by_ready(job, ready_url):
                 return _idle_out(cookies)
             return self._to_out_locked(job, cookies)
+
+    def active_jobs(self) -> list[ActiveJob]:
+        jobs: list[ActiveJob] = []
+        with self._lock:
+            active = self._active
+            if (
+                active is not None
+                and not active.cancel.is_set()
+                and active.state in {FootageJobState.DOWNLOADING, FootageJobState.CONVERTING}
+            ):
+                label = (
+                    "Downloading footage"
+                    if active.state is FootageJobState.DOWNLOADING
+                    else "Converting footage"
+                )
+                jobs.append(
+                    ActiveJob(
+                        match_id=active.match_id,
+                        label=label,
+                        state=BackgroundJobState.RUNNING,
+                    )
+                )
+            for job in self._queue:
+                if not job.cancel.is_set():
+                    label = (
+                        "Convert footage" if job.convert_source is not None else "Download footage"
+                    )
+                    jobs.append(
+                        ActiveJob(
+                            match_id=job.match_id,
+                            label=label,
+                            state=BackgroundJobState.QUEUED,
+                        )
+                    )
+        return jobs
 
     def enqueue(
         self,

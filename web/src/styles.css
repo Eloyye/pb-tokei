@@ -224,10 +224,13 @@ h1 {
   content: none;
 }
 
-.help-button {
+.topbar-icon-button {
   flex-shrink: 0;
+  display: grid;
+  place-items: center;
   width: 22px;
   height: 22px;
+  padding: 0;
   border: 1px solid var(--line-2);
   border-radius: 50%;
   background: var(--raised);
@@ -236,9 +239,15 @@ h1 {
   cursor: pointer;
 }
 
-.help-button:hover {
+.topbar-icon-button:hover {
   border-color: var(--dim);
   color: var(--text);
+}
+
+.settings-button {
+  font:
+    16px / 1 system-ui,
+    sans-serif;
 }
 
 .ratio {
@@ -3165,6 +3174,37 @@ fieldset.transport-group {
 
 .sheet-grid dd {
   margin: 0;
+  color: var(--dim);
+}
+
+.settings-card {
+  width: min(420px, calc(100% - 32px));
+}
+
+.settings-sections {
+  padding: 0 14px;
+}
+
+.settings-sections section {
+  padding: 10px 0;
+}
+
+.settings-sections section + section {
+  border-top: 1px solid var(--line);
+}
+
+.settings-sections h3 {
+  margin: 0;
+  font-size: 12px;
+}
+
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 8px;
   color: var(--dim);
 }
 

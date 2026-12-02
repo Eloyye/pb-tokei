@@ -52,7 +52,7 @@ Runs on macOS and Linux (CI runs on Ubuntu). Windows is untested.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/). It installs Python 3.15 for you, so you don't need to install Python.
 - [Bun](https://bun.sh), to build the annotation app's front end.
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp#installation) and [ffmpeg](https://ffmpeg.org/download.html), both on your `PATH`.
-- [Chrome](https://www.google.com/chrome/), the only browser the annotation app supports.
+- [Chrome](https://www.google.com/chrome/), the only browser the annotation app supports. You can skip Chrome if you run the [Desktop app](#desktop-app) instead.
 
 ### From clone to an open Match
 
@@ -69,6 +69,8 @@ Start the annotation app.
 ```bash
 uv run pb-tokei annotate
 ```
+
+On macOS, you can run `uv run pb-tokei desktop` instead to open the [Desktop app](#desktop-app) without Chrome.
 
 1. If the Rally Log picker opens, enter `rally_log.duckdb` and click **New Rally Log**.
 2. Click **New Match**. Enter the Tournament and the four Players, and paste the YouTube broadcast URL into **Footage URL**.
@@ -135,6 +137,22 @@ Click the Rally Log's name in the header to switch Rally Log without restarting:
 The server has one Rally Log open at a time ([ADR 0008](docs/adr/0008-one-rally-log-per-annotation-server.md)). Other tabs still on the old Rally Log can't save to it any more. Their header shows **Rally Log switched elsewhere: reload**.
 
 Press `?` in the app for every key that works. The full layout and keymap, including planned keys, are in [docs/annotation-ui.md](docs/annotation-ui.md).
+
+### Desktop app
+
+Run the annotation app in an Electron window instead of Chrome ([ADR 0019](docs/adr/0019-the-desktop-app-owns-the-annotation-servers-lifetime.md)). Tested on macOS. Windows and Linux are untested.
+
+Prerequisites are the same as [Quick start](#quick-start) (`uv`, Bun, `yt-dlp`, and `ffmpeg`), without Chrome. Run `uv run pb-tokei dev update` after cloning or pulling to install dependencies and build the front end.
+
+```bash
+uv run pb-tokei desktop [--db <path>]
+```
+
+The desktop app starts its own annotation server on `127.0.0.1:8765`, separate from `annotate` on port 8000, and reopens the last Rally Log unless you pass `--db <path>`.
+
+Closing the window quits the app, stops the annotation server, and releases the Rally Log's DuckDB lock. If footage, Camera Motion, or Player Tracking jobs are running or queued, the app asks you to confirm before cancelling them. It waits up to 5 seconds for pending saves to land, prompts if a save is failing, and then stops the backend.
+
+The desktop app writes backend stdout and stderr to a rotating log file in Electron's per-user log directory (`~/Library/Logs/pb-tokei/` on macOS, or `app.getPath("logs")` on other platforms). You can open the log file from **View**, then **Show Logs** in the menu bar.
 
 ### Match report and dashboard
 
