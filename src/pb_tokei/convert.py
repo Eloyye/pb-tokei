@@ -7,6 +7,7 @@ The original file is never modified.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -72,6 +73,46 @@ def converted_path_for(source_path: Path) -> Path:
             f"Source video is already a converted 60 fps file: {source_path}"
         )
     return source_path.with_name(f"{source_path.stem}{CONVERTED_SUFFIX}")
+
+
+_SHA256_CACHE_LOCK = threading.Lock()
+_SHA256_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _sha256_memo_key(path: Path) -> tuple[str, int, int]:
+    stat = path.stat()
+    return (str(path), stat.st_size, stat.st_mtime_ns)
+
+
+def video_sha256(path: Path) -> str:
+    """Returns the lowercase hex sha256 of a converted video's bytes.
+
+    Memoized on the path, size and mtime, which only decide when to rehash. The result depends
+    on the bytes alone, so a copy of the same video anywhere hashes the same (ADR 0019).
+    """
+    key = _sha256_memo_key(path)
+    with _SHA256_CACHE_LOCK:
+        cached = _SHA256_CACHE.get(key)
+    if cached is not None:
+        return cached
+    with path.open("rb") as f:
+        sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+    with _SHA256_CACHE_LOCK:
+        if len(_SHA256_CACHE) > 128:
+            _SHA256_CACHE.clear()
+        _SHA256_CACHE[key] = sha256
+    return sha256
+
+
+def cached_video_sha256(path: Path) -> str | None:
+    """Returns `video_sha256(path)` if already memoized for its current size and mtime, else
+    None. Never reads the video."""
+    try:
+        key = _sha256_memo_key(path)
+    except OSError:
+        return None
+    with _SHA256_CACHE_LOCK:
+        return _SHA256_CACHE.get(key)
 
 
 def convert_footage(
