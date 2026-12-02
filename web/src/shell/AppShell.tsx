@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useMatch, useParams } from "@tanstack/react-router";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   getMatch,
   getRallyLog,
@@ -14,15 +14,14 @@ import { teamsLabel } from "../routes/teams";
 import { OpenHelpContext } from "./help";
 import { listenForRallyLogSwitch, OpenRallyLogPickerContext, rallyLogFileName } from "./rallyLog";
 import { RallyLogPicker } from "./RallyLogPicker";
+import { SettingsDialog } from "./SettingsDialog";
 import { ShortcutSheet } from "./ShortcutSheet";
 
-/**
- * The frame around every page: top bar, the page, the shortcut sheet on `?`, and the Rally Log
- * picker (opened from the top bar, and at once when no Rally Log is open).
- */
 export function AppShell() {
   const [helpOpen, setHelpOpen] = useState(false);
   const openHelp = useCallback(() => setHelpOpen(true), []);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsDialog = useRef<HTMLDialogElement>(null);
   // Null until the operator opens or closes the picker: it starts open when no Rally Log is.
   const [pickerChoice, setPickerChoice] = useState<boolean | null>(null);
   const openPicker = useCallback(() => setPickerChoice(true), []);
@@ -34,7 +33,7 @@ export function AppShell() {
     refetchOnWindowFocus: "always",
   });
   const noRallyLog = rallyLog.data !== undefined && rallyLog.data.path === null;
-  const pickerOpen = pickerChoice ?? noRallyLog;
+  const pickerOpen = !settingsOpen && (pickerChoice ?? noRallyLog);
 
   // Another tab switched Rally Log: look again, so this tab can tell it is now stale.
   useEffect(
@@ -46,8 +45,16 @@ export function AppShell() {
   );
 
   useEffect(() => {
-    // Capture phase, so while the sheet or picker is open no other shortcut sees the key.
+    // Capture keys before they reach the page's shortcut handlers.
     const onKeyDown = (event: KeyboardEvent) => {
+      if (settingsOpen) {
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          settingsDialog.current?.close();
+        }
+        return;
+      }
       if (pickerOpen) {
         // Typing, Enter and Esc are left to the picker's own field, form and dialog.
         if (event.key !== "Tab") event.stopPropagation();
@@ -68,18 +75,33 @@ export function AppShell() {
         setHelpOpen(true);
       }
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (settingsOpen) event.stopPropagation();
+    };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [helpOpen, pickerOpen]);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, [helpOpen, pickerOpen, settingsOpen]);
 
   return (
     <OpenHelpContext.Provider value={openHelp}>
       <OpenRallyLogPickerContext.Provider value={openPicker}>
         <div className="app">
-          <TopBar onHelp={openHelp} onPicker={openPicker} rallyLog={rallyLog} />
+          <TopBar
+            onHelp={openHelp}
+            onPicker={openPicker}
+            onSettings={() => setSettingsOpen(true)}
+            rallyLog={rallyLog}
+          />
           <Outlet />
         </div>
         {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} />}
+        {settingsOpen && (
+          <SettingsDialog dialogRef={settingsDialog} onClose={() => setSettingsOpen(false)} />
+        )}
         {pickerOpen && (
           <RallyLogPicker rallyLog={rallyLog.data} onClose={() => setPickerChoice(false)} />
         )}
@@ -96,10 +118,12 @@ interface RallyLogQuery {
 function TopBar({
   onHelp,
   onPicker,
+  onSettings,
   rallyLog,
 }: {
   onHelp: () => void;
   onPicker: () => void;
+  onSettings: () => void;
   rallyLog: RallyLogQuery;
 }) {
   const { matchId, workspace } = useParams({ strict: false });
@@ -173,12 +197,28 @@ function TopBar({
         <RallyLogButton rallyLog={rallyLog} onPicker={onPicker} />
         <button
           type="button"
-          className="help-button"
+          className="topbar-icon-button"
           onClick={onHelp}
           title="Keyboard shortcuts (?)"
           aria-label="Keyboard shortcuts"
         >
           ?
+        </button>
+        <button
+          type="button"
+          className="topbar-icon-button settings-button"
+          aria-label="Settings"
+          aria-haspopup="dialog"
+          title="Settings"
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.currentTarget.focus();
+            onSettings();
+          }}
+        >
+          <span aria-hidden="true">⚙︎</span>
         </button>
       </div>
     </header>

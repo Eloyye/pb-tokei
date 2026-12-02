@@ -1,0 +1,212 @@
+// @vitest-environment happy-dom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const SETTINGS_KEY = "pb-tokei:settings";
+const LEGACY_SIZES_KEY = "pb-tokei:panel-sizes";
+const LEGACY_COURT_KEY = "pb-tokei:court-layout";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  localStorage.clear();
+  vi.resetModules();
+});
+
+function signalStorageChange(key: string | null, newValue: string | null): void {
+  window.dispatchEvent(new StorageEvent("storage", { key, newValue, storageArea: localStorage }));
+}
+
+describe("Settings parsing", () => {
+  it.each([null, "null", "not JSON", "[]", '{"version":999,"panelSizes":{"side":450}}'])(
+    "loads the defaults for %j",
+    async (stored) => {
+      if (stored !== null) localStorage.setItem(SETTINGS_KEY, stored);
+      const { useSettings } = await import("./settings");
+
+      expect(renderHook(useSettings).result.current).toEqual({
+        version: 1,
+        panelSizes: { side: 380, bottom: 250, rallies: 220 },
+        courtLayout: { swapped: false, orientation: { main: "horizontal", side: "vertical" } },
+      });
+    },
+  );
+
+  it("keeps valid fields, clamps sizes, and defaults invalid fields", async () => {
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        version: 1,
+        panelSizes: { side: 420, bottom: 9999, rallies: "wide", monitor: 100 },
+        courtLayout: { swapped: true, orientation: { main: "vertical", side: "diagonal" } },
+        extra: true,
+      }),
+    );
+    const { useSettings } = await import("./settings");
+
+    expect(renderHook(useSettings).result.current).toEqual({
+      version: 1,
+      panelSizes: { side: 420, bottom: 440, rallies: 220 },
+      courtLayout: { swapped: true, orientation: { main: "vertical", side: "vertical" } },
+    });
+  });
+});
+
+describe("Layout migration", () => {
+  it("migrates both legacy keys and uses the versioned settings on reload", async () => {
+    localStorage.setItem(LEGACY_SIZES_KEY, '{"side":430,"rallies":275}');
+    localStorage.setItem(
+      LEGACY_COURT_KEY,
+      '{"swapped":true,"orientation":{"main":"vertical","side":"horizontal"}}',
+    );
+    const { useSettings } = await import("./settings");
+    const { result, unmount } = renderHook(useSettings);
+    const migrated = {
+      version: 1,
+      panelSizes: { side: 430, bottom: 250, rallies: 275 },
+      courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
+    };
+
+    expect(result.current).toEqual(migrated);
+    expect(localStorage.getItem(SETTINGS_KEY)).toBe(JSON.stringify(migrated));
+    expect(localStorage.getItem(LEGACY_SIZES_KEY)).toBeNull();
+    expect(localStorage.getItem(LEGACY_COURT_KEY)).toBeNull();
+
+    unmount();
+    localStorage.setItem(LEGACY_SIZES_KEY, '{"side":480}');
+    vi.resetModules();
+    const reloaded = await import("./settings");
+    expect(renderHook(reloaded.useSettings).result.current).toEqual(migrated);
+  });
+
+  it("uses defaults when the versioned settings are corrupt even if a legacy key exists", async () => {
+    localStorage.setItem(SETTINGS_KEY, "not JSON");
+    localStorage.setItem(LEGACY_SIZES_KEY, '{"side":480}');
+    const { useSettings, DEFAULT_SETTINGS } = await import("./settings");
+
+    expect(renderHook(useSettings).result.current).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("keeps the legacy keys if migration cannot save them", async () => {
+    localStorage.setItem(LEGACY_SIZES_KEY, '{"side":450}');
+    localStorage.setItem(LEGACY_COURT_KEY, '{"swapped":true}');
+    vi.spyOn(window, "localStorage", "get").mockReturnValue(
+      new Proxy(localStorage, {
+        get(storage, property) {
+          if (property === "setItem") {
+            return () => {
+              throw new DOMException("Storage full", "QuotaExceededError");
+            };
+          }
+          return Reflect.get(storage, property);
+        },
+      }),
+    );
+    const { useSettings } = await import("./settings");
+
+    const { result } = renderHook(useSettings);
+    expect(result.current.panelSizes.side).toBe(450);
+    expect(result.current.courtLayout.swapped).toBe(true);
+    expect(localStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(localStorage.getItem(LEGACY_SIZES_KEY)).toBe('{"side":450}');
+    expect(localStorage.getItem(LEGACY_COURT_KEY)).toBe('{"swapped":true}');
+  });
+});
+
+describe("useSettings", () => {
+  it("updates all subscribers, persists changes, and resets both layout preferences", async () => {
+    const { useSettings, updateSettings, resetLayout, DEFAULT_SETTINGS } =
+      await import("./settings");
+    const first = renderHook(useSettings);
+    const second = renderHook(useSettings);
+    const modified = {
+      ...DEFAULT_SETTINGS,
+      panelSizes: { ...DEFAULT_SETTINGS.panelSizes, side: 450 },
+      courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
+    } as const;
+
+    act(() => updateSettings(() => modified));
+    expect(first.result.current).toEqual(modified);
+    expect(second.result.current).toBe(first.result.current);
+    expect(localStorage.getItem(SETTINGS_KEY)).toBe(JSON.stringify(modified));
+
+    act(resetLayout);
+    expect(first.result.current).toEqual(DEFAULT_SETTINGS);
+    expect(second.result.current).toBe(first.result.current);
+    expect(localStorage.getItem(SETTINGS_KEY)).toBe(JSON.stringify(DEFAULT_SETTINGS));
+  });
+
+  it("reads the latest value across tabs and handles removal and clearing", async () => {
+    const { useSettings, DEFAULT_SETTINGS } = await import("./settings");
+    const { result } = renderHook(useSettings);
+    const incoming = JSON.stringify({
+      ...DEFAULT_SETTINGS,
+      panelSizes: { ...DEFAULT_SETTINGS.panelSizes, side: 450 },
+    });
+
+    act(() => {
+      localStorage.setItem(SETTINGS_KEY, incoming);
+      signalStorageChange(SETTINGS_KEY, "outdated value");
+    });
+    expect(result.current.panelSizes.side).toBe(450);
+
+    act(() => {
+      localStorage.removeItem(SETTINGS_KEY);
+      signalStorageChange(SETTINGS_KEY, null);
+    });
+    expect(result.current).toEqual(DEFAULT_SETTINGS);
+
+    act(() => {
+      localStorage.setItem(SETTINGS_KEY, incoming);
+      signalStorageChange(SETTINGS_KEY, incoming);
+    });
+    expect(result.current.panelSizes.side).toBe(450);
+    act(() => {
+      localStorage.clear();
+      signalStorageChange(null, null);
+    });
+    expect(result.current).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("preserves another tab's edit even before its storage event arrives", async () => {
+    const { useSettings, updateSettings, DEFAULT_SETTINGS } = await import("./settings");
+    const { result } = renderHook(useSettings);
+    const incoming = JSON.stringify({
+      ...DEFAULT_SETTINGS,
+      panelSizes: { ...DEFAULT_SETTINGS.panelSizes, side: 450 },
+    });
+    localStorage.setItem(SETTINGS_KEY, incoming);
+
+    act(() => {
+      updateSettings((settings) => ({
+        ...settings,
+        courtLayout: { ...settings.courtLayout, swapped: true },
+      }));
+      signalStorageChange(SETTINGS_KEY, incoming);
+    });
+    expect(result.current.panelSizes.side).toBe(450);
+    expect(result.current.courtLayout.swapped).toBe(true);
+  });
+
+  it("starts from defaults and keeps changes in memory when storage access is denied", async () => {
+    vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+      throw new DOMException("Storage blocked", "SecurityError");
+    });
+    const { useSettings, updateSettings, DEFAULT_SETTINGS } = await import("./settings");
+    const { result } = renderHook(useSettings);
+    expect(result.current).toEqual(DEFAULT_SETTINGS);
+
+    act(() => {
+      updateSettings((settings) => ({
+        ...settings,
+        panelSizes: { ...settings.panelSizes, side: 450 },
+      }));
+      updateSettings((settings) => ({
+        ...settings,
+        courtLayout: { ...settings.courtLayout, swapped: true },
+      }));
+    });
+    expect(result.current.panelSizes.side).toBe(450);
+    expect(result.current.courtLayout.swapped).toBe(true);
+  });
+});
