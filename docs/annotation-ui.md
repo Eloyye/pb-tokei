@@ -6,9 +6,9 @@ A clickable prototype with sample data and working keys lives in [design/annotat
 
 ## Principles
 
-- **Premiere-style editor.** Dense, dark, panel-based. It is a pro tool used for hours, not a web form.
+- **Premiere-style editor.** Dense and panel-based. It is a pro tool used for hours, not a web form.
 - **Rally by Rally.** The operator works on one Rally at a time and moves to the next with one key. The timeline gives orientation across the whole Game.
-- **Keyboard first, modeless.** Letter keys always act on the current Shot, so there is no edit mode to enter. Use the pointer to navigate, edit the Court diagram and adjust frames on the Timeline.
+- **Keyboard first, modeless.** The default Shot bindings act on the current Shot without an edit mode. Use the pointer to navigate, edit the Court diagram and adjust frames on the Timeline.
 - **Facts show how we know them.** Every Rally Log value shows whether it is Observed, Inferred or Unknown, using one visual rule everywhere.
 - **Derived things are visibly derived.** Shot Type, Rally Phase and Team Status appear read-only and labeled as computed (ADR 0003).
 - **Nothing blocks.** Rule checks flag; they never stop saving or moving on.
@@ -16,12 +16,12 @@ A clickable prototype with sample data and working keys lives in [design/annotat
 ## Target
 
 - Chrome on one desktop monitor at least 1440 px wide. Below about 1280 px no layout effort is made. The prototype stacks panels on narrow screens only so it can be viewed at all.
-- Dark only. No light theme.
+- Dark (default), Light, and Follow system apply across the app. The Monitor and video area stay black in every theme. See [ADR 0019](adr/0019-settings-are-per-browser.md).
 
 ## Frame
 
 ```
-┌ pb-tokei  Home › Tournament › Teams      Calibrate · Annotate · Review           ? ┐
+┌ pb-tokei  Home › Tournament › Teams      Calibrate · Annotate · Review       ⚙   ? ┐
 ├──────────────── Monitor ─────────────────────────┬─ Court ───────────┤
 │                                                  │                   │
 │                                                  ├─ Inspector ───────┤
@@ -35,7 +35,7 @@ A clickable prototype with sample data and working keys lives in [design/annotat
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Top bar.** Holds the brand, a breadcrumb (`Home › Tournament › Teams`), the workspace tabs in the center, and on the right the open Rally Log's filename (full path on hover; click it to switch Rally Log, see below) and a `?` button. There is no menu bar. The active workspace is shown in accent blue and underlined.
+- **Top bar.** Holds the brand, a breadcrumb (`Home › Tournament › Teams`), the workspace tabs in the center, and on the right the open Rally Log's filename (full path on hover; click it to switch Rally Log, see below) and the **Settings** gear next to the `?` button. Settings opens a dialog over the current page and applies changes live. There is no menu bar. The active workspace uses the accent colour and an underline.
 - **Panels** have a 28 px header with tab labels, and are separated by 4 px gutters. The panel last clicked gets a 1 px accent outline (Premiere's focused panel).
 - **Resizing.** Three splitters set the right column width, bottom row height, and Rallies panel width. Sizes are remembered per browser in `localStorage`.
 - **Panel swap.** In Annotate and Review, click **⇄** in either the Court or Monitor header or press backtick (`` ` ``) to put the Court in the wide left slot and the Monitor above the Inspector. The browser remembers the swap. Calibrate always shows the Monitor in the wide slot.
@@ -60,7 +60,7 @@ The workspace tabs are how the operator switches jobs. All three tabs use the sa
 | **Annotate** (#11, #12, Gold) | Court diagram (the selected Shot's recorded positions, or live tracked Players when no Shot is selected) + Inspector | All tracks | Monitor header includes a toggleable **Players** overlay (boxes, foot dots, labels) plus quick **Swap A**, **Swap B**, and **Swap ends** controls; parked on the selected Shot's contact, Swap A / Swap B also swap those teammates on that Shot. A whole Game is entered with the keyboard (see [Keymap](#keymap)), apart from landing clicks on the Monitor or Court diagram. `Enter` marks the Rally Done. |
 | **Review** (#30, Assisted) | Court + Inspector | All tracks; Shot markers with low-confidence fields get an amber dot | Low-confidence fields get an amber outline and a percentage. `N`/`Shift+N` move between them. `Enter` accepts the Rally. Threshold slider in the status bar. |
 
-Each key's meaning is set by the workspace. The same key never does two things in one workspace.
+Each key's meaning is set by the workspace. Settings checks for conflicts between actions available in the same workspace.
 
 In Calibrate, **Split Play Segment at playhead** (`⌘K` or `Ctrl+K`) ends the first Play Segment on the previous frame and starts the second on the playhead frame. Both keep the original Camera View. The edit autosaves and `⌘Z` undoes it in one step. Calibrate automatically rebuilds missing Camera Motion. Use **+ Track** on either half or **Track all untracked** in the Players tab. If a Calibration fit fails to reload, select **Retry Calibration fits** in the status bar. A split works from the frame after the start through the last frame. If the command is unavailable, the status bar explains why.
 
@@ -70,7 +70,7 @@ Annotate and Review share the saved panel swap. In the small slot, the Monitor s
 
 Home opens with the Continue Match selected. This is the unfinished Match with the most recent recorded operator session. When no unfinished Match has a session, Home selects the newest unfinished Match by date. When every Match is Done, it selects the newest Match.
 
-The left panel groups Matches by Tournament and shows each Tournament's date range. Tournaments are ordered by their newest visible Match, and Matches within each Tournament are newest first with undated Matches last. Each row shows the Match Stage, Teams, and Rallies Done out of the total. A blue dot marks the Continue Match. The filter matches Player, Team, Tournament, and Franchise names. Stage counts reflect the name filter.
+The left panel groups Matches by Tournament and shows each Tournament's date range. Tournaments are ordered by their newest visible Match, and Matches within each Tournament are newest first with undated Matches last. Each row shows the Match Stage, Teams, and Rallies Done out of the total. A dot in the accent colour marks the Continue Match. The filter matches Player, Team, Tournament, and Franchise names. Stage counts reflect the name filter.
 
 The selected Match's detail pane shows the Tournament, Teams, Stage, Annotation Mode, and video status. Click the Match date to edit it inline. A valid date saves immediately and clearing the date leaves it as it was. The side column shows Players and handedness, the Pipeline, operator time by workspace, and the Operator Time Ratio. Divide operator minutes by full broadcast minutes. Assisted Annotation has a 0.25 budget under ADR 0004. Gold Annotation has no time budget. The ratio uses the saved broadcast length when footage is offline. The Pipeline's Calibrate step counts the Play Segments that are mapped (a Calibration with a working fit covers the whole segment) and tracked (Player Tracking's Layer 1 cache exists), e.g. `14/14 mapped · 10/14 tracked`, and is done only when the Match has Play Segments and every one is both.
 
@@ -84,7 +84,7 @@ The selected Match's detail pane shows the Tournament, Teams, Stage, Annotation 
 
 For an Assisted Match, **Mark Match reviewed** in the Review status bar confirms the saved Rallies once the video is playable, Calibrate is done (every Play Segment is mapped and tracked), and every Rally is Done. Editing the Games, changing Match Players, or replacing the full Match record clears the confirmation. Inline date edits preserve it. Gold Matches skip Review.
 
-The resume point is the first unfinished Rally in Game and Rally number order, including an empty Rally before an In progress Rally. It appears next to the primary action and in blue in the Games strip. Opening Annotate from Home selects that Rally and seeks to its start frame when one exists. The clickable preview shows that frame from the converted video. For an Unseen Rally or a Match without a resume point, it shows the first frame. If footage is unavailable, the preview shows a court diagram, the next action or live progress, and the terminal command when video is missing.
+The resume point is the first unfinished Rally in Game and Rally number order, including an empty Rally before an In progress Rally. It appears next to the primary action and uses the accent colour in the Games strip. Opening Annotate from Home selects that Rally and seeks to its start frame when one exists. The clickable preview shows that frame from the converted video. For an Unseen Rally or a Match without a resume point, it shows the first frame. If footage is unavailable, the preview shows a court diagram, the next action or live progress, and the terminal command when video is missing.
 
 | Input | Action |
 |---|---|
@@ -110,7 +110,7 @@ Follows Premiere's Program Monitor:
 
 - Black viewer.
 - Camera View tag top-left: `MAIN VIEW`, `SIDELINE VIEW`, or `NOT A PLAY SEGMENT` in amber.
-- Frame number bottom-left, large and monospace, with HH:MM:SS:FF timecode under it in accent blue.
+- Frame number bottom-left, large and monospace, with HH:MM:SS:FF timecode under it in the accent colour.
 - Bottom-right: playback speed (amber when below 1×), the Rally's frame range, and the play state.
 - A transport row under the viewer:
   - left: Rally start, Rally end, add Shot
@@ -191,7 +191,7 @@ Rows show the field label, its value or choices, and any key hints.
 - Status
 - Shot issues in this Rally (#13): clickable rows (`Shot <N|?>: <message>`) that select the Shot, seek to its contact frame, switch to the Shot tab, and focus the offending field
 
-**Field cursor.** The last field set keeps focus (blue row highlight). `Tab` / `Shift+Tab` move it. `C` and `A` act on it. No other key depends on the cursor.
+**Field cursor.** The last field set keeps focus, shown by a row highlight. `Tab` / `Shift+Tab` move it. `C` and `A` act on it. No other key depends on the cursor.
 
 ## Facts: Observed, Inferred, Unknown
 
@@ -256,8 +256,8 @@ Side-out pre-fill (Inferred, never overwriting Observed):
 ## Timeline
 
 - **Header.** Zoom out and in around the playhead (`-` / `=`), Fit Rally (the selected Rally with 8% padding) and Fit video.
-- **Overview bar.** The whole Game: Rally blocks in the Serving Team's color, the visible window outlined in blue, and the playhead. Click to jump or scroll in any direction to pan at the same scale as the lanes.
-- **Ruler.** HH:MM:SS:FF ticks, with the tick step chosen from the zoom. The blue playhead has a head on the ruler. Click or drag on the ruler or any lane to scrub.
+- **Overview bar.** The whole Game: Rally blocks in the Serving Team's color, the visible window outlined in the accent colour, and the playhead. Click to jump or scroll in any direction to pan at the same scale as the lanes.
+- **Ruler.** HH:MM:SS:FF ticks, with the tick step chosen from the zoom. The playhead uses the accent colour and has a head on the ruler. Click or drag on the ruler or any lane to scrub.
 - **Track headers** on the left, Premiere-style, with the current timecode above them.
 - **Zoom.** Scroll up to zoom in and down to zoom out, or pinch. Over the ruler and lanes, zoom follows the pointer while paused. During playback or over the track headers and timecode, zoom follows the playhead.
 - **Pan.** Swipe horizontally, hold `Shift` while scrolling, or drag with the middle mouse button. On the ruler and lanes, the content moves with the cursor. On the Overview bar, middle-drag moves the visible window directly across the video. A middle-click by itself has no effect. Playback continues while you hold the button, and the view can follow the playhead again on the next frame after release.
@@ -315,9 +315,9 @@ Every change autosaves at once through the API. There is no Save button. The sta
 
 ## Keymap
 
-Playback keys are unchanged from the current app (`web/src/lib/keymap.ts`). Plain letters and digits never move the playhead.
+The shortcuts below are defaults. Rebind shortcuts in **Settings → Keyboard**. `Esc`, `Tab`, `Shift+Tab`, `?`, and undo and redo are locked. Mouse and trackpad gestures are fixed. The default playback bindings avoid plain letters and digits. Settings warns if you bind playback to one and lets you keep the binding.
 
-This is the Annotate and Review keymap. **Today** marks the inputs that work in the current app (✓). The remaining shortcuts are planned with the Assisted Annotation review (#30). Calibrate's own keys are under [Workspaces](#workspaces). The in-app `?` sheet lists the current shortcuts, Court and Timeline gestures, and the Soft/Hard checklist. Shift combinations are matched by physical key, so `Shift+2` works on any layout.
+This is the Annotate and Review keymap. **Today** marks the inputs that work in the current app (✓). The remaining shortcuts are planned with the Assisted Annotation review (#30). Calibrate's own keys are under [Workspaces](#workspaces). The in-app `?` sheet lists live bindings, Court and Timeline gestures, and the Soft/Hard checklist. Context menus and tooltips also show live bindings. Bindings without Shift match the character (`event.key`). Bindings with Shift match the physical key (`event.code`), so `Shift+2` works on any layout.
 
 | Action | Input | Today |
 |---|---|---|
@@ -377,7 +377,7 @@ A new Shot snapshots all four Players' positions and Settled facts from Player T
 
 ## Visual tokens
 
-These replace the current tokens in `web/src/styles.css` across the whole app.
+The table shows the Dark theme with the Default palette. Default, High contrast, and Colour-blind safe each have light and dark token values. Choose a palette independently of the theme. Team A, Team B, and the accent colour can each be overridden in Settings.
 
 | Token | Value | Use |
 |---|---|---|
@@ -403,5 +403,5 @@ Type:
 ## Out of scope for this design
 
 - Drag-docking panels and saved custom workspaces.
-- A light theme or a laptop/responsive layout.
+- A laptop or responsive layout.
 - The dashboard pages (#19, #20). They are a separate product surface and only share the tokens.
