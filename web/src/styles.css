@@ -2120,7 +2120,7 @@ fieldset.transport-group {
 }
 
 .player-dot.inferred {
-  opacity: 0.6;
+  border-style: dashed;
 }
 
 .player-dot.selected {
