@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   ApiError,
   type Calibration,
@@ -278,15 +278,11 @@ export function useRecording(
     fitRefreshError,
     trackingSaveStatus.state,
   ]);
-  const currentFits = useMemo(
-    () =>
-      fitsMatchSegments
-        ? fits
-        : new Map([...fits].filter(([, fit]) => !hasOffReferenceLandmarks(fit))),
-    [fits, fitsMatchSegments],
-  );
+  const currentFits = fitsMatchSegments
+    ? fits
+    : new Map([...fits].filter(([, fit]) => !hasOffReferenceLandmarks(fit)));
 
-  const update = useCallback((next: History<Recording>) => {
+  const update = (next: History<Recording>) => {
     const previous = historyRef.current;
     historyRef.current = next;
     setHistory(next);
@@ -309,117 +305,104 @@ export function useRecording(
     if (before.anchors !== after.anchors) queues.anchors.push(after.anchors);
     if (before.teamEnds !== after.teamEnds) queues.teamEnds.push(after.teamEnds);
     if (before.games !== after.games) queues.games.push(after.games);
-  }, []);
+  };
 
-  const setPendingSegment = useCallback((next: PendingSegment | null) => {
+  const setPendingSegment = (next: PendingSegment | null) => {
     pendingRef.current = next;
     setPending(next);
-  }, []);
+  };
 
-  const editSegments = useCallback<RecordingControls["editSegments"]>(
-    (edit) => {
-      const current = historyRef.current;
-      if (!current) return;
-      const result = edit(current.present.segments, pendingRef.current);
-      setPendingSegment(result.pending);
-      setMessage(result.message);
-      if (result.segments === current.present.segments) return;
-      const { calibrations } = current.present;
-      update(
-        commit(current, {
-          ...current.present,
-          segments: result.segments,
-          calibrations: result.startMoved
-            ? followStart(calibrations, result.startMoved)
-            : calibrations,
-        }),
-      );
-    },
-    [update, setPendingSegment],
-  );
+  const editSegments: RecordingControls["editSegments"] = (edit) => {
+    const current = historyRef.current;
+    if (!current) return;
+    const result = edit(current.present.segments, pendingRef.current);
+    setPendingSegment(result.pending);
+    setMessage(result.message);
+    if (result.segments === current.present.segments) return;
+    const { calibrations } = current.present;
+    update(
+      commit(current, {
+        ...current.present,
+        segments: result.segments,
+        calibrations: result.startMoved
+          ? followStart(calibrations, result.startMoved)
+          : calibrations,
+      }),
+    );
+  };
 
-  const editCalibrations = useCallback<RecordingControls["editCalibrations"]>(
-    (edit) => {
-      const current = historyRef.current;
-      if (!current) return;
-      const result = edit(current.present.calibrations);
-      setMessage(result.message);
-      if (result.calibrations === current.present.calibrations) return;
-      update(commit(current, { ...current.present, calibrations: result.calibrations }));
-    },
-    [update],
-  );
+  const editCalibrations: RecordingControls["editCalibrations"] = (edit) => {
+    const current = historyRef.current;
+    if (!current) return;
+    const result = edit(current.present.calibrations);
+    setMessage(result.message);
+    if (result.calibrations === current.present.calibrations) return;
+    update(commit(current, { ...current.present, calibrations: result.calibrations }));
+  };
 
-  const editPlayers = useCallback<RecordingControls["editPlayers"]>(
-    (edit) => {
-      const current = historyRef.current;
-      if (!current) return null;
-      const result = edit(current.present.anchors, current.present.teamEnds);
-      setMessage(result.message);
-      if (
-        result.anchors === current.present.anchors &&
-        result.teamEnds === current.present.teamEnds
-      ) {
-        return result;
-      }
-      update(
-        commit(current, {
-          ...current.present,
-          anchors: result.anchors,
-          teamEnds: result.teamEnds,
-        }),
-      );
+  const editPlayers: RecordingControls["editPlayers"] = (edit) => {
+    const current = historyRef.current;
+    if (!current) return null;
+    const result = edit(current.present.anchors, current.present.teamEnds);
+    setMessage(result.message);
+    if (
+      result.anchors === current.present.anchors &&
+      result.teamEnds === current.present.teamEnds
+    ) {
       return result;
-    },
-    [update],
-  );
+    }
+    update(
+      commit(current, {
+        ...current.present,
+        anchors: result.anchors,
+        teamEnds: result.teamEnds,
+      }),
+    );
+    return result;
+  };
 
-  const editGames = useCallback(
-    <R extends { games: Game[]; message: string }>(edit: (games: Game[]) => R): R | null => {
-      const current = historyRef.current;
-      if (!current) return null;
-      const result = edit(current.present.games);
-      setMessage(result.message);
-      if (result.games !== current.present.games) {
-        update(commit(current, { ...current.present, games: result.games }));
-      }
-      return result;
-    },
-    [update],
-  );
+  const editGames = <R extends { games: Game[]; message: string }>(
+    edit: (games: Game[]) => R,
+  ): R | null => {
+    const current = historyRef.current;
+    if (!current) return null;
+    const result = edit(current.present.games);
+    setMessage(result.message);
+    if (result.games !== current.present.games) {
+      update(commit(current, { ...current.present, games: result.games }));
+    }
+    return result;
+  };
 
-  const editRecording = useCallback<RecordingControls["editRecording"]>(
-    (edit) => {
-      const current = historyRef.current;
-      if (!current) return;
-      const result = edit(current.present);
-      setMessage(result.message);
-      update(commit(current, result.recording));
-    },
-    [update],
-  );
+  const editRecording: RecordingControls["editRecording"] = (edit) => {
+    const current = historyRef.current;
+    if (!current) return;
+    const result = edit(current.present);
+    setMessage(result.message);
+    update(commit(current, result.recording));
+  };
 
-  const cancelPending = useCallback(() => {
+  const cancelPending = () => {
     if (!pendingRef.current) return;
     setPendingSegment(null);
     setMessage("Pending Play Segment dropped");
-  }, [setPendingSegment]);
+  };
 
-  const undoEdit = useCallback(() => {
+  const undoEdit = () => {
     const current = historyRef.current;
     if (!current) return;
     if (current.past.length === 0) return setMessage("Nothing to undo");
     update(undo(current));
     setMessage("Undone");
-  }, [update]);
+  };
 
-  const redoEdit = useCallback(() => {
+  const redoEdit = () => {
     const current = historyRef.current;
     if (!current) return;
     if (current.future.length === 0) return setMessage("Nothing to redo");
     update(redo(current));
     setMessage("Redone");
-  }, [update]);
+  };
 
   const controls: RecordingControls = {
     editSegments,

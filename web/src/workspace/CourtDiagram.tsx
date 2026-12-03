@@ -1,8 +1,8 @@
 import {
   type Dispatch,
   type PointerEvent,
+  type RefObject,
   type SetStateAction,
-  useCallback,
   useEffect,
   useEffectEvent,
   useRef,
@@ -166,11 +166,6 @@ export function CourtDiagram({
     selectedPlayer !== undefined &&
     selectedPlayer.certainty === "unknown";
 
-  const clearPendingClick = useCallback(() => {
-    if (pendingClick.current === null) return;
-    window.clearTimeout(pendingClick.current.timer);
-    pendingClick.current = null;
-  }, []);
   useEffect(() => {
     const pending = pendingClick.current;
     if (
@@ -179,10 +174,10 @@ export function CourtDiagram({
         pending.playerId !== selectedPlayerId ||
         pending.orientation !== orientation)
     ) {
-      clearPendingClick();
+      clearPendingClick(pendingClick);
     }
-  }, [clearPendingClick, placementTarget, selectedPlayerId, orientation]);
-  useEffect(() => clearPendingClick, [clearPendingClick]);
+  }, [placementTarget, selectedPlayerId, orientation]);
+  useEffect(() => () => clearPendingClick(pendingClick), []);
 
   const onWheel = useEffectEvent((event: WheelEvent, svg: SVGSVGElement) => {
     if (!setView) return;
@@ -292,7 +287,7 @@ export function CourtDiagram({
       }}
       onPointerDown={(event) => {
         if (dragRef.current || (event.button !== 0 && event.button !== 1)) return;
-        clearPendingClick();
+        clearPendingClick(pendingClick);
         const pt = pointerPoint(event);
         if (!pt) return;
         if (setView && (navigation?.consumeSpaceForPan() || event.button === 1)) {
@@ -344,7 +339,7 @@ export function CourtDiagram({
       }}
       onPointerUp={(event) => endDrag(event, true)}
       onPointerCancel={(event) => {
-        clearPendingClick();
+        clearPendingClick(pendingClick);
         endDrag(event, false);
       }}
       onLostPointerCapture={(event) => endDrag(event, false)}
@@ -358,7 +353,7 @@ export function CourtDiagram({
           width={X(2 * COURT_BOUNDS.x)}
           height={X(2 * COURT_BOUNDS.y)}
           onDoubleClick={() => {
-            clearPendingClick();
+            clearPendingClick(pendingClick);
             setView?.(FIT_COURT);
           }}
         />
@@ -470,6 +465,13 @@ export function CourtDiagram({
       })}
     </svg>
   );
+}
+
+/** Cancels a single click that is waiting to see whether a second click makes it a double. */
+function clearPendingClick(pending: RefObject<{ timer: number } | null>): void {
+  if (pending.current === null) return;
+  window.clearTimeout(pending.current.timer);
+  pending.current = null;
 }
 
 function translate({ x, y }: Point): string {

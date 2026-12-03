@@ -71,6 +71,8 @@ export function PlayerOverlay({
     moved: boolean;
     alreadySelected: boolean;
   } | null>(null);
+  // Kept: without it the compiler treats these Maps as mutable up to their last read and merges
+  // the JSX below into one cache block, so every frame rebuilds all of it.
   const initials = useMemo(() => playerInitialsMap(players), [players]);
   const playerById = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
 

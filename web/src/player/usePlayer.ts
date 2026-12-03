@@ -46,6 +46,8 @@ export function usePlayer(
   const totalRef = useRef(0);
   const knownFramesRef = useRef<number | null>(knownFrames);
 
+  // Kept: both Effects below depend on seek, and a new identity would re-attach the video's
+  // listeners and run onLoadedMetadata's seek(0). The compiler doesn't guarantee stability.
   const seek = useCallback(
     (n: number) => {
       const video = videoRef.current;
@@ -58,31 +60,25 @@ export function usePlayer(
     [videoRef],
   );
 
-  const preview = useCallback(
-    (n: number | null) => {
-      const video = videoRef.current;
-      if (!video || totalRef.current === 0) return;
-      const target = n === null ? null : clampFrame(n, totalRef.current);
-      if (target === previewRef.current) return;
-      previewRef.current = target;
-      setPreviewFrame(target);
-      if (!video.paused) video.pause();
-      video.currentTime = frameToSeekTime(target ?? frameRef.current);
-    },
-    [videoRef],
-  );
+  const preview = (n: number | null) => {
+    const video = videoRef.current;
+    if (!video || totalRef.current === 0) return;
+    const target = n === null ? null : clampFrame(n, totalRef.current);
+    if (target === previewRef.current) return;
+    previewRef.current = target;
+    setPreviewFrame(target);
+    if (!video.paused) video.pause();
+    video.currentTime = frameToSeekTime(target ?? frameRef.current);
+  };
 
-  const step = useCallback(
-    (frames: number, pause: boolean) => {
-      const video = videoRef.current;
-      if (!video) return;
-      if (pause && !video.paused) video.pause();
-      seek(frameRef.current + frames);
-    },
-    [videoRef, seek],
-  );
+  const step = (frames: number, pause: boolean) => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (pause && !video.paused) video.pause();
+    seek(frameRef.current + frames);
+  };
 
-  const togglePlay = useCallback(() => {
+  const togglePlay = () => {
     const video = videoRef.current;
     if (!video || totalRef.current === 0 || previewRef.current !== null) return;
     if (!video.paused) {
@@ -91,30 +87,27 @@ export function usePlayer(
       // Rejected only when interrupted by a pause or a new source; the state follows events.
       video.play().catch(() => {});
     }
-  }, [videoRef]);
+  };
 
-  const pause = useCallback(() => {
+  const pause = () => {
     const video = videoRef.current;
     if (video && !video.paused) video.pause();
-  }, [videoRef]);
+  };
 
-  const play = useCallback(() => {
+  const play = () => {
     const video = videoRef.current;
     if (!video || totalRef.current === 0 || !video.paused || previewRef.current !== null) return;
     if (frameRef.current < totalRef.current - 1) video.play().catch(() => {});
-  }, [videoRef]);
+  };
 
-  const setSpeed = useCallback(
-    (next: Speed) => {
-      const video = videoRef.current;
-      if (video) {
-        video.defaultPlaybackRate = next;
-        video.playbackRate = next;
-      }
-      setSpeedState(next);
-    },
-    [videoRef],
-  );
+  const setSpeed = (next: Speed) => {
+    const video = videoRef.current;
+    if (video) {
+      video.defaultPlaybackRate = next;
+      video.playbackRate = next;
+    }
+    setSpeedState(next);
+  };
 
   useEffect(() => {
     const video = videoRef.current;

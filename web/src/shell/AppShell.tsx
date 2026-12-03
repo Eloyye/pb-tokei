@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useMatch, useParams } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   getMatch,
   getRallyLog,
@@ -20,12 +20,12 @@ import { ShortcutSheet } from "./ShortcutSheet";
 /** The frame around every page, with keyboard shortcuts, Settings, and the Rally Log picker. */
 export function AppShell() {
   const [helpOpen, setHelpOpen] = useState(false);
-  const openHelp = useCallback(() => setHelpOpen(true), []);
+  const openHelp = () => setHelpOpen(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   // Null until the operator opens or closes the picker: it starts open when no Rally Log is.
   const [pickerChoice, setPickerChoice] = useState<boolean | null>(null);
-  const openPicker = useCallback(() => setPickerChoice(true), []);
+  const openPicker = () => setPickerChoice(true);
   const queryClient = useQueryClient();
   // Refetched on every focus so a tab notices another tab's switch (ADR 0008).
   const rallyLog = useQuery({

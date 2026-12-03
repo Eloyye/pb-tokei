@@ -66,6 +66,8 @@ export function CourtPanel({
   swapButton?: ReactNode;
   trackingBanner?: ReactNode;
 }) {
+  // Kept: without it the compiler treats these Maps as mutable up to their last read and merges
+  // the JSX below into one cache block, so every frame rebuilds all of it.
   const initials = useMemo(() => playerInitialsMap(match.players), [match.players]);
   const trackedById = useMemo(
     () => new Map((frameData?.players ?? []).map((p) => [p.player_id, p])),
