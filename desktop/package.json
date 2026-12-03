@@ -1,0 +1,28 @@
+{
+  "name": "pb-tokei",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Desktop shell for the pb-tokei annotation app",
+  "license": "Apache-2.0",
+  "author": "Eloy Ye",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "bun run build && electron-forge start",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "^8.0.1",
+    "@types/node": "^26.6.11",
+    "electron": "^45.6.0",
+    "oxfmt": "^0.79.0",
+    "oxlint": "^1.94.0",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.1"
+  }
+}
