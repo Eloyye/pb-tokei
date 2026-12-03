@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   type Calibration,
   type CalibrationOut,
@@ -293,7 +293,7 @@ export function Workspace({
   useEffect(() => notify(defaultMessage), [defaultMessage, notify]);
   const [edgeDragHint, setEdgeDragHint] = useState<string | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
-  const closeMenu = useCallback(() => setMenu(null), []);
+  const closeMenu = () => setMenu(null);
   const calibrating = workspace === "calibrate";
   const annotating = workspace === "annotate";
   const reviewing = workspace === "review";
@@ -343,7 +343,9 @@ export function Workspace({
   const [showPlayerOverlay, setShowPlayerOverlay] = useState(true);
 
   // Rally and Shot entry (#12): what is selected, the Inspector's tab, field cursor and editor.
-  const roster = useMemo(() => rosterOf(match), [match]);
+  const roster = rosterOf(match);
+  // Kept: the compiler assumes checkMatch may mutate games, so without this it caches nothing
+  // derived from games across the hooks below.
   const games = useMemo(() => recordingState.recording?.games ?? [], [recordingState.recording]);
   const [rallySelection, setRallySelection] = useState<Selection>(NO_SELECTION);
   const current = clampSelection(games, rallySelection);
@@ -368,11 +370,12 @@ export function Workspace({
   const shotDeselectHintShownRef = useRef(false);
 
   // Live non-blocking rule checks (#13) across all Games in Annotate and Review.
+  // Kept for the same reason as games: the compiler would rerun checkMatch on every frame.
   const ruleIssues = useMemo(
     () => (showRuleChecks ? checkMatch(games, roster) : []),
     [showRuleChecks, games, roster],
   );
-  const issueCounts = useMemo(() => countIssues(ruleIssues), [ruleIssues]);
+  const issueCounts = countIssues(ruleIssues);
 
   const segments = recordingState.recording?.segments ?? null;
   const [segmentSelection, setSegmentSelection] = useState<PlaySegment | null>(null);
@@ -642,6 +645,8 @@ export function Workspace({
     annotateEdit((c) => setLanding(c, courtPoint));
   };
 
+  // Kept: the compiler can't cache this projection, so PlayerOverlay would get a new landing
+  // on every render.
   const monitorLanding: MonitorLanding | null = useMemo(() => {
     if (!annotating || !currentShot?.landing.value || !activeCourtToImage) return null;
     const at = courtPointToImage(currentShot.landing.value, activeCourtToImage, activeLens);
@@ -1199,13 +1204,8 @@ export function Workspace({
     if (playing) pauseAtEnd(frame);
   }, [frame, playing]);
 
-  const zoom = useCallback(
-    (direction: "in" | "out") =>
-      setView((v) =>
-        zoomView(v, direction === "in" ? 1 / ZOOM_STEP : ZOOM_STEP, frame, totalFrames),
-      ),
-    [frame, totalFrames],
-  );
+  const zoom = (direction: "in" | "out") =>
+    setView((v) => zoomView(v, direction === "in" ? 1 / ZOOM_STEP : ZOOM_STEP, frame, totalFrames));
 
   // An Effect Event reads the latest frame, speed and controls, so the window listener is added
   // once instead of again on every frame during playback.
@@ -1384,11 +1384,9 @@ export function Workspace({
 
   const gridRect = () => gridRef.current?.getBoundingClientRect();
 
-  // Fixed per Match: a URL that changed on a later render would reload the video.
-  const src = useMemo(
-    () => (match.video_status === "ready" ? matchVideoUrl(match.id) : null),
-    [match.id, match.video_status],
-  );
+  // Fixed per Match: a URL that changed on a later render would reload the video. Keep this a
+  // plain string derived only from id and video_status so equal renders compare equal.
+  const src = match.video_status === "ready" ? matchVideoUrl(match.id) : null;
 
   const swapButton = !calibrating && (
     <button

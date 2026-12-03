@@ -344,6 +344,8 @@ function NewPlayerSlot({
   const rightHandRef = useRef<HTMLButtonElement>(null);
   const maleRef = useRef<HTMLButtonElement>(null);
   const femaleRef = useRef<HTMLButtonElement>(null);
+  // Kept: without it the compiler treats check as mutable up to its last read and merges the
+  // whole slot into one cache block keyed on every prop.
   const check = useMemo(
     () => checkNewPlayerDraft(value.name, players, otherSlots),
     [value.name, players, otherSlots],
@@ -588,6 +590,7 @@ function SearchingPlayerSlot({
   const [active, setActive] = useState(-1);
 
   const trimmed = query.trim();
+  // Kept for the same reason as check in NewPlayerSlot.
   const { options, hasPlayerMatches, canCreate } = useMemo(
     () => buildPlayerDropdown(query, players, otherSlots, forcedGender),
     [query, players, otherSlots, forcedGender],
