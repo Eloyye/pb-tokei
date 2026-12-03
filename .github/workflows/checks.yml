@@ -26,8 +26,12 @@ jobs:
           sudo rm -f /var/lib/man-db/auto-update
           (
             set +e
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-            echo $? > "$RUNNER_TEMP/ffmpeg.status"
+            t0=$SECONDS
+            sudo apt-get update && t1=$SECONDS &&
+              sudo apt-get install -y --no-install-recommends ffmpeg
+            status=$?
+            echo "TIMING update=$((t1 - t0))s install=$((SECONDS - t1))s"
+            echo $status > "$RUNNER_TEMP/ffmpeg.status"
           ) > "$RUNNER_TEMP/ffmpeg.log" 2>&1 &
       - uses: astral-sh/setup-uv@v6
       - run: scripts/ci/sync-python.sh
@@ -41,6 +45,7 @@ jobs:
         timeout-minutes: 3
         run: |
           until [ -f "$RUNNER_TEMP/ffmpeg.status" ]; do sleep 1; done
+          grep -E "^TIMING|^Need to get|newly installed" "$RUNNER_TEMP/ffmpeg.log"
           status=$(cat "$RUNNER_TEMP/ffmpeg.status")
           if [ "$status" != 0 ]; then cat "$RUNNER_TEMP/ffmpeg.log"; exit "$status"; fi
       - run: uv run pytest -q -n auto --dist worksteal --shard ${{ matrix.shard }}/${{ strategy.job-total }}
