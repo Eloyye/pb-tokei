@@ -447,7 +447,7 @@ export function Timeline({
       return;
     }
     if (drag.kind === "selection") {
-      drag.moved ||= movedFromPress(drag, event);
+      if (!drag.moved) drag.moved = movedFromPress(drag, event);
       return;
     }
     const rect = rulerRef.current?.getBoundingClientRect();
