@@ -9,6 +9,8 @@ update or delete a child row and delete a now-orphaned parent row in the same tr
 (ADR 0016). `RallyLog` enforces referential integrity inside its transactional operations.
 """
 
+import hashlib
+import threading
 from collections.abc import Callable
 from enum import StrEnum
 
@@ -398,7 +400,8 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     """Brings a Rally Log made by an older version up to the current schema.
 
     Run after `STATEMENTS`. DuckDB can't alter a CHECK, so a table whose check changed is copied
-    into a fresh one.
+    into a fresh one. A migration that changes stored data without changing `STATEMENTS` must
+    bump `SCHEMA_REVISION`, or Rally Logs already stamped current won't run it (ADR 0021).
     """
     _migrate_matches(db)
 
@@ -863,6 +866,13 @@ CREATE TABLE IF NOT EXISTS observation_gaps (
 )""",
     player_anchors_table("player_anchors"),
     team_ends_table("team_ends"),
+    # The schema stamp (ADR 0021). Its columns never change: an older pb-tokei must still be
+    # able to read and rewrite the stamp a newer one left.
+    """
+CREATE TABLE IF NOT EXISTS schema_stamp (
+    schema_fingerprint VARCHAR NOT NULL,
+    catalog_fingerprint VARCHAR NOT NULL
+)""",
 ]
 
 # A Match's Games and everything under them, children first: rewritten by `replace_games`.
@@ -885,3 +895,68 @@ MATCH_CONTENT_TABLES = [
     "player_anchors",
     "team_ends",
 ]
+
+
+# --- Schema stamp (ADR 0021) --------------------------------------------------------------
+
+SCHEMA_REVISION = 1
+"""Bump when a migration changes stored data without changing `STATEMENTS`."""
+
+SCHEMA_FINGERPRINT = hashlib.sha256(
+    "\n".join([str(SCHEMA_REVISION), *STATEMENTS]).encode()
+).hexdigest()
+"""Identifies the schema this pb-tokei creates and migrates to."""
+
+# A hash of every table's DDL in the Rally Log, as DuckDB reports it. Any CREATE, DROP, ALTER or
+# rename changes it, whoever runs it.
+_CATALOG_FINGERPRINT = """(
+    SELECT sha256(string_agg(table_name || chr(10) || sql, chr(10) ORDER BY table_name))
+    FROM duckdb_tables()
+    WHERE database_name = current_database() AND schema_name = current_schema()
+)"""
+
+# Serializes schema upgrades within this process. DuckDB's file lock already keeps a second
+# process from opening the file read-write at the same time.
+_UPGRADE_LOCK = threading.Lock()
+
+
+def ensure_schema(db: duckdb.DuckDBPyConnection) -> None:
+    """Creates or migrates the Rally Log schema in `db`, unless its stamp shows it is current.
+
+    The stamp holds the `SCHEMA_FINGERPRINT` of the pb-tokei that last brought the file up to
+    date and the catalog's fingerprint at that moment. If either differs now (an older or newer
+    pb-tokei, or tables changed since), every statement and migration runs, as they are
+    idempotent, and the file is stamped again.
+    """
+    if _stamped_current(db):
+        return
+    with _UPGRADE_LOCK:
+        if _stamped_current(db):
+            return
+        for statement in STATEMENTS:
+            db.execute(statement)
+        migrate(db)
+        db.execute("BEGIN TRANSACTION")
+        try:
+            db.execute("DELETE FROM schema_stamp")
+            db.execute(
+                "INSERT INTO schema_stamp (schema_fingerprint, catalog_fingerprint) "
+                f"SELECT ?, {_CATALOG_FINGERPRINT}",
+                [SCHEMA_FINGERPRINT],
+            )
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        db.execute("COMMIT")
+
+
+def _stamped_current(db: duckdb.DuckDBPyConnection) -> bool:
+    try:
+        rows = db.execute(
+            "SELECT schema_fingerprint, catalog_fingerprint IS NOT DISTINCT FROM "
+            f"{_CATALOG_FINGERPRINT} FROM schema_stamp"
+        ).fetchall()
+    except duckdb.CatalogException, duckdb.BinderException:
+        # No stamp table: a Rally Log from before stamps, or a new file.
+        return False
+    return rows == [(SCHEMA_FINGERPRINT, True)]
