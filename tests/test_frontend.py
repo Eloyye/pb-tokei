@@ -2,10 +2,11 @@ import errno
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from pb_tokei import main
+from pb_tokei import desktop, main
 from pb_tokei.annotate import frontend
 
 INSTALL = ["bun", "install", "--frozen-lockfile"]
@@ -17,11 +18,14 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pat
     web_dir = tmp_path / "web"
     (web_dir / "src").mkdir(parents=True)
     (web_dir / "src" / "main.ts").write_text("export const value = 1;\n")
+    desktop_dir = tmp_path / "desktop"
+    desktop_dir.mkdir()
     static_dir = tmp_path / "static"
     static_dir.mkdir()
     (static_dir / "index.html").write_text("<!doctype html><title>app</title>")
     monkeypatch.setattr(frontend, "WEB_DIR", web_dir)
     monkeypatch.setattr(frontend, "STATIC_DIR", static_dir)
+    monkeypatch.setattr(desktop, "DESKTOP_DIR", desktop_dir)
     return web_dir, static_dir
 
 
@@ -116,16 +120,17 @@ def test_dev_update_builds_only_when_needed(
 
     output = capsys.readouterr()
     assert output.err == ""
-    assert output.out.splitlines()[:2] == [
+    assert output.out.splitlines()[:3] == [
         "python deps: managed by uv run",
         "web deps:    bun install --frozen-lockfile succeeded",
+        "desktop deps: bun install --frozen-lockfile succeeded",
     ]
     if state == "fresh":
-        assert calls == [INSTALL]
-        assert "skipped build" in output.out
+        assert calls == [INSTALL, INSTALL]
+        assert "front end:   up to date, skipped build" in output.out
     else:
-        assert calls == [INSTALL, BUILD]
-        assert "rebuilt" in output.out
+        assert calls == [INSTALL, INSTALL, BUILD]
+        assert "front end:   rebuilt" in output.out
 
 
 @pytest.mark.parametrize("failing_command", [INSTALL, BUILD])
@@ -143,10 +148,32 @@ def test_dev_update_stops_and_reports_the_failing_command(
 
     assert main(["dev", "update"], run=run) != 0
 
-    assert calls == ([INSTALL] if failing_command == INSTALL else [INSTALL, BUILD])
+    assert calls == ([INSTALL] if failing_command == INSTALL else [INSTALL, INSTALL, BUILD])
     output = capsys.readouterr()
     assert "rebuilt" not in output.out
     assert output.err == f"error: {' '.join(failing_command)} exited with status 2\n"
+
+
+def test_dev_update_stops_when_desktop_install_fails(
+    checkout: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        command = list(args)
+        calls.append(command)
+        if len(calls) == 2:
+            return subprocess.CompletedProcess(args, 2)
+        return subprocess.CompletedProcess(args, 0)
+
+    assert main(["dev", "update"], run=run) != 0
+
+    assert calls == [INSTALL, INSTALL]
+    output = capsys.readouterr()
+    assert "web deps:    bun install --frozen-lockfile succeeded" in output.out
+    assert "desktop deps:" not in output.out
+    assert "rebuilt" not in output.out
+    assert output.err == "error: bun install --frozen-lockfile exited with status 2\n"
 
 
 def test_dev_update_reports_missing_bun(
@@ -175,3 +202,43 @@ def test_dev_update_requires_a_source_checkout(
     assert (
         capsys.readouterr().err == f"error: dev update requires a source checkout with {web_dir}\n"
     )
+
+
+def test_dev_update_requires_desktop_checkout(
+    checkout: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing_desktop = tmp_path / "missing-desktop"
+    monkeypatch.setattr(desktop, "DESKTOP_DIR", missing_desktop)
+
+    def run(_args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        pytest.fail("Bun ran without a desktop source checkout")
+
+    assert main(["dev", "update"], run=run) == 1
+
+    assert (
+        capsys.readouterr().err
+        == f"error: dev update requires a source checkout with {missing_desktop}\n"
+    )
+
+
+def test_dev_update_runs_each_command_in_its_checkout_directory(
+    checkout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_dir, _ = checkout
+    recorded: list[tuple[list[str], Path, bool, bool]] = []
+
+    def fake_run(cmd: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        recorded.append((list(cmd), kwargs["cwd"], kwargs["text"], kwargs["check"]))
+        return subprocess.CompletedProcess(list(cmd), 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert main(["dev", "update"]) == 0
+    assert recorded == [
+        (INSTALL, web_dir, True, False),
+        (INSTALL, desktop.DESKTOP_DIR, True, False),
+        (BUILD, web_dir, True, False),
+    ]
