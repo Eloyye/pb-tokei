@@ -76,6 +76,10 @@ class PlayerTrackingError(RuntimeError):
     """Raised when Player Tracking cannot run (missing video, device, or model error)."""
 
 
+class PlayerTrackingCancelledError(RuntimeError):
+    """Raised when a Player Tracking job is cancelled."""
+
+
 def default_model_cache_dir() -> Path:
     """User cache directory for downloaded model weights, overridable via env var."""
     override = os.environ.get(MODEL_CACHE_ENV)

@@ -25,7 +25,6 @@ from pb_tokei.annotate.app import create_app
 from pb_tokei.camera_motion import CameraMotion, TrackingCancelledError
 from pb_tokei.cli import build_parser
 from pb_tokei.footage import DEFAULT_FOOTAGE_DIR, CommandCancelledError
-from pb_tokei.player_tracking import SegmentDetections
 from pb_tokei.player_vision import DeviceKind, RawDetection
 from pb_tokei.process import LineCallback, stream_subprocess
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog, SourceVideo
@@ -199,32 +198,22 @@ def test_list_jobs_reports_running_and_queued_across_all_services(
     player_started = threading.Event()
     player_release = threading.Event()
 
-    def fake_extract_segment_detections(
+    def fake_run_vision_task(
+        _request: object,
         _video_path: Path,
-        segment: PlaySegment,
-        _backend: object,
         *,
-        stride: int,
+        backend: object = None,
         on_progress: object = None,
         cancel: threading.Event | None = None,
-    ) -> SegmentDetections:
+    ) -> bytes:
         player_started.set()
         while not player_release.is_set():
             if cancel is not None and cancel.is_set():
                 break
             time.sleep(0.01)
-        return SegmentDetections(
-            start_frame=segment.start_frame,
-            end_frame=segment.end_frame,
-            stride=stride,
-            detector_model="fake-det",
-            pose_model="fake-pose",
-            sample_frames=(),
-            detections={},
-            device=DeviceKind.CPU,
-        )
+        return b""
 
-    monkeypatch.setattr(players_mod, "extract_segment_detections", fake_extract_segment_detections)
+    monkeypatch.setattr(players_mod, "run_vision_task", fake_run_vision_task)
 
     app = create_app(
         db,

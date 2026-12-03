@@ -36,7 +36,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
@@ -49,11 +48,9 @@ from pb_tokei.player_vision import (
     DEFAULT_DETECTOR_MODEL_ID,
     DEFAULT_POSE_MODEL_ID,
     MIN_ANKLE_CONFIDENCE,
-    DeviceKind,
     DevicePreference,
-    PlayerTrackingError,
+    PlayerTrackingCancelledError,
     RawDetection,
-    TorchVisionBackend,
     VisionBackend,
 )
 from pb_tokei.rally_log import (
@@ -77,6 +74,17 @@ from pb_tokei.rally_log import (
     team_end_at,
     zone_for_point,
 )
+from pb_tokei.vision_tasks.player_layer1 import (
+    InvalidPayloadError,
+    SegmentDetections,
+    decode_payload,
+    player_layer1_request,
+    sample_frames_for_segment,
+    shared_backend,
+)
+from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.worker import cache_key as layer1_cache_key
+from pb_tokei.vision_tasks.worker import run_vision_task
 
 METHOD_VERSION = 2
 """Bump whenever Layer 1 or Layer 2 algorithms change so cached Player Tracking rebuilds."""
@@ -133,15 +141,10 @@ _MAX_ASSOC_COST = 1.15
 _RELINK_MAX_APPEARANCE_DIST = 0.65
 _SAME_PERSON_COURT_DIST_FT = 1.8
 _NET_CROSS_MARGIN_FT = 1.5
-_DETECTOR_BATCH_SIZE = 16
 _ANCHOR_BOX_MARGIN = 0.04
 _CERT_UNKNOWN = 0
 _CERT_OBSERVED = 1
 _CERT_INFERRED = 2
-
-
-class PlayerTrackingCancelledError(RuntimeError):
-    """Raised when a Player Tracking job is cancelled."""
 
 
 def default_player_cache_dir(db_path: Path) -> Path:
@@ -149,35 +152,7 @@ def default_player_cache_dir(db_path: Path) -> Path:
     return db_path.parent / DEFAULT_CACHE_DIR_NAME / "player_tracking"
 
 
-def sample_frames_for_segment(
-    start_frame: int, end_frame: int, stride: int = DEFAULT_DETECTION_STRIDE
-) -> tuple[int, ...]:
-    """Frames sampled in `[start_frame, end_frame]` at `stride`, always including both endpoints."""
-    if start_frame < 0 or end_frame < start_frame:
-        raise ValueError(f"Invalid segment range: {start_frame}-{end_frame}")
-    if stride < 1:
-        raise ValueError(f"Detection stride must be >= 1: {stride}")
-    frames = list(range(start_frame, end_frame + 1, stride))
-    if frames[-1] != end_frame:
-        frames.append(end_frame)
-    return tuple(frames)
-
-
 # --- Public data models -------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class SegmentDetections:
-    """Layer 1 cache unit: calibration-free raw detections for one Play Segment."""
-
-    start_frame: int
-    end_frame: int
-    stride: int
-    detector_model: str
-    pose_model: str
-    sample_frames: tuple[int, ...]
-    detections: Mapping[int, tuple[RawDetection, ...]]
-    device: DeviceKind
 
 
 @dataclass(frozen=True)
@@ -508,31 +483,6 @@ def _check_cancelled(cancel: threading.Event | None) -> None:
         raise PlayerTrackingCancelledError("Player Tracking job was cancelled")
 
 
-def layer1_cache_key(
-    video_sha256: str,
-    start_frame: int,
-    end_frame: int,
-    *,
-    stride: int = DEFAULT_DETECTION_STRIDE,
-    detector_model: str = DEFAULT_DETECTOR_MODEL_ID,
-    pose_model: str = DEFAULT_POSE_MODEL_ID,
-    method_version: int = METHOD_VERSION,
-) -> str:
-    """Stable hash keying Layer 1 calibration-free raw inference for one Play Segment."""
-    payload = {
-        "layer": 1,
-        "method_version": method_version,
-        "video": {"sha256": video_sha256},
-        "start_frame": start_frame,
-        "end_frame": end_frame,
-        "stride": stride,
-        "detector_model": detector_model,
-        "pose_model": pose_model,
-    }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()[:32]
-
-
 def layer2_cache_key(
     roster: MatchRoster,
     segments: Sequence[PlaySegment],
@@ -609,94 +559,6 @@ def layer2_cache_key(
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
-def extract_segment_detections(
-    video_path: Path,
-    segment: PlaySegment,
-    backend: VisionBackend,
-    *,
-    stride: int = DEFAULT_DETECTION_STRIDE,
-    batch_size: int = _DETECTOR_BATCH_SIZE,
-    on_progress: Callable[[int, int], None] | None = None,
-    cancel: threading.Event | None = None,
-) -> SegmentDetections:
-    """Runs Layer 1 person detection + ankle pose + appearance on one Play Segment."""
-    _check_cancelled(cancel)
-    if not video_path.is_file():
-        raise PlayerTrackingError(f"Source video not found: {video_path}")
-
-    samples = sample_frames_for_segment(segment.start_frame, segment.end_frame, stride)
-    sample_set = set(samples)
-    total = len(samples)
-
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        cap.release()
-        raise PlayerTrackingError(f"Could not open video for Player Tracking: {video_path}")
-
-    detections_by_frame: dict[int, tuple[RawDetection, ...]] = {}
-    batch_frames: list[int] = []
-    batch_imgs: list[np.ndarray] = []
-    done = 0
-
-    def flush_batch() -> None:
-        nonlocal done
-        if not batch_imgs:
-            return
-        _check_cancelled(cancel)
-        batch_out = backend.detect_batch(batch_imgs)
-        for f_num, dets in zip(batch_frames, batch_out, strict=True):
-            detections_by_frame[f_num] = dets
-        done += len(batch_frames)
-        batch_frames.clear()
-        batch_imgs.clear()
-        if on_progress is not None:
-            on_progress(done, total)
-
-    try:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, segment.start_frame)
-        read_any = False
-        for frame_num in range(segment.start_frame, segment.end_frame + 1):
-            _check_cancelled(cancel)
-            if frame_num in sample_set:
-                ok, frame_bgr = cap.read()
-                if not ok or frame_bgr is None:
-                    if not read_any:
-                        raise PlayerTrackingError(
-                            f"Could not decode frame {frame_num} from {video_path}"
-                        )
-                    break
-                read_any = True
-                batch_frames.append(frame_num)
-                batch_imgs.append(frame_bgr)
-                if len(batch_imgs) >= batch_size:
-                    flush_batch()
-            else:
-                if not cap.grab():
-                    break
-        flush_batch()
-    finally:
-        cap.release()
-
-    actual_samples = tuple(f for f in samples if f in detections_by_frame)
-    if len(actual_samples) != len(samples):
-        missing_frame = next(f for f in samples if f not in detections_by_frame)
-        raise PlayerTrackingError(
-            f"Video ended early or failed to decode frame {missing_frame} in Play Segment "
-            f"{segment.start_frame}-{segment.end_frame} "
-            f"(decoded {len(actual_samples)}/{len(samples)} sampled frames): {video_path}"
-        )
-    return SegmentDetections(
-        start_frame=segment.start_frame,
-        end_frame=segment.end_frame,
-        stride=stride,
-        detector_model=backend.detector_model,
-        pose_model=backend.pose_model,
-        sample_frames=actual_samples,
-        detections=detections_by_frame,
-        device=backend.device,
-    )
-
-
 class PlayerTrackingCache:
     """Two-layer disk cache for Player Tracking beside the Rally Log (ADR 0012)."""
 
@@ -731,8 +593,9 @@ class PlayerTrackingCache:
     def pose_model(self) -> str:
         return self._pose_model
 
-    def layer1_key(self, video_sha256: str, segment: PlaySegment) -> str:
-        return layer1_cache_key(
+    def layer1_request(self, video_sha256: str, segment: PlaySegment) -> VisionTaskRequest:
+        """The `player_layer1` Vision Task for `segment` of the whole converted video."""
+        return player_layer1_request(
             video_sha256,
             segment.start_frame,
             segment.end_frame,
@@ -741,6 +604,9 @@ class PlayerTrackingCache:
             pose_model=self._pose_model,
             method_version=self._method_version,
         )
+
+    def layer1_key(self, video_sha256: str, segment: PlaySegment) -> str:
+        return layer1_cache_key(self.layer1_request(video_sha256, segment))
 
     def _layer1_path(self, key: str) -> Path:
         return self._dir / f"l1_{key}.npz"
@@ -753,145 +619,27 @@ class PlayerTrackingCache:
 
     def get_layer1(self, video_sha256: str, segment: PlaySegment) -> SegmentDetections | None:
         """Loads cached Layer 1 detections for `segment`, or None if missing/invalid."""
-        path = self._layer1_path(self.layer1_key(video_sha256, segment))
-        if not path.is_file():
-            return None
+        request = self.layer1_request(video_sha256, segment)
         try:
-            with np.load(path, allow_pickle=False) as data:
-                meta = json.loads(bytes(data["meta"].tolist()).decode("utf-8"))
-                if (
-                    meta.get("method_version") != self._method_version
-                    or meta.get("start_frame") != segment.start_frame
-                    or meta.get("end_frame") != segment.end_frame
-                    or meta.get("stride") != self._stride
-                    or meta.get("detector_model") != self._detector_model
-                    or meta.get("pose_model") != self._pose_model
-                ):
-                    return None
-                device = DeviceKind(meta["device"])
-                sample_frames = tuple(int(f) for f in data["sample_frames"].tolist())
-                offsets = data["offsets"]
-                boxes = data["boxes"]
-                ankles = data["ankles"]
-                embeddings = data["embeddings"]
-        except OSError, ValueError, KeyError, UnicodeDecodeError, json.JSONDecodeError:
+            data = self._layer1_path(layer1_cache_key(request)).read_bytes()
+            return decode_payload(request, data)
+        except OSError, InvalidPayloadError:
             return None
 
-        expected_samples = sample_frames_for_segment(
-            segment.start_frame, segment.end_frame, self._stride
-        )
-        if sample_frames != expected_samples or len(offsets) != len(sample_frames) + 1:
-            return None
-        dets_by_frame: dict[int, tuple[RawDetection, ...]] = {}
-        for idx, frame_num in enumerate(sample_frames):
-            lo = int(offsets[idx])
-            hi = int(offsets[idx + 1])
-            frame_list: list[RawDetection] = []
-            for k in range(lo, hi):
-                la_c = float(ankles[k, 2])
-                ra_c = float(ankles[k, 5])
-                left_ankle = (
-                    (float(ankles[k, 0]), float(ankles[k, 1]), la_c)
-                    if la_c >= 0.0 and np.isfinite(ankles[k, 0]) and np.isfinite(ankles[k, 1])
-                    else None
-                )
-                right_ankle = (
-                    (float(ankles[k, 3]), float(ankles[k, 4]), ra_c)
-                    if ra_c >= 0.0 and np.isfinite(ankles[k, 3]) and np.isfinite(ankles[k, 4])
-                    else None
-                )
-                emb = np.array(embeddings[k], dtype=np.float32)
-                frame_list.append(
-                    RawDetection(
-                        x1=float(boxes[k, 0]),
-                        y1=float(boxes[k, 1]),
-                        x2=float(boxes[k, 2]),
-                        y2=float(boxes[k, 3]),
-                        score=float(boxes[k, 4]),
-                        left_ankle=left_ankle,
-                        right_ankle=right_ankle,
-                        appearance=emb,
-                    )
-                )
-            dets_by_frame[frame_num] = tuple(frame_list)
-
-        return SegmentDetections(
-            start_frame=segment.start_frame,
-            end_frame=segment.end_frame,
-            stride=self._stride,
-            detector_model=self._detector_model,
-            pose_model=self._pose_model,
-            sample_frames=sample_frames,
-            detections=dets_by_frame,
-            device=device,
-        )
-
-    def put_layer1(
-        self, video_sha256: str, segment: PlaySegment, seg_dets: SegmentDetections
-    ) -> None:
-        """Atomically stores Layer 1 detections for `segment`."""
+    def put_layer1(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
+        """Atomically stores a `player_layer1` payload for `segment`."""
         self._dir.mkdir(parents=True, exist_ok=True)
         target = self._layer1_path(self.layer1_key(video_sha256, segment))
-        sample_frames = np.array(seg_dets.sample_frames, dtype=np.int32)
-        offsets = np.zeros(len(seg_dets.sample_frames) + 1, dtype=np.int32)
-        all_boxes: list[list[float]] = []
-        all_ankles: list[list[float]] = []
-        all_embs: list[np.ndarray] = []
-
-        for idx, frame_num in enumerate(seg_dets.sample_frames):
-            frame_dets = seg_dets.detections.get(frame_num, ())
-            for d in frame_dets:
-                all_boxes.append([d.x1, d.y1, d.x2, d.y2, d.score])
-                la = d.left_ankle if d.left_ankle is not None else (np.nan, np.nan, -1.0)
-                ra = d.right_ankle if d.right_ankle is not None else (np.nan, np.nan, -1.0)
-                all_ankles.append([la[0], la[1], la[2], ra[0], ra[1], ra[2]])
-                emb = (
-                    d.appearance.astype(np.float32)
-                    if d.appearance is not None and len(d.appearance) == APPEARANCE_DIM
-                    else np.zeros(APPEARANCE_DIM, dtype=np.float32)
-                )
-                all_embs.append(emb)
-            offsets[idx + 1] = len(all_boxes)
-
-        boxes_arr = (
-            np.array(all_boxes, dtype=np.float32)
-            if all_boxes
-            else np.zeros((0, 5), dtype=np.float32)
-        )
-        ankles_arr = (
-            np.array(all_ankles, dtype=np.float32)
-            if all_ankles
-            else np.zeros((0, 6), dtype=np.float32)
-        )
-        embs_arr = (
-            np.stack(all_embs).astype(np.float16)
-            if all_embs
-            else np.zeros((0, APPEARANCE_DIM), dtype=np.float16)
-        )
-        meta_bytes = json.dumps(
-            {
-                "method_version": self._method_version,
-                "start_frame": segment.start_frame,
-                "end_frame": segment.end_frame,
-                "stride": self._stride,
-                "detector_model": self._detector_model,
-                "pose_model": self._pose_model,
-                "device": seg_dets.device.value,
-            },
-            sort_keys=True,
-        ).encode("utf-8")
-        meta_arr = np.frombuffer(meta_bytes, dtype=np.uint8)
-        _atomic_savez(
-            self._dir,
-            target,
-            prefix=".l1-",
-            meta=meta_arr,
-            sample_frames=sample_frames,
-            offsets=offsets,
-            boxes=boxes_arr,
-            ankles=ankles_arr,
-            embeddings=embs_arr,
-        )
+        fd, raw_tmp = tempfile.mkstemp(dir=self._dir, prefix=".l1-", suffix=".tmp.npz")
+        tmp = Path(raw_tmp)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(payload)
+            tmp.replace(target)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
 
     def get_or_extract_layer1(
         self,
@@ -903,7 +651,7 @@ class PlayerTrackingCache:
         on_progress: Callable[[int, int], None] | None = None,
         cancel: threading.Event | None = None,
     ) -> SegmentDetections:
-        """Returns cached Layer 1 detections for `segment`, or runs inference and caches them."""
+        """Returns cached Layer 1 detections for `segment`, else runs and caches its Vision Task."""
         _check_cancelled(cancel)
         cached = self.get_layer1(video_sha256, segment)
         if cached is not None:
@@ -911,17 +659,13 @@ class PlayerTrackingCache:
                 n = len(cached.sample_frames)
                 on_progress(n, max(1, n))
             return cached
-        extracted = extract_segment_detections(
-            video_path,
-            segment,
-            backend,
-            stride=self._stride,
-            on_progress=on_progress,
-            cancel=cancel,
+        request = self.layer1_request(video_sha256, segment)
+        payload = run_vision_task(
+            request, video_path, backend=backend, on_progress=on_progress, cancel=cancel
         )
         _check_cancelled(cancel)
-        self.put_layer1(video_sha256, segment, extracted)
-        return extracted
+        self.put_layer1(video_sha256, segment, payload)
+        return decode_payload(request, payload)
 
     def get_layer2(
         self,
@@ -1103,11 +847,7 @@ class PlayerTrackingCache:
             active_backend = (
                 backend
                 if backend is not None
-                else TorchVisionBackend(
-                    device=device,
-                    detector_model=self._detector_model,
-                    pose_model=self._pose_model,
-                )
+                else shared_backend(device, self._detector_model, self._pose_model)
             )
             total_samples = sum(
                 len(sample_frames_for_segment(s.start_frame, s.end_frame, self._stride))

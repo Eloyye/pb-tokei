@@ -28,9 +28,7 @@ from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import (
     METHOD_VERSION,
     PlayerTrackingCache,
-    SegmentDetections,
     positions_at,
-    sample_frames_for_segment,
     solve_match_tracking,
 )
 from pb_tokei.player_vision import (
@@ -68,6 +66,8 @@ from pb_tokei.rally_log import (
     new_id,
     observed,
 )
+from pb_tokei.vision_tasks.player_layer1 import SegmentDetections, sample_frames_for_segment
+from pb_tokei.vision_tasks.request import VisionTaskRequest
 
 LOCAL = "http://127.0.0.1"
 
@@ -1032,13 +1032,13 @@ def test_player_tracking_queue_orders_and_cancels_across_matches(
 
     backend = _BlockingVisionBackend()
     extracted: list[int] = []
-    extract = players.extract_segment_detections
+    run = players.run_vision_task
 
-    def record_extract(video_path: Path, segment: PlaySegment, backend, **kwargs):
-        extracted.append(segment.start_frame)
-        return extract(video_path, segment, backend, **kwargs)
+    def record_extract(request: VisionTaskRequest, video_path: Path, **kwargs):
+        extracted.append(request.start_frame)
+        return run(request, video_path, **kwargs)
 
-    monkeypatch.setattr(players, "extract_segment_detections", record_extract)
+    monkeypatch.setattr(players, "run_vision_task", record_extract)
 
     static = tmp_path / "static"
     static.mkdir()
