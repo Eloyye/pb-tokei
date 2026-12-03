@@ -1,7 +1,6 @@
 """Cloudflare R2 as the `cloud` Compute Backend's object store, over its S3 API (ADR 0019).
 
-Credentials come only from `PB_TOKEI_R2_*` environment variables. The bucket token can read and
-write objects but not list the bucket, so nothing here lists it.
+Credentials come only from `PB_TOKEI_R2_*` environment variables. Nothing here lists the bucket.
 """
 
 from __future__ import annotations
