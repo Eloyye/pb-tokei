@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import math
 import os
@@ -49,9 +50,9 @@ from pb_tokei.player_vision import (
     DEFAULT_POSE_MODEL_ID,
     MIN_ANKLE_CONFIDENCE,
     DevicePreference,
-    PlayerTrackingCancelledError,
     RawDetection,
     VisionBackend,
+    raise_if_cancelled,
 )
 from pb_tokei.rally_log import (
     FRONTCOURT_MAX_Y_FT,
@@ -478,11 +479,6 @@ def _slice_dets_by_track(
 # --- Layer 1 extraction & disk cache ------------------------------------------------------
 
 
-def _check_cancelled(cancel: threading.Event | None) -> None:
-    if cancel is not None and cancel.is_set():
-        raise PlayerTrackingCancelledError("Player Tracking job was cancelled")
-
-
 def layer2_cache_key(
     roster: MatchRoster,
     segments: Sequence[PlaySegment],
@@ -630,16 +626,7 @@ class PlayerTrackingCache:
         """Atomically stores a `player_layer1` payload for `segment`."""
         self._dir.mkdir(parents=True, exist_ok=True)
         target = self._layer1_path(self.layer1_key(video_sha256, segment))
-        fd, raw_tmp = tempfile.mkstemp(dir=self._dir, prefix=".l1-", suffix=".tmp.npz")
-        tmp = Path(raw_tmp)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(payload)
-            tmp.replace(target)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                tmp.unlink(missing_ok=True)
-            raise
+        _atomic_write_bytes(self._dir, target, payload, prefix=".l1-")
 
     def get_or_extract_layer1(
         self,
@@ -652,7 +639,7 @@ class PlayerTrackingCache:
         cancel: threading.Event | None = None,
     ) -> SegmentDetections:
         """Returns cached Layer 1 detections for `segment`, else runs and caches its Vision Task."""
-        _check_cancelled(cancel)
+        raise_if_cancelled(cancel)
         cached = self.get_layer1(video_sha256, segment)
         if cached is not None:
             if on_progress is not None:
@@ -663,7 +650,7 @@ class PlayerTrackingCache:
         payload = run_vision_task(
             request, video_path, backend=backend, on_progress=on_progress, cancel=cancel
         )
-        _check_cancelled(cancel)
+        raise_if_cancelled(cancel)
         self.put_layer1(video_sha256, segment, payload)
         return decode_payload(request, payload)
 
@@ -859,7 +846,7 @@ class PlayerTrackingCache:
                 if s not in missing
             )
             for seg in missing:
-                _check_cancelled(cancel)
+                raise_if_cancelled(cancel)
                 seg_total = len(
                     sample_frames_for_segment(seg.start_frame, seg.end_frame, self._stride)
                 )
@@ -912,11 +899,17 @@ def prioritise_segments(
 
 
 def _atomic_savez(cache_dir: Path, target: Path, *, prefix: str, **arrays: Any) -> None:
+    out = io.BytesIO()
+    np.savez_compressed(out, allow_pickle=False, **arrays)
+    _atomic_write_bytes(cache_dir, target, out.getvalue(), prefix=prefix)
+
+
+def _atomic_write_bytes(cache_dir: Path, target: Path, data: bytes, *, prefix: str) -> None:
     fd, raw_tmp = tempfile.mkstemp(dir=cache_dir, prefix=prefix, suffix=".tmp.npz")
-    os.close(fd)
     tmp = Path(raw_tmp)
     try:
-        np.savez_compressed(tmp, allow_pickle=False, **arrays)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         tmp.replace(target)
     except BaseException:
         with contextlib.suppress(OSError):

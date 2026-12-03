@@ -11,6 +11,7 @@ fast without GPU frameworks loaded.
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -78,6 +79,11 @@ class PlayerTrackingError(RuntimeError):
 
 class PlayerTrackingCancelledError(RuntimeError):
     """Raised when a Player Tracking job is cancelled."""
+
+
+def raise_if_cancelled(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise PlayerTrackingCancelledError("Player Tracking job was cancelled")
 
 
 def default_model_cache_dir() -> Path:

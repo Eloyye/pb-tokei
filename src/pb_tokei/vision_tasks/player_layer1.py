@@ -13,6 +13,7 @@ import io
 import json
 import threading
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,11 +25,11 @@ from pb_tokei.player_vision import (
     APPEARANCE_DIM,
     DeviceKind,
     DevicePreference,
-    PlayerTrackingCancelledError,
     PlayerTrackingError,
     RawDetection,
     TorchVisionBackend,
     VisionBackend,
+    raise_if_cancelled,
     select_device,
 )
 from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
@@ -96,9 +97,15 @@ def player_layer1_request(
 
 
 def cache_key(request: VisionTaskRequest) -> str:
-    """Stable hash keying Layer 1 for one Play Segment. Leaves out the frame offset and device."""
+    """Stable hash keying Layer 1 for one Play Segment. Leaves out the frame offset and device.
+
+    Includes `PAYLOAD_VERSION`, so a layout change moves payloads to new keys and the cache's
+    file-exists check never counts a payload in the old layout as tracked.
+    """
     payload = {
         "layer": 1,
+        "task_kind": request.task_kind.value,
+        "payload_version": PAYLOAD_VERSION,
         "method_version": request.method_version,
         "video": {"sha256": request.video_sha256},
         "start_frame": request.start_frame,
@@ -149,11 +156,6 @@ def run(
     return encode_payload(request, detections)
 
 
-def _check_cancelled(cancel: threading.Event | None) -> None:
-    if cancel is not None and cancel.is_set():
-        raise PlayerTrackingCancelledError("Player Tracking job was cancelled")
-
-
 def extract(
     request: VisionTaskRequest,
     video_path: Path,
@@ -165,7 +167,7 @@ def extract(
 ) -> SegmentDetections:
     """Decodes every frame of the request's range from `video_path` and runs `backend` on the
     sampled ones. Fewer decoded frames than the range holds is an error, never a shift."""
-    _check_cancelled(cancel)
+    raise_if_cancelled(cancel)
     if not video_path.is_file():
         raise PlayerTrackingError(f"Source video not found: {video_path}")
 
@@ -186,7 +188,7 @@ def extract(
     def flush_batch() -> None:
         if not batch_imgs:
             return
-        _check_cancelled(cancel)
+        raise_if_cancelled(cancel)
         batch_out = backend.detect_batch(batch_imgs)
         for f_num, dets in zip(batch_frames, batch_out, strict=True):
             detections_by_frame[f_num] = dets
@@ -198,7 +200,7 @@ def extract(
     try:
         cap.set(cv2.CAP_PROP_POS_FRAMES, request.start_frame - request.frame_offset)
         for frame_num in range(request.start_frame, request.end_frame + 1):
-            _check_cancelled(cancel)
+            raise_if_cancelled(cancel)
             if frame_num in sample_set:
                 ok, frame_bgr = cap.read()
                 if not ok or frame_bgr is None:
@@ -296,7 +298,15 @@ def decode_payload(request: VisionTaskRequest, data: bytes) -> SegmentDetections
             boxes = npz["boxes"]
             ankles = npz["ankles"]
             embeddings = npz["embeddings"]
-    except (OSError, ValueError, KeyError, AttributeError, EOFError, zipfile.BadZipFile) as exc:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        AttributeError,
+        EOFError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ) as exc:
         raise InvalidPayloadError(f"Not a player_layer1 payload: {exc}") from exc
 
     if meta != _meta(request):
@@ -304,8 +314,18 @@ def decode_payload(request: VisionTaskRequest, data: bytes) -> SegmentDetections
     expected_samples = sample_frames_for_segment(
         request.start_frame, request.end_frame, request.stride
     )
-    if sample_frames != expected_samples or len(offsets) != len(sample_frames) + 1:
+    if sample_frames != expected_samples or offsets.shape != (len(sample_frames) + 1,):
         raise InvalidPayloadError("Payload sample frames do not match the request")
+    n = len(boxes)
+    if (
+        offsets[0] != 0
+        or offsets[-1] != n
+        or np.any(np.diff(offsets) < 0)
+        or boxes.shape != (n, 5)
+        or ankles.shape != (n, 6)
+        or embeddings.shape != (n, APPEARANCE_DIM)
+    ):
+        raise InvalidPayloadError("Payload arrays are inconsistent")
 
     dets_by_frame: dict[int, tuple[RawDetection, ...]] = {}
     for idx, frame_num in enumerate(sample_frames):

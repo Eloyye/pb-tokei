@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -10,7 +12,9 @@ import numpy as np
 import pytest
 from fake_cloud import FakeComputePlatform, FakeObjectStore, result_key
 
-from pb_tokei.player_vision import DeviceKind, PlayerTrackingError, RawDetection
+from pb_tokei.player_tracking import PlayerTrackingCache
+from pb_tokei.player_vision import APPEARANCE_DIM, DeviceKind, PlayerTrackingError, RawDetection
+from pb_tokei.rally_log import CameraView, PlaySegment
 from pb_tokei.vision_tasks import player_layer1
 from pb_tokei.vision_tasks.platform import (
     ComputePlatform,
@@ -20,7 +24,10 @@ from pb_tokei.vision_tasks.platform import (
 )
 from pb_tokei.vision_tasks.player_layer1 import (
     InvalidPayloadError,
+    SegmentDetections,
+    cache_key,
     decode_payload,
+    encode_payload,
     player_layer1_request,
     sample_frames_for_segment,
     shared_backend,
@@ -144,6 +151,133 @@ def test_payload_is_versioned_and_only_decodes_for_its_own_request(
     monkeypatch.setattr(player_layer1, "PAYLOAD_VERSION", player_layer1.PAYLOAD_VERSION + 1)
     with pytest.raises(InvalidPayloadError):
         decode_payload(_request(0, 12), payload)
+
+
+def test_payload_round_trips_every_detection_field() -> None:
+    request = _request(0, 12)
+    emb = np.linspace(-1.0, 1.0, APPEARANCE_DIM).astype(np.float32)
+    both = RawDetection(0.1, 0.2, 0.3, 0.4, 0.9, (0.15, 0.39, 0.8), (0.25, 0.38, 0.7), emb)
+    left_only = RawDetection(0.5, 0.2, 0.6, 0.9, 0.8, left_ankle=(0.55, 0.88, 0.6))
+    right_only = RawDetection(0.6, 0.1, 0.7, 0.5, 0.7, right_ankle=(0.66, 0.49, 0.5))
+    wrong_length = RawDetection(0.0, 0.0, 1.0, 1.0, 0.4, appearance=np.ones(3, np.float32))
+    detections = SegmentDetections(
+        0,
+        12,
+        4,
+        "fake-detector",
+        "fake-pose",
+        (0, 4, 8, 12),
+        {0: (both, left_only), 4: (), 8: (right_only,), 12: (wrong_length,)},
+        DeviceKind.MPS,
+    )
+
+    decoded = decode_payload(request, encode_payload(request, detections))
+
+    assert decoded.device is DeviceKind.MPS
+    assert decoded.sample_frames == (0, 4, 8, 12)
+    assert [len(decoded.detections[f]) for f in (0, 4, 8, 12)] == [2, 0, 1, 1]
+    pairs = [
+        (both, decoded.detections[0][0]),
+        (left_only, decoded.detections[0][1]),
+        (right_only, decoded.detections[8][0]),
+        (wrong_length, decoded.detections[12][0]),
+    ]
+    for sent, got in pairs:
+        assert (got.x1, got.y1, got.x2, got.y2, got.score) == pytest.approx(
+            (sent.x1, sent.y1, sent.x2, sent.y2, sent.score)
+        )
+        for sent_ankle, got_ankle in (
+            (sent.left_ankle, got.left_ankle),
+            (sent.right_ankle, got.right_ankle),
+        ):
+            if sent_ankle is None:
+                assert got_ankle is None
+            else:
+                assert got_ankle == pytest.approx(sent_ankle)
+    assert decoded.detections[0][0].appearance == pytest.approx(emb, abs=1e-3)
+    for got in (decoded.detections[0][1], decoded.detections[12][0]):
+        assert got.appearance is not None
+        assert not got.appearance.any()
+
+
+def _repack(payload: bytes, **arrays: np.ndarray) -> bytes:
+    with np.load(io.BytesIO(payload), allow_pickle=False) as npz:
+        merged = {name: npz[name] for name in npz.files} | arrays
+    out = io.BytesIO()
+    np.savez_compressed(out, allow_pickle=False, **merged)
+    return out.getvalue()
+
+
+def test_payload_with_inconsistent_arrays_is_invalid() -> None:
+    request = _request(0, 4)
+    one = RawDetection(0.1, 0.2, 0.3, 0.4, 0.9)
+    detections = SegmentDetections(
+        0, 4, 4, "fake-detector", "fake-pose", (0, 4), {0: (one,), 4: (one,)}, DeviceKind.CPU
+    )
+    payload = encode_payload(request, detections)
+    corrupted = (
+        _repack(payload, offsets=np.array([0, 1, 9], np.int32)),
+        _repack(payload, offsets=np.array([0, 2, 1], np.int32)),
+        _repack(payload, offsets=np.array([1, 1, 2], np.int32)),
+        _repack(payload, ankles=np.zeros((2, 5), np.float32)),
+        _repack(payload, embeddings=np.zeros((1, APPEARANCE_DIM), np.float16)),
+        payload[: len(payload) // 2],
+    )
+    for data in corrupted:
+        with pytest.raises(InvalidPayloadError):
+            decode_payload(request, data)
+
+
+def test_cache_key_ignores_frame_offset_but_tracks_everything_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _request(37, 50, frame_offset=30)
+    assert cache_key(base) == cache_key(_request(37, 50))
+    others = (
+        replace(base, video_sha256="e" * 64),
+        replace(base, start_frame=38),
+        replace(base, end_frame=51),
+        replace(base, stride=2),
+        replace(base, models={"detector": "other", "pose": "fake-pose"}),
+        replace(base, models={"detector": "fake-detector", "pose": "other"}),
+        replace(base, method_version=3),
+    )
+    keys = {cache_key(base), *(cache_key(r) for r in others)}
+    assert len(keys) == len(others) + 1
+
+    monkeypatch.setattr(player_layer1, "PAYLOAD_VERSION", player_layer1.PAYLOAD_VERSION + 1)
+    assert cache_key(base) not in keys
+
+
+def test_cache_rebuilds_layer1_after_a_payload_version_bump(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "whole.mp4"
+    _write_numbered_video(video, 0, 20)
+    segment = PlaySegment(0, 12, CameraView.MAIN)
+    cache = PlayerTrackingCache(
+        tmp_path / "cache", detector_model="fake-detector", pose_model="fake-pose"
+    )
+    sha256 = "f" * 64
+    cache.get_or_extract_layer1(video, sha256, segment, _FrameNumberBackend())
+    assert cache.has_layer1(sha256, segment)
+
+    monkeypatch.setattr(player_layer1, "PAYLOAD_VERSION", player_layer1.PAYLOAD_VERSION + 1)
+    assert not cache.has_layer1(sha256, segment)
+    backend = _FrameNumberBackend()
+    rebuilt = cache.get_or_extract_layer1(video, sha256, segment, backend)
+    assert backend.seen == [0, 4, 8, 12]
+    assert rebuilt.sample_frames == (0, 4, 8, 12)
+    assert cache.get_layer1(sha256, segment) is not None
+
+
+def test_cache_treats_a_corrupt_layer1_file_as_missing(tmp_path: Path) -> None:
+    segment = PlaySegment(0, 12, CameraView.MAIN)
+    cache = PlayerTrackingCache(
+        tmp_path / "cache", detector_model="fake-detector", pose_model="fake-pose"
+    )
+    cache.put_layer1("f" * 64, segment, b"PK\x03\x04 truncated")
+    assert cache.get_layer1("f" * 64, segment) is None
 
 
 def test_shared_backend_is_reused_for_the_same_device_and_models() -> None:
