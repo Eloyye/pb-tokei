@@ -30,6 +30,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pb_tokei.annotate.cloud_gpu_settings import Deployer
 from pb_tokei.annotate.cloud_gpu_settings import router as cloud_gpu_router
 from pb_tokei.annotate.cloud_settings import router as cloud_settings_router
+from pb_tokei.annotate.cloud_tracking import CloudServices, default_cloud_services
 from pb_tokei.annotate.footage_jobs import (
     FetchFootageIn,
     FootageJobConflictError,
@@ -739,6 +740,7 @@ class _OpenRallyLog:
         *,
         footage_runner: CommandRunner | StreamRunner | None = None,
         player_backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
+        cloud_factory: Callable[[], CloudServices] = default_cloud_services,
     ) -> None:
         self.db_file = db_file
         self.motion = CameraMotionService(default_cache_dir(db_file))
@@ -746,6 +748,7 @@ class _OpenRallyLog:
             default_player_cache_dir(db_file),
             self.motion.cache,
             backend_factory=player_backend_factory,
+            cloud_factory=cloud_factory,
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
         self._hasher = _VideoHasher(self._record_video_sha256)
@@ -989,10 +992,12 @@ class _RallyLogs:
         *,
         footage_runner: CommandRunner | StreamRunner | None = None,
         player_backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
+        cloud_factory: Callable[[], CloudServices] = default_cloud_services,
     ) -> None:
         self._lock = threading.Lock()
         self._footage_runner = footage_runner
         self._player_backend_factory = player_backend_factory
+        self._cloud_factory = cloud_factory
         self._current = (
             None
             if db_file is None
@@ -1000,6 +1005,7 @@ class _RallyLogs:
                 db_file,
                 footage_runner=footage_runner,
                 player_backend_factory=player_backend_factory,
+                cloud_factory=cloud_factory,
             )
         )
 
@@ -1017,6 +1023,7 @@ class _RallyLogs:
                 db_file,
                 footage_runner=self._footage_runner,
                 player_backend_factory=self._player_backend_factory,
+                cloud_factory=self._cloud_factory,
             )
             if old is not None:
                 old.close()
@@ -1078,6 +1085,7 @@ def create_app(
     static_dir: Path = STATIC_DIR,
     footage_runner: CommandRunner | StreamRunner | None = None,
     player_backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
+    cloud_factory: Callable[[], CloudServices] = default_cloud_services,
 ) -> FastAPI:
     """Builds the app, serving the Rally Log at `db_path`, or none until one is chosen in the app.
 
@@ -1087,6 +1095,7 @@ def create_app(
         None if db_path is None else db_path.resolve(),
         footage_runner=footage_runner,
         player_backend_factory=player_backend_factory,
+        cloud_factory=cloud_factory,
     )
 
     cloud_deployer = Deployer()
@@ -1890,6 +1899,7 @@ def create_app(
                     requested,
                     device=opts.device,
                     front=opts.front,
+                    backend=opts.backend,
                 )
             except RuntimeError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None

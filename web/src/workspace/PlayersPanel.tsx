@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type {
+  ComputeBackend,
   MatchDetail,
   PlayerAnchor,
   PlayerTrackingFrameOut,
@@ -52,8 +53,8 @@ export function PlayersPanel({
   onSelectPlayer: (playerId: string) => void;
   queueBusy: boolean;
   queueError: string | null;
-  onTrackAll: () => void;
-  onTrack: (segment: PlaySegment) => void;
+  onTrackAll: (backend: ComputeBackend) => void;
+  onTrack: (segment: PlaySegment, backend: ComputeBackend) => void;
   onCancelTrack: (itemId: string) => void;
   onReorderTrack: (itemId: string, order: ReorderTrackingIn) => void;
   onSwapTeam: (team: "a" | "b") => void;

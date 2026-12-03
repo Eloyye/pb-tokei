@@ -44,12 +44,16 @@ const EMPTY_ANCHORS: PlayerAnchor[] = [];
 const EMPTY_ENDS: TeamEnd[] = [];
 const SAVED = { state: "saved" as const };
 
+const LOCAL_ITEM = { backend: "local", phase: null } as const;
+
 const SPAN = {
   ...SEGMENT,
   tracked: false,
   status: "pending" as const,
   mapped: true,
   item_id: null,
+  backend: null,
+  phase: null,
   cancelling: false,
   error: null,
 };
@@ -70,8 +74,8 @@ const TRACKING_STATUS: PlayerTrackingOut = {
   ...IDLE_STATUS,
   status: "tracking",
   progress: 40,
-  spans: [{ ...SPAN, item_id: "item-1", status: "running" }],
-  queue: [{ ...SEGMENT, id: "item-1", match_id: "match-1", status: "running" }],
+  spans: [{ ...SPAN, item_id: "item-1", status: "running", backend: "local" }],
+  queue: [{ ...SEGMENT, id: "item-1", match_id: "match-1", status: "running", ...LOCAL_ITEM }],
 };
 
 const READY_STATUS: PlayerTrackingOut = {
@@ -224,6 +228,14 @@ describe("usePlayerTracking", () => {
       await Promise.resolve();
     });
     expect(trackPlayers).toHaveBeenCalledWith("match-1", { priority_frame: 25 });
+    await act(async () => {
+      result.current.startTracking({ priority_frame: 25, backend: "cloud" });
+      await Promise.resolve();
+    });
+    expect(trackPlayers).toHaveBeenLastCalledWith("match-1", {
+      priority_frame: 25,
+      backend: "cloud",
+    });
     expect(result.current.status?.status).toBe("tracking");
 
     // First poll still tracking -> schedules next poll.
@@ -420,7 +432,7 @@ describe("usePlayerTracking", () => {
     const oldPoll = deferred<PlayerTrackingOut>();
     const updated: PlayerTrackingOut = {
       ...IDLE_STATUS,
-      queue: [{ ...SEGMENT, id: "other", match_id: "match-2", status: "running" }],
+      queue: [{ ...SEGMENT, id: "other", match_id: "match-2", status: "running", ...LOCAL_ITEM }],
     };
     vi.mocked(getPlayerTracking)
       .mockResolvedValueOnce(IDLE_STATUS)

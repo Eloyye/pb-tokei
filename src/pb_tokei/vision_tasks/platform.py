@@ -13,6 +13,13 @@ from typing import Protocol
 from pb_tokei.vision_tasks.request import VisionTaskRequest
 
 
+class ComputeBackend(StrEnum):
+    """Where a Vision Task runs: on the operator's machine, or on a serverless GPU."""
+
+    LOCAL = "local"
+    CLOUD = "cloud"
+
+
 class JobState(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"

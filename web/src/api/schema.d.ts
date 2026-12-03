@@ -1069,6 +1069,12 @@ export interface components {
       /** Storage Ready */
       storage_ready: boolean;
     };
+    /**
+     * CloudPhase
+     * @description Where a running cloud item is: `uploading → submitted → running → fetching`.
+     * @enum {string}
+     */
+    CloudPhase: "uploading" | "submitted" | "running" | "fetching";
     /** CloudStorageErrorOut */
     CloudStorageErrorOut: {
       /** Detail */
@@ -1149,6 +1155,12 @@ export interface components {
       undated_matches_excluded: number;
     };
     Comparison: components["schemas"]["PlayerComparison"] | components["schemas"]["TeamComparison"];
+    /**
+     * ComputeBackend
+     * @description Where a Vision Task runs: on the operator's machine, or on a serverless GPU.
+     * @enum {string}
+     */
+    ComputeBackend: "local" | "cloud";
     /**
      * ContactKind
      * @enum {string}
@@ -2193,6 +2205,8 @@ export interface components {
      * @description Layer 1 tracking status for one Play Segment.
      */
     PlayerTrackingSpanOut: {
+      /** @description The Compute Backend of `item_id`. */
+      backend: components["schemas"]["ComputeBackend"] | null;
       camera_view: components["schemas"]["CameraView"];
       /** Cancelling */
       cancelling: boolean;
@@ -2204,6 +2218,8 @@ export interface components {
       item_id: string | null;
       /** Mapped */
       mapped: boolean;
+      /** @description Where an active cloud item is. */
+      phase: components["schemas"]["CloudPhase"] | null;
       /** Start Frame */
       start_frame: number;
       /** Status */
@@ -2309,7 +2325,8 @@ export interface components {
     RefereeCall: "point" | "second_server" | "side_out";
     /**
      * ReorderTrackingIn
-     * @description Places a waiting item before or after another waiting item, or at the front.
+     * @description Places a waiting item before or after another waiting item of the same Compute Backend,
+     *     or at the front of that backend's waiting items.
      */
     ReorderTrackingIn: {
       /**
@@ -2758,6 +2775,11 @@ export interface components {
      */
     TrackPlayersIn: {
       /**
+       * @description The Compute Backend the new items run on. Cloud is never the default.
+       * @default local
+       */
+      backend: components["schemas"]["ComputeBackend"];
+      /**
        * Device
        * @default auto
        * @enum {string}
@@ -2807,6 +2829,7 @@ export interface components {
     };
     /** TrackingItemOut */
     TrackingItemOut: {
+      backend: components["schemas"]["ComputeBackend"];
       camera_view: components["schemas"]["CameraView"];
       /** End Frame */
       end_frame: number;
@@ -2820,6 +2843,8 @@ export interface components {
        * Format: uuid
        */
       match_id: string;
+      /** @description Where a running cloud item is. */
+      phase: components["schemas"]["CloudPhase"] | null;
       /** Start Frame */
       start_frame: number;
       status: components["schemas"]["TrackingItemState"];

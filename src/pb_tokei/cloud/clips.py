@@ -57,6 +57,12 @@ def clip_key(video_sha: str, start_frame: int, end_frame: int) -> str:
     return f"footage/{video_sha}/{start_frame}-{end_frame}.mp4"
 
 
+def clip_frame_offset(start_frame: int) -> int:
+    """The absolute frame a clip starting at `start_frame` begins on: the keyframe at or before
+    it, since a stream copy can only start on a keyframe."""
+    return start_frame - start_frame % KEYFRAME_INTERVAL
+
+
 def cut_play_segment(
     video: Path,
     start_frame: int,
@@ -82,7 +88,7 @@ def cut_play_segment(
             f"invalid Play Segment range {start_frame}-{end_frame} for a video of "
             f"{video_frames} frames"
         )
-    frame_offset = start_frame - start_frame % KEYFRAME_INTERVAL
+    frame_offset = clip_frame_offset(start_frame)
     frame_count = math.ceil((end_frame - frame_offset + 1) / KEYFRAME_INTERVAL) * KEYFRAME_INTERVAL
     if frame_offset == 0 and frame_count >= video_frames:
         raise ValueError(

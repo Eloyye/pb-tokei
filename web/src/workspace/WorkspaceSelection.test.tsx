@@ -362,6 +362,7 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
       colourOverrides: { "team-a": "#123456" },
       panelSizes: { side: 380, bottom: 250, rallies: 360 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
+      computeBackend: "local",
     });
     initial.unmount();
 
@@ -381,7 +382,14 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
 
 describe("Court Player Tracking banner", () => {
   const segment = { start_frame: 0, end_frame: 600, camera_view: "main" } as const;
-  const waiting = { ...segment, id: "own-item", match_id: MATCH.id, status: "queued" } as const;
+  const waiting = {
+    ...segment,
+    id: "own-item",
+    match_id: MATCH.id,
+    status: "queued",
+    backend: "local",
+    phase: null,
+  } as const;
   const otherRunning = {
     ...waiting,
     id: "running",
@@ -402,6 +410,8 @@ describe("Court Player Tracking banner", () => {
         tracked: false,
         mapped: true,
         item_id: null,
+        backend: null,
+        phase: null,
         cancelling: false,
         error: null,
       },
@@ -414,7 +424,7 @@ describe("Court Player Tracking banner", () => {
   const nextUp: PlayerTrackingOut = {
     ...pending,
     status: "tracking",
-    spans: [{ ...span, status: "queued", item_id: waiting.id }],
+    spans: [{ ...span, status: "queued", item_id: waiting.id, backend: "local" }],
     queue: [otherRunning, waiting],
   };
 

@@ -31,6 +31,7 @@ describe("Settings parsing", () => {
         colourOverrides: {},
         panelSizes: { side: 380, bottom: 250, rallies: 220 },
         courtLayout: { swapped: false, orientation: { main: "horizontal", side: "vertical" } },
+        computeBackend: "local",
       });
     },
   );
@@ -43,6 +44,7 @@ describe("Settings parsing", () => {
         theme: "system",
         panelSizes: { side: 420, bottom: 9999, rallies: "wide", monitor: 100 },
         courtLayout: { swapped: true, orientation: { main: "vertical", side: "diagonal" } },
+        computeBackend: "cloud",
         extra: true,
       }),
     );
@@ -55,7 +57,29 @@ describe("Settings parsing", () => {
       colourOverrides: {},
       panelSizes: { side: 420, bottom: 440, rallies: 220 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "vertical" } },
+      computeBackend: "cloud",
     });
+  });
+
+  it.each([undefined, "gpu", "constructor", true])(
+    "runs Player Tracking locally for Compute Backend %j",
+    async (computeBackend) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, computeBackend }));
+      const { useSettings } = await import("./settings");
+
+      expect(renderHook(useSettings).result.current.computeBackend).toBe("local");
+    },
+  );
+
+  it("saves the Compute Backend and ignores unknown values", async () => {
+    const { useSettings, setComputeBackend } = await import("./settings");
+    const { result } = renderHook(useSettings);
+
+    act(() => setComputeBackend("cloud"));
+    expect(result.current.computeBackend).toBe("cloud");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").computeBackend).toBe("cloud");
+    act(() => setComputeBackend("gpu"));
+    expect(result.current.computeBackend).toBe("cloud");
   });
 
   it.each([undefined, "sepia", "constructor", 3])("uses Dark for theme %j", async (theme) => {
@@ -98,6 +122,7 @@ describe("Layout migration", () => {
       colourOverrides: {},
       panelSizes: { side: 430, bottom: 250, rallies: 275 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
+      computeBackend: "local",
     };
 
     expect(result.current).toEqual(migrated);

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { isHexColour, readableInk } from "./colours";
+import type { ComputeBackend } from "../api/client";
 import {
   clampSize,
   type CourtLayout,
@@ -27,6 +28,11 @@ export const COLOUR_TARGETS = ["team-a", "team-b", "accent"] as const;
 type ColourTarget = (typeof COLOUR_TARGETS)[number];
 type ColourOverrides = Readonly<Partial<Record<ColourTarget, string>>>;
 
+export const COMPUTE_BACKEND_OPTIONS = {
+  local: "Local",
+  cloud: "Cloud",
+} as const satisfies Record<ComputeBackend, string>;
+
 export interface Settings {
   readonly version: typeof VERSION;
   readonly theme: Theme;
@@ -34,6 +40,8 @@ export interface Settings {
   readonly colourOverrides: ColourOverrides;
   readonly panelSizes: PanelSizes;
   readonly courtLayout: CourtLayout;
+  /** Where the Players tab's queue actions run Player Tracking. Cloud is never the default. */
+  readonly computeBackend: ComputeBackend;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -43,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
   colourOverrides: {},
   panelSizes: DEFAULT_SIZES,
   courtLayout: DEFAULT_COURT_LAYOUT,
+  computeBackend: "local",
 };
 
 function parseJson(stored: string | null): unknown {
@@ -75,6 +84,10 @@ function readColourOverrides(value: unknown): ColourOverrides {
     if (isHexColour(colour)) overrides[target] = colour.toLowerCase();
   }
   return overrides;
+}
+
+function isComputeBackend(value: unknown): value is ComputeBackend {
+  return typeof value === "string" && Object.hasOwn(COMPUTE_BACKEND_OPTIONS, value);
 }
 
 function readPanelSizes(value: unknown): PanelSizes {
@@ -113,6 +126,9 @@ function parseSettings(stored: string | null): Settings {
     colourOverrides: readColourOverrides(record.colourOverrides),
     panelSizes: readPanelSizes(record.panelSizes),
     courtLayout: readCourtLayout(record.courtLayout),
+    computeBackend: isComputeBackend(record.computeBackend)
+      ? record.computeBackend
+      : DEFAULT_SETTINGS.computeBackend,
   };
 }
 
@@ -220,6 +236,14 @@ export function setPalette(palette: string): void {
   if (isPalette(palette)) {
     updateSettings((settings) =>
       settings.palette === palette ? settings : { ...settings, palette },
+    );
+  }
+}
+
+export function setComputeBackend(computeBackend: string): void {
+  if (isComputeBackend(computeBackend)) {
+    updateSettings((settings) =>
+      settings.computeBackend === computeBackend ? settings : { ...settings, computeBackend },
     );
   }
 }

@@ -13,6 +13,17 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 
 from pb_tokei import convert
+from pb_tokei.annotate.cloud_tracking import (
+    MAX_CLOUD_ITEMS,
+    POLL_SECONDS,
+    CloudCancelError,
+    CloudDispatcher,
+    CloudPhase,
+    CloudServices,
+    CloudStoppedError,
+    SavedCloudJob,
+    default_cloud_services,
+)
 from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
@@ -43,6 +54,7 @@ from pb_tokei.rally_log import (
     TeamId,
     Zone,
 )
+from pb_tokei.vision_tasks.platform import ComputeBackend
 from pb_tokei.vision_tasks.player_layer1 import shared_backend
 from pb_tokei.vision_tasks.worker import run_vision_task
 
@@ -121,11 +133,16 @@ class TrackPlayersIn(BaseModel):
         default=False, description="Put the requested work first in the waiting queue."
     )
     device: DevicePreference = "auto"
+    backend: ComputeBackend = Field(
+        default=ComputeBackend.LOCAL,
+        description="The Compute Backend the new items run on. Cloud is never the default.",
+    )
     wait: bool = False
 
 
 class ReorderTrackingIn(BaseModel):
-    """Places a waiting item before or after another waiting item, or at the front."""
+    """Places a waiting item before or after another waiting item of the same Compute Backend,
+    or at the front of that backend's waiting items."""
 
     relative_to: UUID | None = None
     placement: Literal["before", "after"] = "before"
@@ -146,6 +163,8 @@ class TrackingItemOut(TrackingSegment):
     id: UUID
     match_id: UUID
     status: TrackingItemState
+    backend: ComputeBackend
+    phase: CloudPhase | None = Field(description="Where a running cloud item is.")
 
 
 class PlayerTrackingSpanOut(TrackingSegment):
@@ -155,6 +174,8 @@ class PlayerTrackingSpanOut(TrackingSegment):
     mapped: bool
     status: TrackingItemState | Literal["pending"]
     item_id: UUID | None
+    backend: ComputeBackend | None = Field(description="The Compute Backend of `item_id`.")
+    phase: CloudPhase | None = Field(description="Where an active cloud item is.")
     cancelling: bool
     error: str | None
 
@@ -234,12 +255,21 @@ class _TrackingItem:
     video_path: Path
     segment: PlaySegment
     preference: DevicePreference
+    backend: ComputeBackend = ComputeBackend.LOCAL
     id: UUID = field(default_factory=uuid4)
     status: TrackingItemState = TrackingItemState.QUEUED
     error: str | None = None
     device: DeviceKind | None = None
     progress: float = 0.0
+    phase: CloudPhase | None = None
+    video_sha256: str | None = None
+    job: SavedCloudJob | None = None
+    """The submitted cloud job, once there is one."""
+    stopped: bool = False
+    """A Rally Log switch stopped polling this item's job without cancelling it."""
     cancel: threading.Event = field(default_factory=threading.Event)
+    wake: threading.Event = field(default_factory=threading.Event)
+    """Ends a cloud item's wait between polls early, on cancel or stop."""
     done: threading.Event = field(default_factory=threading.Event)
 
     def snapshot(self) -> TrackingItemOut:
@@ -250,11 +280,27 @@ class _TrackingItem:
             end_frame=self.segment.end_frame,
             camera_view=self.segment.camera_view,
             status=self.status,
+            backend=self.backend,
+            phase=self.phase,
         )
+
+    @property
+    def label(self) -> str:
+        where = " on cloud" if self.backend is ComputeBackend.CLOUD else ""
+        return f"Player tracking{where} ({self.segment.start_frame}-{self.segment.end_frame})"
+
+
+def _describe(exc: BaseException) -> str:
+    return str(exc) or type(exc).__name__
 
 
 class PlayerTrackingService:
-    """One Layer 1 inference worker across Matches, with Layer 2 solved on demand."""
+    """One shared Player Tracking queue across Matches (ADR 0017, ADR 0019).
+
+    Local items run on one worker, one at a time. Cloud items run on a separate dispatcher, up to
+    `MAX_CLOUD_ITEMS` at once, alongside the local worker. Each backend keeps its own order.
+    Layer 2 is solved on demand.
+    """
 
     def __init__(
         self,
@@ -262,6 +308,8 @@ class PlayerTrackingService:
         motion_cache: CameraMotionCache,
         *,
         backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
+        cloud_factory: Callable[[], CloudServices] = default_cloud_services,
+        poll_seconds: float = POLL_SECONDS,
         stride: int = DEFAULT_DETECTION_STRIDE,
         detector_model: str | None = None,
         pose_model: str | None = None,
@@ -275,12 +323,18 @@ class PlayerTrackingService:
         self._motion_cache = motion_cache
         self._backend_factory = backend_factory
         self._lock = threading.Lock()
+        self._cloud = CloudDispatcher(
+            self._cache, self._lock, factory=cloud_factory, poll_seconds=poll_seconds
+        )
         self._items: dict[MatchId, dict[PlaySegment, _TrackingItem]] = {}
-        self._waiting: list[_TrackingItem] = []
+        self._waiting: dict[ComputeBackend, list[_TrackingItem]] = {b: [] for b in ComputeBackend}
         self._running: _TrackingItem | None = None
+        self._cloud_running: list[_TrackingItem] = []
         self._worker: threading.Thread | None = None
+        self._cloud_threads: set[threading.Thread] = set()
         self._default_device: DeviceKind | None = None
         self._closed = False
+        self._resume_saved_jobs()
 
     @property
     def cache(self) -> PlayerTrackingCache:
@@ -295,39 +349,51 @@ class PlayerTrackingService:
     def active_jobs(self) -> list[ActiveJob]:
         jobs: list[ActiveJob] = []
         with self._lock:
-            running = self._running
-            if running is not None and not running.cancel.is_set():
-                seg = running.segment
-                jobs.append(
-                    ActiveJob(
-                        match_id=running.match_id,
-                        label=f"Player tracking ({seg.start_frame}-{seg.end_frame})",
-                        state=BackgroundJobState.RUNNING,
-                    )
-                )
-            for item in self._waiting:
+            running = [] if self._running is None else [self._running]
+            for item in running + self._cloud_running:
                 if not item.cancel.is_set():
-                    seg = item.segment
                     jobs.append(
                         ActiveJob(
                             match_id=item.match_id,
-                            label=f"Player tracking ({seg.start_frame}-{seg.end_frame})",
-                            state=BackgroundJobState.QUEUED,
+                            label=item.label,
+                            state=BackgroundJobState.RUNNING,
                         )
                     )
+            for backend in ComputeBackend:
+                for item in self._waiting[backend]:
+                    if not item.cancel.is_set():
+                        jobs.append(
+                            ActiveJob(
+                                match_id=item.match_id,
+                                label=item.label,
+                                state=BackgroundJobState.QUEUED,
+                            )
+                        )
         return jobs
 
     def close(self) -> None:
-        """Cancels all work and waits for the current worker before a Rally Log switch."""
+        """Stops all work before a Rally Log switch and waits for it.
+
+        Cancels local items and cloud items not yet submitted. Submitted cloud jobs keep running:
+        polling stops, and the next server for this Rally Log picks them up from the saved jobs.
+        """
         with self._lock:
             self._closed = True
-            for item in self._waiting[:]:
-                self._cancel_item(item)
+            for backend in ComputeBackend:
+                for item in self._waiting[backend][:]:
+                    self._cancel_item(item)
             if self._running is not None:
                 self._cancel_item(self._running)
-            worker = self._worker
-        if worker is not None:
-            worker.join()
+            for item in self._cloud_running:
+                if item.job is None:
+                    self._cancel_item(item)
+                else:
+                    item.stopped = True
+                    item.wake.set()
+            threads = [self._worker, *self._cloud_threads]
+        for thread in threads:
+            if thread is not None:
+                thread.join()
 
     def _detected_device(self) -> DeviceKind | None:
         if self._default_device is not None:
@@ -350,6 +416,25 @@ class PlayerTrackingService:
             return self._backend_factory(preference)
         return shared_backend(preference, self._cache.detector_model, self._cache.pose_model)
 
+    def _queue_snapshot(self) -> list[TrackingItemOut]:
+        """Local items, then cloud items: each backend's running items, then its waiting ones."""
+
+        def current(item: _TrackingItem) -> bool:
+            # A retried segment gets a waiting item while the previous one winds down.
+            latest = self._items.get(item.match_id, {}).get(item.segment)
+            return latest is None or latest is item
+
+        local = [] if self._running is None else [self._running]
+        groups = (
+            (local, ComputeBackend.LOCAL),
+            (self._cloud_running, ComputeBackend.CLOUD),
+        )
+        queue: list[TrackingItemOut] = []
+        for running, backend in groups:
+            queue.extend(item.snapshot() for item in running if current(item))
+            queue.extend(item.snapshot() for item in self._waiting[backend])
+        return queue
+
     def status(
         self,
         match_id: MatchId,
@@ -360,21 +445,18 @@ class PlayerTrackingService:
     ) -> PlayerTrackingOut:
         with self._lock:
             items = self._items.get(match_id, {})
-            queue = [item.snapshot() for item in self._waiting]
-            active = self._running
-            if active is not None:
-                latest = self._items.get(active.match_id, {}).get(active.segment)
-                # A retried segment gets a waiting item while the previous batch winds down.
-                if latest is None or latest is active:
-                    queue.insert(0, active.snapshot())
-            running = None
+            queue = self._queue_snapshot()
+            local_running = None
+            any_running = False
             spans = []
             for segment in sorted(segments, key=lambda seg: seg.start_frame):
                 item = items.get(segment)
                 if item is not None and item.video_path != video_path:
                     item = None
                 if item is not None and item.status is TrackingItemState.RUNNING:
-                    running = item
+                    any_running = True
+                    if item.backend is ComputeBackend.LOCAL:
+                        local_running = item
                 tracked = video_sha256 is not None and self._cache.has_layer1(video_sha256, segment)
                 if item is not None and item.status in _ACTIVE_STATES:
                     segment_status = item.status
@@ -384,6 +466,7 @@ class PlayerTrackingService:
                     segment_status = item.status
                 else:
                     segment_status = "pending"
+                active = item is not None and item.status in _ACTIVE_STATES
                 spans.append(
                     PlayerTrackingSpanOut(
                         start_frame=segment.start_frame,
@@ -393,6 +476,8 @@ class PlayerTrackingService:
                         mapped=segment in mapped,
                         status=segment_status,
                         item_id=None if item is None else item.id,
+                        backend=None if item is None else item.backend,
+                        phase=item.phase if item is not None and active else None,
                         cancelling=bool(
                             item is not None
                             and item.status is TrackingItemState.RUNNING
@@ -409,11 +494,11 @@ class PlayerTrackingService:
             device = self._default_device
             if video_path is None:
                 state = PlayerTrackingStatus.NO_VIDEO
-            elif running is not None or any(s.status == TrackingItemState.QUEUED for s in spans):
+            elif any_running or any(s.status == TrackingItemState.QUEUED for s in spans):
                 state = PlayerTrackingStatus.TRACKING
-                if running is not None:
-                    progress = running.progress
-                    device = running.device or device
+                if local_running is not None:
+                    progress = local_running.progress
+                    device = local_running.device or device
             elif error is not None:
                 state = PlayerTrackingStatus.ERROR
             elif total and tracked_count == total:
@@ -440,8 +525,10 @@ class PlayerTrackingService:
         *,
         device: DevicePreference,
         front: bool = False,
+        backend: ComputeBackend = ComputeBackend.LOCAL,
     ) -> list[threading.Event]:
-        """Queues segments in order, reusing the ticket for active duplicates.
+        """Queues segments in order on `backend`, reusing the ticket for active duplicates on
+        either backend.
 
         `video_sha256` only skips segments already tracked; with none, every segment is queued.
         The worker keys its result on the hash of the file as it is when it runs.
@@ -463,17 +550,64 @@ class PlayerTrackingService:
                 ):
                     if item is not None:
                         self._cancel_item(item)
-                    item = _TrackingItem(match_id, video_path, segment, device)
+                    item = _TrackingItem(match_id, video_path, segment, device, backend)
                     items[segment] = item
-                    self._waiting.append(item)
+                    self._waiting[backend].append(item)
                 if front and item.status is TrackingItemState.QUEUED:
-                    self._waiting.remove(item)
-                    self._waiting.insert(0, item)
+                    waiting = self._waiting[item.backend]
+                    waiting.remove(item)
+                    waiting.insert(0, item)
                 done.append(item.done)
-            if self._waiting and self._worker is None:
-                self._worker = threading.Thread(target=self._run_queue, daemon=True)
-                self._worker.start()
+            self._start_workers()
             return done
+
+    def _start_workers(self) -> None:
+        if self._closed:
+            return
+        if self._waiting[ComputeBackend.LOCAL] and self._worker is None:
+            self._worker = threading.Thread(target=self._run_queue, daemon=True)
+            self._worker.start()
+        waiting = self._waiting[ComputeBackend.CLOUD]
+        while waiting and len(self._cloud_running) < MAX_CLOUD_ITEMS:
+            item = waiting.pop(0)
+            item.status = TrackingItemState.RUNNING
+            item.phase = CloudPhase.UPLOADING
+            self._start_cloud_thread(item)
+
+    def _start_cloud_thread(self, item: _TrackingItem) -> None:
+        self._cloud_running.append(item)
+        thread = threading.Thread(
+            target=self._run_cloud_item, args=(item,), name="player-tracking-cloud", daemon=True
+        )
+        self._cloud_threads.add(thread)
+        thread.start()
+
+    def _resume_saved_jobs(self) -> None:
+        """Polls the jobs a previous server for this Rally Log submitted, instead of submitting
+        them again. Every saved job is resumed, even past `MAX_CLOUD_ITEMS`: it is already on the
+        GPU platform."""
+        with self._lock:
+            for job in self._cloud.resume_jobs():
+                segment = PlaySegment(job.start_frame, job.end_frame, job.camera_view)
+                items = self._items.setdefault(MatchId(job.match_id), {})
+                if segment in items:
+                    continue
+                item = _TrackingItem(
+                    MatchId(job.match_id),
+                    job.video_path,
+                    segment,
+                    "auto",
+                    ComputeBackend.CLOUD,
+                    status=TrackingItemState.RUNNING,
+                    phase=CloudPhase.SUBMITTED,
+                    video_sha256=job.video_sha256,
+                    job=job,
+                )
+                if job.cancelling:
+                    # The operator cancelled it before the restart: cancel it again.
+                    item.cancel.set()
+                items[segment] = item
+                self._start_cloud_thread(item)
 
     def cancel_match(self, match_id: MatchId) -> None:
         """Cancels queued and running items when a Match is deleted."""
@@ -491,11 +625,12 @@ class PlayerTrackingService:
 
     def _cancel_item(self, item: _TrackingItem) -> None:
         if item.status is TrackingItemState.QUEUED:
-            self._waiting.remove(item)
+            self._waiting[item.backend].remove(item)
             item.status = TrackingItemState.CANCELLED
             item.done.set()
         elif item.status is TrackingItemState.RUNNING:
             item.cancel.set()
+            item.wake.set()
 
     def _find_item(self, match_id: MatchId, item_id: UUID) -> _TrackingItem:
         for item in self._items.get(match_id, {}).values():
@@ -508,32 +643,34 @@ class PlayerTrackingService:
             self._cancel_item(self._find_item(match_id, item_id))
 
     def reorder(self, match_id: MatchId, item_id: UUID, opts: ReorderTrackingIn) -> None:
+        """Moves a waiting item among the waiting items of its own Compute Backend."""
         with self._lock:
             item = self._find_item(match_id, item_id)
             if item.status is not TrackingItemState.QUEUED:
                 raise ValueError("Only waiting Player Tracking items can be moved")
             if opts.relative_to == item_id:
                 return
+            waiting = self._waiting[item.backend]
             target = None
             if opts.relative_to is not None:
-                target = next(
-                    (other for other in self._waiting if other.id == opts.relative_to), None
-                )
+                target = next((other for other in waiting if other.id == opts.relative_to), None)
                 if target is None:
-                    raise ValueError("The target Player Tracking item is no longer waiting")
-            self._waiting.remove(item)
-            index = (
-                0 if target is None else self._waiting.index(target) + (opts.placement == "after")
-            )
-            self._waiting.insert(index, item)
+                    raise ValueError(
+                        f"The target Player Tracking item is no longer waiting on "
+                        f"{item.backend.value}"
+                    )
+            waiting.remove(item)
+            index = 0 if target is None else waiting.index(target) + (opts.placement == "after")
+            waiting.insert(index, item)
 
     def _run_queue(self) -> None:
         while True:
             with self._lock:
-                if not self._waiting:
+                waiting = self._waiting[ComputeBackend.LOCAL]
+                if not waiting:
                     self._worker = None
                     return
-                item = self._waiting.pop(0)
+                item = waiting.pop(0)
                 self._running = item
                 item.status = TrackingItemState.RUNNING
             self._track_item(item)
@@ -579,6 +716,57 @@ class PlayerTrackingService:
                 item.error = error
             self._running = None
             item.done.set()
+
+    # --- Cloud items -----------------------------------------------------------------------
+
+    def _run_cloud_item(self, item: _TrackingItem) -> None:
+        payload: bytes | None = None
+        failure: Exception | None = None
+        try:
+            payload = self._cloud.run(item)
+        except CloudStoppedError:
+            pass
+        except Exception as exc:
+            failure = exc
+
+        with self._lock:
+            try:
+                self._finish_cloud_item(item, payload, failure)
+            except Exception as exc:
+                item.status = TrackingItemState.ERROR
+                item.error = _describe(exc)
+            finally:
+                # Always free the slot and wake waiters, or the cloud queue would stall.
+                item.phase = None
+                self._cloud.release(item)
+                self._cloud_running.remove(item)
+                self._cloud_threads.discard(threading.current_thread())
+                if not self._cloud_running and not self._waiting[ComputeBackend.CLOUD]:
+                    self._cloud.batch_done()
+                self._start_workers()
+                item.done.set()
+
+    def _finish_cloud_item(
+        self, item: _TrackingItem, payload: bytes | None, failure: Exception | None
+    ) -> None:
+        if isinstance(failure, CloudCancelError):
+            item.status = TrackingItemState.ERROR
+            item.error = str(failure)
+        elif item.cancel.is_set():
+            # Whatever the job returned is discarded.
+            self._cloud.settle_cancelled(item, failure)
+            item.status = TrackingItemState.CANCELLED
+        elif item.stopped:
+            item.status = TrackingItemState.CANCELLED
+        elif failure is not None:
+            item.status = TrackingItemState.ERROR
+            item.error = _describe(failure)
+        else:
+            if payload is not None and item.video_sha256 is not None:
+                self._cache.put_layer1(item.video_sha256, item.segment, payload)
+            if item.job is not None:
+                self._cloud.forget(item.job.job_id)
+            item.status = TrackingItemState.DONE
 
     def frames(
         self,

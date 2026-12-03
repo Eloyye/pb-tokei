@@ -1,12 +1,16 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  CloudPhase,
+  ComputeBackend,
   PlayerTrackingOut,
   PlayerTrackingSpanOut,
   PlaySegment,
   ReorderTrackingIn,
+  TrackingItemOut,
 } from "../api/client";
+import { setComputeBackend } from "../lib/settings";
 import { PlayerTrackingQueue } from "./PlayerTrackingQueue";
 
 afterEach(cleanup);
@@ -16,6 +20,8 @@ const span = (start: number, status: PlayerTrackingSpanOut["status"], id: string
   end_frame: start + 9,
   camera_view: "main" as const,
   item_id: id,
+  backend: id === null ? null : ("local" as const),
+  phase: null,
   tracked: status === "done",
   mapped: start !== 40,
   status,
@@ -37,10 +43,10 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
     opposite_end_flip_y_ft: 2,
     spans: [first, second, span(30, "done", null), span(40, "pending", null), running],
     queue: [
-      { ...running, id: "running", match_id: "match-1", status: "running" },
-      { ...first, id: "other", match_id: "match-2", status: "queued" },
-      { ...second, id: "second", match_id: "match-1", status: "queued" },
-      { ...first, id: "first", match_id: "match-1", status: "queued" },
+      { ...running, id: "running", match_id: "match-1", status: "running", backend: "local" },
+      { ...first, id: "other", match_id: "match-2", status: "queued", backend: "local" },
+      { ...second, id: "second", match_id: "match-1", status: "queued", backend: "local" },
+      { ...first, id: "first", match_id: "match-1", status: "queued", backend: "local" },
     ],
   };
   const onCancel = vi.fn<(id: string) => void>();
@@ -71,9 +77,9 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
 
   const rows = within(screen.getByRole("list", { name: "Play Segments" })).getAllByRole("listitem");
   expect(rows.slice(0, 3).map((row) => row.firstElementChild?.textContent)).toEqual([
-    "Main View · 50–59Running",
-    "Main View · 20–29Queued #2",
-    "Main View · 10–19Queued #3",
+    "Main View · 50–59LocalRunning",
+    "Main View · 20–29LocalQueued #2",
+    "Main View · 10–19LocalQueued #3",
   ]);
   fireEvent.click(screen.getByRole("button", { name: "Move Main View · 20–29 up" }));
   fireEvent.click(screen.getByRole("button", { name: "Move Main View · 20–29 down" }));
@@ -142,6 +148,8 @@ it("shows other Matches ahead of the first item for this Match", () => {
             id: "1",
             match_id: "other",
             status: "running",
+            backend: "local",
+            phase: null,
           },
           {
             start_frame: 12,
@@ -150,6 +158,8 @@ it("shows other Matches ahead of the first item for this Match", () => {
             id: "2",
             match_id: "other",
             status: "queued",
+            backend: "local",
+            phase: null,
           },
         ],
       }}
@@ -163,4 +173,132 @@ it("shows other Matches ahead of the first item for this Match", () => {
     />,
   );
   expect(screen.getByRole("status").textContent).toBe("2 items from other Matches ahead");
+});
+
+const queueProps = (tracking: PlayerTrackingOut) => ({
+  matchId: "match-1",
+  tracking,
+  busy: false,
+  error: null,
+  onTrackAll: vi.fn<(backend: ComputeBackend) => void>(),
+  onTrack: vi.fn<(segment: PlaySegment, backend: ComputeBackend) => void>(),
+  onCancel: vi.fn<(id: string) => void>(),
+  onReorder: vi.fn<(id: string, order: ReorderTrackingIn) => void>(),
+  onSeek: vi.fn<(frame: number) => void>(),
+});
+
+const idle = (spans: PlayerTrackingSpanOut[]): PlayerTrackingOut => ({
+  status: "idle",
+  progress: 0,
+  device: "cpu",
+  error: null,
+  total_segments: spans.length,
+  tracked_segments: 0,
+  opposite_end_flip_y_ft: 2,
+  spans,
+  queue: [],
+});
+
+describe("Compute Backend choice", () => {
+  afterEach(() => {
+    act(() => setComputeBackend("local"));
+    localStorage.clear();
+  });
+
+  it("runs locally until cloud is chosen, then labels every action as on cloud", () => {
+    const props = queueProps(idle([span(10, "pending", null)]));
+    render(<PlayerTrackingQueue {...props} />);
+    const backend = screen.getByRole<HTMLSelectElement>("combobox", { name: "Compute Backend" });
+    expect(backend.value).toBe("local");
+    fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track Main View · 10–19" }));
+
+    fireEvent.change(backend, { target: { value: "cloud" } });
+    expect(JSON.parse(localStorage.getItem("pb-tokei:settings") ?? "{}").computeBackend).toBe(
+      "cloud",
+    );
+    expect(screen.queryByRole("button", { name: "Track all untracked" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Track all untracked on cloud" }));
+    const trackOne = screen.getByRole("button", { name: "Track Main View · 10–19 on cloud" });
+    expect(trackOne.textContent).toBe("+ Track on cloud");
+    fireEvent.click(trackOne);
+
+    const segment = { start_frame: 10, end_frame: 19, camera_view: "main" };
+    expect(props.onTrackAll.mock.calls).toEqual([["local"], ["cloud"]]);
+    expect(props.onTrack.mock.calls).toEqual([
+      [segment, "local"],
+      [segment, "cloud"],
+    ]);
+  });
+
+  it("keeps the choice from the Settings store", () => {
+    act(() => setComputeBackend("cloud"));
+    render(<PlayerTrackingQueue {...queueProps(idle([span(10, "pending", null)]))} />);
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Compute Backend" }).value).toBe(
+      "cloud",
+    );
+    expect(screen.getByRole("button", { name: "Track all untracked on cloud" })).toBeTruthy();
+  });
+});
+
+const item = (s: PlayerTrackingSpanOut, matchId = "match-1"): TrackingItemOut => ({
+  start_frame: s.start_frame,
+  end_frame: s.end_frame,
+  camera_view: s.camera_view,
+  id: s.item_id ?? "",
+  match_id: matchId,
+  status: s.status as "queued" | "running",
+  backend: s.backend ?? "local",
+  phase: s.phase,
+});
+
+it("shows each item's backend and cloud phase, numbering each backend's waiting items", () => {
+  const cloud = (start: number, status: "queued" | "running", phase: CloudPhase | null) => ({
+    ...span(start, status, `cloud-${start}`),
+    backend: "cloud" as const,
+    phase,
+  });
+  const spans = [
+    cloud(0, "running", "uploading"),
+    cloud(10, "running", "submitted"),
+    cloud(20, "running", "running"),
+    cloud(30, "running", "fetching"),
+    cloud(50, "queued", null),
+    span(60, "queued", "local-60"),
+    { ...span(70, "error", "cloud-70"), backend: "cloud" as const, error: "The cloud job failed" },
+  ];
+  const tracking: PlayerTrackingOut = {
+    ...idle(spans),
+    status: "tracking",
+    progress: 0,
+    queue: [
+      { ...item(span(90, "running", "other-local")), match_id: "match-2" },
+      item(spans[5]!),
+      ...spans.slice(0, 5).map((s) => item(s)),
+    ],
+  };
+  render(<PlayerTrackingQueue {...queueProps(tracking)} />);
+
+  const rows = within(screen.getByRole("list", { name: "Play Segments" })).getAllByRole("listitem");
+  expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual([
+    "Main View · 60–69LocalQueued #1",
+    "Main View · 0–9CloudUploading",
+    "Main View · 10–19CloudSubmitted",
+    "Main View · 20–29CloudRunning",
+    "Main View · 30–39CloudFetching",
+    "Main View · 50–59CloudQueued #1",
+    "Main View · 70–79Error",
+  ]);
+  expect(screen.getByText("The cloud job failed")).toBeTruthy();
+  // Only a local item reports sample progress.
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("1 item from other Matches ahead");
+  for (const start of [0, 10, 20, 30, 50]) {
+    expect(
+      screen.getByRole("button", { name: `Cancel Main View · ${start}–${start + 9}` }),
+    ).toBeTruthy();
+  }
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Move Main View · 50–59 up" }).disabled,
+  ).toBe(true);
 });

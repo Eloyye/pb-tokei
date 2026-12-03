@@ -1,4 +1,5 @@
 import type { PlayerTrackingOut, PlayerTrackingSpanOut, PlaySegment } from "../api/client";
+import { CLOUD_PHASE_LABELS } from "../lib/players";
 
 function ordinal(position: number): string {
   const suffix =
@@ -33,7 +34,7 @@ export function CourtTrackingBanner({
   const position =
     queued && tracking
       ? tracking.queue
-          .filter((item) => item.status === "queued")
+          .filter((item) => item.status === "queued" && item.backend === span.backend)
           .findIndex((item) => item.id === itemId) + 1
       : 0;
 
@@ -41,7 +42,9 @@ export function CourtTrackingBanner({
   if (!segment) message = "Not live play";
   else if (!tracking || !span) message = "Checking Player Tracking…";
   else if (span.cancelling) message = "Cancelling…";
-  else if (running) message = `Tracking ${Math.round(tracking.progress)}%`;
+  else if (running && span.backend === "cloud") {
+    message = `Tracking on cloud: ${span.phase ? CLOUD_PHASE_LABELS[span.phase] : "Running"}`;
+  } else if (running) message = `Tracking ${Math.round(tracking.progress)}%`;
   else if (queued) {
     message =
       position === 1 ? "Next up" : position > 1 ? `Queued (${ordinal(position)})` : "Queued";
