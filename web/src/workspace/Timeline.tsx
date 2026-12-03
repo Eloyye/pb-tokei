@@ -447,7 +447,8 @@ export function Timeline({
       return;
     }
     if (drag.kind === "selection") {
-      drag.moved ||= movedFromPress(drag, event);
+      // React Compiler 1.0 skips Timeline when this uses logical assignment.
+      if (!drag.moved) drag.moved = movedFromPress(drag, event);
       return;
     }
     const rect = rulerRef.current?.getBoundingClientRect();
