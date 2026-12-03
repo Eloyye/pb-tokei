@@ -18,6 +18,14 @@ A clickable prototype with sample data and working keys lives in [design/annotat
 - Chrome on one desktop monitor at least 1440 px wide. Below about 1280 px no layout effort is made. The prototype stacks panels on narrow screens only so it can be viewed at all.
 - Dark (default), Light, and Follow system apply across the app. The Monitor and video area stay black in every theme. See [ADR 0019](adr/0019-settings-are-per-browser.md).
 
+## Appearance
+
+In **Settings → Appearance**, choose **Default**, **High contrast**, or **Colour-blind safe**. Each palette follows the active light or dark theme. High contrast strengthens panel borders and dividers and targets the WCAG 7:1 ratio for body text. Colour-blind safe adapts Okabe–Ito hues for Team, gender, and status colours. [Okabe–Ito colour palette](https://jfly.uni-koeln.de/color/#pallet)
+
+Set Team A, Team B, or Accent to a custom colour. Each picker has its own reset to the active palette. Settings warn when a custom colour falls below 3:1 against the panel background or when the two Team colours are too similar.
+
+To check the Colour-blind safe palette, open a synthetic Match and choose **Colour-blind safe**. In Chrome DevTools, open **Rendering** and select the deuteranopia, protanopia, and tritanopia options in turn under **Emulate vision deficiencies**. Compare the Team and status colours side by side in Light and Dark. The browser check rendered swatches from the running app's Team and status colours over the Match Report and captured each simulated view. [Chrome DevTools Protocol emulation](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/#method-setEmulatedVisionDeficiency)
+
 ## Frame
 
 ```

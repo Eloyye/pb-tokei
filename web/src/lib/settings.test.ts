@@ -27,6 +27,8 @@ describe("Settings parsing", () => {
       expect(renderHook(useSettings).result.current).toEqual({
         version: 1,
         theme: "dark",
+        palette: "default",
+        colourOverrides: {},
         panelSizes: { side: 380, bottom: 250, rallies: 220 },
         courtLayout: { swapped: false, orientation: { main: "horizontal", side: "vertical" } },
       });
@@ -49,6 +51,8 @@ describe("Settings parsing", () => {
     expect(renderHook(useSettings).result.current).toEqual({
       version: 1,
       theme: "system",
+      palette: "default",
+      colourOverrides: {},
       panelSizes: { side: 420, bottom: 440, rallies: 220 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "vertical" } },
     });
@@ -59,6 +63,22 @@ describe("Settings parsing", () => {
     const { useSettings } = await import("./settings");
 
     expect(renderHook(useSettings).result.current.theme).toBe("dark");
+  });
+
+  it("loads only supported palette and override values", async () => {
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        version: 1,
+        palette: "constructor",
+        colourOverrides: { "team-a": "#C0FFEE", "team-b": "red", accent: "#123", warn: "#123456" },
+      }),
+    );
+    const { useSettings } = await import("./settings");
+
+    const settings = renderHook(useSettings).result.current;
+    expect(settings.palette).toBe("default");
+    expect(settings.colourOverrides).toEqual({ "team-a": "#c0ffee" });
   });
 });
 
@@ -74,6 +94,8 @@ describe("Layout migration", () => {
     const migrated = {
       version: 1,
       theme: "dark",
+      palette: "default",
+      colourOverrides: {},
       panelSizes: { side: 430, bottom: 250, rallies: 275 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
     };
@@ -224,27 +246,60 @@ describe("useSettings", () => {
   });
 });
 
-describe("Theme", () => {
+describe("Appearance", () => {
   it("applies stored and cross-tab preferences and follows the system only when selected", async () => {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, theme: "light" }));
-    const { setTheme, syncTheme } = await import("./settings");
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        version: 1,
+        theme: "light",
+        palette: "high-contrast",
+        colourOverrides: { "team-a": "#ffffff" },
+      }),
+    );
+    const { setColourOverride, setPalette, setTheme, syncAppearance } = await import("./settings");
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const matches = vi.spyOn(media, "matches", "get").mockReturnValue(false);
     vi.spyOn(window, "matchMedia").mockReturnValue(media);
     const root = document.documentElement;
-    const stop = syncTheme();
+    const stop = syncAppearance();
 
     try {
       expect(root.dataset.theme).toBe("light");
-      const incoming = JSON.stringify({ version: 1, theme: "system" });
+      expect(root.dataset.palette).toBe("high-contrast");
+      expect(root.style.getPropertyValue("--team-a-override")).toBe("#ffffff");
+      expect(root.style.getPropertyValue("--team-a-override-ink")).toBe("#000000");
+      const incoming = JSON.stringify({
+        version: 1,
+        theme: "system",
+        palette: "colour-blind-safe",
+        colourOverrides: { "team-b": "#121212" },
+      });
       localStorage.setItem(SETTINGS_KEY, incoming);
       signalStorageChange(SETTINGS_KEY, incoming);
       expect(root.dataset.theme).toBe("dark");
+      expect(root.dataset.palette).toBe("colour-blind-safe");
+      expect(root.style.getPropertyValue("--team-a-override")).toBe("");
+      expect(root.style.getPropertyValue("--team-a-override-ink")).toBe("");
+      expect(root.style.getPropertyValue("--team-b-override")).toBe("#121212");
+      expect(root.style.getPropertyValue("--team-b-override-ink")).toBe("#ffffff");
 
       matches.mockReturnValue(true);
       media.dispatchEvent(new Event("change"));
       expect(root.dataset.theme).toBe("light");
+      expect(root.dataset.palette).toBe("colour-blind-safe");
+      expect(root.style.getPropertyValue("--team-b-override")).toBe("#121212");
       expect(localStorage.getItem(SETTINGS_KEY)).toBe(incoming);
+
+      setColourOverride("team-b", "#ffff00");
+      expect(root.style.getPropertyValue("--team-b-override")).toBe("#ffff00");
+      expect(root.style.getPropertyValue("--team-b-override-ink")).toBe("#000000");
+      const savedOverride = localStorage.getItem(SETTINGS_KEY);
+      setColourOverride("team-b", "#fff");
+      setPalette("sepia");
+      expect(root.dataset.palette).toBe("colour-blind-safe");
+      expect(root.style.getPropertyValue("--team-b-override")).toBe("#ffff00");
+      expect(localStorage.getItem(SETTINGS_KEY)).toBe(savedOverride);
 
       setTheme("dark");
       expect(root.dataset.theme).toBe("dark");
@@ -253,6 +308,9 @@ describe("Theme", () => {
     } finally {
       stop();
       delete root.dataset.theme;
+      delete root.dataset.palette;
+      root.style.removeProperty("--team-b-override");
+      root.style.removeProperty("--team-b-override-ink");
     }
   });
 });

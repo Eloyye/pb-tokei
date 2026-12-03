@@ -1,5 +1,6 @@
 import { type RefObject, useEffect } from "react";
-import { resetLayout, setTheme, THEME_OPTIONS, useSettings } from "../lib/settings";
+import { resetLayout } from "../lib/settings";
+import { AppearanceSettings } from "./AppearanceSettings";
 import { CloudGpuSettings } from "./CloudGpuSettings";
 import { CloudStorageSettings } from "./CloudStorageSettings";
 
@@ -12,7 +13,6 @@ export function SettingsDialog({
   dialogRef: RefObject<HTMLDialogElement | null>;
   onClose: () => void;
 }) {
-  const { theme } = useSettings();
   useEffect(() => {
     const dialog = dialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
@@ -45,23 +45,7 @@ export function SettingsDialog({
         </button>
       </header>
       <div className="settings-sections">
-        <section>
-          <h3>Appearance</h3>
-          <label className="settings-row">
-            Theme
-            <select
-              className="settings-theme-select"
-              value={theme}
-              onChange={(event) => setTheme(event.currentTarget.value)}
-            >
-              {Object.entries(THEME_OPTIONS).map(([value, name]) => (
-                <option key={value} value={value}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </section>
+        <AppearanceSettings />
         {EMPTY_SECTIONS.map((title) => (
           <section key={title}>
             <h3>{title}</h3>

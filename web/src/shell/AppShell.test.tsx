@@ -186,22 +186,75 @@ describe("AppShell", () => {
     );
   });
 
-  it("keeps the chosen theme when resetting layout and reopening Settings", async () => {
+  it("keeps the chosen theme, palette, and overrides when resetting layout and reopening Settings", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
     renderShell();
 
     const settings = await screen.findByRole("button", { name: "Settings" });
     fireEvent.click(settings);
     const theme = screen.getByRole<HTMLSelectElement>("combobox", { name: "Theme" });
+    const palette = screen.getByRole<HTMLSelectElement>("combobox", { name: "Palette" });
+    const accent = screen.getByLabelText<HTMLInputElement>("Accent colour");
     expect(theme.value).toBe("dark");
+    expect(palette.value).toBe("default");
     expect(screen.getByRole("option", { name: "Follow system" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "High contrast" })).toBeTruthy();
+    fireEvent.change(palette, { target: { value: "colour-blind-safe" } });
     fireEvent.change(theme, { target: { value: "light" } });
+    fireEvent.input(accent, { target: { value: "#123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(theme.value).toBe("light");
+    expect(palette.value).toBe("colour-blind-safe");
     fireEvent.click(screen.getByRole("button", { name: "Close Esc" }));
     fireEvent.click(settings);
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Theme" }).value).toBe("light");
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Palette" }).value).toBe(
+      "colour-blind-safe",
+    );
+    expect(screen.getByLabelText<HTMLInputElement>("Accent colour").value).toBe("#123456");
   });
+
+  it.each([
+    ["#232323", "#252525"],
+    ["#fff", "#fdfdfd"],
+  ])(
+    "warns about similar Team colours and low contrast on panel %s, then restores the palette on reset",
+    async (panel, lowContrastColour) => {
+      vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+      const style = document.documentElement.style;
+      style.setProperty("--panel", panel);
+      style.setProperty("--palette-team-a", "#56b4e9");
+      style.setProperty("--palette-team-b", "#e69f00");
+      try {
+        renderShell();
+        fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+        const first = screen.getByLabelText<HTMLInputElement>("Team A colour");
+        const second = screen.getByLabelText<HTMLInputElement>("Team B colour");
+        const teamWarning = "Team A and Team B colours may be hard to tell apart.";
+        const panelWarning = "Team B colour has less than 3:1 contrast against the panel.";
+
+        expect(first.value).toBe("#56b4e9");
+        fireEvent.input(first, { target: { value: "#e59e00" } });
+        expect(screen.getByText(teamWarning)).toBeTruthy();
+        fireEvent.input(second, { target: { value: lowContrastColour } });
+        expect(screen.queryByText(teamWarning)).toBeNull();
+        expect(screen.getByText(panelWarning)).toBeTruthy();
+
+        fireEvent.click(screen.getByRole("button", { name: "Reset Team B colour" }));
+        expect(second.value).toBe("#e69f00");
+        expect(first.value).toBe("#e59e00");
+        expect(screen.queryByText(panelWarning)).toBeNull();
+        expect(screen.getByText(teamWarning)).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Reset Team A colour" }));
+        expect(first.value).toBe("#56b4e9");
+        expect(screen.queryByText(teamWarning)).toBeNull();
+      } finally {
+        style.removeProperty("--panel");
+        style.removeProperty("--palette-team-a");
+        style.removeProperty("--palette-team-b");
+      }
+    },
+  );
 
   it("checks and saves write-only R2 credentials and can remove them later", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
