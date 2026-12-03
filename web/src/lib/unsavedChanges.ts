@@ -1,17 +1,45 @@
 /**
- * Every editor's save status in this tab, so switching Rally Log can wait for queued saves to
- * land before the app moves to another file.
+ * Tracks every editor's save status in this tab. Rally Log switches and Match reports wait on
+ * queued saves, and `beforeunload` blocks tab close while any editor is saving, retrying, or
+ * refused.
  */
 import { combineStatus, type SaveStatus } from "./saveQueue";
 
 const statuses = new Map<object, SaveStatus>();
 const listeners = new Set<() => void>();
 const operatorTimeFlushes = new Set<() => Promise<void>>();
+let beforeUnloadTarget: Window | null = null;
 
-/** Records an editor's save status; null when the editor closes. */
+function preventUnload(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+}
+
+function detachBeforeUnloadGuard(): void {
+  if (!beforeUnloadTarget) return;
+  beforeUnloadTarget.removeEventListener("beforeunload", preventUnload);
+  beforeUnloadTarget = null;
+}
+
+function syncBeforeUnloadGuard(): void {
+  if (tabSaveStatus().state === "saved" || typeof window === "undefined") {
+    detachBeforeUnloadGuard();
+    return;
+  }
+  if (beforeUnloadTarget !== window) {
+    detachBeforeUnloadGuard();
+    window.addEventListener("beforeunload", preventUnload);
+    beforeUnloadTarget = window;
+  }
+}
+
+/**
+ * Records an editor's save status (`null` when the editor closes) and syncs the tab-wide
+ * `beforeunload` guard.
+ */
 export function reportSaveStatus(owner: object, status: SaveStatus | null): void {
   if (status === null) statuses.delete(owner);
   else statuses.set(owner, status);
+  syncBeforeUnloadGuard();
   for (const listener of listeners) listener();
 }
 
