@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
@@ -91,9 +91,17 @@ beforeEach(() => {
   vi.mocked(replaceTeamEnds).mockImplementation(async (_id, ends) => ends);
 });
 
-afterEach(() => {
-  vi.clearAllMocks();
+const heldSaves: (() => void)[] = [];
+
+afterEach(async () => {
   vi.useRealTimers();
+  for (const release of heldSaves.splice(0)) release();
+  cleanup();
+  await flush();
+  vi.clearAllMocks();
+  if (tabSaveStatus().state !== "saved") {
+    throw new Error(`useRecording test leaked save status: ${tabSaveStatus().state}`);
+  }
 });
 
 /** Holds the next Play Segments save in flight; the returned function lets it land. */
@@ -105,7 +113,18 @@ function holdNextSegmentsSave(): () => void {
         land = () => resolve(segments);
       }),
   );
-  return () => land?.();
+  const release = () => {
+    land?.();
+    land = undefined;
+  };
+  heldSaves.push(release);
+  return release;
+}
+
+function isUnloadBlocked(): boolean {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
 }
 
 /** An Annotate context at frame 100 with nothing selected. */
@@ -176,6 +195,61 @@ describe("useRecording with a Rally Log switch", () => {
     finishSave();
     await flush();
     expect(tabSaveStatus().state).toBe("saved");
+  });
+});
+
+describe("useRecording beforeunload guard", () => {
+  it("blocks unload while a save is pending and releases once it lands", async () => {
+    const { result, unmount } = await loaded();
+    const finishSave = holdNextSegmentsSave();
+    expect(isUnloadBlocked()).toBe(false);
+
+    act(() => result.current[1].editSegments((s, p) => markIn(s, p, 500)));
+    act(() => result.current[1].editSegments((s, p) => markOut(s, p, 600)));
+    expect(isUnloadBlocked()).toBe(true);
+
+    await act(async () => finishSave());
+    await flush();
+    expect(isUnloadBlocked()).toBe(false);
+
+    unmount();
+    await flush();
+  });
+
+  it("keeps blocking unload after unmount until a closing save lands", async () => {
+    const { result, unmount } = await loaded();
+    const finishSave = holdNextSegmentsSave();
+
+    act(() => result.current[1].editSegments((s, p) => markIn(s, p, 500)));
+    act(() => result.current[1].editSegments((s, p) => markOut(s, p, 600)));
+    expect(isUnloadBlocked()).toBe(true);
+
+    unmount();
+    expect(isUnloadBlocked()).toBe(true);
+
+    finishSave();
+    await flush();
+    expect(isUnloadBlocked()).toBe(false);
+  });
+
+  it("blocks unload when a save is refused", async () => {
+    vi.mocked(replaceGames).mockRejectedValueOnce(new ApiError(422, "segments overlap"));
+    const { result, unmount } = await loaded();
+
+    act(() => {
+      result.current[1].editGames((games) => markRallyStart(ctx(games)));
+    });
+    await flush();
+
+    expect(result.current[0].saveStatus).toEqual({
+      state: "refused",
+      error: "segments overlap",
+    });
+    expect(isUnloadBlocked()).toBe(true);
+
+    unmount();
+    await flush();
+    expect(isUnloadBlocked()).toBe(false);
   });
 });
 

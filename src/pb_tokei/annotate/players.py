@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
+from pb_tokei import convert
 from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
@@ -287,11 +288,11 @@ class PlayerTrackingService:
     def cache(self) -> PlayerTrackingCache:
         return self._cache
 
-    def tracked_segments(self, video_path: Path | None, segments: Sequence[PlaySegment]) -> int:
+    def tracked_segments(self, video_sha256: str | None, segments: Sequence[PlaySegment]) -> int:
         """How many Play Segments have Layer 1 detections cached. Only checks the files exist."""
-        if video_path is None:
+        if video_sha256 is None:
             return 0
-        return sum(self._cache.has_layer1(video_path, segment) for segment in segments)
+        return sum(self._cache.has_layer1(video_sha256, segment) for segment in segments)
 
     def active_jobs(self) -> list[ActiveJob]:
         jobs: list[ActiveJob] = []
@@ -367,6 +368,7 @@ class PlayerTrackingService:
         self,
         match_id: MatchId,
         video_path: Path | None,
+        video_sha256: str | None,
         segments: Sequence[PlaySegment],
         mapped: set[PlaySegment],
     ) -> PlayerTrackingOut:
@@ -387,7 +389,7 @@ class PlayerTrackingService:
                     item = None
                 if item is not None and item.status is TrackingItemState.RUNNING:
                     running = item
-                tracked = video_path is not None and self._cache.has_layer1(video_path, segment)
+                tracked = video_sha256 is not None and self._cache.has_layer1(video_sha256, segment)
                 if item is not None and item.status in _ACTIVE_STATES:
                     segment_status = item.status
                 elif tracked:
@@ -447,19 +449,24 @@ class PlayerTrackingService:
         self,
         match_id: MatchId,
         video_path: Path,
+        video_sha256: str | None,
         segments: Sequence[PlaySegment],
         *,
         device: DevicePreference,
         front: bool = False,
     ) -> list[threading.Event]:
-        """Queues segments in order, reusing the ticket for active duplicates."""
+        """Queues segments in order, reusing the ticket for active duplicates.
+
+        `video_sha256` only skips segments already tracked; with none, every segment is queued.
+        The worker keys its result on the hash of the file as it is when it runs.
+        """
         with self._lock:
             if self._closed:
                 raise RuntimeError("Player Tracking queue is closed")
             items = self._items.setdefault(match_id, {})
             done = []
             for segment in reversed(segments) if front else segments:
-                if self._cache.has_layer1(video_path, segment):
+                if video_sha256 is not None and self._cache.has_layer1(video_sha256, segment):
                     continue
                 item = items.get(segment)
                 if (
@@ -550,24 +557,25 @@ class PlayerTrackingService:
             with self._lock:
                 item.progress = 100.0 * done / total
 
+        sha256: str | None = None
         detections: SegmentDetections | None = None
         error = None
         try:
-            if not item.cancel.is_set() and not self._cache.has_layer1(
-                item.video_path, item.segment
-            ):
-                backend = self._get_backend(item.preference)
-                with self._lock:
-                    item.device = backend.device
-                    self._default_device = backend.device
-                detections = extract_segment_detections(
-                    item.video_path,
-                    item.segment,
-                    backend,
-                    stride=self._cache.stride,
-                    on_progress=on_progress,
-                    cancel=item.cancel,
-                )
+            if not item.cancel.is_set():
+                sha256 = convert.video_sha256(item.video_path)
+                if not self._cache.has_layer1(sha256, item.segment):
+                    backend = self._get_backend(item.preference)
+                    with self._lock:
+                        item.device = backend.device
+                        self._default_device = backend.device
+                    detections = extract_segment_detections(
+                        item.video_path,
+                        item.segment,
+                        backend,
+                        stride=self._cache.stride,
+                        on_progress=on_progress,
+                        cancel=item.cancel,
+                    )
         except Exception as exc:
             error = str(exc) or type(exc).__name__
 
@@ -578,8 +586,8 @@ class PlayerTrackingService:
                 item.status = TrackingItemState.CANCELLED
             else:
                 try:
-                    if detections is not None:
-                        self._cache.put_layer1(item.video_path, item.segment, detections)
+                    if sha256 is not None and detections is not None:
+                        self._cache.put_layer1(sha256, item.segment, detections)
                 except Exception as exc:
                     error = str(exc) or type(exc).__name__
                 item.status = TrackingItemState.DONE if error is None else TrackingItemState.ERROR
@@ -590,6 +598,7 @@ class PlayerTrackingService:
     def frames(
         self,
         video_path: Path | None,
+        video_sha256: str | None,
         roster: MatchRoster,
         segments: Sequence[PlaySegment],
         calibrations: Sequence[Calibration],
@@ -620,7 +629,7 @@ class PlayerTrackingService:
             segments, calibrations, camera_motion=motion, landmark_frame_to_ref=reg_map
         )
         tracking = self._cache.load_or_solve(
-            video_path=video_path,
+            video_sha256=video_sha256,
             roster=roster,
             segments=segments,
             calibrations=calibrations,

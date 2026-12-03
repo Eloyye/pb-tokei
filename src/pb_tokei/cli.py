@@ -23,6 +23,7 @@ from pb_tokei.convert import (
     FootageConversionError,
     convert_footage,
     converted_path_for,
+    video_sha256,
 )
 from pb_tokei.footage import (
     DEFAULT_FOOTAGE_DIR,
@@ -425,16 +426,15 @@ def _run_download(
         from pb_tokei.camera_motion import video_frame_count
 
         frames = video_frame_count(converted.output_path)
-        if frames is not None:
-            try:
-                with RallyLog.open(db_path) as log:
+        try:
+            sha256 = video_sha256(converted.output_path)
+            with RallyLog.open(db_path) as log:
+                if frames is not None:
                     log.set_match_video_frames(match_id, frames, expected_source=recorded_video)
-            except (KeyError, duckdb.Error, OSError) as exc:
-                print(
-                    f"error: could not record the converted video frame count: {exc}",
-                    file=sys.stderr,
-                )
-                return 1
+                log.set_match_video_sha256(match_id, sha256, expected_source=recorded_video)
+        except (KeyError, duckdb.Error, OSError) as exc:
+            print(f"error: could not record the converted video: {exc}", file=sys.stderr)
+            return 1
 
     print(converted.output_path)
     return 0
@@ -494,7 +494,7 @@ def _match_add(args: argparse.Namespace) -> int:
     db_path = _resolve_cli_db(args.db, allow_create=True)
     if db_path is None:
         return 1
-    frames = None
+    frames = sha256 = None
     if roster.video is not None:
         from pb_tokei.camera_motion import video_frame_count
 
@@ -509,13 +509,16 @@ def _match_add(args: argparse.Namespace) -> int:
         except FootageConversionError:
             converted = roster.video.path
         frames = video_frame_count(converted)
+        sha256 = video_sha256(converted) if converted.is_file() else None
         roster = replace(
             roster,
             video=replace(roster.video, path=stored_video_path(roster.video.path, db_path)),
         )
     try:
         with RallyLog.open(db_path) as log:
-            match = set_up_match(log, roster, source_video_frames=frames)
+            match = set_up_match(
+                log, roster, source_video_frames=frames, source_video_sha256=sha256
+            )
     except AmbiguousFranchiseMatchError as exc:
         ids = ", ".join(str(id_) for id_ in exc.choices)
         print(f"error: {exc} ({ids}). Give [franchise_match] id to pick one.", file=sys.stderr)
@@ -744,6 +747,11 @@ def _run_track(
 
     progress_line = _CliProgressLine()
     try:
+        # The recorded sha256 goes stale when the video is re-converted, so key on the file.
+        sha256 = video_sha256(video_path)
+        if sha256 != summary.source_video_sha256:
+            with RallyLog.open(db_path) as log:
+                log.set_match_video_sha256(match_id, sha256, expected_source=summary.source_video)
         motion_cache = CameraMotionCache(default_cache_dir(db_path))
         reg_map = motion_cache.landmark_frame_to_ref(video_path, segments, calibrations)
         motion = motion_cache.track_match(
@@ -765,6 +773,7 @@ def _run_track(
         )
         player_cache.track_match(
             video_path,
+            sha256,
             roster,
             segments,
             calibrations,
@@ -780,7 +789,7 @@ def _run_track(
                 f"({seg.camera_view.value} {seg.start_frame}-{seg.end_frame})",
             ),
         )
-    except (PlayerTrackingError, OSError, ValueError) as exc:
+    except (PlayerTrackingError, OSError, ValueError, duckdb.Error) as exc:
         progress_line.finish()
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -1,3 +1,4 @@
+import hashlib
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -570,6 +571,7 @@ def test_cli_download_records_original_source_video_and_prints_converted_path(
         url=SAMPLE_URL, video_id=SAMPLE_ID, path=Path("footage") / f"{SAMPLE_ID}.mp4"
     )
     assert loaded.source_video_frames == 6000
+    assert loaded.source_video_sha256 == hashlib.sha256(converted_path.read_bytes()).hexdigest()
 
 
 def test_cli_download_records_absolute_path_when_footage_is_outside_rally_log_dir(

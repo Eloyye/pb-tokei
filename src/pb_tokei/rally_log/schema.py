@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     source_video_id VARCHAR,
     source_video_path VARCHAR,
     source_video_frames INTEGER CHECK (source_video_frames > 0),
+    source_video_sha256 VARCHAR CHECK (regexp_full_match(source_video_sha256, '[0-9a-f]{{64}}')),
     annotation_mode VARCHAR NOT NULL DEFAULT '{AnnotationMode.GOLD}'
         {_one_of("annotation_mode", AnnotationMode)},
     reviewed BOOLEAN NOT NULL DEFAULT FALSE,
@@ -98,7 +99,8 @@ CREATE TABLE IF NOT EXISTS {name} (
             AND source_video_path IS NOT NULL
         )
     ),
-    CHECK (source_video_frames IS NULL OR source_video_path IS NOT NULL)
+    CHECK (source_video_frames IS NULL OR source_video_path IS NOT NULL),
+    CHECK (source_video_sha256 IS NULL OR source_video_path IS NOT NULL)
 )"""
 
 
@@ -515,6 +517,7 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_rally_chips(db)
     _migrate_rally_status(db)
     _migrate_drop_foreign_keys(db)
+    _migrate_match_video_sha256(db)
     _migrate_shot_faults(db)
     _migrate_players(db)
     _migrate_game_bounds(db)
@@ -749,6 +752,17 @@ def _migrate_drop_foreign_keys(db: duckdb.DuckDBPyConnection) -> None:
     for table, ddl in parent_tables:
         if table in fk_tables:
             _rebuild_table(db, table, ddl)
+
+
+def _migrate_match_video_sha256(db: duckdb.DuckDBPyConnection) -> None:
+    """Adds the converted video's sha256. Runs after legacy foreign keys are gone, because its
+    CHECKs need a rebuild and a referenced `matches` can't be dropped."""
+    has_sha256 = db.execute(
+        "SELECT 1 FROM duckdb_columns() WHERE table_name = 'matches' "
+        "AND column_name = 'source_video_sha256'"
+    ).fetchone()
+    if has_sha256 is None:
+        _rebuild_table(db, "matches", matches_table)
 
 
 def _migrate_shot_faults(db: duckdb.DuckDBPyConnection) -> None:

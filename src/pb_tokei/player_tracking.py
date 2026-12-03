@@ -6,10 +6,11 @@ Split into two rebuildable cache layers beside the Rally Log (`.pb-tokei-cache/p
 
 1. **Layer 1 (`SegmentDetections`)**: Calibration-free raw person detections, ViTPose ankle
    keypoints, and appearance embeddings sampled at `DEFAULT_DETECTION_STRIDE` (default 4 = 15 fps
-   on 60 fps video, always including both Play Segment endpoints). Keyed by source video
-   fingerprint, Play Segment bounds, stride, model IDs, and `METHOD_VERSION`. Tweaking Calibration
-   Landmarks, re-running Camera Motion, or editing `player_anchors` / `team_ends` never re-runs
-   GPU inference.
+   on 60 fps video, always including both Play Segment endpoints). Keyed by the sha256 of the
+   converted video's bytes (ADR 0019), Play Segment bounds, stride, model IDs, and
+   `METHOD_VERSION`, so a copy of the video anywhere shares the key. The payload records the
+   device that produced it, which the key leaves out. Tweaking Calibration Landmarks, re-running
+   Camera Motion, or editing `player_anchors` / `team_ends` never re-runs GPU inference.
 2. **Layer 2 (`MatchPlayerTracking`)**: Fast court solve projecting Layer 1 detections through
    `CourtMapping.at(frame)` (honouring ADR 0011 lens distortion), filtering non-players (referees,
    line judges, spectators), tracking within segments, propagating piecewise identities across
@@ -48,6 +49,7 @@ from pb_tokei.player_vision import (
     DEFAULT_DETECTOR_MODEL_ID,
     DEFAULT_POSE_MODEL_ID,
     MIN_ANKLE_CONFIDENCE,
+    DeviceKind,
     DevicePreference,
     PlayerTrackingError,
     RawDetection,
@@ -76,7 +78,7 @@ from pb_tokei.rally_log import (
     zone_for_point,
 )
 
-METHOD_VERSION = 1
+METHOD_VERSION = 2
 """Bump whenever Layer 1 or Layer 2 algorithms change so cached Player Tracking rebuilds."""
 
 VIDEO_FPS = float(TARGET_FPS)
@@ -175,6 +177,7 @@ class SegmentDetections:
     pose_model: str
     sample_frames: tuple[int, ...]
     detections: Mapping[int, tuple[RawDetection, ...]]
+    device: DeviceKind
 
 
 @dataclass(frozen=True)
@@ -506,7 +509,7 @@ def _check_cancelled(cancel: threading.Event | None) -> None:
 
 
 def layer1_cache_key(
-    video_path: Path,
+    video_sha256: str,
     start_frame: int,
     end_frame: int,
     *,
@@ -516,15 +519,10 @@ def layer1_cache_key(
     method_version: int = METHOD_VERSION,
 ) -> str:
     """Stable hash keying Layer 1 calibration-free raw inference for one Play Segment."""
-    stat = video_path.stat()
     payload = {
         "layer": 1,
         "method_version": method_version,
-        "video": {
-            "name": video_path.name,
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        },
+        "video": {"sha256": video_sha256},
         "start_frame": start_frame,
         "end_frame": end_frame,
         "stride": stride,
@@ -695,6 +693,7 @@ def extract_segment_detections(
         pose_model=backend.pose_model,
         sample_frames=actual_samples,
         detections=detections_by_frame,
+        device=backend.device,
     )
 
 
@@ -732,9 +731,9 @@ class PlayerTrackingCache:
     def pose_model(self) -> str:
         return self._pose_model
 
-    def layer1_key(self, video_path: Path, segment: PlaySegment) -> str:
+    def layer1_key(self, video_sha256: str, segment: PlaySegment) -> str:
         return layer1_cache_key(
-            video_path,
+            video_sha256,
             segment.start_frame,
             segment.end_frame,
             stride=self._stride,
@@ -749,16 +748,12 @@ class PlayerTrackingCache:
     def _layer2_path(self, key: str) -> Path:
         return self._dir / f"l2_{key}.npz"
 
-    def has_layer1(self, video_path: Path, segment: PlaySegment) -> bool:
-        if not video_path.is_file():
-            return False
-        return self._layer1_path(self.layer1_key(video_path, segment)).is_file()
+    def has_layer1(self, video_sha256: str, segment: PlaySegment) -> bool:
+        return self._layer1_path(self.layer1_key(video_sha256, segment)).is_file()
 
-    def get_layer1(self, video_path: Path, segment: PlaySegment) -> SegmentDetections | None:
+    def get_layer1(self, video_sha256: str, segment: PlaySegment) -> SegmentDetections | None:
         """Loads cached Layer 1 detections for `segment`, or None if missing/invalid."""
-        if not video_path.is_file():
-            return None
-        path = self._layer1_path(self.layer1_key(video_path, segment))
+        path = self._layer1_path(self.layer1_key(video_sha256, segment))
         if not path.is_file():
             return None
         try:
@@ -773,6 +768,7 @@ class PlayerTrackingCache:
                     or meta.get("pose_model") != self._pose_model
                 ):
                     return None
+                device = DeviceKind(meta["device"])
                 sample_frames = tuple(int(f) for f in data["sample_frames"].tolist())
                 offsets = data["offsets"]
                 boxes = data["boxes"]
@@ -827,14 +823,15 @@ class PlayerTrackingCache:
             pose_model=self._pose_model,
             sample_frames=sample_frames,
             detections=dets_by_frame,
+            device=device,
         )
 
     def put_layer1(
-        self, video_path: Path, segment: PlaySegment, seg_dets: SegmentDetections
+        self, video_sha256: str, segment: PlaySegment, seg_dets: SegmentDetections
     ) -> None:
         """Atomically stores Layer 1 detections for `segment`."""
         self._dir.mkdir(parents=True, exist_ok=True)
-        target = self._layer1_path(self.layer1_key(video_path, segment))
+        target = self._layer1_path(self.layer1_key(video_sha256, segment))
         sample_frames = np.array(seg_dets.sample_frames, dtype=np.int32)
         offsets = np.zeros(len(seg_dets.sample_frames) + 1, dtype=np.int32)
         all_boxes: list[list[float]] = []
@@ -879,6 +876,7 @@ class PlayerTrackingCache:
                 "stride": self._stride,
                 "detector_model": self._detector_model,
                 "pose_model": self._pose_model,
+                "device": seg_dets.device.value,
             },
             sort_keys=True,
         ).encode("utf-8")
@@ -898,6 +896,7 @@ class PlayerTrackingCache:
     def get_or_extract_layer1(
         self,
         video_path: Path,
+        video_sha256: str,
         segment: PlaySegment,
         backend: VisionBackend,
         *,
@@ -906,7 +905,7 @@ class PlayerTrackingCache:
     ) -> SegmentDetections:
         """Returns cached Layer 1 detections for `segment`, or runs inference and caches them."""
         _check_cancelled(cancel)
-        cached = self.get_layer1(video_path, segment)
+        cached = self.get_layer1(video_sha256, segment)
         if cached is not None:
             if on_progress is not None:
                 n = len(cached.sample_frames)
@@ -921,7 +920,7 @@ class PlayerTrackingCache:
             cancel=cancel,
         )
         _check_cancelled(cancel)
-        self.put_layer1(video_path, segment, extracted)
+        self.put_layer1(video_sha256, segment, extracted)
         return extracted
 
     def get_layer2(
@@ -1032,7 +1031,7 @@ class PlayerTrackingCache:
 
     def load_or_solve(
         self,
-        video_path: Path | None,
+        video_sha256: str | None,
         roster: MatchRoster,
         segments: Sequence[PlaySegment],
         calibrations: Sequence[Calibration],
@@ -1044,13 +1043,13 @@ class PlayerTrackingCache:
         """Loads cached Layer 2 tracking, or solves it fast from cached Layer 1 detections."""
         layer1_by_seg: dict[tuple[int, int], SegmentDetections] = {}
         layer1_keys: dict[tuple[int, int], str] = {}
-        if video_path is not None and video_path.is_file():
+        if video_sha256 is not None:
             for seg in segments:
-                hit = self.get_layer1(video_path, seg)
+                hit = self.get_layer1(video_sha256, seg)
                 if hit is not None:
                     bounds = (seg.start_frame, seg.end_frame)
                     layer1_by_seg[bounds] = hit
-                    layer1_keys[bounds] = self.layer1_key(video_path, seg)
+                    layer1_keys[bounds] = self.layer1_key(video_sha256, seg)
 
         key = layer2_cache_key(
             roster,
@@ -1081,6 +1080,7 @@ class PlayerTrackingCache:
     def track_match(
         self,
         video_path: Path,
+        video_sha256: str,
         roster: MatchRoster,
         segments: Sequence[PlaySegment],
         calibrations: Sequence[Calibration],
@@ -1098,7 +1098,7 @@ class PlayerTrackingCache:
         """Ensures Layer 1 is cached for all Play Segments (prioritising `priority_frame`),
         then runs Layer 2 court solve and caches it."""
         ordered = prioritise_segments(segments, priority_frame)
-        missing = [seg for seg in ordered if not self.has_layer1(video_path, seg)]
+        missing = [seg for seg in ordered if not self.has_layer1(video_sha256, seg)]
         if missing:
             active_backend = (
                 backend
@@ -1138,12 +1138,17 @@ class PlayerTrackingCache:
                         )
 
                 self.get_or_extract_layer1(
-                    video_path, seg, active_backend, on_progress=report, cancel=cancel
+                    video_path,
+                    video_sha256,
+                    seg,
+                    active_backend,
+                    on_progress=report,
+                    cancel=cancel,
                 )
                 completed_before += seg_total
 
         return self.load_or_solve(
-            video_path,
+            video_sha256,
             roster,
             segments,
             calibrations,

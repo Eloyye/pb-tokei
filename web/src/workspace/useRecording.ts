@@ -130,12 +130,11 @@ export function useRecording(
 
   useEffect(() => {
     let cancelled = false;
-    // This editor's saves, as seen by a Rally Log switch waiting for them (lib/unsavedChanges).
-    const owner = {};
+    const saveStatusOwner = {};
     const onStatus = () => {
       const trackingStatus = combineStatus(trackingQueues.map((q) => q.status()));
       const combined = combineStatus(allQueues.map((q) => q.status()));
-      reportSaveStatus(owner, combined);
+      reportSaveStatus(saveStatusOwner, combined);
       if (!cancelled) setSaveStatuses({ saveStatus: combined, trackingSaveStatus: trackingStatus });
     };
     // A view's saved Calibrations come back fitted; their fits replace that view's.
@@ -225,21 +224,15 @@ export function useRecording(
     return () => {
       cancelled = true;
       for (const q of allQueues) q.close();
-      // A closing queue still sends its latest value; a switch waits for that too.
+      // A closing queue still flushes its latest value; Rally Log switches and beforeunload wait for it.
       if (allQueues.some((q) => q.status().state !== "saved")) {
-        reportSaveStatus(owner, { state: "saving" });
+        reportSaveStatus(saveStatusOwner, { state: "saving" });
       }
-      void Promise.all(allQueues.map((q) => q.settled())).then(() => reportSaveStatus(owner, null));
+      void Promise.all(allQueues.map((q) => q.settled())).then(() =>
+        reportSaveStatus(saveStatusOwner, null),
+      );
     };
   }, [matchId]);
-
-  // Leaving with unsaved changes asks first.
-  useEffect(() => {
-    if (saveStatus.state === "saved") return;
-    const onBeforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [saveStatus.state]);
 
   const { segments: currentSegments, calibrations: currentCalibrations } = history?.present ?? {};
   // A segment boundary can change which off-reference Landmarks register to the reference frame.

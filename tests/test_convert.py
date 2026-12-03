@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -18,8 +19,10 @@ from pb_tokei.convert import (
     VIDEO_PIX_FMT,
     VIDEO_PRESET,
     FootageConversionError,
+    cached_video_sha256,
     convert_footage,
     converted_path_for,
+    video_sha256,
 )
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
@@ -703,3 +706,16 @@ def test_real_ffmpeg_conversion_resets_nonzero_start_times_to_zero(
             assert pts_seconds == Fraction(n, 60), (
                 f"{name} (ignore_editlist={ignore_editlist}) frame {n} had pts {pts_seconds}"
             )
+
+
+def test_video_sha256_hashes_content_and_rehashes_after_a_change(tmp_path: Path) -> None:
+    video = tmp_path / "match.60fps.mp4"
+    video.write_bytes(b"first")
+    assert cached_video_sha256(video) is None
+    assert video_sha256(video) == hashlib.sha256(b"first").hexdigest()
+    assert cached_video_sha256(video) == hashlib.sha256(b"first").hexdigest()
+
+    video.write_bytes(b"second, longer")
+    assert cached_video_sha256(video) is None
+    assert video_sha256(video) == hashlib.sha256(b"second, longer").hexdigest()
+    assert cached_video_sha256(tmp_path / "missing.mp4") is None
