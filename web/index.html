@@ -20,12 +20,6 @@
           if (settings.palette === "high-contrast" || settings.palette === "colour-blind-safe") {
             root.dataset.palette = settings.palette;
           }
-          for (const target of ["team-a", "team-b", "accent"]) {
-            const colour = settings.colourOverrides?.[target];
-            if (typeof colour === "string" && /^#[0-9a-f]{6}$/i.test(colour)) {
-              root.style.setProperty(`--${target}-override`, colour.toLowerCase());
-            }
-          }
         } catch {
           return;
         }

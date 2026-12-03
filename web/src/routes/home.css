@@ -530,7 +530,7 @@
   align-items: center;
   gap: 8px;
   padding: 9px 16px;
-  border: 1px solid var(--on-solid-border);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
   border-radius: 999px;
   background: var(--media-scrim);
   color: var(--on-solid);
@@ -633,9 +633,9 @@
 }
 
 .home-primary kbd {
-  border-color: var(--on-solid-border);
-  background: var(--on-solid-soft);
-  color: var(--on-solid);
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: inherit;
 }
 
 .home-action-rally {

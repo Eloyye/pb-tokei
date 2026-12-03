@@ -257,7 +257,7 @@ describe("Appearance", () => {
         colourOverrides: { "team-a": "#ffffff" },
       }),
     );
-    const { setTheme, syncAppearance } = await import("./settings");
+    const { setColourOverride, setPalette, setTheme, syncAppearance } = await import("./settings");
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const matches = vi.spyOn(media, "matches", "get").mockReturnValue(false);
     vi.spyOn(window, "matchMedia").mockReturnValue(media);
@@ -290,6 +290,16 @@ describe("Appearance", () => {
       expect(root.dataset.palette).toBe("colour-blind-safe");
       expect(root.style.getPropertyValue("--team-b-override")).toBe("#121212");
       expect(localStorage.getItem(SETTINGS_KEY)).toBe(incoming);
+
+      setColourOverride("team-b", "#ffff00");
+      expect(root.style.getPropertyValue("--team-b-override")).toBe("#ffff00");
+      expect(root.style.getPropertyValue("--team-b-override-ink")).toBe("#000000");
+      const savedOverride = localStorage.getItem(SETTINGS_KEY);
+      setColourOverride("team-b", "#fff");
+      setPalette("sepia");
+      expect(root.dataset.palette).toBe("colour-blind-safe");
+      expect(root.style.getPropertyValue("--team-b-override")).toBe("#ffff00");
+      expect(localStorage.getItem(SETTINGS_KEY)).toBe(savedOverride);
 
       setTheme("dark");
       expect(root.dataset.theme).toBe("dark");

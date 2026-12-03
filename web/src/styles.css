@@ -52,8 +52,6 @@
   --backdrop: rgb(0 0 0 / 55%);
   --on-solid: #ffffff;
   --on-accent-fill: var(--accent-override-ink, var(--on-solid));
-  --on-solid-border: rgb(255 255 255 / 35%);
-  --on-solid-soft: rgb(255 255 255 / 14%);
   --video: #000000;
   --media-text: #ffffff;
   --media-muted: #d5dce3;

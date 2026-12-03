@@ -250,10 +250,7 @@ export function syncAppearance(): () => void {
       if (colour === undefined) {
         root.style.removeProperty(property);
         root.style.removeProperty(`${property}-ink`);
-      } else if (
-        root.style.getPropertyValue(`${property}-ink`) === "" ||
-        root.style.getPropertyValue(property) !== colour
-      ) {
+      } else if (root.style.getPropertyValue(property) !== colour) {
         root.style.setProperty(property, colour);
         root.style.setProperty(`${property}-ink`, readableInk(colour));
       }
