@@ -299,6 +299,7 @@
   margin: 5px 0 3px;
   border-radius: 2px;
   background: var(--report-track);
+  outline: 1px solid var(--line-2);
 }
 
 .report-rate-interval {

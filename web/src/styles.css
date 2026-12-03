@@ -60,6 +60,7 @@
   --media-shade: rgb(0 0 0 / 35%);
   --media-shade-hover: rgb(0 0 0 / 25%);
   --media-halo: rgb(18 18 18 / 85%);
+  --media-shadow: rgb(0 0 0 / 55%);
   --media-box-border: rgb(226 226 226 / 55%);
   --media-box-fill: rgb(255 255 255 / 4%);
   --media-foot: rgb(226 226 226 / 75%);
@@ -2108,7 +2109,7 @@ fieldset.transport-group {
   align-items: center;
   justify-content: center;
   cursor: grab;
-  box-shadow: 0 1px 4px var(--shadow);
+  box-shadow: 0 1px 4px var(--media-shadow);
 }
 
 .player-dot.team-a {
