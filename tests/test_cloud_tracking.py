@@ -27,20 +27,24 @@ from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.cloud_tracking import (
     JOBS_FILE,
     MAX_CLOUD_ITEMS,
+    MAX_POLL_FAILURES,
     CloudJobLog,
     CloudServices,
     CloudSetupError,
     SavedCloudJob,
+    default_cloud_services,
 )
 from pb_tokei.annotate.players import PlayerTrackingOut, PlayerTrackingService, ReorderTrackingIn
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cloud.clips import FootageClip, UploadCancelledError, clip_key
+from pb_tokei.cloud.r2 import R2Config
 from pb_tokei.convert import video_sha256
-from pb_tokei.player_tracking import METHOD_VERSION
+from pb_tokei.player_tracking import METHOD_VERSION, PlayerTrackingCache
 from pb_tokei.player_vision import PlayerTrackingError, RawDetection
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, new_id
 from pb_tokei.vision_tasks.platform import ComputeBackend, JobState, JobStatus, ObjectStore
 from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
+from pb_tokei.vision_tasks.request import VisionTaskRequest
 from pb_tokei.vision_tasks.stored import WorkerVersion, result_key, worker_version
 from pb_tokei.vision_tasks.worker import run_vision_task
 
@@ -52,6 +56,9 @@ CURRENT = WorkerVersion(
     models={DETECTOR: DETECTOR_MODEL, POSE: POSE_MODEL},
 )
 CLOUD = ComputeBackend.CLOUD
+STORAGE = R2Config(
+    account_id="a" * 32, access_key_id="key", secret_access_key="secret", bucket="footage"
+)
 
 
 def wait_for(condition: Callable[[], bool], timeout: float = 10.0) -> None:
@@ -63,33 +70,59 @@ def wait_for(condition: Callable[[], bool], timeout: float = 10.0) -> None:
 
 
 class GatedPlatform(FakeComputePlatform):
-    """Holds `fetch` until `release_fetch` is set, so the fetching phase can be observed."""
+    """The fake platform with failures and pauses a test can switch on: failed polls, held
+    fetches and cancels, and failing cancels."""
 
     def __init__(self, store: FakeObjectStore, backend: _FakeVisionBackend) -> None:
         super().__init__(store, backend)
         self.gate_fetch = False
         self.fetching = threading.Event()
         self.release_fetch = threading.Event()
+        self.gate_cancel = False
+        self.cancelling = threading.Event()
+        self.release_cancel = threading.Event()
+        self.cancel_error: Exception | None = None
         self.cancelled: list[str] = []
+        self.requests: list[VisionTaskRequest] = []
         self.poll_error: Exception | None = None
+        self.failing_polls = 0
+        """Fail this many polls, then poll normally again."""
+        self.fetched_payload: bytes | None = None
+        """What `fetch` returns instead of the job's payload, if set."""
+
+    def submit(self, request: VisionTaskRequest, video_key: str) -> str:
+        self.requests.append(request)
+        return super().submit(request, video_key)
 
     def poll(self, job_id: str) -> JobStatus:
         if self.poll_error is not None:
             raise self.poll_error
+        if self.failing_polls > 0:
+            self.failing_polls -= 1
+            raise ConnectionError("network blip")
         return super().poll(job_id)
 
     def fetch(self, job_id: str) -> bytes:
         if self.gate_fetch:
             self.fetching.set()
             assert self.release_fetch.wait(timeout=10)
-        return super().fetch(job_id)
+        payload = super().fetch(job_id)
+        return payload if self.fetched_payload is None else self.fetched_payload
 
     def cancel(self, job_id: str) -> None:
+        if self.gate_cancel:
+            self.cancelling.set()
+            assert self.release_cancel.wait(timeout=10)
+        if self.cancel_error is not None:
+            raise self.cancel_error
         self.cancelled.append(job_id)
         super().cancel(job_id)
 
+    def state(self, job_id: str) -> JobState:
+        return super().poll(job_id).state
+
     def states(self) -> list[JobState]:
-        return [self.poll(f"job-{n}").state for n in range(1, self.submitted + 1)]
+        return [self.state(f"job-{n}") for n in range(1, self.submitted + 1)]
 
     @property
     def submitted(self) -> int:
@@ -408,7 +441,7 @@ def test_cancel_works_in_every_phase(harness: Harness, phase: str) -> None:
     assert h.saved_jobs() == []
     if phase in ("submitted", "running"):
         assert h.platform.cancelled == ["job-1"]
-        assert h.platform.poll("job-1").state is JobState.CANCELLED
+        assert h.platform.state("job-1") is JobState.CANCELLED
     if phase == "uploading":
         assert h.platform.submitted == 0
     h.uploads.release.set()
@@ -594,3 +627,221 @@ def test_a_job_saved_by_an_older_app_is_not_resubmitted(tmp_path: Path) -> None:
     assert h.platform.submitted == 0
     assert h.saved_jobs() == []
     h.service.close()
+
+
+# --- Failure paths found in review ---------------------------------------------------------
+
+
+def test_a_failed_write_while_finishing_never_keeps_a_cloud_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = Harness(tmp_path, segments=6)
+
+    def disk_full(*_args: object, **_kwargs: object) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(PlayerTrackingCache, "put_layer1", disk_full)
+    monkeypatch.setattr(CloudJobLog, "remove", disk_full)
+    done = h.track(h.segments)
+    h.finish_jobs(done)  # More items than slots: a stuck slot would hang here.
+    spans = h.status().spans
+    assert [span.status for span in spans] == ["error"] * 6
+    assert all("No space left on device" in (span.error or "") for span in spans)
+    assert h.status().queue == []
+    h.service.close()
+
+
+def test_saved_job_removal_failure_still_finishes_the_item(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+
+    def read_only(*_args: object, **_kwargs: object) -> None:
+        raise OSError("Read-only file system")
+
+    monkeypatch.setattr(CloudJobLog, "remove", read_only)
+    h.finish_jobs(h.track(h.segments[:1]))
+    assert h.spans()[0] == ("done", None)
+    assert h.tracked(h.segments[0])
+    # The next server finds the result cached and drops the job then.
+    monkeypatch.undo()
+    assert h.saved_jobs() == ["job-1"]
+    h.service.close()
+    h.service = h.new_service()
+    wait_for(lambda: h.saved_jobs() == [])
+    assert h.platform.submitted == 1
+
+
+def test_an_unconfirmed_cancel_keeps_the_job_and_cancels_it_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    h = Harness(tmp_path)
+    (done,) = h.track(h.segments[:1])
+    wait_for(lambda: h.platform.submitted == 1)
+    h.platform.advance()
+    h.platform.cancel_error = ConnectionError("Modal unreachable")
+    item_id = h.status().spans[0].item_id
+    assert item_id is not None
+    h.service.cancel(h.match, item_id)
+    assert done.wait(timeout=10)
+
+    span = h.status().spans[0]
+    assert span.status == "error"
+    assert "Could not cancel the cloud job (Modal unreachable)" in (span.error or "")
+    (saved,) = CloudJobLog(h.cache_dir).load()
+    assert (saved.job_id, saved.cancelling) == ("job-1", True)
+    assert h.platform.state("job-1") is JobState.RUNNING
+
+    # Tracking it again submits a new job rather than taking over the one being cancelled.
+    h.platform.cancel_error = None
+    retried = h.track(h.segments[:1])
+    wait_for(lambda: h.platform.submitted == 2)
+    retried_id = h.status().spans[0].item_id
+    assert retried_id is not None
+    h.service.cancel(h.match, retried_id)
+    assert retried[0].wait(timeout=10)
+
+    # The next server cancels the saved job instead of polling it.
+    h.service.close()
+    h.service = h.new_service()
+    wait_for(lambda: h.saved_jobs() == [])
+    assert h.platform.state("job-1") is JobState.CANCELLED
+    assert h.status().spans[0].status == "cancelled"
+    assert not h.tracked(h.segments[0])
+    h.service.close()
+
+
+def test_a_job_whose_id_cannot_be_saved_is_cancelled_at_once(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+
+    def read_only(*_args: object, **_kwargs: object) -> None:
+        raise OSError("Read-only file system")
+
+    monkeypatch.setattr(CloudJobLog, "add", read_only)
+    (done,) = h.track(h.segments[:1])
+    assert done.wait(timeout=10)
+    assert h.spans()[0][0] == "error"
+    assert "Read-only file system" in (h.status().spans[0].error or "")
+    assert h.platform.cancelled == ["job-1"]
+    assert h.platform.state("job-1") is JobState.CANCELLED
+
+
+def test_tracking_again_while_a_cancel_is_in_flight_submits_a_new_job(harness: Harness) -> None:
+    h = harness
+    segment = h.segments[0]
+    (first,) = h.track([segment])
+    wait_for(lambda: h.saved_jobs() == ["job-1"])
+    h.platform.gate_cancel = True
+    first_id = h.status().spans[0].item_id
+    assert first_id is not None
+    h.service.cancel(h.match, first_id)
+    assert h.platform.cancelling.wait(timeout=5)
+
+    # The first item still holds job-1 while its cancel is in flight.
+    (second,) = h.track([segment])
+    wait_for(lambda: h.platform.submitted == 2)
+    h.platform.release_cancel.set()
+    assert first.wait(timeout=10)
+    h.finish_jobs([second])
+    assert h.spans()[0] == ("done", None)
+    assert h.platform.state("job-1") is JobState.CANCELLED
+    assert h.saved_jobs() == []
+
+
+@pytest.mark.parametrize(
+    ("bursts", "status"),
+    [
+        ([MAX_POLL_FAILURES - 1], "done"),
+        ([MAX_POLL_FAILURES - 1, MAX_POLL_FAILURES - 1], "done"),
+        ([MAX_POLL_FAILURES], "error"),
+    ],
+)
+def test_polling_gives_up_only_after_enough_failures_in_a_row(
+    harness: Harness, bursts: list[int], status: str
+) -> None:
+    h = harness
+    (done,) = h.track(h.segments[:1])
+    wait_for(lambda: h.platform.submitted == 1)
+    for failures in bursts:
+        h.platform.failing_polls = failures
+        wait_for(lambda: h.platform.failing_polls == 0 or done.is_set())
+        if failures < MAX_POLL_FAILURES:
+            h.platform.advance()
+            wait_for(lambda: h.spans()[0] == ("running", "running") or done.is_set())
+    h.finish_jobs([done])
+    assert h.spans()[0][0] == status
+    assert h.saved_jobs() == ([] if status == "done" else ["job-1"])
+
+
+def test_a_job_cancelled_on_the_platform_errors_and_is_forgotten(harness: Harness) -> None:
+    h = harness
+    (done,) = h.track(h.segments[:1])
+    wait_for(lambda: h.platform.submitted == 1)
+    FakeComputePlatform.cancel(h.platform, "job-1")
+    assert done.wait(timeout=10)
+    span = h.status().spans[0]
+    assert (span.status, span.error) == (
+        "error",
+        "The cloud job was cancelled on the GPU platform.",
+    )
+    assert h.saved_jobs() == []
+    assert not span.tracked
+
+
+@pytest.mark.parametrize("where", ["fetched", "stored"])
+def test_an_invalid_payload_errors_and_is_not_cached(harness: Harness, where: str) -> None:
+    h = harness
+    segment = h.segments[0]
+    if where == "fetched":
+        h.platform.fetched_payload = b"not a payload"
+    else:
+        # A result already in the store is read without a GPU call.
+        request = h.service.cache.layer1_request(h.sha, segment)
+        h.store.put(result_key(request), b"not a payload")
+    h.finish_jobs(h.track([segment]))
+    span = h.status().spans[0]
+    assert span.status == "error"
+    assert "Not a player_layer1 payload" in (span.error or "")
+    assert not span.tracked
+    assert h.saved_jobs() == []
+    assert h.platform.submitted == (1 if where == "fetched" else 0)
+
+
+def test_a_clip_already_in_the_store_maps_its_frames_from_the_keyframe(harness: Harness) -> None:
+    h = harness
+    segment = h.segments[3]  # Frames 45-54: the clip starts on the keyframe at frame 30.
+    h.store.put(clip_key(h.sha, segment.start_frame, segment.end_frame), h.video.read_bytes())
+    h.finish_jobs(h.track([segment]))
+    (request,) = h.platform.requests
+    assert (request.frame_offset, request.start_frame) == (30, 45)
+    assert h.uploads.started == []
+    assert h.tracked(segment)
+
+
+def test_default_cloud_services_say_what_to_set_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pb_tokei.cloud import modal_client, r2
+
+    def no_storage() -> object:
+        raise r2.R2ConfigError("PB_TOKEI_R2_ACCOUNT_ID is not set.")
+
+    monkeypatch.setattr(r2, "load_r2_config", no_storage)
+    with pytest.raises(CloudSetupError, match="Set up Cloud storage in Settings first"):
+        default_cloud_services()
+
+    monkeypatch.setattr(r2, "load_r2_config", lambda: ("saved", STORAGE))
+    monkeypatch.setattr(modal_client, "modal_profile", lambda: None)
+    with pytest.raises(CloudSetupError, match="No Modal token"):
+        default_cloud_services()
+
+    monkeypatch.setattr(modal_client, "modal_profile", lambda: "team")
+    services = default_cloud_services()
+    assert isinstance(services.platform, modal_client.ModalComputePlatform)
+
+    def unreachable() -> object:
+        raise modal_client.ModalError("ConnectionError: offline")
+
+    monkeypatch.setattr(modal_client, "deployed_version", unreachable)
+    with pytest.raises(CloudSetupError, match="Could not check the cloud worker"):
+        services.deployed_version()

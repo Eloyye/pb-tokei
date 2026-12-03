@@ -228,6 +228,14 @@ describe("usePlayerTracking", () => {
       await Promise.resolve();
     });
     expect(trackPlayers).toHaveBeenCalledWith("match-1", { priority_frame: 25 });
+    await act(async () => {
+      result.current.startTracking({ priority_frame: 25, backend: "cloud" });
+      await Promise.resolve();
+    });
+    expect(trackPlayers).toHaveBeenLastCalledWith("match-1", {
+      priority_frame: 25,
+      backend: "cloud",
+    });
     expect(result.current.status?.status).toBe("tracking");
 
     // First poll still tracking -> schedules next poll.

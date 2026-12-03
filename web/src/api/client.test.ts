@@ -256,3 +256,17 @@ describe("the tab's Rally Log", () => {
     });
   });
 });
+
+it("tracks Players locally unless the request names the cloud Compute Backend", async () => {
+  const client = await freshClient();
+  await client.trackPlayers("match", { priority_frame: 25 });
+  await client.trackPlayers("match", { priority_frame: 25, backend: "cloud" });
+
+  const bodies = await Promise.all(
+    requests
+      .filter((request) => new URL(request.url).pathname.endsWith("/player-tracking/track"))
+      .map((request) => request.json()),
+  );
+  expect(bodies.map((body) => body.backend)).toEqual(["local", "cloud"]);
+  expect(bodies[1]).toMatchObject({ priority_frame: 25, front: false, segment: null });
+});

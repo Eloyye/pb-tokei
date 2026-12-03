@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
@@ -16,18 +16,17 @@ from pb_tokei import convert
 from pb_tokei.annotate.cloud_tracking import (
     MAX_CLOUD_ITEMS,
     POLL_SECONDS,
-    CloudJobLog,
+    CloudCancelError,
+    CloudDispatcher,
     CloudPhase,
     CloudServices,
-    CloudSetupError,
+    CloudStoppedError,
     SavedCloudJob,
     default_cloud_services,
-    worker_mismatch,
 )
 from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
-from pb_tokei.cloud.clips import clip_frame_offset, clip_key
 from pb_tokei.player_tracking import (
     DEFAULT_DETECTION_STRIDE,
     OPPOSITE_END_FLIP_Y_FT,
@@ -38,7 +37,6 @@ from pb_tokei.player_vision import (
     DEFAULT_POSE_MODEL_ID,
     DeviceKind,
     DevicePreference,
-    PlayerTrackingCancelledError,
     VisionBackend,
     select_device,
 )
@@ -56,21 +54,11 @@ from pb_tokei.rally_log import (
     TeamId,
     Zone,
 )
-from pb_tokei.vision_tasks.platform import ComputeBackend, JobState, JobStatus
-from pb_tokei.vision_tasks.player_layer1 import (
-    DETECTOR,
-    PAYLOAD_VERSION,
-    POSE,
-    InvalidPayloadError,
-    decode_payload,
-    shared_backend,
-)
-from pb_tokei.vision_tasks.request import VisionTaskRequest
-from pb_tokei.vision_tasks.stored import WorkerVersion, result_key
+from pb_tokei.vision_tasks.platform import ComputeBackend
+from pb_tokei.vision_tasks.player_layer1 import shared_backend
 from pb_tokei.vision_tasks.worker import run_vision_task
 
 MAX_PLAYER_FRAME_WINDOW = 2_000
-_MAX_POLL_FAILURES = 5
 
 
 class PlayerTrackingStatus(StrEnum):
@@ -302,8 +290,8 @@ class _TrackingItem:
         return f"Player tracking{where} ({self.segment.start_frame}-{self.segment.end_frame})"
 
 
-class _StoppedError(Exception):
-    """A cloud item stopped polling for a Rally Log switch. Its job keeps running."""
+def _describe(exc: BaseException) -> str:
+    return str(exc) or type(exc).__name__
 
 
 class PlayerTrackingService:
@@ -334,14 +322,10 @@ class PlayerTrackingService:
         )
         self._motion_cache = motion_cache
         self._backend_factory = backend_factory
-        self._cloud_factory = cloud_factory
-        self._cloud: CloudServices | None = None
-        self._cloud_lock = threading.Lock()
-        self._worker_verdict: tuple[str | None] | None = None
-        """The version check's result for the current cloud batch, or None until checked."""
-        self._poll_seconds = poll_seconds
-        self._jobs = CloudJobLog(cache_dir)
         self._lock = threading.Lock()
+        self._cloud = CloudDispatcher(
+            self._cache, self._lock, factory=cloud_factory, poll_seconds=poll_seconds
+        )
         self._items: dict[MatchId, dict[PlaySegment, _TrackingItem]] = {}
         self._waiting: dict[ComputeBackend, list[_TrackingItem]] = {b: [] for b in ComputeBackend}
         self._running: _TrackingItem | None = None
@@ -603,7 +587,7 @@ class PlayerTrackingService:
         them again. Every saved job is resumed, even past `MAX_CLOUD_ITEMS`: it is already on the
         GPU platform."""
         with self._lock:
-            for job in self._jobs.load():
+            for job in self._cloud.resume_jobs():
                 segment = PlaySegment(job.start_frame, job.end_frame, job.camera_view)
                 items = self._items.setdefault(MatchId(job.match_id), {})
                 if segment in items:
@@ -619,6 +603,9 @@ class PlayerTrackingService:
                     video_sha256=job.video_sha256,
                     job=job,
                 )
+                if job.cancelling:
+                    # The operator cancelled it before the restart: cancel it again.
+                    item.cancel.set()
                 items[segment] = item
                 self._start_cloud_thread(item)
 
@@ -730,200 +717,56 @@ class PlayerTrackingService:
             self._running = None
             item.done.set()
 
-    # --- Cloud dispatcher -------------------------------------------------------------------
+    # --- Cloud items -----------------------------------------------------------------------
 
     def _run_cloud_item(self, item: _TrackingItem) -> None:
         payload: bytes | None = None
-        error = None
+        failure: Exception | None = None
         try:
-            payload = self._cloud_payload(item)
-        except _StoppedError:
+            payload = self._cloud.run(item)
+        except CloudStoppedError:
             pass
         except Exception as exc:
-            error = str(exc) or type(exc).__name__
+            failure = exc
 
         with self._lock:
-            job = item.job
-            if item.cancel.is_set():
-                # Whatever the job returned is discarded.
-                item.status = TrackingItemState.CANCELLED
-                if job is not None:
-                    self._jobs.remove(job.job_id)
-            elif item.stopped:
-                item.status = TrackingItemState.CANCELLED
-            else:
-                try:
-                    if payload is not None and item.video_sha256 is not None:
-                        self._cache.put_layer1(item.video_sha256, item.segment, payload)
-                        if job is not None:
-                            self._jobs.remove(job.job_id)
-                except Exception as exc:
-                    error = str(exc) or type(exc).__name__
-                item.status = TrackingItemState.DONE if error is None else TrackingItemState.ERROR
-                item.error = error
-            item.phase = None
-            self._cloud_running.remove(item)
-            self._cloud_threads.discard(threading.current_thread())
-            if not self._cloud_running and not self._waiting[ComputeBackend.CLOUD]:
-                # The next batch checks the worker again and reads the cloud settings afresh.
-                self._worker_verdict = None
-                self._cloud = None
-            self._start_workers()
-            item.done.set()
-
-    def _cloud_payload(self, item: _TrackingItem) -> bytes | None:
-        """Runs one cloud item through upload, submit, poll and fetch. Returns the payload to
-        cache, or None if Layer 1 was already cached locally."""
-        if item.cancel.is_set():
-            return None
-        if item.video_sha256 is None:
-            item.video_sha256 = convert.video_sha256(item.video_path)
-        sha256 = item.video_sha256
-        request = self._cache.layer1_request(sha256, item.segment)
-        key = result_key(request)
-        if item.job is not None and item.job.result_key != key:
-            # Saved by an older version of this app. Its result lands under its old key in the
-            # store. Submitting anew is the operator's call, since cloud is never implicit.
-            self._jobs.remove(item.job.job_id)
-            raise RuntimeError(
-                "This cloud job was submitted by an older version of pb-tokei. Track the Play "
-                "Segment again."
-            )
-        if self._cache.has_layer1(sha256, item.segment):
-            if item.job is not None:
-                self._jobs.remove(item.job.job_id)
-            return None
-        cloud = self._cloud_services()
-
-        if item.job is None:
-            saved = self._jobs.find(key)
-            if saved is not None:
-                with self._lock:
-                    item.job = saved
-                    item.phase = CloudPhase.SUBMITTED
-            elif cloud.store.exists(key):
-                self._set_phase(item, CloudPhase.FETCHING)
-                return self._checked(request, cloud.store.get(key))
-            else:
-                self._check_worker(cloud)
-                self._submit(item, cloud, request, key)
-
-        job = item.job
-        assert job is not None
-        request = VisionTaskRequest.from_json(job.request)
-        status = self._poll_until_finished(item, cloud, job.job_id)
-        if status.state is JobState.FAILED:
-            self._jobs.remove(job.job_id)
-            raise RuntimeError(f"The cloud job failed: {status.error or 'no details'}")
-        if status.state is JobState.CANCELLED:
-            self._jobs.remove(job.job_id)
-            raise RuntimeError("The cloud job was cancelled on the GPU platform.")
-        self._set_phase(item, CloudPhase.FETCHING)
-        try:
-            return self._checked(request, cloud.platform.fetch(job.job_id))
-        except InvalidPayloadError:
-            self._jobs.remove(job.job_id)
-            raise
-
-    def _submit(
-        self, item: _TrackingItem, cloud: CloudServices, request: VisionTaskRequest, key: str
-    ) -> None:
-        """Uploads the Play Segment's clip unless it is in the store already, then submits the
-        job and saves its id before the item counts as submitted."""
-        segment = item.segment
-        sha256 = request.video_sha256
-        clip_key_ = clip_key(sha256, segment.start_frame, segment.end_frame)
-        if cloud.store.exists(clip_key_):
-            frame_offset = clip_frame_offset(segment.start_frame)
-        else:
-            clips_dir = self._cache.cache_dir / "clips"
-            clip = cloud.upload(
-                cloud.store,
-                item.video_path,
-                segment.start_frame,
-                segment.end_frame,
-                clips_dir,
-                cancel=item.cancel,
-            )
-            # The clip is in the store now. Keep only the cache, not a copy of the footage.
-            clip.path.unlink(missing_ok=True)
-            clip_key_, frame_offset = clip.key, clip.frame_offset
-        if item.cancel.is_set():
-            raise PlayerTrackingCancelledError("Player Tracking job was cancelled")
-        request = replace(request, frame_offset=frame_offset)
-        job_id = cloud.platform.submit(request, clip_key_)
-        job = SavedCloudJob(
-            job_id=job_id,
-            result_key=key,
-            match_id=item.match_id,
-            video_path=item.video_path,
-            video_sha256=sha256,
-            start_frame=segment.start_frame,
-            end_frame=segment.end_frame,
-            camera_view=segment.camera_view,
-            request=request.to_json(),
-        )
-        self._jobs.add(job)
-        with self._lock:
-            item.job = job
-            item.phase = CloudPhase.SUBMITTED
-
-    def _poll_until_finished(
-        self, item: _TrackingItem, cloud: CloudServices, job_id: str
-    ) -> JobStatus:
-        """Polls until the job finishes. Cancelling the item cancels the job. Stopping leaves it
-        running. A few failed polls in a row end the item with an error, keeping the saved job
-        so tracking the Play Segment again resumes it."""
-        failures = 0
-        while True:
-            if item.cancel.is_set():
-                cloud.platform.cancel(job_id)
-                raise PlayerTrackingCancelledError("Player Tracking job was cancelled")
-            if item.stopped:
-                raise _StoppedError
             try:
-                status = cloud.platform.poll(job_id)
-                failures = 0
-            except Exception:
-                failures += 1
-                if failures >= _MAX_POLL_FAILURES:
-                    raise
-            else:
-                if status.state.finished:
-                    return status
-                if status.state is JobState.RUNNING:
-                    self._set_phase(item, CloudPhase.RUNNING)
-            item.wake.wait(self._poll_seconds)
+                self._finish_cloud_item(item, payload, failure)
+            except Exception as exc:
+                item.status = TrackingItemState.ERROR
+                item.error = _describe(exc)
+            finally:
+                # Always free the slot and wake waiters, or the cloud queue would stall.
+                item.phase = None
+                self._cloud.release(item)
+                self._cloud_running.remove(item)
+                self._cloud_threads.discard(threading.current_thread())
+                if not self._cloud_running and not self._waiting[ComputeBackend.CLOUD]:
+                    self._cloud.batch_done()
+                self._start_workers()
+                item.done.set()
 
-    def _set_phase(self, item: _TrackingItem, phase: CloudPhase) -> None:
-        with self._lock:
-            item.phase = phase
-
-    def _cloud_services(self) -> CloudServices:
-        with self._cloud_lock:
-            if self._cloud is None:
-                self._cloud = self._cloud_factory()
-            return self._cloud
-
-    def _check_worker(self, cloud: CloudServices) -> None:
-        """Refuses to submit to a deployed worker that would not compute what a local run does.
-        Checked once per cloud batch, since each check may start a container."""
-        with self._cloud_lock:
-            if self._worker_verdict is None:
-                expected = WorkerVersion(
-                    method_version=self._cache.method_version,
-                    payload_version=PAYLOAD_VERSION,
-                    models={DETECTOR: self._cache.detector_model, POSE: self._cache.pose_model},
-                )
-                self._worker_verdict = (worker_mismatch(cloud.deployed_version(), expected),)
-            (mismatch,) = self._worker_verdict
-        if mismatch is not None:
-            raise CloudSetupError(mismatch)
-
-    @staticmethod
-    def _checked(request: VisionTaskRequest, payload: bytes) -> bytes:
-        decode_payload(request, payload)
-        return payload
+    def _finish_cloud_item(
+        self, item: _TrackingItem, payload: bytes | None, failure: Exception | None
+    ) -> None:
+        if isinstance(failure, CloudCancelError):
+            item.status = TrackingItemState.ERROR
+            item.error = str(failure)
+        elif item.cancel.is_set():
+            # Whatever the job returned is discarded.
+            self._cloud.settle_cancelled(item, failure)
+            item.status = TrackingItemState.CANCELLED
+        elif item.stopped:
+            item.status = TrackingItemState.CANCELLED
+        elif failure is not None:
+            item.status = TrackingItemState.ERROR
+            item.error = _describe(failure)
+        else:
+            if payload is not None and item.video_sha256 is not None:
+                self._cache.put_layer1(item.video_sha256, item.segment, payload)
+            if item.job is not None:
+                self._cloud.forget(item.job.job_id)
+            item.status = TrackingItemState.DONE
 
     def frames(
         self,
