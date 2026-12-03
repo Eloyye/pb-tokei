@@ -20,7 +20,7 @@ Each Task Kind (`player_layer1`, later `landmarks` and `ball`) has its own versi
 
 This amends ADR 0009. `pb_tokei.cloud` is the only module that uploads to object storage or talks to the GPU platform. `pb_tokei.footage` stays the only module that downloads footage. `pb_tokei.player_vision` fetches model weights on first use, as ADR 0012 already says. No other module touches the network.
 
-The operator can enter the R2 credentials in Settings in the web or desktop app. The local server stores them in a separate per-user credentials file and accepts the `PB_TOKEI_R2_*` environment variables as a fallback. The Settings API returns connection status and bucket metadata. GPU platform credentials come from environment variables or the platform's own config file. Credentials stay out of `state.json`, the Rally Log folder, the cache folder, browser storage, and logs. Scope the R2 token to the dedicated footage and results bucket, and keep worker credentials separate. See [Cloud storage](../cloud-storage.md) for Cloudflare's token permission limits.
+The operator can enter the R2 credentials in Settings in the web or desktop app. The local server stores them in a separate per-user credentials file and accepts the `PB_TOKEI_R2_*` environment variables as a fallback. The Settings API returns connection status and bucket metadata. GPU platform credentials come from environment variables or the platform's own config file. Credentials stay out of `state.json`, the Rally Log folder, the cache folder, browser storage, and logs. Use an R2 Object Read & Write token scoped to a dedicated bucket that holds only pb-tokei's footage and results, and keep worker credentials separate. R2 API tokens cannot be narrowed to a prefix and Object Read & Write allows listing the bucket, though it cannot change bucket settings. pb-tokei itself never lists the bucket. See [Cloud storage](../cloud-storage.md) for bucket setup.
 
 Choosing **Track on cloud** is the explicit operator action that allows the upload. Opening a Match or queuing a local item never uploads anything.
 
@@ -66,6 +66,7 @@ The job timeout and the refusal threshold are settings in `pb_tokei.cloud`. The 
 - **Track single Play Segments interactively on the cloud:** rejected because each one would pay a cold start. Interactive tracking stays local.
 - **Keep the name, size and mtime key and add the device:** rejected because an upload or copy changes the mtime, so a cloud result would never match the local key.
 - **Upload whole Matches:** rejected because Play Segments are the only frames a Vision Task reads, and replays and crowd shots would add upload time and storage.
+- **Mint short-lived, prefix-scoped R2 temporary credentials:** rejected because minting requires a separate service holding a broader parent token outside the operator's machine, while a dedicated bucket already isolates pb-tokei's objects.
 
 ## Consequences
 

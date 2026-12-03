@@ -32,7 +32,7 @@ These commands use [Wrangler](https://developers.cloudflare.com/workers/wrangler
 
 4. Create an API token. In the Cloudflare dashboard, open **R2 > Manage API tokens > Create API token**, choose **Object Read & Write**, and scope it to this bucket only. Copy the Access Key ID and Secret Access Key. The secret is shown once.
 
-   Use a bucket that holds nothing but pb-tokei's footage and results. An R2 API token can't be narrowed to a prefix, and Object Read & Write can list the bucket. That is broader than [ADR 0019](adr/0019-vision-tasks-may-run-on-a-serverless-gpu.md) asks for. pb-tokei itself never lists the bucket.
+   Use a bucket that holds nothing but pb-tokei's footage and results. An R2 API token cannot be narrowed to a prefix, and Object Read & Write can list the bucket. [ADR 0019](adr/0019-vision-tasks-may-run-on-a-serverless-gpu.md) accepts that scope on a dedicated bucket. pb-tokei itself never lists the bucket.
 
 ## Credentials
 
