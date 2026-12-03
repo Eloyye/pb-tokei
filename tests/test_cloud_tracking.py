@@ -704,9 +704,10 @@ def test_an_unconfirmed_cancel_keeps_the_job_and_cancels_it_after_a_restart(
     # The next server cancels the saved job instead of polling it.
     h.service.close()
     h.service = h.new_service()
-    wait_for(lambda: h.saved_jobs() == [])
+    # The job is dropped just before the item settles, so wait for the item.
+    wait_for(lambda: h.status().spans[0].status == "cancelled")
+    assert h.saved_jobs() == []
     assert h.platform.state("job-1") is JobState.CANCELLED
-    assert h.status().spans[0].status == "cancelled"
     assert not h.tracked(h.segments[0])
     h.service.close()
 
