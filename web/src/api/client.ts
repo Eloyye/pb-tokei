@@ -464,6 +464,8 @@ export type AnchorKind = Schemas["AnchorKind"];
 export type Certainty = Schemas["Certainty"];
 export type Zone = Schemas["Zone"];
 export type DeviceKind = Schemas["DeviceKind"];
+export type ComputeBackend = Schemas["ComputeBackend"];
+export type CloudPhase = Schemas["CloudPhase"];
 export type PlayerAnchor = Schemas["PlayerAnchorIO"];
 export type TeamEnd = Schemas["TeamEndIO"];
 export type TrackPlayersIn = Schemas["TrackPlayersIn"];
@@ -471,6 +473,7 @@ export type ReorderTrackingIn = Schemas["ReorderTrackingIn"];
 export type PlayerTrackingStatus = Schemas["PlayerTrackingStatus"];
 export type PlayerTrackingSpanOut = Schemas["PlayerTrackingSpanOut"];
 export type PlayerTrackingOut = Schemas["PlayerTrackingOut"];
+export type TrackingItemOut = Schemas["TrackingItemOut"];
 export type TrackedPlayerOut = Schemas["TrackedPlayerOut"];
 export type FrameDetectionOut = Schemas["FrameDetectionOut"];
 export type PlayerTrackingFrameOut = Schemas["PlayerTrackingFrameOut"];
@@ -702,6 +705,7 @@ export async function trackPlayers(
     priority_frame: body?.priority_frame ?? null,
     front: body?.front ?? false,
     device: body?.device ?? "auto",
+    backend: body?.backend ?? "local",
     wait: body?.wait ?? false,
   };
   const { data, error, response } = await api.POST(

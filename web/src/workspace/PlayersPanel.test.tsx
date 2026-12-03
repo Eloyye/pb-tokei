@@ -2,10 +2,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  ComputeBackend,
   MatchDetail,
   PlayerAnchor,
   PlayerTrackingFrameOut,
   PlayerTrackingOut,
+  PlaySegment,
   ReorderTrackingIn,
   TeamEnd,
 } from "../api/client";
@@ -206,7 +208,7 @@ function setupLayerRect(layer: HTMLElement) {
 
 describe("PlayersPanel", () => {
   it("renders device badge, tracking controls, 4-Player checklist, swap buttons, and anchor/end lists", () => {
-    const onTrack = vi.fn<() => void>();
+    const onTrack = vi.fn<(segment: PlaySegment, backend: ComputeBackend) => void>();
     const onTrackAll = vi.fn<() => void>();
     const onSwapTeam = vi.fn<(team: "a" | "b") => void>();
     const onSwapEnds = vi.fn<() => void>();
@@ -231,6 +233,8 @@ describe("PlayersPanel", () => {
           status: "pending",
           mapped: true,
           item_id: null,
+          backend: null,
+          phase: null,
           cancelling: false,
           error: null,
         },
@@ -275,7 +279,10 @@ describe("PlayersPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
     expect(onTrackAll).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Track Main View · 26–2465" }));
-    expect(onTrack).toHaveBeenCalledWith({ camera_view: "main", start_frame: 26, end_frame: 2465 });
+    expect(onTrack).toHaveBeenCalledWith(
+      { camera_view: "main", start_frame: 26, end_frame: 2465 },
+      "local",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /Swap A/i }));
     expect(onSwapTeam).toHaveBeenCalledWith("a");

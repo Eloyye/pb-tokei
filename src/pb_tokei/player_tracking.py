@@ -578,6 +578,10 @@ class PlayerTrackingCache:
         return self._dir
 
     @property
+    def method_version(self) -> int:
+        return self._method_version
+
+    @property
     def stride(self) -> int:
         return self._stride
 

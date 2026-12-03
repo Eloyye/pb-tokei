@@ -2263,6 +2263,35 @@ fieldset.transport-group {
   display: block;
 }
 
+.compute-backend-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.players-spans .span-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.backend-tag {
+  padding: 0 4px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  color: var(--dim);
+  font: 600 9px/13px var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.backend-tag.cloud {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .players-spans .tracking-segment {
   display: grid;
   gap: 4px;

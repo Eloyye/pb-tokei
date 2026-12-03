@@ -1,6 +1,7 @@
 import type {
   AnchorKind,
   Certainty,
+  CloudPhase,
   FrameDetectionOut,
   Lens,
   MatchDetail,
@@ -342,3 +343,11 @@ function currentImagePointFor(
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
+
+/** A running cloud item's phase: `uploading → submitted → running → fetching` (ADR 0019). */
+export const CLOUD_PHASE_LABELS = {
+  uploading: "Uploading",
+  submitted: "Submitted",
+  running: "Running",
+  fetching: "Fetching",
+} satisfies Record<CloudPhase, string>;
