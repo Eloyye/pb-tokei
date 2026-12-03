@@ -96,12 +96,12 @@ from .schema import GAME_TABLES, MATCH_CONTENT_TABLES, STATEMENTS, migrate
 Row = tuple[Any, ...]
 
 DEFAULT_DB_PATH = Path("rally_log.duckdb")
+"""Fallback Rally Log filename in the current directory when `--db` and state aren't set."""
 
 # Held while connecting to and closing a Rally Log. If one thread connects to a file while
 # another is still closing the process's last connection to it, DuckDB opens the file a second
 # time and fails with "Unique file handle conflict".
 _CONNECT_LOCK = threading.Lock()
-"""Fallback Rally Log filename in the current directory when `--db` and state aren't set."""
 
 _OPERATOR_TOTALS = """
     COALESCE(SUM(active_seconds) FILTER (WHERE workspace = 'calibrate'), 0) AS calibrate_seconds,
