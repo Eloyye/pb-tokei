@@ -13,6 +13,7 @@ from pb_tokei.cloud.r2 import (
     R2ConfigError,
     R2ConfigSource,
     R2ConnectionError,
+    R2InvalidEnvironmentError,
     R2ObjectStore,
     R2SettingsError,
     load_r2_config,
@@ -41,7 +42,7 @@ class _CloudSettingsRoute(APIRoute):
 
 
 class CloudStorageOut(BaseModel):
-    source: R2ConfigSource | Literal["unconfigured"]
+    source: R2ConfigSource | Literal["unconfigured", "invalid_environment", "invalid_saved"]
     bucket: str | None
 
 
@@ -60,10 +61,12 @@ router = APIRouter(
 def get_cloud_storage() -> CloudStorageOut:
     try:
         source, config = load_r2_config()
+    except R2InvalidEnvironmentError:
+        return CloudStorageOut(source="invalid_environment", bucket=None)
     except R2ConfigError:
         return CloudStorageOut(source="unconfigured", bucket=None)
-    except R2SettingsError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from None
+    except R2SettingsError:
+        return CloudStorageOut(source="invalid_saved", bucket=None)
     return CloudStorageOut(source=source, bucket=config.bucket)
 
 

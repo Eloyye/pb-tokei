@@ -16,6 +16,10 @@ function storageStatus(settings: StorageStatus | undefined) {
       return `Credentials saved for ${settings.bucket}.`;
     case "environment":
       return `Using environment credentials for ${settings.bucket}.`;
+    case "invalid_environment":
+      return "Environment credentials are invalid. Check the PB_TOKEI_R2_* variables or save credentials here.";
+    case "invalid_saved":
+      return "Saved R2 credentials could not be loaded. Replace or remove them.";
     case "unconfigured":
       return "No bucket configured.";
     default:
@@ -32,6 +36,7 @@ export function CloudStorageSettings() {
   });
   const [working, setWorking] = useState<"saving" | "removing" | null>(null);
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
+  const source = status.data?.source;
 
   const update = async (
     action: NonNullable<typeof working>,
@@ -126,7 +131,7 @@ export function CloudStorageSettings() {
           <button className="button" type="submit" disabled={working !== null}>
             {working === "saving" ? "Checking bucket…" : "Check and save"}
           </button>
-          {status.data?.source === "saved" && (
+          {(source === "saved" || source === "invalid_saved") && (
             <button
               className="button"
               type="button"

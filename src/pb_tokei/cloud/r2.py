@@ -21,6 +21,7 @@ ENV_VARS = (
     "PB_TOKEI_R2_SECRET_ACCESS_KEY",
     "PB_TOKEI_R2_BUCKET",
 )
+_BUCKET_CHECK_CONFIG = Config(connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 1})
 R2ConfigSource = Literal["saved", "environment"]
 R2Key = Annotated[
     str,
@@ -57,11 +58,17 @@ class R2Config(BaseModel):
                 bucket=bucket,
             )
         except ValidationError:
-            raise R2ConfigError("Check the values of the PB_TOKEI_R2_* variables.") from None
+            raise R2InvalidEnvironmentError(
+                "Check the values of the PB_TOKEI_R2_* variables."
+            ) from None
 
 
 class R2ConfigError(RuntimeError):
     """Missing or invalid environment credentials."""
+
+
+class R2InvalidEnvironmentError(R2ConfigError):
+    """All R2 environment variables are set, but their values are invalid."""
 
 
 class R2SettingsError(RuntimeError):
@@ -121,10 +128,6 @@ class R2ObjectStore:
         self._bucket = bucket
 
     @classmethod
-    def from_env(cls) -> R2ObjectStore:
-        return cls._from_config(R2Config.from_env())
-
-    @classmethod
     def from_settings(cls) -> R2ObjectStore:
         _, config = load_r2_config()
         return cls._from_config(config)
@@ -146,12 +149,7 @@ class R2ObjectStore:
     @classmethod
     def check_bucket(cls, config: R2Config) -> None:
         try:
-            store = cls._from_config(
-                config,
-                client_config=Config(
-                    connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 1}
-                ),
-            )
+            store = cls._from_config(config, client_config=_BUCKET_CHECK_CONFIG)
             store._client.head_bucket(Bucket=store._bucket)
         except BotoCoreError, ClientError:
             raise R2ConnectionError(

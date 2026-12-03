@@ -978,7 +978,9 @@ export interface components {
       /** Bucket */
       bucket: string | null;
       /** Source */
-      source: ("saved" | "environment") | "unconfigured";
+      source:
+        | ("saved" | "environment")
+        | ("unconfigured" | "invalid_environment" | "invalid_saved");
     };
     /**
      * CompareMarks

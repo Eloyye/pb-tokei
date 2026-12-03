@@ -248,4 +248,38 @@ describe("AppShell", () => {
     await reopened.findByText("Saved credentials removed.");
     expect(reopened.getByText("No bucket configured.")).toBeTruthy();
   });
+
+  it("shows invalid environment credentials and leaves the form available", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    vi.mocked(getCloudStorage).mockResolvedValueOnce({
+      source: "invalid_environment",
+      bucket: null,
+    });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    await dialog.findByText(/Environment credentials are invalid/);
+    expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Check and save" }).disabled).toBe(
+      false,
+    );
+    expect(dialog.queryByRole("button", { name: "Remove saved credentials" })).toBeNull();
+  });
+
+  it("can remove an unreadable saved R2 configuration to restore environment credentials", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    vi.mocked(getCloudStorage).mockResolvedValueOnce({ source: "invalid_saved", bucket: null });
+    vi.mocked(removeCloudStorage).mockResolvedValueOnce({
+      source: "environment",
+      bucket: "env-footage",
+    });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    await dialog.findByText(/Saved R2 credentials could not be loaded/);
+    fireEvent.click(dialog.getByRole("button", { name: "Remove saved credentials" }));
+    await dialog.findByText("Using environment credentials for env-footage.");
+    expect(dialog.queryByRole("button", { name: "Remove saved credentials" })).toBeNull();
+  });
 });
