@@ -1,5 +1,6 @@
 import { type RefObject, useEffect } from "react";
 import { resetLayout, setTheme, THEME_OPTIONS, useSettings } from "../lib/settings";
+import { CloudStorageSettings } from "./CloudStorageSettings";
 
 const EMPTY_SECTIONS = ["Accessibility", "Keyboard", "Playback & Timeline"];
 
@@ -65,6 +66,7 @@ export function SettingsDialog({
             <h3>{title}</h3>
           </section>
         ))}
+        <CloudStorageSettings />
         <section>
           <h3>Data</h3>
           <div className="settings-row">

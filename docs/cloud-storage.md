@@ -36,7 +36,13 @@ These commands use [Wrangler](https://developers.cloudflare.com/workers/wrangler
 
 ## Credentials
 
-pb-tokei reads the bucket's credentials only from these environment variables. Never put them in `state.json`, the Rally Log folder or the repository.
+In the web or desktop app, open **Settings > Cloud storage**. Enter your Cloudflare account ID, bucket name, Access Key ID, and Secret Access Key. Select **Check and save** to check that the app can reach the bucket and save the credentials. Use the Object Read & Write token from the bucket setup above.
+
+The local server saves the credentials in `r2.json` in the per-user pb-tokei state directory, with owner-only file permissions on Unix. This file contains the keys in plaintext. The web and desktop apps share it when they use the same state directory. Never put credentials in `state.json`, the Rally Log folder, or the repository.
+
+### Environment variables
+
+For unattended setup, set all four environment variables when launching pb-tokei. The app uses the saved credentials when present. **Remove saved credentials** clears the saved connection and restores the environment fallback.
 
 | Variable | Value |
 | --- | --- |
@@ -45,7 +51,7 @@ pb-tokei reads the bucket's credentials only from these environment variables. N
 | `PB_TOKEI_R2_SECRET_ACCESS_KEY` | The token's Secret Access Key |
 | `PB_TOKEI_R2_BUCKET` | The bucket name, e.g. `pb-tokei-footage` |
 
-If any is missing, the upload fails with an error naming the missing variables.
+If there is no saved connection and a variable is missing, cloud storage is unconfigured.
 
 ## Uploads
 

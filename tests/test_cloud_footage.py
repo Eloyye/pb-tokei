@@ -341,7 +341,7 @@ def test_r2_from_env_names_the_missing_variables_without_their_values(
     monkeypatch.delenv("PB_TOKEI_R2_BUCKET", raising=False)
 
     with pytest.raises(R2ConfigError) as error:
-        R2ObjectStore.from_env()
+        R2ObjectStore.from_settings()
 
     message = str(error.value)
     assert "PB_TOKEI_R2_SECRET_ACCESS_KEY" in message

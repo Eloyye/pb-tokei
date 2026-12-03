@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from pb_tokei.annotate.cloud_settings import router as cloud_settings_router
 from pb_tokei.annotate.footage_jobs import (
     FetchFootageIn,
     FootageJobConflictError,
@@ -1095,6 +1096,7 @@ def create_app(
 
     app = FastAPI(title="pb-tokei annotate", lifespan=lifespan)
     app.state.rally_logs = rally_logs
+    app.include_router(cloud_settings_router)
 
     # Reject cross-site mutating requests (POST, PUT, DELETE, PATCH) from other pages open in the
     # browser. Added before TrustedHostMiddleware so Host is checked outermost first.

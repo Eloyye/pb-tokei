@@ -3297,14 +3297,53 @@ fieldset.transport-group {
   color: var(--dim);
 }
 
-.settings-theme-select {
-  min-width: 132px;
+.settings-theme-select,
+.settings-r2-fields input {
   padding: 4px 8px;
   border: 1px solid var(--line-2);
   border-radius: 3px;
   background: var(--raised);
   color: var(--text);
   font: inherit;
+}
+
+.settings-theme-select {
+  min-width: 132px;
+}
+
+.settings-r2-status,
+.settings-r2-help,
+.settings-r2-feedback {
+  margin: 8px 0 0;
+}
+
+.settings-r2-help,
+.settings-r2-fields label {
+  color: var(--dim);
+}
+
+.settings-r2-help a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.settings-r2-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 8px 12px;
+  min-width: 0;
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings-r2-fields label {
+  display: grid;
+  gap: 4px;
+}
+
+.settings-r2-fields input {
+  min-width: 0;
 }
 
 .button {
