@@ -20,15 +20,12 @@ from pb_tokei.player_tracking import (
     DEFAULT_DETECTION_STRIDE,
     OPPOSITE_END_FLIP_Y_FT,
     PlayerTrackingCache,
-    SegmentDetections,
-    extract_segment_detections,
 )
 from pb_tokei.player_vision import (
     DEFAULT_DETECTOR_MODEL_ID,
     DEFAULT_POSE_MODEL_ID,
     DeviceKind,
     DevicePreference,
-    TorchVisionBackend,
     VisionBackend,
     select_device,
 )
@@ -46,6 +43,8 @@ from pb_tokei.rally_log import (
     TeamId,
     Zone,
 )
+from pb_tokei.vision_tasks.player_layer1 import shared_backend
+from pb_tokei.vision_tasks.worker import run_vision_task
 
 MAX_PLAYER_FRAME_WINDOW = 2_000
 
@@ -280,7 +279,6 @@ class PlayerTrackingService:
         self._waiting: list[_TrackingItem] = []
         self._running: _TrackingItem | None = None
         self._worker: threading.Thread | None = None
-        self._backends: dict[DeviceKind, VisionBackend] = {}
         self._default_device: DeviceKind | None = None
         self._closed = False
 
@@ -350,19 +348,7 @@ class PlayerTrackingService:
     def _get_backend(self, preference: DevicePreference) -> VisionBackend:
         if self._backend_factory is not None:
             return self._backend_factory(preference)
-        device = select_device(preference)
-        with self._lock:
-            existing = self._backends.get(device)
-            if existing is not None:
-                return existing
-        backend = TorchVisionBackend(
-            device=device.value,
-            detector_model=self._cache.detector_model,
-            pose_model=self._cache.pose_model,
-        )
-        with self._lock:
-            self._backends[device] = backend
-        return backend
+        return shared_backend(preference, self._cache.detector_model, self._cache.pose_model)
 
     def status(
         self,
@@ -558,7 +544,7 @@ class PlayerTrackingService:
                 item.progress = 100.0 * done / total
 
         sha256: str | None = None
-        detections: SegmentDetections | None = None
+        payload: bytes | None = None
         error = None
         try:
             if not item.cancel.is_set():
@@ -568,11 +554,10 @@ class PlayerTrackingService:
                     with self._lock:
                         item.device = backend.device
                         self._default_device = backend.device
-                    detections = extract_segment_detections(
+                    payload = run_vision_task(
+                        self._cache.layer1_request(sha256, item.segment),
                         item.video_path,
-                        item.segment,
-                        backend,
-                        stride=self._cache.stride,
+                        backend=backend,
                         on_progress=on_progress,
                         cancel=item.cancel,
                     )
@@ -586,8 +571,8 @@ class PlayerTrackingService:
                 item.status = TrackingItemState.CANCELLED
             else:
                 try:
-                    if sha256 is not None and detections is not None:
-                        self._cache.put_layer1(sha256, item.segment, detections)
+                    if sha256 is not None and payload is not None:
+                        self._cache.put_layer1(sha256, item.segment, payload)
                 except Exception as exc:
                     error = str(exc) or type(exc).__name__
                 item.status = TrackingItemState.DONE if error is None else TrackingItemState.ERROR
