@@ -20,7 +20,7 @@ Each Task Kind (`player_layer1`, later `landmarks` and `ball`) has its own versi
 
 This amends ADR 0009. `pb_tokei.cloud` is the only module that uploads to object storage or talks to the GPU platform. `pb_tokei.footage` stays the only module that downloads footage. `pb_tokei.player_vision` fetches model weights on first use, as ADR 0012 already says. No other module touches the network.
 
-Credentials for the bucket and the GPU platform come only from environment variables or the platform's own config file. They are never written to `state.json`, the Rally Log folder, the cache folder or logs, and never sent to the browser. The bucket key can only put and get objects under its own prefix. It cannot list the bucket or change its settings.
+The operator can enter the R2 credentials in Settings in the web or desktop app. The local server stores them in a separate per-user credentials file and accepts the `PB_TOKEI_R2_*` environment variables as a fallback. The Settings API returns connection status and bucket metadata. GPU platform credentials come from environment variables or the platform's own config file. Credentials stay out of `state.json`, the Rally Log folder, the cache folder, browser storage, and logs. Scope the R2 token to the dedicated footage and results bucket, and keep worker credentials separate. See [Cloud storage](../cloud-storage.md) for Cloudflare's token permission limits.
 
 Choosing **Track on cloud** is the explicit operator action that allows the upload. Opening a Match or queuing a local item never uploads anything.
 

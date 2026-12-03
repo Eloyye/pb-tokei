@@ -1,15 +1,19 @@
-"""Cloudflare R2 as the `cloud` Compute Backend's object store, over its S3 API (ADR 0019).
-
-Credentials come only from `PB_TOKEI_R2_*` environment variables. Nothing here lists the bucket.
-"""
+"""Cloudflare R2 as the `cloud` Compute Backend's object store, over its S3 API (ADR 0019)."""
 
 from __future__ import annotations
 
 import os
-from typing import Any
+import tempfile
+from contextlib import suppress
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+
+from pb_tokei.state import state_dir
 
 ENV_VARS = (
     "PB_TOKEI_R2_ACCOUNT_ID",
@@ -17,10 +21,98 @@ ENV_VARS = (
     "PB_TOKEI_R2_SECRET_ACCESS_KEY",
     "PB_TOKEI_R2_BUCKET",
 )
+R2ConfigSource = Literal["saved", "environment"]
+R2Key = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=256, pattern=r"^[!-~]+$"),
+    Field(repr=False, json_schema_extra={"writeOnly": True, "format": "password"}),
+]
+
+
+class R2Config(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid", frozen=True)
+
+    account_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, pattern=r"^[a-fA-F0-9]{32}$")
+    ]
+    access_key_id: R2Key
+    secret_access_key: R2Key
+    bucket: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, pattern=r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$"),
+    ]
+
+    @classmethod
+    def from_env(cls) -> R2Config:
+        values = [os.environ.get(name, "").strip() for name in ENV_VARS]
+        missing = [name for name, value in zip(ENV_VARS, values, strict=True) if not value]
+        if missing:
+            raise R2ConfigError(f"Set these environment variables for R2: {', '.join(missing)}")
+        account_id, access_key_id, secret_access_key, bucket = values
+        try:
+            return cls(
+                account_id=account_id,
+                access_key_id=access_key_id,
+                secret_access_key=secret_access_key,
+                bucket=bucket,
+            )
+        except ValidationError:
+            raise R2ConfigError("Check the values of the PB_TOKEI_R2_* variables.") from None
 
 
 class R2ConfigError(RuntimeError):
-    """Raised when R2 credentials are missing from the environment."""
+    """Missing or invalid environment credentials."""
+
+
+class R2SettingsError(RuntimeError):
+    """The local R2 credentials file could not be read or changed."""
+
+
+class R2ConnectionError(RuntimeError):
+    """The bucket access check failed."""
+
+
+def _settings_file() -> Path:
+    return state_dir() / "r2.json"
+
+
+def load_r2_config() -> tuple[R2ConfigSource, R2Config]:
+    try:
+        saved = _settings_file().read_bytes()
+    except FileNotFoundError:
+        return "environment", R2Config.from_env()
+    except OSError:
+        raise R2SettingsError("Could not read the saved R2 credentials.") from None
+    try:
+        return "saved", R2Config.model_validate_json(saved)
+    except ValidationError:
+        raise R2SettingsError("Saved R2 credentials are invalid. Enter them again.") from None
+
+
+def save_r2_config(config: R2Config) -> None:
+    target = _settings_file()
+    tmp_path: Path | None = None
+    try:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, prefix=".r2.", delete=False
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(config.model_dump_json())
+        os.replace(tmp_path, target)
+    except OSError:
+        raise R2SettingsError("Could not save the R2 credentials on this computer.") from None
+    finally:
+        if tmp_path is not None:
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+
+
+def remove_r2_config() -> None:
+    try:
+        _settings_file().unlink(missing_ok=True)
+    except OSError:
+        raise R2SettingsError("Could not remove the saved R2 credentials.") from None
 
 
 class R2ObjectStore:
@@ -30,18 +122,42 @@ class R2ObjectStore:
 
     @classmethod
     def from_env(cls) -> R2ObjectStore:
-        missing = [name for name in ENV_VARS if not os.environ.get(name)]
-        if missing:
-            raise R2ConfigError(f"Set these environment variables for R2: {', '.join(missing)}")
-        account_id, access_key_id, secret_access_key, bucket = (os.environ[n] for n in ENV_VARS)
+        return cls._from_config(R2Config.from_env())
+
+    @classmethod
+    def from_settings(cls) -> R2ObjectStore:
+        _, config = load_r2_config()
+        return cls._from_config(config)
+
+    @classmethod
+    def _from_config(
+        cls, config: R2Config, *, client_config: Config | None = None
+    ) -> R2ObjectStore:
         client = boto3.client(
             "s3",
-            endpoint_url=f"https://{account_id}.r2.cloudflarestorage.com",
-            aws_access_key_id=access_key_id,
-            aws_secret_access_key=secret_access_key,
+            endpoint_url=f"https://{config.account_id}.r2.cloudflarestorage.com",
+            aws_access_key_id=config.access_key_id,
+            aws_secret_access_key=config.secret_access_key,
             region_name="auto",
+            config=client_config,
         )
-        return cls(client, bucket)
+        return cls(client, config.bucket)
+
+    @classmethod
+    def check_bucket(cls, config: R2Config) -> None:
+        try:
+            store = cls._from_config(
+                config,
+                client_config=Config(
+                    connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 1}
+                ),
+            )
+            store._client.head_bucket(Bucket=store._bucket)
+        except BotoCoreError, ClientError:
+            raise R2ConnectionError(
+                "Could not verify access to the R2 bucket. "
+                "Check the account ID, bucket name, credentials, and connection."
+            ) from None
 
     def put(self, key: str, data: bytes) -> None:
         self._client.put_object(Bucket=self._bucket, Key=key, Body=data)

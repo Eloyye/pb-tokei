@@ -58,6 +58,8 @@ export type Tour = Schemas["Tour"];
 export type Roster = Awaited<ReturnType<typeof getRoster>>;
 export type OperatorTime = Schemas["OperatorTimeOut"];
 export type OperatorSessionIn = Schemas["OperatorSessionIn"];
+export type CloudStorageSettings = Schemas["CloudStorageOut"];
+export type CloudStorageCredentials = Schemas["R2Config"];
 
 export const STALE_MATCH_MESSAGE = "This Match was edited elsewhere; reload";
 
@@ -84,6 +86,26 @@ export async function openRallyLog(path: string, create: boolean): Promise<Rally
   const { data, error, response } = await api.POST("/api/rally-log", { body: { path, create } });
   if (data === undefined) throw apiError(response, error);
   setTabRallyLog(data.path);
+  return data;
+}
+
+export async function getCloudStorage(signal?: AbortSignal): Promise<CloudStorageSettings> {
+  const { data, error, response } = await api.GET("/api/cloud-storage", { signal });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function saveCloudStorage(
+  body: CloudStorageCredentials,
+): Promise<CloudStorageSettings> {
+  const { data, error, response } = await api.PUT("/api/cloud-storage", { body });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function removeCloudStorage(): Promise<CloudStorageSettings> {
+  const { data, error, response } = await api.DELETE("/api/cloud-storage");
+  if (data === undefined) throw apiError(response, error);
   return data;
 }
 

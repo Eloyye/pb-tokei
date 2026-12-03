@@ -4,6 +4,25 @@
  */
 
 export interface paths {
+  "/api/cloud-storage": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Cloud Storage */
+    get: operations["getCloudStorage"];
+    /** Save Cloud Storage */
+    put: operations["saveCloudStorage"];
+    post?: never;
+    /** Remove Cloud Storage */
+    delete: operations["removeCloudStorage"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/compare": {
     parameters: {
       query?: never;
@@ -948,6 +967,18 @@ export interface components {
       challenger_id: components["schemas"]["FactIO_UUID_"];
       original_call: components["schemas"]["FactIO_str_"];
       ruling: components["schemas"]["FactIO_Ruling_"];
+    };
+    /** CloudStorageErrorOut */
+    CloudStorageErrorOut: {
+      /** Detail */
+      detail: string;
+    };
+    /** CloudStorageOut */
+    CloudStorageOut: {
+      /** Bucket */
+      bucket: string | null;
+      /** Source */
+      source: ("saved" | "environment") | "unconfigured";
     };
     /**
      * CompareMarks
@@ -2051,6 +2082,23 @@ export interface components {
      * @enum {string}
      */
     PlayerTrackingStatus: "no_video" | "idle" | "tracking" | "ready" | "error";
+    /** R2Config */
+    R2Config: {
+      /**
+       * Access Key Id
+       * Format: password
+       */
+      access_key_id: string;
+      /** Account Id */
+      account_id: string;
+      /** Bucket */
+      bucket: string;
+      /**
+       * Secret Access Key
+       * Format: password
+       */
+      secret_access_key: string;
+    };
     /** RallyIO */
     RallyIO: {
       challenge: components["schemas"]["ChallengeIO"] | null;
@@ -2732,6 +2780,115 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+  getCloudStorage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudStorageOut"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudStorageErrorOut"];
+        };
+      };
+    };
+  };
+  saveCloudStorage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["R2Config"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudStorageOut"];
+        };
+      };
+      /** @description Unprocessable Content */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudStorageErrorOut"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudStorageErrorOut"];
+        };
+      };
+      /** @description Bad Gateway */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudStorageErrorOut"];
+        };
+      };
+    };
+  };
+  removeCloudStorage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudStorageOut"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudStorageErrorOut"];
+        };
+      };
+    };
+  };
   getComparison: {
     parameters: {
       query?: {
