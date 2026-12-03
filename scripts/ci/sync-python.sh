@@ -3,9 +3,11 @@
 #
 # On Linux the lock resolves torch to its CUDA build, which pulls about 3 GB of nvidia-*, cuda-*
 # and triton wheels. CI has no GPU and no test needs them, so skip them. Later `uv run` calls
-# need UV_NO_SYNC=1, or uv puts the CUDA build back.
+# must not sync, or uv puts the CUDA build back, so this sets UV_NO_SYNC=1 for the job's later
+# steps.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+if [[ -n "${GITHUB_ENV:-}" ]]; then echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"; fi
 
 skip=(--no-install-package torch)
 for package in $(sed -nE 's/^name = "((nvidia|cuda)-[a-z0-9-]+|triton)"$/\1/p' uv.lock); do

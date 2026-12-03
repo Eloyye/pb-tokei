@@ -1,12 +1,15 @@
-"""Shared pytest fixtures."""
+"""Shared pytest fixtures and hooks."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 
 from pb_tokei.state import STATE_DIR_ENV
+
+pytest_plugins = ["pytester"]
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -18,6 +21,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        skip = pytest.mark.skip(reason="ffmpeg and ffprobe are required")
+        for item in items:
+            if item.get_closest_marker("ffmpeg"):
+                item.add_marker(skip)
+
     shard = config.getoption("--shard")
     if shard is None:
         return

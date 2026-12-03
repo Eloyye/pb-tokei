@@ -51,4 +51,6 @@ python-version = "3.15"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-markers"]
-markers = ["ffmpeg: runs the real ffmpeg and ffprobe (CI runs these in their own job)"]
+markers = [
+    "ffmpeg: runs the real ffmpeg and ffprobe; skipped when either is missing from PATH",
+]
