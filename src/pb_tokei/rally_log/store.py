@@ -91,7 +91,7 @@ from .model import (
     match_discipline,
     new_id,
 )
-from .schema import GAME_TABLES, MATCH_CONTENT_TABLES, STATEMENTS, migrate
+from .schema import GAME_TABLES, MATCH_CONTENT_TABLES, ensure_schema
 
 Row = tuple[Any, ...]
 
@@ -184,15 +184,19 @@ class RallyLog:
     def __init__(self, connection: duckdb.DuckDBPyConnection) -> None:
         self._db = connection
         self._transaction_depth = 0
-        for statement in STATEMENTS:
-            self._db.execute(statement)
-        migrate(self._db)
+        ensure_schema(self._db)
 
     @classmethod
     def open(cls, path: Path | str) -> Self:
         with _CONNECT_LOCK:
             connection = duckdb.connect(str(path))
-        return cls(connection)
+        try:
+            return cls(connection)
+        except BaseException:
+            # A schema migration failed: release the file rather than leak the connection.
+            with _CONNECT_LOCK:
+                connection.close()
+            raise
 
     @staticmethod
     def is_rally_log(path: Path | str) -> bool:
