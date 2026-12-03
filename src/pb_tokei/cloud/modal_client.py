@@ -7,6 +7,8 @@ inside each function, so the CLI and the annotation server start without loading
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -98,14 +100,34 @@ def deploy() -> WorkerVersion:
     from pb_tokei.cloud.modal_worker import app
 
     version = worker_version()
-    with modal.enable_output():
-        app.deploy(name=APP_NAME, tag=version_tag(version))
+    try:
+        with modal.enable_output():
+            app.deploy(name=APP_NAME, tag=version_tag(version))
+    except Exception as exc:
+        raise ModalError(_describe(exc)) from None
     return version
 
 
+_TAG_LENGTH = 50
+"""Modal's limit. Tags may hold only letters, digits, `-`, `.` and `_`."""
+
+
 def version_tag(version: WorkerVersion) -> str:
-    models = "+".join(model.rsplit("/", 1)[-1] for _, model in sorted(version.models.items()))
-    return f"m{version.method_version}-p{version.payload_version}-{models}"
+    """A Modal deployment tag naming the version, such as `m2-p1-dfine-small-coco.vitpose-plus-
+    small`. Model names that would make it too long are replaced by a hash of the model IDs."""
+    prefix = f"m{version.method_version}-p{version.payload_version}-"
+    names = [
+        re.sub(r"[^A-Za-z0-9._-]", "_", model.rsplit("/", 1)[-1]) for model in _models(version)
+    ]
+    tag = prefix + ".".join(names)
+    if len(tag) <= _TAG_LENGTH:
+        return tag
+    digest = hashlib.sha256("\n".join(_models(version)).encode()).hexdigest()
+    return prefix + digest[: _TAG_LENGTH - len(prefix)]
+
+
+def _models(version: WorkerVersion) -> list[str]:
+    return [model for _, model in sorted(version.models.items())]
 
 
 def deployed_version() -> WorkerVersion | None:
@@ -178,7 +200,11 @@ def _outcome(get_result: Callable[[], object]) -> tuple[JobStatus, str | None]:
 
 
 def _is_cancellation(exc: Exception) -> bool:
-    return "cancel" in str(exc).lower() or "terminated" in str(exc).lower()
+    """Modal 1.7 reports a cancelled call as `RemoteError("Function call was cancelled by user or
+    a failure.")`, checked against the real API."""
+    from modal.exception import RemoteError
+
+    return isinstance(exc, RemoteError) and "cancelled" in str(exc)
 
 
 def _describe(exc: Exception) -> str:

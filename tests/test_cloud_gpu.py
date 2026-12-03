@@ -3,6 +3,7 @@ reaches Modal: `modal_client`'s network calls are replaced, and jobs run on the 
 
 from __future__ import annotations
 
+import re
 import subprocess
 import threading
 from collections.abc import Callable, Sequence
@@ -12,7 +13,12 @@ import numpy as np
 import pytest
 from fake_cloud import FakeComputePlatform, FakeObjectStore
 from fastapi.testclient import TestClient
-from modal.exception import FunctionTimeoutError, NotFoundError, OutputExpiredError
+from modal.exception import (
+    FunctionTimeoutError,
+    NotFoundError,
+    OutputExpiredError,
+    RemoteError,
+)
 
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.cloud_gpu_settings import Deployer
@@ -125,8 +131,11 @@ class FakeDeployRun:
     ) -> subprocess.CompletedProcess[str]:
         self.args = args
         assert on_stdout_line is not None
-        on_stdout_line("Building image")
+        on_stdout_line("\x1b[?25h\x1b[1A\x1b[2KBuilding image")
         self.release.wait(5)
+        on_stdout_line(
+            "\x1b]8;id=1;https://modal.com\x1b\\\x1b[4mhttps://modal.com\x1b[0m\x1b]8;;\x1b\\"
+        )
         on_stdout_line("Deployed pb-tokei-vision.\n")
         self.finished.set()
         return subprocess.CompletedProcess(args, self.returncode, "", "")
@@ -251,10 +260,11 @@ def test_deploy_runs_one_at_a_time_and_keeps_its_output(modal: FakeModal) -> Non
             break
         threading.Event().wait(0.01)
 
-    assert deploy == {"state": "succeeded", "log": ["Building image", "Deployed pb-tokei-vision."]}
-    assert list(run.args[-1:]) == [
-        "from pb_tokei import main; raise SystemExit(main(['cloud', 'deploy']))"
-    ]
+    assert deploy == {
+        "state": "succeeded",
+        "log": ["Building image", "https://modal.com", "Deployed pb-tokei-vision."],
+    }
+    assert "main(['cloud', 'deploy'])" in run.args[-1]
 
 
 def test_a_failed_deploy_can_be_retried() -> None:
@@ -278,7 +288,8 @@ def test_a_failed_deploy_can_be_retried() -> None:
         (TimeoutError(), JobState.RUNNING),
         (FunctionTimeoutError("timed out"), JobState.FAILED),
         (OutputExpiredError(), JobState.FAILED),
-        (RuntimeError("Input was cancelled by the user"), JobState.CANCELLED),
+        (RemoteError("Function call was cancelled by user or a failure."), JobState.CANCELLED),
+        (RemoteError("Container crashed"), JobState.FAILED),
         (ValueError("Video ended early"), JobState.FAILED),
         ("results/player_layer1/abc", JobState.SUCCEEDED),
     ],
@@ -307,6 +318,33 @@ def test_deployed_version_is_none_when_the_app_is_missing(monkeypatch: pytest.Mo
     monkeypatch.setattr("modal.Function.from_name", lambda *_args, **_kwargs: Missing())
 
     assert modal_client.deployed_version() is None
+
+
+@pytest.mark.parametrize(
+    ("models", "tag"),
+    [
+        (
+            {"detector": DEFAULT_DETECTOR_MODEL_ID, "pose": DEFAULT_POSE_MODEL_ID},
+            "m2-p1-dfine-small-coco.vitpose-plus-small",
+        ),
+        ({"detector": "org/a+b", "pose": "org/c"}, "m2-p1-a_b.c"),
+    ],
+)
+def test_version_tag_names_the_models(models: dict[str, str], tag: str) -> None:
+    version = WorkerVersion(method_version=2, payload_version=1, models=models)
+    assert modal_client.version_tag(version) == tag
+
+
+def test_version_tag_hashes_model_names_too_long_for_modal() -> None:
+    long = WorkerVersion(
+        method_version=2, payload_version=1, models={"detector": "org/" + "x" * 60, "pose": "p"}
+    )
+    other = long.model_copy(update={"models": {"detector": "org/" + "y" * 60, "pose": "p"}})
+    tag = modal_client.version_tag(long)
+
+    assert len(tag) == 50
+    assert re.fullmatch(r"m2-p1-[0-9a-f]+", tag)
+    assert tag != modal_client.version_tag(other)
 
 
 def test_worker_bakes_the_models_this_app_uses() -> None:

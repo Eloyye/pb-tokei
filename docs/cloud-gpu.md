@@ -39,7 +39,7 @@ The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch n
 | GPU | L4 |
 | Containers at once | at most 4 |
 | Idle time before a container stops | 60 s, so one batch reuses warm containers |
-| Timeout per job | 300 s, about 3 times a long Play Segment's GPU time, model load included |
+| Timeout per job | 300 s. A warm worker tracks about 1 s of video per second. A 60-second Play Segment on a cold worker takes about 90 s, so 300 s is about 3 times that. |
 | Model weights | downloaded into the image at build time, so a cold start downloads nothing |
 
 The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/player_layer1/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
@@ -58,4 +58,14 @@ It passes when at least 95% of detections pair up across the two runs, with boxe
 
 ## Cold start
 
-COLD_START_TABLE
+Measured on 3 December 2026 with Modal 1.7 on an L4: a 10-second range (601 frames, 151 sampled at stride 4) from submit until the result was in R2.
+
+| Run | Time |
+| --- | --- |
+| First call after the first deploy | 39.0 s |
+| Cold: no container for more than 60 s | 30.6 s |
+| Warm: a container from the previous job | 10.2 s, 10.9 s |
+
+A cold start (container start, imports and model load) adds about 20 to 30 s. That is well under the 2-minute budget in ADR 0019, so the worker doesn't use Modal's memory snapshots. A batch pays one cold start per container, up to 4.
+
+The same range took about 7.5 minutes on an Apple-silicon laptop with MPS. The smoke run's detections matched: 1800 local, 1815 cloud, 1773 paired (97.7%), largest box difference 0.0068 of the frame.

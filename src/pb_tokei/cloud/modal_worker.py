@@ -23,7 +23,7 @@ IDLE_SECONDS = 60
 """How long an idle container waits for the next call, so one batch reuses warm containers."""
 
 TASK_TIMEOUT_SECONDS = 300
-"""About 3 times the GPU time of a long Play Segment, model load included (docs/cloud-gpu.md)."""
+"""About 3 times a 60-second Play Segment on a cold worker, measured in docs/cloud-gpu.md."""
 
 _MODEL_DIR = "/models"
 _MODEL_IDS = ("ustc-community/dfine-small-coco", "usyd-community/vitpose-plus-small")

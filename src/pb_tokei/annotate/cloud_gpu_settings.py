@@ -6,6 +6,7 @@ goes straight into a Modal Secret, so neither is stored by pb-tokei (ADR 0019).
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 from collections import deque
@@ -30,10 +31,14 @@ from pb_tokei.process import CommandCancelledError, StreamRunner, stream_subproc
 from pb_tokei.vision_tasks.stored import WorkerVersion, worker_version
 
 _LOG_LINES = 12
+_TERMINAL_CODES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[78]")
+"""Colour, cursor movement and hyperlink sequences Modal's progress output writes."""
 DEPLOY_COMMAND = (
     sys.executable,
+    "-u",
     "-c",
-    "from pb_tokei import main; raise SystemExit(main(['cloud', 'deploy']))",
+    "import os; os.environ['NO_COLOR'] = '1'; from pb_tokei import main; "
+    "raise SystemExit(main(['cloud', 'deploy']))",
 )
 
 
@@ -95,7 +100,7 @@ class Deployer:
             self._state = state
 
     def _add_line(self, line: str) -> None:
-        if text := line.strip():
+        if text := _TERMINAL_CODES.sub("", line).strip():
             with self._lock:
                 self._log.append(text)
 
