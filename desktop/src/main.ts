@@ -3,17 +3,23 @@ import path from "node:path";
 import { app, BrowserWindow, dialog, Menu, powerMonitor, screen, session, shell } from "electron";
 import {
   initializeDesktopApp,
-  type BackendCrashChoice,
   type ManagedMainWindow,
   type ManagedWindow,
 } from "./appLifecycle.js";
 import { APP_ORIGIN, buildBackendArgs } from "./cli.js";
-import { fetchActiveJobs, sanitizeSaveReason, type ConfirmDialogContent } from "./jobs.js";
+import { fetchActiveJobs } from "./jobs.js";
 import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
 import { buildMenuTemplate } from "./menu.js";
 import { PendingWriteTracker } from "./pendingWrites.js";
 import { checkPortFree } from "./port.js";
-import type { QuitDialogChoice } from "./quitFlow.js";
+import {
+  mapBackendCrashResponse,
+  mapQuitDialogResponse,
+  readSaveFailureReasonWithTimeout,
+  type BackendCrashChoice,
+  type ConfirmDialogContent,
+  type QuitDialogChoice,
+} from "./quitDialogs.js";
 import { SECURE_WEB_PREFERENCES } from "./security.js";
 import { checkSecondInstanceDb } from "./singleInstance.js";
 import { checkFrontEndFresh, type StartupDialogContent } from "./startup.js";
@@ -26,19 +32,6 @@ import {
 } from "./windowState.js";
 
 const MAIN_WINDOW_DEFAULTS = { width: 1440, height: 900, minWidth: 960, minHeight: 600 };
-const SAVE_REASON_TIMEOUT_MS = 500;
-const READ_SAVE_FAILURE_REASON_SCRIPT = `(() => {
-  const failed = document.querySelector(".save-state.refused, .save-state.retrying");
-  if (failed) {
-    const title = failed.getAttribute("title");
-    if (title && title.trim().length > 0) return title.trim();
-    return failed.textContent ? failed.textContent.trim() : null;
-  }
-  if (document.querySelector(".save-state.saving")) {
-    return "changes are still saving";
-  }
-  return null;
-})()`;
 
 let mainWindow: BrowserWindow | null = null;
 let mainWindowShown = false;
@@ -125,29 +118,11 @@ function showModalMessageBox(
   return dialog.showMessageBox(options);
 }
 
-async function readSaveFailureReason(win: BrowserWindow): Promise<string | null> {
-  if (win.isDestroyed() || win.webContents.isDestroyed()) {
-    return null;
-  }
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const raw: unknown = await Promise.race([
-      win.webContents.executeJavaScript(READ_SAVE_FAILURE_REASON_SCRIPT, false),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => {
-          timer = undefined;
-          resolve(null);
-        }, SAVE_REASON_TIMEOUT_MS);
-      }),
-    ]);
-    return sanitizeSaveReason(raw);
-  } catch {
-    return null;
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
+function readSaveFailureReason(win: BrowserWindow): Promise<string | null> {
+  return readSaveFailureReasonWithTimeout({
+    isDestroyed: () => win.isDestroyed() || win.webContents.isDestroyed(),
+    executeJavaScript: (code) => win.webContents.executeJavaScript(code, false),
+  });
 }
 
 function wrapLoadingWindow(win: BrowserWindow): ManagedWindow {
@@ -203,6 +178,8 @@ function wrapMainWindow(win: BrowserWindow): ManagedMainWindow {
       });
     },
     onWillPreventUnload: (handler) => {
+      // Do not call event.preventDefault(): in Electron, preventDefault() on will-prevent-unload
+      // overrides beforeunload and closes the window at once (ADR 0019).
       win.webContents.on("will-prevent-unload", () => {
         handler();
       });
@@ -272,7 +249,10 @@ function runDesktopApp(): void {
         onUnexpectedExit,
       }),
     fetchActiveJobs: (port) => fetchActiveJobs({ port }),
-    confirmQuitDialog: async (content: ConfirmDialogContent): Promise<QuitDialogChoice> => {
+    confirmQuitDialog: async (
+      content: ConfirmDialogContent,
+      signal: AbortSignal,
+    ): Promise<QuitDialogChoice> => {
       const result = await showModalMessageBox(mainWindow, {
         type: "warning",
         title: content.title,
@@ -282,10 +262,14 @@ function runDesktopApp(): void {
         defaultId: 0,
         cancelId: 0,
         noLink: true,
+        signal,
       });
-      return result.response === 1 ? "quit_anyway" : "cancel";
+      return mapQuitDialogResponse(result.response);
     },
-    confirmBackendCrash: async (content: StartupDialogContent): Promise<BackendCrashChoice> => {
+    confirmBackendCrash: async (
+      content: StartupDialogContent,
+      signal: AbortSignal,
+    ): Promise<BackendCrashChoice> => {
       const result = await showModalMessageBox(mainWindow, {
         type: "error",
         title: content.title,
@@ -295,8 +279,9 @@ function runDesktopApp(): void {
         defaultId: 0,
         cancelId: 1,
         noLink: true,
+        signal,
       });
-      return result.response === 0 ? "restart" : "quit";
+      return mapBackendCrashResponse(result.response);
     },
     waitForPendingPageRequests: () => pendingWrites.waitForDrain(),
     openExternal: (url) => {

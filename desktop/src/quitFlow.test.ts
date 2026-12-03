@@ -1,11 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConfirmDialogContent, JobsCheckResult } from "./jobs.js";
-import {
-  QuitFlowController,
-  type QuitDialogChoice,
-  type QuitFlowDeps,
-  type QuitWindow,
-} from "./quitFlow.js";
+import type { JobsCheckResult } from "./jobs.js";
+import type { ConfirmDialogContent, QuitDialogChoice } from "./quitDialogs.js";
+import { QuitFlowController, type QuitFlowDeps, type QuitWindow } from "./quitFlow.js";
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -93,10 +89,17 @@ interface HarnessOptions {
   readonly hasMainWindow?: boolean;
   readonly isBackendRunning?: () => boolean;
   readonly fetchActiveJobs?: () => Promise<JobsCheckResult>;
-  readonly confirmQuitWithJobs?: (content: ConfirmDialogContent) => Promise<QuitDialogChoice>;
-  readonly confirmQuitWithUnsaved?: (content: ConfirmDialogContent) => Promise<QuitDialogChoice>;
+  readonly confirmQuitWithJobs?: (
+    content: ConfirmDialogContent,
+    signal: AbortSignal,
+  ) => Promise<QuitDialogChoice>;
+  readonly confirmQuitWithUnsaved?: (
+    content: ConfirmDialogContent,
+    signal: AbortSignal,
+  ) => Promise<QuitDialogChoice>;
   readonly waitForPendingPageRequests?: () => Promise<void>;
   readonly stopSupervisor?: () => Promise<void>;
+  readonly closeLoadingWindow?: () => void;
   readonly onReturnedToIdle?: () => void;
 }
 
@@ -118,6 +121,7 @@ function createHarness(options: HarnessOptions = {}) {
     closeLoadingWindow: () => {
       closeLoadingCalls += 1;
       events.push("closeLoadingWindow");
+      options.closeLoadingWindow?.();
     },
     isBackendRunning: options.isBackendRunning ?? (() => true),
     fetchActiveJobs: async () => {
@@ -128,19 +132,19 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return { kind: "ok", jobs: [], matchNames: new Map() };
     },
-    confirmQuitWithJobs: async (content) => {
+    confirmQuitWithJobs: async (content, signal) => {
       jobsDialogs.push(content);
       events.push("confirmQuitWithJobs");
       if (options.confirmQuitWithJobs) {
-        return options.confirmQuitWithJobs(content);
+        return options.confirmQuitWithJobs(content, signal);
       }
       return "quit_anyway";
     },
-    confirmQuitWithUnsaved: async (content) => {
+    confirmQuitWithUnsaved: async (content, signal) => {
       unsavedDialogs.push(content);
       events.push("confirmQuitWithUnsaved");
       if (options.confirmQuitWithUnsaved) {
-        return options.confirmQuitWithUnsaved(content);
+        return options.confirmQuitWithUnsaved(content, signal);
       }
       return "quit_anyway";
     },
@@ -600,6 +604,157 @@ describe("QuitFlowController", () => {
     failDialog = false;
     await rejectingDialogHarness.controller.requestQuit("interactive");
     expect(rejectingDialogHarness.exitCodes).toEqual([0]);
+  });
+
+  it("dismisses an open jobs dialog on system shutdown and completes exit without waiting for a click", async () => {
+    const dialogDeferred = createDeferred<QuitDialogChoice>();
+    let observedSignal: AbortSignal | undefined;
+    let returnedToIdle = 0;
+    const harness = createHarness({
+      fetchActiveJobs: () =>
+        Promise.resolve({
+          kind: "ok",
+          jobs: [
+            {
+              kind: "footage",
+              matchId: "m-1",
+              label: "Downloading footage",
+              state: "running",
+            },
+          ],
+          matchNames: new Map(),
+        }),
+      confirmQuitWithJobs: (_content, signal) => {
+        observedSignal = signal;
+        return dialogDeferred.promise;
+      },
+      onReturnedToIdle: () => {
+        returnedToIdle += 1;
+      },
+    });
+
+    const quitPromise = harness.controller.requestQuit("interactive");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.controller.phase).toEqual({ kind: "confirming_jobs" });
+    expect(observedSignal?.aborted).toBe(false);
+
+    const shutdownPromise = harness.controller.requestQuit("shutdown");
+    expect(shutdownPromise).toBe(quitPromise);
+    expect(observedSignal?.aborted).toBe(true);
+
+    await quitPromise;
+    dialogDeferred.resolve("cancel");
+
+    expect(returnedToIdle).toBe(0);
+    expect(harness.mainWindow?.destroyed).toBe(true);
+    expect(harness.getStopSupervisorCalls()).toBe(1);
+    expect(harness.exitCodes).toEqual([0]);
+  });
+
+  it("dismisses an open unsaved dialog on system shutdown and destroys the window", async () => {
+    const dialogDeferred = createDeferred<QuitDialogChoice>();
+    let observedSignal: AbortSignal | undefined;
+    let returnedToIdle = 0;
+    const harness = createHarness({
+      confirmQuitWithUnsaved: (_content, signal) => {
+        observedSignal = signal;
+        return dialogDeferred.promise;
+      },
+      onReturnedToIdle: () => {
+        returnedToIdle += 1;
+      },
+    });
+    if (harness.mainWindow !== null) {
+      harness.mainWindow.blockedAttempts = 100;
+    }
+
+    const quitPromise = harness.controller.requestQuit("interactive");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(harness.controller.phase).toEqual({ kind: "confirming_unsaved" });
+    expect(observedSignal?.aborted).toBe(false);
+
+    const shutdownPromise = harness.controller.requestQuit("shutdown");
+    expect(shutdownPromise).toBe(quitPromise);
+    expect(observedSignal?.aborted).toBe(true);
+
+    await quitPromise;
+    dialogDeferred.resolve("cancel");
+
+    expect(returnedToIdle).toBe(0);
+    expect(harness.mainWindow?.destroyCalls).toBe(1);
+    expect(harness.getStopSupervisorCalls()).toBe(1);
+    expect(harness.exitCodes).toEqual([0]);
+  });
+
+  it("aborts pending save-reason read on system shutdown and skips the unsaved dialog", async () => {
+    const reasonDeferred = createDeferred<string | null>();
+    const harness = createHarness();
+    if (harness.mainWindow !== null) {
+      harness.mainWindow.blockedAttempts = 100;
+      harness.mainWindow.readReasonDeferred = reasonDeferred;
+    }
+
+    const quitPromise = harness.controller.requestQuit("interactive");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(harness.controller.phase).toEqual({ kind: "confirming_unsaved" });
+
+    harness.controller.requestQuit("shutdown");
+    await quitPromise;
+    reasonDeferred.resolve("late reason");
+
+    expect(harness.unsavedDialogs).toEqual([]);
+    expect(harness.mainWindow?.destroyCalls).toBe(1);
+    expect(harness.getStopSupervisorCalls()).toBe(1);
+    expect(harness.exitCodes).toEqual([0]);
+  });
+
+  it("still closes the log and exits 0 when waitForPendingPageRequests or stopSupervisor rejects", async () => {
+    const pageFlushFail = createHarness({
+      waitForPendingPageRequests: () => Promise.reject(new Error("drain failed")),
+    });
+    await pageFlushFail.controller.requestQuit("interactive");
+    expect(pageFlushFail.getStopSupervisorCalls()).toBe(1);
+    expect(pageFlushFail.getCloseLogCalls()).toBe(1);
+    expect(pageFlushFail.exitCodes).toEqual([0]);
+
+    const stopFail = createHarness({
+      stopSupervisor: () => Promise.reject(new Error("stop failed")),
+    });
+    await stopFail.controller.requestQuit("interactive");
+    expect(stopFail.getStopSupervisorCalls()).toBe(1);
+    expect(stopFail.getCloseLogCalls()).toBe(1);
+    expect(stopFail.exitCodes).toEqual([0]);
+  });
+
+  it("does not leave a stale promise after a synchronous dep throw and still stops backend on shutdown", async () => {
+    let shouldThrow = true;
+    const interactiveHarness = createHarness({
+      isBackendRunning: () => {
+        if (shouldThrow) {
+          throw new Error("sync boom");
+        }
+        return false;
+      },
+    });
+
+    await interactiveHarness.controller.requestQuit("interactive");
+    expect(interactiveHarness.controller.phase).toEqual({ kind: "idle" });
+    expect(interactiveHarness.exitCodes).toEqual([]);
+
+    shouldThrow = false;
+    await interactiveHarness.controller.requestQuit("interactive");
+    expect(interactiveHarness.exitCodes).toEqual([0]);
+
+    const shutdownHarness = createHarness({
+      closeLoadingWindow: () => {
+        throw new Error("sync splash boom");
+      },
+    });
+    await shutdownHarness.controller.requestQuit("shutdown");
+    expect(shutdownHarness.mainWindow?.destroyCalls).toBe(1);
+    expect(shutdownHarness.getStopSupervisorCalls()).toBe(1);
+    expect(shutdownHarness.getCloseLogCalls()).toBe(1);
+    expect(shutdownHarness.exitCodes).toEqual([0]);
   });
 
   it("forceQuit cancels active close retries, destroys the window, stops backend, and exits with code", async () => {

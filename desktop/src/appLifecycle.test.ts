@@ -10,11 +10,11 @@ import {
   type ManagedWindow,
 } from "./appLifecycle.js";
 import { APP_ORIGIN, DEFAULT_DESKTOP_PORT } from "./cli.js";
-import type { ConfirmDialogContent, JobsCheckResult } from "./jobs.js";
+import type { JobsCheckResult } from "./jobs.js";
 import { loadingWindowDataUrl } from "./loading.js";
 import type { LogSink } from "./log.js";
 import type { PortCheckResult } from "./port.js";
-import type { QuitDialogChoice } from "./quitFlow.js";
+import type { ConfirmDialogContent, QuitDialogChoice } from "./quitDialogs.js";
 import type { SecondInstanceAction, SecondInstanceDbOptions } from "./singleInstance.js";
 import type { FrontEndCheckResult, StartupDialogContent } from "./startup.js";
 import { BackendSupervisorError } from "./supervisor.js";
@@ -248,8 +248,14 @@ interface HarnessOptions {
   readonly startSupervisor?: (index: number) => Promise<void>;
   readonly stopSupervisor?: (index: number) => Promise<void>;
   readonly fetchActiveJobs?: (port: number) => Promise<JobsCheckResult>;
-  readonly confirmQuitDialog?: (content: ConfirmDialogContent) => Promise<QuitDialogChoice>;
-  readonly confirmBackendCrash?: (content: StartupDialogContent) => Promise<BackendCrashChoice>;
+  readonly confirmQuitDialog?: (
+    content: ConfirmDialogContent,
+    signal: AbortSignal,
+  ) => Promise<QuitDialogChoice>;
+  readonly confirmBackendCrash?: (
+    content: StartupDialogContent,
+    signal: AbortSignal,
+  ) => Promise<BackendCrashChoice>;
   readonly waitForPendingPageRequests?: () => Promise<void>;
   readonly stderrTail?: () => readonly string[];
 }
@@ -395,19 +401,19 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return { kind: "ok", jobs: [], matchNames: new Map() };
     },
-    confirmQuitDialog: async (content) => {
+    confirmQuitDialog: async (content, signal) => {
       quitDialogs.push(content);
       events.push("confirmQuitDialog");
       if (options.confirmQuitDialog) {
-        return options.confirmQuitDialog(content);
+        return options.confirmQuitDialog(content, signal);
       }
       return "quit_anyway";
     },
-    confirmBackendCrash: async (content) => {
+    confirmBackendCrash: async (content, signal) => {
       crashDialogs.push(content);
       events.push("confirmBackendCrash");
       if (options.confirmBackendCrash) {
-        return options.confirmBackendCrash(content);
+        return options.confirmBackendCrash(content, signal);
       }
       return "quit";
     },
@@ -950,6 +956,144 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("re-prompts the crash dialog if Restart server is picked during a quit that gets cancelled", async () => {
+    vi.useFakeTimers();
+    try {
+      const firstCrashDialogShown = createDeferred<void>();
+      const firstCrashChoice = createDeferred<BackendCrashChoice>();
+      const secondCrashDialogShown = createDeferred<void>();
+      let crashPromptCount = 0;
+      const harness = createHarness({
+        confirmBackendCrash: () => {
+          crashPromptCount += 1;
+          if (crashPromptCount === 1) {
+            firstCrashDialogShown.resolve();
+            return firstCrashChoice.promise;
+          }
+          secondCrashDialogShown.resolve();
+          return Promise.resolve("quit");
+        },
+        confirmQuitDialog: () => Promise.resolve("cancel"),
+      });
+      const controller = harness.getController();
+
+      await controller.onReady();
+      const main = harness.getMainWindow();
+      expect(main).not.toBeNull();
+      if (main !== null) {
+        main.blockedUnloadAttempts = 100;
+      }
+
+      harness.supervisors[0]?.options.onUnexpectedExit(7, null);
+      await firstCrashDialogShown.promise;
+
+      controller.handleBeforeQuit();
+      await vi.advanceTimersByTimeAsync(250);
+
+      firstCrashChoice.resolve("restart");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.supervisors).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(4_750);
+      await secondCrashDialogShown.promise;
+
+      const exitCode = await harness.waitForExit();
+      expect(exitCode).toBe(1);
+      expect(harness.crashDialogs).toHaveLength(2);
+      expect(harness.quitDialogs).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts an open crash dialog when system shutdown arrives", async () => {
+    const crashDialogShown = createDeferred<void>();
+    let observedSignal: AbortSignal | undefined;
+    const harness = createHarness({
+      confirmBackendCrash: (_content, signal) => {
+        observedSignal = signal;
+        crashDialogShown.resolve();
+        return new Promise<BackendCrashChoice>((resolve) => {
+          signal.addEventListener("abort", () => resolve("quit"), { once: true });
+        });
+      },
+    });
+    const controller = harness.getController();
+
+    await controller.onReady();
+    harness.supervisors[0]?.options.onUnexpectedExit(1, null);
+    await crashDialogShown.promise;
+    expect(observedSignal?.aborted).toBe(false);
+
+    controller.handleSystemShutdown();
+    expect(observedSignal?.aborted).toBe(true);
+
+    const exitCode = await harness.waitForExit();
+    expect(exitCode).toBe(0);
+  });
+
+  it("loads appOrigin instead of calling reload when restarting after a crash before window reveal", async () => {
+    const initialLoadDeferred = createDeferred<void>();
+    let loadCalls = 0;
+    const harness = createHarness({
+      onMainLoadUrl: () => {
+        loadCalls += 1;
+        if (loadCalls === 1) {
+          return initialLoadDeferred.promise;
+        }
+        return Promise.resolve();
+      },
+      confirmBackendCrash: () => Promise.resolve("restart"),
+    });
+    const controller = harness.getController();
+
+    const readyPromise = controller.onReady();
+    await vi.waitFor(() => {
+      expect(harness.getMainWindow()).not.toBeNull();
+    });
+
+    const main = harness.getMainWindow();
+    harness.supervisors[0]?.options.onUnexpectedExit(1, null);
+    await vi.waitFor(() => {
+      expect(main?.loadedUrls).toEqual([`${APP_ORIGIN}/`, `${APP_ORIGIN}/`]);
+    });
+
+    expect(main?.reloadCount).toBe(0);
+    expect(harness.supervisors).toHaveLength(2);
+
+    initialLoadDeferred.resolve();
+    await readyPromise;
+  });
+
+  it("falls back to failStartup with no Restart prompt when backend crashes with no main window", async () => {
+    const mainLoadDeferred = createDeferred<void>();
+    const harness = createHarness({
+      onMainLoadUrl: () => mainLoadDeferred.promise,
+    });
+    const controller = harness.getController();
+
+    const readyPromise = controller.onReady();
+    await vi.waitFor(() => {
+      expect(harness.getMainWindow()).not.toBeNull();
+    });
+
+    const main = harness.getMainWindow();
+    if (main !== null) {
+      main.destroyed = true;
+    }
+
+    harness.supervisors[0]?.options.onUnexpectedExit(99, null);
+    const exitCode = await harness.waitForExit();
+
+    expect(exitCode).toBe(1);
+    expect(harness.crashDialogs).toEqual([]);
+    expect(harness.errorDialogs).toHaveLength(1);
+    expect(harness.errorDialogs[0]?.message).toContain("exit code 99");
+
+    mainLoadDeferred.resolve();
+    await readyPromise;
   });
 
   it("shuts down cleanly with exit 0 and no error dialog when user closes splash during startup", async () => {

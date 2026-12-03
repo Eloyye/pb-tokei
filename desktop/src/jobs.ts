@@ -5,7 +5,6 @@ const DEFAULT_JOBS_TIMEOUT_MS = 2_000;
 const DEFAULT_MATCHES_TIMEOUT_MS = 1_000;
 const MAX_JOBS_RESPONSE_BYTES = 1024 * 1024;
 const MAX_MATCHES_RESPONSE_BYTES = 5 * 1024 * 1024;
-const MAX_SAVE_REASON_LENGTH = 300;
 
 export type BackgroundJobKind = "footage" | "camera_motion" | "player_tracking";
 export type BackgroundJobState = "running" | "queued";
@@ -24,14 +23,6 @@ export type JobsCheckResult =
       readonly matchNames: ReadonlyMap<string, string>;
     }
   | { readonly kind: "unreachable" };
-
-export interface ConfirmDialogContent {
-  readonly title: string;
-  readonly message: string;
-  readonly detail: string;
-  readonly confirmLabel: string;
-  readonly cancelLabel: string;
-}
 
 export interface FetchActiveJobsOptions {
   readonly port: number;
@@ -265,77 +256,4 @@ export async function fetchActiveJobs(options: FetchActiveJobsOptions): Promise<
       : new Map<string, string>();
 
   return { kind: "ok", jobs, matchNames };
-}
-
-function isFootageDownload(job: BackgroundJob): boolean {
-  return job.kind === "footage" && job.label.toLowerCase().includes("download");
-}
-
-function formatJobLine(job: BackgroundJob, matchNames?: ReadonlyMap<string, string>): string {
-  const matchName = matchNames?.get(job.matchId);
-  const base =
-    matchName !== undefined && matchName.length > 0 ? `${job.label} for ${matchName}` : job.label;
-  return job.state === "running" ? `${base}…` : `${base} (queued)`;
-}
-
-export function formatRunningJobsDialog(
-  jobs: readonly BackgroundJob[],
-  matchNames?: ReadonlyMap<string, string>,
-): ConfirmDialogContent {
-  const first = jobs[0];
-  if (jobs.length === 1 && first !== undefined) {
-    return {
-      title: "Background work in progress",
-      message: formatJobLine(first, matchNames),
-      detail: isFootageDownload(first)
-        ? "Quitting cancels it; downloads resume next time."
-        : "Quitting cancels it.",
-      confirmLabel: "Quit anyway",
-      cancelLabel: "Cancel",
-    };
-  }
-
-  const lines = jobs.map((job) => `- ${formatJobLine(job, matchNames)}`);
-  const footer = jobs.some(isFootageDownload)
-    ? "Quitting cancels them; downloads resume next time."
-    : "Quitting cancels them.";
-
-  return {
-    title: "Background work in progress",
-    message: `${jobs.length} background jobs are active.`,
-    detail: lines.length > 0 ? `${lines.join("\n")}\n\n${footer}` : footer,
-    confirmLabel: "Quit anyway",
-    cancelLabel: "Cancel",
-  };
-}
-
-export function sanitizeSaveReason(raw: unknown): string | null {
-  if (typeof raw !== "string") {
-    return null;
-  }
-  let withoutControls = "";
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    withoutControls += code < 0x20 || code === 0x7f ? " " : raw[i];
-  }
-  const collapsed = withoutControls.replace(/\s+/g, " ").trim();
-  if (collapsed.length === 0) {
-    return null;
-  }
-  if (collapsed.length <= MAX_SAVE_REASON_LENGTH) {
-    return collapsed;
-  }
-  return `${collapsed.slice(0, MAX_SAVE_REASON_LENGTH - 1).trimEnd()}…`;
-}
-
-export function formatUnsavedChangesDialog(reason: string | null): ConfirmDialogContent {
-  const sanitized = sanitizeSaveReason(reason);
-  return {
-    title: "Unsaved changes",
-    message:
-      sanitized !== null ? `Some changes aren't saved: ${sanitized}` : "Some changes aren't saved.",
-    detail: "Quitting now will lose changes that have not been saved.",
-    confirmLabel: "Quit anyway",
-    cancelLabel: "Cancel",
-  };
 }

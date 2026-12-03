@@ -1,9 +1,10 @@
 import { APP_ORIGIN, DEFAULT_DESKTOP_PORT, parseDesktopArgs } from "./cli.js";
-import type { ConfirmDialogContent, JobsCheckResult } from "./jobs.js";
+import type { JobsCheckResult } from "./jobs.js";
 import { loadingWindowDataUrl } from "./loading.js";
 import type { LogSink } from "./log.js";
 import type { PortCheckResult } from "./port.js";
-import { QuitFlowController, type QuitDialogChoice } from "./quitFlow.js";
+import type { BackendCrashChoice, ConfirmDialogContent, QuitDialogChoice } from "./quitDialogs.js";
+import { QuitFlowController } from "./quitFlow.js";
 import { decideNavigation } from "./security.js";
 import type { SecondInstanceAction, SecondInstanceDbOptions } from "./singleInstance.js";
 import {
@@ -16,7 +17,7 @@ import {
 } from "./startup.js";
 import { BackendSupervisorError } from "./supervisor.js";
 
-export type BackendCrashChoice = "restart" | "quit";
+export type { BackendCrashChoice } from "./quitDialogs.js";
 
 export interface ManagedWindow {
   isDestroyed(): boolean;
@@ -74,8 +75,14 @@ export interface DesktopLifecycleDeps {
   readonly createLog: () => LogSink;
   readonly createSupervisor: (options: CreateSupervisorOptions) => ManagedSupervisor;
   readonly fetchActiveJobs: (port: number) => Promise<JobsCheckResult>;
-  readonly confirmQuitDialog: (content: ConfirmDialogContent) => Promise<QuitDialogChoice>;
-  readonly confirmBackendCrash: (content: StartupDialogContent) => Promise<BackendCrashChoice>;
+  readonly confirmQuitDialog: (
+    content: ConfirmDialogContent,
+    signal: AbortSignal,
+  ) => Promise<QuitDialogChoice>;
+  readonly confirmBackendCrash: (
+    content: StartupDialogContent,
+    signal: AbortSignal,
+  ) => Promise<BackendCrashChoice>;
   readonly waitForPendingPageRequests: () => Promise<void>;
   readonly openExternal: (url: string) => void;
   readonly showErrorBox: (content: StartupDialogContent) => void;
@@ -173,6 +180,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
   let failingStartup = false;
   let handlingCrash = false;
   let pendingCrashDialog: StartupDialogContent | null = null;
+  let crashDialogAbortController: AbortController | null = null;
 
   const closeLoadingWindow = (): void => {
     const win = loadingWindow;
@@ -196,8 +204,8 @@ function createDesktopController(context: ControllerContext): DesktopController 
     closeLoadingWindow,
     isBackendRunning: () => backendState === "running",
     fetchActiveJobs: () => deps.fetchActiveJobs(port),
-    confirmQuitWithJobs: (content) => deps.confirmQuitDialog(content),
-    confirmQuitWithUnsaved: (content) => deps.confirmQuitDialog(content),
+    confirmQuitWithJobs: (content, signal) => deps.confirmQuitDialog(content, signal),
+    confirmQuitWithUnsaved: (content, signal) => deps.confirmQuitDialog(content, signal),
     waitForPendingPageRequests: () => deps.waitForPendingPageRequests(),
     stopSupervisor: async () => {
       const current = supervisor;
@@ -235,6 +243,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
       return;
     }
     failingStartup = true;
+    crashDialogAbortController?.abort();
     closeLoadingWindow();
     destroyMainWindow();
     deps.showErrorBox(content);
@@ -286,14 +295,40 @@ function createDesktopController(context: ControllerContext): DesktopController 
     handlingCrash = true;
     let dialogContent = initialDialog;
 
+    const deferCrashIfQuitIsReversible = (): boolean => {
+      if (!quitFlow.isQuitting()) {
+        return false;
+      }
+      const phase = quitFlow.phase.kind;
+      if (phase !== "stopping_backend" && phase !== "exited") {
+        pendingCrashDialog = dialogContent;
+      }
+      return true;
+    };
+
     try {
       while (true) {
-        if (failingStartup || quitFlow.isQuitting()) {
+        if (failingStartup || deferCrashIfQuitIsReversible()) {
           return;
         }
 
-        const choice = await deps.confirmBackendCrash(dialogContent);
-        if (failingStartup || quitFlow.isQuitting()) {
+        const abortController = new AbortController();
+        crashDialogAbortController = abortController;
+        let choice: BackendCrashChoice;
+        try {
+          choice = await deps.confirmBackendCrash(dialogContent, abortController.signal);
+        } catch {
+          if (failingStartup || deferCrashIfQuitIsReversible()) {
+            return;
+          }
+          choice = "quit";
+        } finally {
+          if (crashDialogAbortController === abortController) {
+            crashDialogAbortController = null;
+          }
+        }
+
+        if (failingStartup || deferCrashIfQuitIsReversible()) {
           return;
         }
 
@@ -502,10 +537,12 @@ function createDesktopController(context: ControllerContext): DesktopController 
     },
 
     handleSignal(): void {
+      crashDialogAbortController?.abort();
       void quitFlow.requestQuit("shutdown");
     },
 
     handleSystemShutdown(): void {
+      crashDialogAbortController?.abort();
       void quitFlow.requestQuit("shutdown");
     },
   };
