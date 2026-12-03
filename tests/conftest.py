@@ -9,6 +9,26 @@ import pytest
 from pb_tokei.state import STATE_DIR_ENV
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--shard",
+        metavar="K/N",
+        help="Run only every Nth collected test, starting at the Kth (CI splits the suite so).",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    shard = config.getoption("--shard")
+    if shard is None:
+        return
+    k, _, n = shard.partition("/")
+    if not (k.isdigit() and n.isdigit() and 1 <= int(k) <= int(n)):
+        raise pytest.UsageError(f"--shard expects K/N with 1 <= K <= N, got {shard!r}")
+    index, count = int(k) - 1, int(n)
+    config.hook.pytest_deselected(items=[t for i, t in enumerate(items) if i % count != index])
+    items[:] = items[index::count]
+
+
 @pytest.fixture(autouse=True)
 def isolate_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Keep tests from reading or modifying the host user's per-user pb-tokei state."""

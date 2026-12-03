@@ -8,7 +8,13 @@ on:
 
 jobs:
   checks:
+    name: checks (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
+    # pytest is CPU-bound, so the suite is split across jobs to get more cores.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       UV_NO_SYNC: "1"
     steps:
@@ -26,15 +32,18 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: scripts/ci/sync-python.sh
       - run: uv run ruff format --check
+        if: matrix.shard == 1
       - run: uv run ruff check
+        if: matrix.shard == 1
       - run: uv run ty check
+        if: matrix.shard == 1
       - name: Wait for ffmpeg
         timeout-minutes: 3
         run: |
           until [ -f "$RUNNER_TEMP/ffmpeg.status" ]; do sleep 1; done
           status=$(cat "$RUNNER_TEMP/ffmpeg.status")
           if [ "$status" != 0 ]; then cat "$RUNNER_TEMP/ffmpeg.log"; exit "$status"; fi
-      - run: uv run pytest -q -n auto --dist worksteal --durations=25
+      - run: uv run pytest -q -n auto --dist worksteal --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   web:
     runs-on: ubuntu-latest
