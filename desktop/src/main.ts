@@ -1,15 +1,25 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, dialog, Menu, screen, session, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, powerMonitor, screen, session, shell } from "electron";
 import {
   initializeDesktopApp,
   type ManagedMainWindow,
   type ManagedWindow,
 } from "./appLifecycle.js";
-import { buildBackendArgs } from "./cli.js";
+import { APP_ORIGIN, buildBackendArgs } from "./cli.js";
+import { fetchActiveJobs } from "./jobs.js";
 import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
 import { buildMenuTemplate } from "./menu.js";
+import { PendingWriteTracker } from "./pendingWrites.js";
 import { checkPortFree } from "./port.js";
+import {
+  mapBackendCrashResponse,
+  mapQuitDialogResponse,
+  readSaveFailureReasonWithTimeout,
+  type BackendCrashChoice,
+  type ConfirmDialogContent,
+  type QuitDialogChoice,
+} from "./quitDialogs.js";
 import { SECURE_WEB_PREFERENCES } from "./security.js";
 import { checkSecondInstanceDb } from "./singleInstance.js";
 import { checkFrontEndFresh, type StartupDialogContent } from "./startup.js";
@@ -72,6 +82,12 @@ function createMainBrowserWindow(iconPath: string): BrowserWindow {
     }
   });
   win.on("close", saveMainWindowState);
+  win.on("closed", () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+      mainWindowShown = false;
+    }
+  });
   mainWindow = win;
   return win;
 }
@@ -92,6 +108,23 @@ function showStartupErrorBox(content: StartupDialogContent): void {
   dialog.showErrorBox(content.title, body);
 }
 
+function showModalMessageBox(
+  parent: BrowserWindow | null,
+  options: Electron.MessageBoxOptions,
+): Promise<Electron.MessageBoxReturnValue> {
+  if (parent !== null && !parent.isDestroyed() && parent.isVisible()) {
+    return dialog.showMessageBox(parent, options);
+  }
+  return dialog.showMessageBox(options);
+}
+
+function readSaveFailureReason(win: BrowserWindow): Promise<string | null> {
+  return readSaveFailureReasonWithTimeout({
+    isDestroyed: () => win.isDestroyed() || win.webContents.isDestroyed(),
+    executeJavaScript: (code) => win.webContents.executeJavaScript(code, false),
+  });
+}
+
 function wrapLoadingWindow(win: BrowserWindow): ManagedWindow {
   return {
     isDestroyed: () => win.isDestroyed(),
@@ -100,6 +133,7 @@ function wrapLoadingWindow(win: BrowserWindow): ManagedWindow {
     show: () => win.show(),
     focus: () => win.focus(),
     close: () => win.close(),
+    destroy: () => win.destroy(),
     loadURL: (url) => win.loadURL(url),
     onClosed: (handler) => {
       win.on("closed", handler);
@@ -110,6 +144,10 @@ function wrapLoadingWindow(win: BrowserWindow): ManagedWindow {
 function wrapMainWindow(win: BrowserWindow): ManagedMainWindow {
   return {
     ...wrapLoadingWindow(win),
+    destroy: () => {
+      saveMainWindowState();
+      win.destroy();
+    },
     onceReadyToShow: (handler) => {
       win.once("ready-to-show", handler);
     },
@@ -134,6 +172,27 @@ function wrapMainWindow(win: BrowserWindow): ManagedMainWindow {
         return { action: "deny" };
       });
     },
+    onClose: (handler) => {
+      win.on("close", (event) => {
+        handler(event);
+      });
+    },
+    onWillPreventUnload: (handler) => {
+      // Do not call event.preventDefault(): in Electron, preventDefault() on will-prevent-unload
+      // overrides beforeunload and closes the window at once (ADR 0019).
+      win.webContents.on("will-prevent-unload", () => {
+        handler();
+      });
+    },
+    onSessionEnd: (handler) => {
+      win.on("session-end", () => {
+        handler();
+      });
+    },
+    reload: () => {
+      win.webContents.reload();
+    },
+    readSaveFailureReason: () => readSaveFailureReason(win),
   };
 }
 
@@ -142,6 +201,8 @@ function runDesktopApp(): void {
 
   const repoRoot = path.resolve(import.meta.dirname, "..", "..");
   const iconPath = path.resolve(import.meta.dirname, "..", "assets", "icon.png");
+  const pendingWrites = new PendingWriteTracker();
+
   const init = initializeDesktopApp({
     argv: process.argv,
     cwd: process.env.INIT_CWD ?? process.cwd(),
@@ -187,15 +248,48 @@ function runDesktopApp(): void {
         logSink,
         onUnexpectedExit,
       }),
+    fetchActiveJobs: (port) => fetchActiveJobs({ port }),
+    confirmQuitDialog: async (
+      content: ConfirmDialogContent,
+      signal: AbortSignal,
+    ): Promise<QuitDialogChoice> => {
+      const result = await showModalMessageBox(mainWindow, {
+        type: "warning",
+        title: content.title,
+        message: content.message,
+        detail: content.detail,
+        buttons: [content.cancelLabel, content.confirmLabel],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        signal,
+      });
+      return mapQuitDialogResponse(result.response);
+    },
+    confirmBackendCrash: async (
+      content: StartupDialogContent,
+      signal: AbortSignal,
+    ): Promise<BackendCrashChoice> => {
+      const result = await showModalMessageBox(mainWindow, {
+        type: "error",
+        title: content.title,
+        message: content.message,
+        detail: content.detail,
+        buttons: ["Restart server", "Quit"],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+        signal,
+      });
+      return mapBackendCrashResponse(result.response);
+    },
+    waitForPendingPageRequests: () => pendingWrites.waitForDrain(),
     openExternal: (url) => {
       void shell.openExternal(url);
     },
     showErrorBox: showStartupErrorBox,
     writeStderr: (text) => {
       process.stderr.write(text);
-    },
-    quit: () => {
-      app.quit();
     },
     exit: (code) => {
       app.exit(code);
@@ -224,10 +318,12 @@ function runDesktopApp(): void {
   });
 
   process.on("SIGINT", () => {
+    saveMainWindowState();
     controller.handleSignal();
   });
 
   process.on("SIGTERM", () => {
+    saveMainWindowState();
     controller.handleSignal();
   });
 
@@ -246,6 +342,25 @@ function runDesktopApp(): void {
       if (process.platform === "darwin") {
         app.dock?.setIcon(iconPath);
       }
+
+      const apiFilter = { urls: [`${APP_ORIGIN}/api/*`] };
+      session.defaultSession.webRequest.onBeforeRequest(apiFilter, (details, callback) => {
+        pendingWrites.onRequestStart(details.id, details.method);
+        callback({});
+      });
+      session.defaultSession.webRequest.onCompleted(apiFilter, (details) => {
+        pendingWrites.onRequestEnd(details.id);
+      });
+      session.defaultSession.webRequest.onErrorOccurred(apiFilter, (details) => {
+        pendingWrites.onRequestEnd(details.id);
+      });
+
+      powerMonitor.on("shutdown", (event?: Electron.Event) => {
+        event?.preventDefault();
+        saveMainWindowState();
+        controller.handleSystemShutdown();
+      });
+
       return controller.onReady();
     })
     .catch(() => {

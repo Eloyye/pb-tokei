@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   initializeDesktopApp,
+  type BackendCrashChoice,
   type CreateSupervisorOptions,
   type DesktopController,
   type DesktopLifecycleDeps,
@@ -9,9 +10,11 @@ import {
   type ManagedWindow,
 } from "./appLifecycle.js";
 import { APP_ORIGIN, DEFAULT_DESKTOP_PORT } from "./cli.js";
+import type { JobsCheckResult } from "./jobs.js";
 import { loadingWindowDataUrl } from "./loading.js";
 import type { LogSink } from "./log.js";
 import type { PortCheckResult } from "./port.js";
+import type { ConfirmDialogContent, QuitDialogChoice } from "./quitDialogs.js";
 import type { SecondInstanceAction, SecondInstanceDbOptions } from "./singleInstance.js";
 import type { FrontEndCheckResult, StartupDialogContent } from "./startup.js";
 import { BackendSupervisorError } from "./supervisor.js";
@@ -45,8 +48,15 @@ class FakeWindow implements ManagedMainWindow {
   focusCount = 0;
   restoreCount = 0;
   closeCount = 0;
+  destroyCount = 0;
+  reloadCount = 0;
+  blockedUnloadAttempts = 0;
+  saveFailureReason: string | null = null;
 
+  private readonly closeHandlers: Array<(event: { preventDefault(): void }) => void> = [];
   private readonly closedHandlers: Array<() => void> = [];
+  private readonly willPreventUnloadHandlers: Array<() => void> = [];
+  private readonly sessionEndHandlers: Array<() => void> = [];
   private readonly readyToShowHandlers: Array<() => void> = [];
   private readonly didFinishLoadHandlers: Array<() => void> = [];
   private readonly navigationHandlers: Array<(url: string) => boolean> = [];
@@ -95,6 +105,25 @@ class FakeWindow implements ManagedMainWindow {
     if (this.destroyed) {
       return;
     }
+    let prevented = false;
+    const event = {
+      preventDefault: () => {
+        prevented = true;
+      },
+    };
+    for (const handler of this.closeHandlers) {
+      handler(event);
+    }
+    if (prevented) {
+      return;
+    }
+    if (this.blockedUnloadAttempts > 0) {
+      this.blockedUnloadAttempts -= 1;
+      for (const handler of this.willPreventUnloadHandlers) {
+        handler();
+      }
+      return;
+    }
     this.closeCount += 1;
     this.destroyed = true;
     this.onEvent(`${this.name}.close`);
@@ -104,14 +133,49 @@ class FakeWindow implements ManagedMainWindow {
     this.onAfterClose();
   }
 
+  destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyCount += 1;
+    this.destroyed = true;
+    this.onEvent(`${this.name}.destroy`);
+    for (const handler of this.closedHandlers) {
+      handler();
+    }
+    this.onAfterClose();
+  }
+
+  reload(): void {
+    this.reloadCount += 1;
+    this.onEvent(`${this.name}.reload`);
+  }
+
+  readSaveFailureReason(): Promise<string | null> {
+    this.onEvent(`${this.name}.readSaveFailureReason`);
+    return Promise.resolve(this.saveFailureReason);
+  }
+
   loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url);
     this.onEvent(`${this.name}.loadURL`);
     return this.onLoadUrl(url, this);
   }
 
+  onClose(handler: (event: { preventDefault(): void }) => void): void {
+    this.closeHandlers.push(handler);
+  }
+
   onClosed(handler: () => void): void {
     this.closedHandlers.push(handler);
+  }
+
+  onWillPreventUnload(handler: () => void): void {
+    this.willPreventUnloadHandlers.push(handler);
+  }
+
+  onSessionEnd(handler: () => void): void {
+    this.sessionEndHandlers.push(handler);
   }
 
   onceReadyToShow(handler: () => void): void {
@@ -144,6 +208,12 @@ class FakeWindow implements ManagedMainWindow {
     }
   }
 
+  emitSessionEnd(): void {
+    for (const handler of this.sessionEndHandlers) {
+      handler();
+    }
+  }
+
   triggerNavigation(url: string): boolean {
     return this.navigationHandlers.every((handler) => handler(url));
   }
@@ -155,10 +225,19 @@ class FakeWindow implements ManagedMainWindow {
   }
 }
 
+interface SupervisorRecord {
+  readonly index: number;
+  readonly options: CreateSupervisorOptions;
+  startCalls: number;
+  stopCalls: number;
+}
+
 interface HarnessOptions {
   readonly argv?: readonly string[];
   readonly cwd?: string;
   readonly gotLock?: boolean;
+  readonly quitSaveWaitTimeoutMs?: number;
+  readonly quitRetryIntervalMs?: number;
   readonly checkSecondInstanceDb?: (
     options: SecondInstanceDbOptions,
   ) => Promise<SecondInstanceAction>;
@@ -166,29 +245,42 @@ interface HarnessOptions {
   readonly checkFrontEndFresh?: () => Promise<FrontEndCheckResult>;
   readonly onLoadingLoadUrl?: (url: string, win: FakeWindow) => Promise<void>;
   readonly onMainLoadUrl?: (url: string, win: FakeWindow) => Promise<void>;
-  readonly startSupervisor?: () => Promise<void>;
-  readonly stopSupervisor?: () => Promise<void>;
+  readonly startSupervisor?: (index: number) => Promise<void>;
+  readonly stopSupervisor?: (index: number) => Promise<void>;
+  readonly fetchActiveJobs?: (port: number) => Promise<JobsCheckResult>;
+  readonly confirmQuitDialog?: (
+    content: ConfirmDialogContent,
+    signal: AbortSignal,
+  ) => Promise<QuitDialogChoice>;
+  readonly confirmBackendCrash?: (
+    content: StartupDialogContent,
+    signal: AbortSignal,
+  ) => Promise<BackendCrashChoice>;
+  readonly waitForPendingPageRequests?: () => Promise<void>;
   readonly stderrTail?: () => readonly string[];
 }
 
 function createHarness(options: HarnessOptions = {}) {
   const events: string[] = [];
   const errorDialogs: StartupDialogContent[] = [];
+  const quitDialogs: ConfirmDialogContent[] = [];
+  const crashDialogs: StartupDialogContent[] = [];
   const externalUrls: string[] = [];
   const stderrChunks: string[] = [];
   const exitCodes: number[] = [];
   const openWindows = new Set<FakeWindow>();
+  const supervisors: SupervisorRecord[] = [];
   const exitDeferred = createDeferred<number>();
 
   let controllerRef: DesktopController | null = null;
   let loadingWindow: FakeWindow | null = null;
   let mainWindow: FakeWindow | null = null;
-  let createdSupervisorOptions: CreateSupervisorOptions | null = null;
   let supervisorStartCalls = 0;
   let supervisorStopCalls = 0;
   let frontEndCheckCalls = 0;
+  let fetchJobsCalls = 0;
+  let waitPageRequestsCalls = 0;
   let logCloseCalls = 0;
-  let quitCalls = 0;
   let stderrLines: readonly string[] = [];
 
   const log: LogSink = {
@@ -212,6 +304,8 @@ function createHarness(options: HarnessOptions = {}) {
   const deps: DesktopLifecycleDeps = {
     argv: options.argv ?? ["electron", "."],
     cwd: options.cwd ?? "/tmp/pb-tokei-work",
+    quitSaveWaitTimeoutMs: options.quitSaveWaitTimeoutMs,
+    quitRetryIntervalMs: options.quitRetryIntervalMs,
     requestSingleInstanceLock: () => options.gotLock ?? true,
     checkSecondInstanceDb:
       options.checkSecondInstanceDb ?? (() => Promise.resolve({ kind: "focus_only" })),
@@ -268,27 +362,67 @@ function createHarness(options: HarnessOptions = {}) {
       return log;
     },
     createSupervisor: (supervisorOptions): ManagedSupervisor => {
+      const index = supervisors.length;
+      const record: SupervisorRecord = {
+        index,
+        options: supervisorOptions,
+        startCalls: 0,
+        stopCalls: 0,
+      };
+      supervisors.push(record);
       events.push("createSupervisor");
-      createdSupervisorOptions = supervisorOptions;
       return {
         start: () => {
+          record.startCalls += 1;
           supervisorStartCalls += 1;
           events.push("supervisor.start");
           if (options.startSupervisor) {
-            return options.startSupervisor();
+            return options.startSupervisor(index);
           }
           return Promise.resolve();
         },
         stop: () => {
+          record.stopCalls += 1;
           supervisorStopCalls += 1;
           events.push("supervisor.stop");
           if (options.stopSupervisor) {
-            return options.stopSupervisor();
+            return options.stopSupervisor(index);
           }
           return Promise.resolve();
         },
         stderrTail: () => (options.stderrTail ? options.stderrTail() : stderrLines),
       };
+    },
+    fetchActiveJobs: async (port) => {
+      fetchJobsCalls += 1;
+      events.push(`fetchActiveJobs:${port}`);
+      if (options.fetchActiveJobs) {
+        return options.fetchActiveJobs(port);
+      }
+      return { kind: "ok", jobs: [], matchNames: new Map() };
+    },
+    confirmQuitDialog: async (content, signal) => {
+      quitDialogs.push(content);
+      events.push("confirmQuitDialog");
+      if (options.confirmQuitDialog) {
+        return options.confirmQuitDialog(content, signal);
+      }
+      return "quit_anyway";
+    },
+    confirmBackendCrash: async (content, signal) => {
+      crashDialogs.push(content);
+      events.push("confirmBackendCrash");
+      if (options.confirmBackendCrash) {
+        return options.confirmBackendCrash(content, signal);
+      }
+      return "quit";
+    },
+    waitForPendingPageRequests: async () => {
+      waitPageRequestsCalls += 1;
+      events.push("waitForPendingPageRequests");
+      if (options.waitForPendingPageRequests) {
+        await options.waitForPendingPageRequests();
+      }
     },
     openExternal: (url) => {
       externalUrls.push(url);
@@ -300,13 +434,6 @@ function createHarness(options: HarnessOptions = {}) {
     },
     writeStderr: (text) => {
       stderrChunks.push(text);
-    },
-    quit: () => {
-      quitCalls += 1;
-      events.push("quit");
-      if (controllerRef !== null && !controllerRef.handleBeforeQuit()) {
-        deps.exit(0);
-      }
     },
     exit: (code) => {
       exitCodes.push(code);
@@ -330,18 +457,22 @@ function createHarness(options: HarnessOptions = {}) {
     },
     events,
     errorDialogs,
+    quitDialogs,
+    crashDialogs,
     externalUrls,
     stderrChunks,
     exitCodes,
+    supervisors,
     waitForExit: () => exitDeferred.promise,
     getLoadingWindow: () => loadingWindow,
     getMainWindow: () => mainWindow,
-    getSupervisorOptions: () => createdSupervisorOptions,
+    getSupervisorOptions: () => supervisors[supervisors.length - 1]?.options ?? null,
     getSupervisorStartCalls: () => supervisorStartCalls,
     getSupervisorStopCalls: () => supervisorStopCalls,
     getFrontEndCheckCalls: () => frontEndCheckCalls,
+    getFetchJobsCalls: () => fetchJobsCalls,
+    getWaitPageRequestsCalls: () => waitPageRequestsCalls,
     getLogCloseCalls: () => logCloseCalls,
-    getQuitCalls: () => quitCalls,
     setStderrLines: (lines: readonly string[]) => {
       stderrLines = lines;
     },
@@ -394,7 +525,6 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.getFrontEndCheckCalls()).toBe(0);
     expect(harness.getSupervisorStartCalls()).toBe(0);
     expect(harness.getLoadingWindow()).toBeNull();
-    expect(harness.getQuitCalls()).toBe(0);
   });
 
   it("closes splash, shows dev update dialog, and exits 1 when front end is stale", async () => {
@@ -414,7 +544,6 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.errorDialogs[0]?.message).toContain("uv run pb-tokei dev update");
     expect(harness.getSupervisorStartCalls()).toBe(0);
     expect(harness.getLogCloseCalls()).toBe(1);
-    expect(harness.getQuitCalls()).toBe(0);
     expect(harness.exitCodes).toEqual([1]);
   });
 
@@ -440,7 +569,6 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.errorDialogs[0]?.message).toContain("Install uv");
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.getLogCloseCalls()).toBe(1);
-    expect(harness.getQuitCalls()).toBe(0);
     expect(harness.exitCodes).toEqual([1]);
   });
 
@@ -454,7 +582,6 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
 
     expect(harness.getMainWindow()?.destroyed).toBe(true);
     expect(harness.getLoadingWindow()?.destroyed).toBe(true);
-    expect(harness.getQuitCalls()).toBe(0);
     expect(harness.errorDialogs).toHaveLength(1);
     expect(harness.errorDialogs[0]?.title).toBe("pb-tokei failed to start");
     expect(harness.errorDialogs[0]?.message).toContain("ERR_CONNECTION_REFUSED");
@@ -464,60 +591,103 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.exitCodes).toEqual([1]);
   });
 
-  it("shows crash dialog with stderr tail and log path and exits 1 on unexpected backend exit", async () => {
+  it("runs jobs check, closes window, drains pending writes, and stops supervisor on window close", async () => {
     const harness = createHarness();
     const controller = harness.getController();
 
     await controller.onReady();
-    harness.setStderrLines(["Traceback (most recent call last):", "RuntimeError: duckdb crashed"]);
+    harness.events.length = 0;
 
-    const supervisorOptions = harness.getSupervisorOptions();
-    expect(supervisorOptions).not.toBeNull();
-    supervisorOptions?.onUnexpectedExit(42, null);
-
-    const exitCode = await harness.waitForExit();
-
-    expect(exitCode).toBe(1);
-    expect(harness.exitCodes).toEqual([1]);
-    expect(harness.getQuitCalls()).toBe(0);
-    expect(harness.getMainWindow()?.destroyed).toBe(true);
-    expect(harness.errorDialogs).toHaveLength(1);
-    expect(harness.errorDialogs[0]?.title).toBe("pb-tokei server stopped unexpectedly");
-    expect(harness.errorDialogs[0]?.message).toContain("exit code 42");
-    expect(harness.errorDialogs[0]?.detail).toContain("RuntimeError: duckdb crashed");
-    expect(harness.errorDialogs[0]?.detail).toContain("Log file: /tmp/pb-tokei/backend.log");
-    expect(harness.getSupervisorStopCalls()).toBe(1);
-    expect(harness.getLogCloseCalls()).toBe(1);
-  });
-
-  it("stops supervisor, closes log, and exits 0 on normal main window close", async () => {
-    const harness = createHarness();
-    const controller = harness.getController();
-
-    await controller.onReady();
     harness.getMainWindow()?.close();
-
     const exitCode = await harness.waitForExit();
 
     expect(exitCode).toBe(0);
+    expect(harness.events).toEqual([
+      `fetchActiveJobs:${DEFAULT_DESKTOP_PORT}`,
+      "mainWindow.close",
+      "waitForPendingPageRequests",
+      "supervisor.stop",
+      "log.close",
+      "exit:0",
+    ]);
     expect(harness.exitCodes).toEqual([0]);
-    expect(harness.getQuitCalls()).toBe(1);
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.getLogCloseCalls()).toBe(1);
     expect(harness.errorDialogs).toEqual([]);
     expect(controller.handleBeforeQuit()).toBe(false);
   });
 
+  it("shares the quit flow between Cmd+Q and window close including jobs confirm and cancel", async () => {
+    const firstDialogShown = createDeferred<void>();
+    const firstChoice = createDeferred<QuitDialogChoice>();
+    let dialogCall = 0;
+    const harness = createHarness({
+      fetchActiveJobs: () =>
+        Promise.resolve({
+          kind: "ok",
+          jobs: [
+            {
+              kind: "footage",
+              matchId: "m-1",
+              label: "Downloading footage",
+              state: "running",
+            },
+          ],
+          matchNames: new Map([["m-1", "A / B vs C / D"]]),
+        }),
+      confirmQuitDialog: () => {
+        dialogCall += 1;
+        if (dialogCall === 1) {
+          firstDialogShown.resolve();
+          return firstChoice.promise;
+        }
+        return Promise.resolve("quit_anyway");
+      },
+    });
+    const controller = harness.getController();
+
+    await controller.onReady();
+
+    harness.getMainWindow()?.close();
+    await firstDialogShown.promise;
+    firstChoice.resolve("cancel");
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(harness.quitDialogs).toHaveLength(1);
+    expect(harness.quitDialogs[0]?.message).toBe("Downloading footage for A / B vs C / D…");
+    expect(harness.getMainWindow()?.destroyed).toBe(false);
+    expect(harness.getSupervisorStopCalls()).toBe(0);
+    expect(harness.exitCodes).toEqual([]);
+
+    expect(controller.handleBeforeQuit()).toBe(true);
+    const exitCode = await harness.waitForExit();
+
+    expect(exitCode).toBe(0);
+    expect(harness.quitDialogs).toHaveLength(2);
+    expect(harness.getMainWindow()?.destroyed).toBe(true);
+    expect(harness.getWaitPageRequestsCalls()).toBe(1);
+    expect(harness.getSupervisorStopCalls()).toBe(1);
+    expect(harness.getLogCloseCalls()).toBe(1);
+  });
+
   it("handles re-entrant before-quit by calling supervisor.stop() only once", async () => {
+    const stopEntered = createDeferred<void>();
     const stopDeferred = createDeferred<void>();
     const harness = createHarness({
-      stopSupervisor: () => stopDeferred.promise,
+      stopSupervisor: () => {
+        stopEntered.resolve();
+        return stopDeferred.promise;
+      },
     });
     const controller = harness.getController();
 
     await controller.onReady();
 
     expect(controller.handleBeforeQuit()).toBe(true);
+    expect(controller.handleBeforeQuit()).toBe(true);
+    await stopEntered.promise;
     expect(controller.handleBeforeQuit()).toBe(true);
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.exitCodes).toEqual([]);
@@ -530,6 +700,400 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.getLogCloseCalls()).toBe(1);
     expect(harness.exitCodes).toEqual([0]);
     expect(controller.handleBeforeQuit()).toBe(false);
+  });
+
+  it("skips dialogs on system shutdown while still waiting for pending saves", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness({
+        fetchActiveJobs: () =>
+          Promise.resolve({
+            kind: "ok",
+            jobs: [
+              {
+                kind: "camera_motion",
+                matchId: "m-1",
+                label: "Camera motion",
+                state: "running",
+              },
+            ],
+            matchNames: new Map(),
+          }),
+      });
+      const controller = harness.getController();
+
+      await controller.onReady();
+      const main = harness.getMainWindow();
+      expect(main).not.toBeNull();
+      if (main !== null) {
+        main.blockedUnloadAttempts = 2;
+      }
+
+      controller.handleSystemShutdown();
+      await vi.advanceTimersByTimeAsync(500);
+      const exitCode = await harness.waitForExit();
+
+      expect(exitCode).toBe(0);
+      expect(harness.getFetchJobsCalls()).toBe(0);
+      expect(harness.quitDialogs).toEqual([]);
+      expect(main?.destroyed).toBe(true);
+      expect(main?.destroyCount).toBe(0);
+      expect(harness.getWaitPageRequestsCalls()).toBe(1);
+      expect(harness.getSupervisorStopCalls()).toBe(1);
+      expect(harness.getLogCloseCalls()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("routes Windows session-end through the non-interactive system shutdown path", async () => {
+    const harness = createHarness({
+      fetchActiveJobs: () =>
+        Promise.resolve({
+          kind: "ok",
+          jobs: [
+            {
+              kind: "footage",
+              matchId: "m-1",
+              label: "Downloading footage",
+              state: "running",
+            },
+          ],
+          matchNames: new Map(),
+        }),
+    });
+    const controller = harness.getController();
+
+    await controller.onReady();
+    harness.getMainWindow()?.emitSessionEnd();
+
+    const exitCode = await harness.waitForExit();
+    expect(exitCode).toBe(0);
+    expect(harness.getFetchJobsCalls()).toBe(0);
+    expect(harness.quitDialogs).toEqual([]);
+    expect(harness.getSupervisorStopCalls()).toBe(1);
+  });
+
+  it("offers Restart server or Quit on unexpected backend exit and exits 1 on Quit", async () => {
+    const harness = createHarness({
+      confirmBackendCrash: () => Promise.resolve("quit"),
+    });
+    const controller = harness.getController();
+
+    await controller.onReady();
+    harness.setStderrLines(["Traceback (most recent call last):", "RuntimeError: duckdb crashed"]);
+
+    harness.getSupervisorOptions()?.onUnexpectedExit(42, null);
+
+    const exitCode = await harness.waitForExit();
+
+    expect(exitCode).toBe(1);
+    expect(harness.exitCodes).toEqual([1]);
+    expect(harness.getMainWindow()?.destroyed).toBe(true);
+    expect(harness.getMainWindow()?.destroyCount).toBe(1);
+    expect(harness.crashDialogs).toHaveLength(1);
+    expect(harness.crashDialogs[0]?.title).toBe("pb-tokei server stopped unexpectedly");
+    expect(harness.crashDialogs[0]?.message).toContain("exit code 42");
+    expect(harness.crashDialogs[0]?.detail).toContain("RuntimeError: duckdb crashed");
+    expect(harness.crashDialogs[0]?.detail).toContain("Log file: /tmp/pb-tokei/backend.log");
+    expect(harness.getSupervisorStopCalls()).toBe(1);
+    expect(harness.getLogCloseCalls()).toBe(1);
+  });
+
+  it("restarts the backend, reloads the main window, and stops the new supervisor on subsequent quit", async () => {
+    const harness = createHarness({
+      confirmBackendCrash: () => Promise.resolve("restart"),
+    });
+    const controller = harness.getController();
+
+    await controller.onReady();
+    const main = harness.getMainWindow();
+    expect(harness.supervisors).toHaveLength(1);
+
+    harness.supervisors[0]?.options.onUnexpectedExit(137, "SIGKILL");
+    await vi.waitFor(() => {
+      expect(main?.reloadCount).toBe(1);
+    });
+
+    expect(harness.crashDialogs).toHaveLength(1);
+    expect(harness.supervisors).toHaveLength(2);
+    expect(harness.supervisors[1]?.startCalls).toBe(1);
+    expect(main?.destroyed).toBe(false);
+    expect(harness.exitCodes).toEqual([]);
+
+    controller.handleBeforeQuit();
+    const exitCode = await harness.waitForExit();
+
+    expect(exitCode).toBe(0);
+    expect(harness.supervisors[0]?.stopCalls).toBe(0);
+    expect(harness.supervisors[1]?.stopCalls).toBe(1);
+    expect(harness.getLogCloseCalls()).toBe(1);
+  });
+
+  it("re-prompts Restart server or Quit when restart fails and exits 1 on Quit", async () => {
+    const choices: BackendCrashChoice[] = ["restart", "quit"];
+    const harness = createHarness({
+      startSupervisor: (index) => {
+        if (index === 1) {
+          return Promise.reject(
+            new BackendSupervisorError({
+              kind: "early_exit",
+              exitCode: 1,
+              signal: null,
+              stderrTail: ["Address already in use"],
+            }),
+          );
+        }
+        return Promise.resolve();
+      },
+      confirmBackendCrash: () => Promise.resolve(choices.shift() ?? "quit"),
+    });
+    const controller = harness.getController();
+
+    await controller.onReady();
+    harness.supervisors[0]?.options.onUnexpectedExit(1, null);
+
+    const exitCode = await harness.waitForExit();
+
+    expect(exitCode).toBe(1);
+    expect(harness.crashDialogs).toHaveLength(2);
+    expect(harness.crashDialogs[0]?.title).toBe("pb-tokei server stopped unexpectedly");
+    expect(harness.crashDialogs[1]?.title).toBe("pb-tokei server failed to start");
+    expect(harness.crashDialogs[1]?.detail).toContain("Address already in use");
+    expect(harness.getMainWindow()?.destroyed).toBe(true);
+    expect(harness.getLogCloseCalls()).toBe(1);
+  });
+
+  it("surfaces a crash dialog if the backend dies during a quit that the user cancels", async () => {
+    const quitDialogShown = createDeferred<void>();
+    const confirmJobsDeferred = createDeferred<QuitDialogChoice>();
+    const harness = createHarness({
+      fetchActiveJobs: () =>
+        Promise.resolve({
+          kind: "ok",
+          jobs: [
+            {
+              kind: "footage",
+              matchId: "m-1",
+              label: "Downloading footage",
+              state: "running",
+            },
+          ],
+          matchNames: new Map(),
+        }),
+      confirmQuitDialog: () => {
+        quitDialogShown.resolve();
+        return confirmJobsDeferred.promise;
+      },
+      confirmBackendCrash: () => Promise.resolve("quit"),
+    });
+    const controller = harness.getController();
+
+    await controller.onReady();
+
+    controller.handleBeforeQuit();
+    await quitDialogShown.promise;
+    expect(harness.quitDialogs).toHaveLength(1);
+
+    harness.supervisors[0]?.options.onUnexpectedExit(9, null);
+    expect(harness.crashDialogs).toEqual([]);
+
+    confirmJobsDeferred.resolve("cancel");
+
+    const exitCode = await harness.waitForExit();
+    expect(exitCode).toBe(1);
+    expect(harness.crashDialogs).toHaveLength(1);
+    expect(harness.crashDialogs[0]?.message).toContain("exit code 9");
+  });
+
+  it("tracks restarted backend state accurately when a concurrent quit is cancelled", async () => {
+    vi.useFakeTimers();
+    try {
+      const restartStarted = createDeferred<void>();
+      const restartDeferred = createDeferred<void>();
+      let confirmChoice: QuitDialogChoice = "cancel";
+      const harness = createHarness({
+        startSupervisor: (index) => {
+          if (index === 1) {
+            restartStarted.resolve();
+            return restartDeferred.promise;
+          }
+          return Promise.resolve();
+        },
+        confirmBackendCrash: () => Promise.resolve("restart"),
+        confirmQuitDialog: () => Promise.resolve(confirmChoice),
+      });
+      const controller = harness.getController();
+
+      await controller.onReady();
+      const main = harness.getMainWindow();
+      expect(main).not.toBeNull();
+      if (main !== null) {
+        main.blockedUnloadAttempts = 100;
+      }
+
+      harness.supervisors[0]?.options.onUnexpectedExit(1, null);
+      await restartStarted.promise;
+
+      controller.handleBeforeQuit();
+      await vi.advanceTimersByTimeAsync(250);
+
+      restartDeferred.resolve();
+      await vi.advanceTimersByTimeAsync(4_750);
+
+      expect(harness.quitDialogs).toHaveLength(1);
+      expect(harness.getFetchJobsCalls()).toBe(0);
+
+      confirmChoice = "quit_anyway";
+      if (main !== null) {
+        main.blockedUnloadAttempts = 0;
+      }
+      controller.handleBeforeQuit();
+      const exitCode = await harness.waitForExit();
+      expect(exitCode).toBe(0);
+      expect(harness.getFetchJobsCalls()).toBe(1);
+      expect(harness.supervisors[1]?.stopCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-prompts the crash dialog if Restart server is picked during a quit that gets cancelled", async () => {
+    vi.useFakeTimers();
+    try {
+      const firstCrashDialogShown = createDeferred<void>();
+      const firstCrashChoice = createDeferred<BackendCrashChoice>();
+      const secondCrashDialogShown = createDeferred<void>();
+      let crashPromptCount = 0;
+      const harness = createHarness({
+        confirmBackendCrash: () => {
+          crashPromptCount += 1;
+          if (crashPromptCount === 1) {
+            firstCrashDialogShown.resolve();
+            return firstCrashChoice.promise;
+          }
+          secondCrashDialogShown.resolve();
+          return Promise.resolve("quit");
+        },
+        confirmQuitDialog: () => Promise.resolve("cancel"),
+      });
+      const controller = harness.getController();
+
+      await controller.onReady();
+      const main = harness.getMainWindow();
+      expect(main).not.toBeNull();
+      if (main !== null) {
+        main.blockedUnloadAttempts = 100;
+      }
+
+      harness.supervisors[0]?.options.onUnexpectedExit(7, null);
+      await firstCrashDialogShown.promise;
+
+      controller.handleBeforeQuit();
+      await vi.advanceTimersByTimeAsync(250);
+
+      firstCrashChoice.resolve("restart");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.supervisors).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(4_750);
+      await secondCrashDialogShown.promise;
+
+      const exitCode = await harness.waitForExit();
+      expect(exitCode).toBe(1);
+      expect(harness.crashDialogs).toHaveLength(2);
+      expect(harness.quitDialogs).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts an open crash dialog when system shutdown arrives", async () => {
+    const crashDialogShown = createDeferred<void>();
+    let observedSignal: AbortSignal | undefined;
+    const harness = createHarness({
+      confirmBackendCrash: (_content, signal) => {
+        observedSignal = signal;
+        crashDialogShown.resolve();
+        return new Promise<BackendCrashChoice>((resolve) => {
+          signal.addEventListener("abort", () => resolve("quit"), { once: true });
+        });
+      },
+    });
+    const controller = harness.getController();
+
+    await controller.onReady();
+    harness.supervisors[0]?.options.onUnexpectedExit(1, null);
+    await crashDialogShown.promise;
+    expect(observedSignal?.aborted).toBe(false);
+
+    controller.handleSystemShutdown();
+    expect(observedSignal?.aborted).toBe(true);
+
+    const exitCode = await harness.waitForExit();
+    expect(exitCode).toBe(0);
+  });
+
+  it("loads appOrigin instead of calling reload when restarting after a crash before window reveal", async () => {
+    const initialLoadDeferred = createDeferred<void>();
+    let loadCalls = 0;
+    const harness = createHarness({
+      onMainLoadUrl: () => {
+        loadCalls += 1;
+        if (loadCalls === 1) {
+          return initialLoadDeferred.promise;
+        }
+        return Promise.resolve();
+      },
+      confirmBackendCrash: () => Promise.resolve("restart"),
+    });
+    const controller = harness.getController();
+
+    const readyPromise = controller.onReady();
+    await vi.waitFor(() => {
+      expect(harness.getMainWindow()).not.toBeNull();
+    });
+
+    const main = harness.getMainWindow();
+    harness.supervisors[0]?.options.onUnexpectedExit(1, null);
+    await vi.waitFor(() => {
+      expect(main?.loadedUrls).toEqual([`${APP_ORIGIN}/`, `${APP_ORIGIN}/`]);
+    });
+
+    expect(main?.reloadCount).toBe(0);
+    expect(harness.supervisors).toHaveLength(2);
+
+    initialLoadDeferred.resolve();
+    await readyPromise;
+  });
+
+  it("falls back to failStartup with no Restart prompt when backend crashes with no main window", async () => {
+    const mainLoadDeferred = createDeferred<void>();
+    const harness = createHarness({
+      onMainLoadUrl: () => mainLoadDeferred.promise,
+    });
+    const controller = harness.getController();
+
+    const readyPromise = controller.onReady();
+    await vi.waitFor(() => {
+      expect(harness.getMainWindow()).not.toBeNull();
+    });
+
+    const main = harness.getMainWindow();
+    if (main !== null) {
+      main.destroyed = true;
+    }
+
+    harness.supervisors[0]?.options.onUnexpectedExit(99, null);
+    const exitCode = await harness.waitForExit();
+
+    expect(exitCode).toBe(1);
+    expect(harness.crashDialogs).toEqual([]);
+    expect(harness.errorDialogs).toHaveLength(1);
+    expect(harness.errorDialogs[0]?.message).toContain("exit code 99");
+
+    mainLoadDeferred.resolve();
+    await readyPromise;
   });
 
   it("shuts down cleanly with exit 0 and no error dialog when user closes splash during startup", async () => {
@@ -565,6 +1129,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.exitCodes).toEqual([0]);
     expect(harness.errorDialogs).toEqual([]);
     expect(harness.getMainWindow()).toBeNull();
+    expect(harness.getFetchJobsCalls()).toBe(0);
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.getLogCloseCalls()).toBe(1);
   });
@@ -670,6 +1235,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     controller.handleSignal();
     const exitCode = await harness.waitForExit();
     expect(exitCode).toBe(0);
+    expect(harness.getFetchJobsCalls()).toBe(0);
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.getLogCloseCalls()).toBe(1);
   });
