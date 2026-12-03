@@ -447,6 +447,7 @@ export function Timeline({
       return;
     }
     if (drag.kind === "selection") {
+      // React Compiler 1.0 skips Timeline when this uses logical assignment.
       if (!drag.moved) drag.moved = movedFromPress(drag, event);
       return;
     }

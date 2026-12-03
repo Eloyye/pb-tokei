@@ -200,7 +200,11 @@ describe("Timeline wheel input", () => {
 
 function renderRallies(
   selection = NO_SELECTION,
-  { playback, segments }: { playback?: Playback; segments?: PlaySegment[] } = {},
+  {
+    playback,
+    segments,
+    readOnly = false,
+  }: { playback?: Playback; segments?: PlaySegment[]; readOnly?: boolean } = {},
 ) {
   const onSelectRally = vi.fn<TimelineRallies["onSelectRally"]>();
   const onMoveRallyEdge = vi.fn<NonNullable<TimelineRallies["onMoveRallyEdge"]>>();
@@ -227,9 +231,9 @@ function renderRallies(
       },
     ],
     onSelectRally,
-    onMoveRallyEdge,
+    onMoveRallyEdge: readOnly ? undefined : onMoveRallyEdge,
     onSelectEntry,
-    onMoveContact,
+    onMoveContact: readOnly ? undefined : onMoveContact,
     onFitRally: vi.fn<NonNullable<TimelineRallies["onFitRally"]>>(),
   };
   const timeline = renderTimeline(playback, { rallyLog: log, segments });
@@ -394,6 +398,23 @@ describe("Timeline middle-button pan", () => {
     expect(onPanningChange.mock.calls).toEqual([[true], [false]]);
     expect(ruler.hasPointerCapture(press.pointerId)).toBe(false);
     expect(onViewChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("Timeline Rally clip selection", () => {
+  it("selects a read-only Rally on click and ignores a drag back to its starting point", () => {
+    const { clip, onSelectRally } = renderRallies(NO_SELECTION, { readOnly: true });
+    const press = { pointerId: 1, clientX: 200, clientY: 10 };
+
+    fireEvent.pointerDown(clip, press);
+    fireEvent.pointerMove(clip, { ...press, clientX: 240 });
+    fireEvent.pointerMove(clip, press);
+    fireEvent.pointerUp(clip, press);
+    expect(onSelectRally).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(clip, press);
+    fireEvent.pointerUp(clip, press);
+    expect(onSelectRally).toHaveBeenCalledExactlyOnceWith(0, 0);
   });
 });
 
