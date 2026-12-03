@@ -298,14 +298,14 @@
   height: 5px;
   margin: 5px 0 3px;
   border-radius: 2px;
-  background: var(--line-2);
+  background: var(--report-track);
+  outline: 1px solid var(--line-2);
 }
 
 .report-rate-interval {
   position: absolute;
   inset-block: 0;
   background: var(--report-team, var(--accent));
-  opacity: 0.62;
 }
 
 .report-rate-tick {
@@ -314,13 +314,14 @@
   width: 2px;
   transform: translateX(-50%);
   background: var(--text);
+  box-shadow: 0 0 0 1px var(--panel);
 }
 
 .report-mix-track {
   display: flex;
+  gap: 1px;
   margin-bottom: 2px;
   border-radius: 2px;
-  background: var(--line-2);
 }
 
 .report-mix-track > span {
@@ -328,24 +329,25 @@
   min-width: 0;
   overflow: hidden;
   text-align: center;
-  background: var(--court);
+  background: var(--report-category-odd);
+  color: var(--on-solid);
   cursor: help;
 }
 
 .report-mix-track > span:nth-child(even) {
-  background: var(--seg-main);
+  background: var(--report-category-even);
 }
 
 .report-mix-track > span:is([data-category="advantage"], [data-category="won"]) {
-  background: #286855;
+  background: var(--report-advantage);
 }
 
 .report-mix-track > span:is([data-category="disadvantage"], [data-category="lost"]) {
-  background: #773d4a;
+  background: var(--report-disadvantage);
 }
 
 .report-mix-track > span[data-category="neutral"] {
-  background: #4a5665;
+  background: var(--report-neutral);
 }
 
 .report-segment-label {

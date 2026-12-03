@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SETTINGS, resetLayout, updateSettings, useSettings } from "../lib/settings";
+import { DEFAULT_SETTINGS, updateSettings, useSettings } from "../lib/settings";
 import { AppShell } from "./AppShell";
 import { rallyLogFileName } from "./rallyLog";
 
@@ -26,7 +26,7 @@ import { getRallyLog } from "../api/client";
 
 afterEach(() => {
   cleanup();
-  resetLayout();
+  updateSettings(() => DEFAULT_SETTINGS);
   localStorage.clear();
   vi.clearAllMocks();
 });
@@ -173,5 +173,22 @@ describe("AppShell", () => {
     expect(screen.getByRole("status").textContent).toBe(
       JSON.stringify({ panelSizes, courtLayout }),
     );
+  });
+
+  it("keeps the chosen theme when resetting layout and reopening Settings", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    const settings = await screen.findByRole("button", { name: "Settings" });
+    fireEvent.click(settings);
+    const theme = screen.getByRole<HTMLSelectElement>("combobox", { name: "Theme" });
+    expect(theme.value).toBe("dark");
+    expect(screen.getByRole("option", { name: "Follow system" })).toBeTruthy();
+    fireEvent.change(theme, { target: { value: "light" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
+    expect(theme.value).toBe("light");
+    fireEvent.click(screen.getByRole("button", { name: "Close Esc" }));
+    fireEvent.click(settings);
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Theme" }).value).toBe("light");
   });
 });

@@ -1,4 +1,3 @@
-/* Premiere-style editor (docs/annotation-ui.md). Dark only. */
 :root {
   color-scheme: dark;
   --app: #1a1a1a;
@@ -12,28 +11,116 @@
   --dim: #a2a2a2;
   --faint: #6c6c6c;
   --accent: #2d8ceb;
-  --accent-soft: rgb(45 140 235 / 20%);
+  --accent-fill: #1b67b2;
   --team-a: #2bb3a3;
   --team-b: #9b7cf6;
   --gender-m: #7ccfff;
   --gender-w: #ff829f;
   --gender-unknown: #f5df57;
   --warn: #e8a33d;
-  --warn-soft: rgb(232 163 61 / 16%);
   --fail: #ec4c56;
-  --fail-soft: rgb(236 76 86 / 16%);
+  --fail-fill: #b92239;
   --ok: #4cb26b;
-  --ok-soft: rgb(76 178 107 / 16%);
-  --video: #000000;
   --court: #24465a;
   --court-fc: #2b5469;
   --court-bc: #203f51;
   --court-line: #d7dee3;
+  --court-label: #b1c2cc;
+  --court-dot-edge: #121212;
+  --court-hitter: #ffffff;
   --surround: #1d2f38;
   --seg-main: #4b5d73;
   --seg-side: #6b5a3f;
+  --report-track: #4a4a4a;
+  --report-advantage: #286855;
+  --report-disadvantage: #773d4a;
+  --report-neutral: #4a5665;
+  --report-category-odd: #24465a;
+  --report-category-even: #4b5d73;
+  --on-team: #121212;
+  --on-pin: #ffffff;
+  --on-segment: #e2e2e2;
+  --gap-stripe: rgb(255 255 255 / 6%);
+  --shadow: rgb(0 0 0 / 55%);
+  --shadow-light: rgb(0 0 0 / 30%);
+  --backdrop: rgb(0 0 0 / 55%);
+  --on-solid: #ffffff;
+  --on-solid-border: rgb(255 255 255 / 35%);
+  --on-solid-soft: rgb(255 255 255 / 14%);
+  --video: #000000;
+  --media-text: #ffffff;
+  --media-muted: #d5dce3;
+  --media-accent: #83c8ff;
+  --media-warn: #ffc872;
+  --media-ok: #8cdda0;
+  --media-team-a: #2bb3a3;
+  --media-team-b: #9b7cf6;
+  --media-dot-ink: #121212;
+  --media-scrim: rgb(0 0 0 / 78%);
+  --media-shade: rgb(0 0 0 / 35%);
+  --media-shade-hover: rgb(0 0 0 / 25%);
+  --media-halo: rgb(18 18 18 / 85%);
+  --media-shadow: rgb(0 0 0 / 55%);
+  --media-box-border: rgb(226 226 226 / 55%);
+  --media-box-fill: rgb(255 255 255 / 4%);
+  --media-foot: rgb(226 226 226 / 75%);
+  --media-accent-soft: color-mix(in srgb, var(--media-accent) 20%, transparent);
   --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--app);
+  --accent-soft: color-mix(in srgb, var(--accent) 20%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 16%, transparent);
+  --fail-soft: color-mix(in srgb, var(--fail) 16%, transparent);
+  --ok-soft: color-mix(in srgb, var(--ok) 16%, transparent);
+  --team-a-soft: color-mix(in srgb, var(--team-a) 22%, transparent);
+  --team-b-soft: color-mix(in srgb, var(--team-b) 22%, transparent);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --app: #eef2f6;
+  --panel: #ffffff;
+  --header: #e8eef4;
+  --raised: #e2e9f1;
+  --hover: #d9e3ed;
+  --line: #b4c1cf;
+  --line-2: #6f7c89;
+  --text: #1a2836;
+  --dim: #435160;
+  --faint: #4c5967;
+  --accent: #095397;
+  --accent-fill: var(--accent);
+  --team-a: #005d55;
+  --team-b: #573482;
+  --gender-m: #0a5389;
+  --gender-w: #8e3158;
+  --gender-unknown: #6f4d06;
+  --warn: #714408;
+  --fail: #9e2639;
+  --fail-fill: var(--fail);
+  --ok: #185e33;
+  --court: #cfdee8;
+  --court-fc: #b7d3e1;
+  --court-bc: #e2ebf2;
+  --court-line: #304958;
+  --court-label: #304958;
+  --court-dot-edge: #ffffff;
+  --court-hitter: #202b3b;
+  --surround: #eff5f7;
+  --seg-main: #526b84;
+  --seg-side: #73552b;
+  --report-track: #c0cbd6;
+  --report-advantage: #2b7c6c;
+  --report-disadvantage: #a24f62;
+  --report-neutral: #64748b;
+  --report-category-odd: #416b83;
+  --report-category-even: #627590;
+  --on-team: #ffffff;
+  --on-segment: #ffffff;
+  --gap-stripe: rgb(26 40 54 / 7%);
+  --shadow: rgb(26 40 54 / 24%);
+  --shadow-light: rgb(26 40 54 / 16%);
+  --backdrop: rgb(26 40 54 / 44%);
 }
 
 * {
@@ -724,7 +811,7 @@ h1 {
   border-radius: 4px;
   background: var(--header);
   color: var(--text);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 30%);
+  box-shadow: 0 4px 14px var(--shadow-light);
 }
 
 .name-options button {
@@ -903,7 +990,7 @@ h1 {
   gap: 16px;
   margin-top: 28px;
   padding: 14px 16px;
-  border: 1px solid rgb(236 76 86 / 45%);
+  border: 1px solid color-mix(in srgb, var(--fail) 45%, transparent);
   border-radius: 4px;
   background: var(--fail-soft);
 }
@@ -920,9 +1007,9 @@ h1 {
 }
 
 .button.danger {
-  background: var(--fail);
-  border-color: var(--fail);
-  color: #ffffff;
+  background: var(--fail-fill);
+  border-color: var(--fail-fill);
+  color: var(--on-solid);
   font-weight: 600;
 }
 
@@ -931,7 +1018,7 @@ h1 {
 }
 
 .danger-dialog {
-  border-color: rgb(236 76 86 / 55%);
+  border-color: color-mix(in srgb, var(--fail) 55%, transparent);
 }
 
 .edit-dialog-body {
@@ -993,8 +1080,8 @@ h1 {
 }
 
 .statusbar .sb-reload:hover {
-  background: var(--fail);
-  color: #ffffff;
+  background: var(--fail-fill);
+  color: var(--on-solid);
 }
 
 @media (max-width: 650px) {
@@ -1274,24 +1361,25 @@ button.panel-tab {
   position: absolute;
   z-index: 2;
   padding: 3px 8px;
-  background: rgb(0 0 0 / 55%);
+  background: var(--media-scrim);
   border-radius: 2px;
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
+  color: var(--media-text);
 }
 
 .overlay-camera {
   top: 8px;
   left: 10px;
-  color: var(--dim);
+  color: var(--media-muted);
   font-family: var(--ui);
   font-size: 10px;
   letter-spacing: 0.08em;
 }
 
 .overlay-camera.off {
-  color: var(--warn);
+  color: var(--media-warn);
 }
 
 .overlay-frame {
@@ -1308,38 +1396,38 @@ button.panel-tab {
 
 .overlay-frame .frame small {
   margin-right: 4px;
-  color: var(--dim);
+  color: var(--media-muted);
   font-size: 10px;
   font-weight: 400;
   letter-spacing: 0.06em;
 }
 
 .overlay-frame .timecode {
-  color: var(--accent);
+  color: var(--media-accent);
   font-size: 11px;
 }
 
 .overlay-right {
   right: 10px;
   bottom: 8px;
-  color: var(--dim);
+  color: var(--media-muted);
   font-size: 11px;
   line-height: 1.5;
   text-align: right;
 }
 
 .overlay-right .speed {
-  color: var(--text);
+  color: var(--media-text);
   font-size: 13px;
   font-weight: 600;
 }
 
 .overlay-right .speed.slow {
-  color: var(--warn);
+  color: var(--media-warn);
 }
 
 .overlay-right .playing {
-  color: var(--ok);
+  color: var(--media-ok);
 }
 
 .goto {
@@ -1354,7 +1442,7 @@ button.panel-tab {
   background: var(--header);
   border: 1px solid var(--accent);
   border-radius: 4px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 50%);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 
 .goto label {
@@ -1552,9 +1640,9 @@ fieldset.transport-group {
 }
 
 .button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #ffffff;
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-solid);
   font-weight: 600;
 }
 
@@ -1619,7 +1707,7 @@ fieldset.transport-group {
   gap: 6px;
   padding: 10px 12px;
   background: var(--fail-soft);
-  border: 1px solid rgb(236 76 86 / 35%);
+  border: 1px solid color-mix(in srgb, var(--fail) 35%, transparent);
   border-radius: 4px;
 }
 
@@ -1816,7 +1904,7 @@ fieldset.transport-group {
   stroke: var(--court-line);
   stroke-width: 0.8;
   stroke-dasharray: 3 3;
-  opacity: 0.45;
+  opacity: 0.8;
 }
 
 .court .net {
@@ -1825,14 +1913,13 @@ fieldset.transport-group {
 }
 
 .court .label {
-  fill: var(--dim);
+  fill: var(--court-label);
   font: 9px var(--mono);
   pointer-events: none;
 }
 
 .court .zone-label {
-  fill: var(--court-line);
-  opacity: 0.35;
+  fill: var(--court-label);
   font: 600 8px var(--ui);
   letter-spacing: 0.1em;
   pointer-events: none;
@@ -1851,14 +1938,14 @@ fieldset.transport-group {
 }
 
 .court-player circle {
-  stroke: #121212;
+  stroke: var(--court-dot-edge);
   stroke-width: 1.8;
   /* Hollow (Unknown) dots too: the whole dot takes the pointer, not just its outline. */
   pointer-events: all;
 }
 
 .court-player text {
-  fill: #121212;
+  fill: var(--on-team);
   font: 700 8px var(--mono);
   pointer-events: none;
   user-select: none;
@@ -1872,8 +1959,8 @@ fieldset.transport-group {
   fill: var(--team-b);
 }
 
-.court-player.inferred {
-  opacity: 0.55;
+.court-player.inferred circle {
+  stroke-dasharray: 3 2;
 }
 
 .court-player.unknown circle {
@@ -1948,7 +2035,7 @@ fieldset.transport-group {
 }
 
 .monitor-landing .halo {
-  stroke: rgb(18 18 18 / 85%);
+  stroke: var(--media-halo);
   stroke-width: 5;
   stroke-linecap: round;
 }
@@ -1959,44 +2046,44 @@ fieldset.transport-group {
 }
 
 .monitor-landing.team-a .mark {
-  stroke: var(--team-a);
+  stroke: var(--media-team-a);
 }
 
 .monitor-landing.team-b .mark {
-  stroke: var(--team-b);
+  stroke: var(--media-team-b);
 }
 
 .monitor-landing.team-none .mark {
-  stroke: var(--text);
+  stroke: var(--media-text);
 }
 
 .player-box {
   position: absolute;
-  border: 1.5px dashed rgb(226 226 226 / 55%);
+  border: 1.5px dashed var(--media-box-border);
   border-radius: 2px;
-  background: rgb(255 255 255 / 4%);
+  background: var(--media-box-fill);
   pointer-events: none;
 }
 
 .player-box.team-a {
   border-style: solid;
-  border-color: var(--team-a);
-  background: rgb(43 179 163 / 8%);
+  border-color: var(--media-team-a);
+  background: color-mix(in srgb, var(--media-team-a) 8%, transparent);
 }
 
 .player-box.team-b {
   border-style: solid;
-  border-color: var(--team-b);
-  background: rgb(155 124 246 / 8%);
+  border-color: var(--media-team-b);
+  background: color-mix(in srgb, var(--media-team-b) 8%, transparent);
 }
 
 .player-box.selected {
-  box-shadow: 0 0 0 1px var(--accent);
+  box-shadow: 0 0 0 1px var(--media-accent);
 }
 
 .player-box.cropped {
   border-bottom-style: dotted;
-  border-bottom-color: var(--warn);
+  border-bottom-color: var(--media-warn);
 }
 
 .player-box-foot {
@@ -2005,7 +2092,7 @@ fieldset.transport-group {
   height: 6px;
   margin: -3px 0 0 -3px;
   border-radius: 50%;
-  background: rgb(226 226 226 / 75%);
+  background: var(--media-foot);
 }
 
 .player-dot {
@@ -2014,36 +2101,36 @@ fieldset.transport-group {
   height: 22px;
   margin: -11px 0 0 -11px;
   padding: 0;
-  border: 2px solid #121212;
+  border: 2px solid var(--media-dot-ink);
   border-radius: 50%;
-  color: #121212;
+  color: var(--media-dot-ink);
   font: 700 9px/1 var(--mono);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: grab;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 55%);
+  box-shadow: 0 1px 4px var(--media-shadow);
 }
 
 .player-dot.team-a {
-  background: var(--team-a);
+  background: var(--media-team-a);
 }
 
 .player-dot.team-b {
-  background: var(--team-b);
+  background: var(--media-team-b);
 }
 
 .player-dot.inferred {
-  opacity: 0.6;
+  border-style: dashed;
 }
 
 .player-dot.selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  border-color: var(--media-accent);
+  box-shadow: 0 0 0 2px var(--media-accent-soft);
 }
 
 .player-dot.anchored {
-  border-color: #ffffff;
+  border-color: var(--media-text);
 }
 
 .players-panel .players-badges {
@@ -2381,7 +2468,6 @@ fieldset.transport-group {
   fill: none;
   stroke: var(--court-line);
   stroke-width: 1;
-  opacity: 0.7;
 }
 
 .landmark-court .net {
@@ -2410,7 +2496,6 @@ fieldset.transport-group {
   fill: none;
   stroke: var(--faint);
   stroke-dasharray: 1.5 1.5;
-  opacity: 0.55;
 }
 
 .landmark-court .dot.flagged {
@@ -2510,7 +2595,7 @@ fieldset.transport-group {
   padding: 6px 8px;
   border: 1px solid var(--warn);
   border-radius: 3px;
-  background: rgb(232 163 61 / 10%);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
   color: var(--warn);
   font-size: 11px;
 }
@@ -2528,20 +2613,20 @@ fieldset.transport-group {
   right: 10px;
   padding: 3px 8px;
   border-radius: 2px;
-  background: rgb(0 0 0 / 70%);
+  background: var(--media-scrim);
   font: 600 10px var(--ui);
   letter-spacing: 0.06em;
   pointer-events: none;
 }
 
 .unmapped-banner {
-  border: 1px solid var(--warn);
-  color: var(--warn);
+  border: 1px solid var(--media-warn);
+  color: var(--media-warn);
 }
 
 .off-ref-banner {
-  border: 1px solid var(--accent);
-  color: var(--text);
+  border: 1px solid var(--media-accent);
+  color: var(--media-text);
 }
 
 .cal-keys {
@@ -2577,7 +2662,7 @@ fieldset.transport-group {
 
 .court-template polyline {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--media-accent);
   stroke-width: 1.5;
   opacity: 0.85;
 }
@@ -2604,7 +2689,7 @@ fieldset.transport-group {
     circle closest-side,
     transparent 0%,
     transparent 22%,
-    var(--accent) 46%,
+    var(--media-accent) 46%,
     transparent 100%
   );
   /* Static fallback used when animation is disabled under prefers-reduced-motion. */
@@ -2642,9 +2727,9 @@ fieldset.transport-group {
   height: 14px;
   margin: -7px 0 0 -7px;
   padding: 0;
-  border: 2px solid var(--text);
+  border: 2px solid var(--media-text);
   border-radius: 50%;
-  background: rgb(0 0 0 / 35%);
+  background: var(--media-shade);
   cursor: grab;
 }
 
@@ -2652,14 +2737,16 @@ fieldset.transport-group {
   position: absolute;
   top: -16px;
   left: 9px;
-  color: var(--text);
+  padding-inline: 2px;
+  border-radius: 2px;
+  background: var(--media-scrim);
+  color: var(--media-text);
   font: 600 10px var(--mono);
-  text-shadow: 0 0 3px #000;
 }
 
 .landmark-marker.selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  border-color: var(--media-accent);
+  box-shadow: 0 0 0 2px var(--media-accent-soft);
 }
 
 .landmark-marker.other-frame {
@@ -2667,16 +2754,16 @@ fieldset.transport-group {
 }
 
 .landmark-marker.flagged {
-  border-color: var(--warn);
+  border-color: var(--media-warn);
 }
 
 .loupe {
   position: absolute;
   z-index: 2;
   overflow: hidden;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--media-accent);
   border-radius: 2px;
-  background: #000;
+  background: var(--video);
   pointer-events: none;
 }
 
@@ -2690,7 +2777,7 @@ fieldset.transport-group {
 .loupe::after {
   content: "";
   position: absolute;
-  background: var(--accent);
+  background: var(--media-accent);
 }
 
 .loupe::before {
@@ -2711,9 +2798,11 @@ fieldset.transport-group {
   position: absolute;
   left: 4px;
   bottom: 3px;
-  color: var(--text);
+  padding-inline: 2px;
+  border-radius: 2px;
+  background: var(--media-scrim);
+  color: var(--media-text);
   font-size: 10px;
-  text-shadow: 0 0 3px #000;
 }
 
 /* --- Timeline ----------------------------------------------------------------------------- */
@@ -2730,7 +2819,7 @@ fieldset.transport-group {
   border: 1px solid var(--line-2);
   border-radius: 4px;
   background: var(--header);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 55%);
+  box-shadow: 0 4px 16px var(--shadow);
 }
 
 .context-menu button {
@@ -2800,7 +2889,7 @@ fieldset.transport-group {
   top: 1px;
   bottom: 1px;
   min-width: 2px;
-  background: rgb(45 140 235 / 10%);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   border: 1px solid var(--accent);
   border-radius: 2px;
 }
@@ -2887,7 +2976,7 @@ fieldset.transport-group {
   overflow: hidden;
   border: 0;
   border-radius: 2px;
-  color: var(--text);
+  color: var(--on-segment);
   font-size: 9px;
   letter-spacing: 0.06em;
   line-height: 12px;
@@ -2910,7 +2999,7 @@ fieldset.transport-group {
 }
 
 .seg.on {
-  box-shadow: inset 0 0 0 1px var(--text);
+  box-shadow: inset 0 0 0 1px var(--on-segment);
 }
 
 .seg.pending {
@@ -2939,10 +3028,10 @@ fieldset.transport-group {
   border-radius: 2px 2px 0 0;
   background: repeating-linear-gradient(
     -45deg,
-    rgb(232 163 61 / 55%),
-    rgb(232 163 61 / 55%) 3px,
-    rgb(232 163 61 / 20%) 3px,
-    rgb(232 163 61 / 20%) 6px
+    color-mix(in srgb, var(--warn) 55%, transparent),
+    color-mix(in srgb, var(--warn) 55%, transparent) 3px,
+    color-mix(in srgb, var(--warn) 20%, transparent) 3px,
+    color-mix(in srgb, var(--warn) 20%, transparent) 6px
   );
   outline: 1px solid var(--warn);
   pointer-events: none;
@@ -3120,11 +3209,11 @@ fieldset.transport-group {
   background: var(--panel);
   border: 1px solid var(--line-2);
   border-radius: 6px;
-  box-shadow: 0 12px 40px rgb(0 0 0 / 60%);
+  box-shadow: 0 12px 40px var(--shadow);
 }
 
 .sheet-card::backdrop {
-  background: rgb(0 0 0 / 55%);
+  background: var(--backdrop);
 }
 
 .sheet-card header {
@@ -3206,6 +3295,16 @@ fieldset.transport-group {
   gap: 8px 12px;
   margin-top: 8px;
   color: var(--dim);
+}
+
+.settings-theme-select {
+  min-width: 132px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
 }
 
 .button {
@@ -3474,7 +3573,7 @@ fieldset.transport-group {
 }
 
 .insp-row.cursor {
-  border-color: rgb(45 140 235 / 55%);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   background: var(--accent-soft);
 }
 
@@ -3633,7 +3732,7 @@ fieldset.transport-group {
   border: 1px solid var(--line-2);
   border-radius: 4px;
   background: var(--header);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 55%);
+  box-shadow: 0 4px 16px var(--shadow);
   color: var(--dim);
   font-size: 11px;
   line-height: 1.5;
@@ -4039,12 +4138,12 @@ fieldset.transport-group {
 
 .clip.team-a {
   border-color: var(--team-a);
-  background: rgb(43 179 163 / 22%);
+  background: var(--team-a-soft);
 }
 
 .clip.team-b {
   border-color: var(--team-b);
-  background: rgb(155 124 246 / 22%);
+  background: var(--team-b-soft);
 }
 
 .clip.open {
@@ -4070,7 +4169,7 @@ fieldset.transport-group {
   border: 0;
   border-radius: 3px;
   background: var(--faint);
-  color: #0e1114;
+  color: var(--on-pin);
   font: 600 10px/22px var(--mono);
   text-align: center;
   transform: translateX(-50%);
@@ -4094,6 +4193,7 @@ fieldset.transport-group {
 
 .pin.team-a {
   background: var(--team-a);
+  color: var(--on-team);
 }
 
 .pin.team-a::after {
@@ -4102,6 +4202,7 @@ fieldset.transport-group {
 
 .pin.team-b {
   background: var(--team-b);
+  color: var(--on-team);
 }
 
 .pin.team-b::after {
@@ -4109,7 +4210,7 @@ fieldset.transport-group {
 }
 
 .pin.inferred {
-  opacity: 0.7;
+  background-image: repeating-linear-gradient(135deg, transparent 0 4px, var(--gap-stripe) 4px 8px);
 }
 
 .pin.on {
@@ -4124,7 +4225,7 @@ fieldset.transport-group {
   padding: 0 5px;
   border: 1px dashed var(--dim);
   border-radius: 3px;
-  background: repeating-linear-gradient(135deg, transparent 0 4px, rgb(255 255 255 / 6%) 4px 8px);
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--gap-stripe) 4px 8px);
   color: var(--dim);
   font: 10px/18px var(--mono);
   white-space: nowrap;
@@ -4157,7 +4258,7 @@ fieldset.transport-group {
 }
 
 .overlay-right .rally-range {
-  color: var(--dim);
+  color: var(--media-muted);
   font-family: var(--mono);
 }
 
@@ -4167,7 +4268,7 @@ fieldset.transport-group {
 }
 
 .court-player.hitter circle {
-  stroke: #fff;
+  stroke: var(--court-hitter);
   stroke-width: 2.4;
 }
 
@@ -4193,7 +4294,6 @@ fieldset.transport-group {
   stroke: var(--text);
   stroke-dasharray: 2 3;
   stroke-width: 0.8;
-  opacity: 0.5;
   pointer-events: none;
 }
 

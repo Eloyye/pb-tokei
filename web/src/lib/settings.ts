@@ -13,14 +13,19 @@ export const SETTINGS_KEY = "pb-tokei:settings";
 const LEGACY_SIZES_KEY = "pb-tokei:panel-sizes";
 const LEGACY_COURT_KEY = "pb-tokei:court-layout";
 
+export const THEME_OPTIONS = { dark: "Dark", light: "Light", system: "Follow system" } as const;
+type Theme = keyof typeof THEME_OPTIONS;
+
 export interface Settings {
   readonly version: typeof VERSION;
+  readonly theme: Theme;
   readonly panelSizes: PanelSizes;
   readonly courtLayout: CourtLayout;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   version: VERSION,
+  theme: "dark",
   panelSizes: DEFAULT_SIZES,
   courtLayout: DEFAULT_COURT_LAYOUT,
 };
@@ -37,6 +42,10 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     return value as Record<string, unknown>;
   }
+}
+
+function isTheme(value: unknown): value is Theme {
+  return typeof value === "string" && Object.hasOwn(THEME_OPTIONS, value);
 }
 
 function readPanelSizes(value: unknown): PanelSizes {
@@ -70,6 +79,7 @@ function parseSettings(stored: string | null): Settings {
   if (record?.version !== VERSION) return DEFAULT_SETTINGS;
   return {
     version: VERSION,
+    theme: isTheme(record.theme) ? record.theme : DEFAULT_SETTINGS.theme,
     panelSizes: readPanelSizes(record.panelSizes),
     courtLayout: readCourtLayout(record.courtLayout),
   };
@@ -101,10 +111,10 @@ function migrateLayout(storage: Storage): Settings {
   if (sizes === null && court === null) return DEFAULT_SETTINGS;
 
   const migrated = {
-    version: VERSION,
+    ...DEFAULT_SETTINGS,
     panelSizes: readPanelSizes(parseJson(sizes)),
     courtLayout: readCourtLayout(parseJson(court)),
-  } as const;
+  };
   try {
     persistSettings(storage, migrated);
     storage.removeItem(LEGACY_SIZES_KEY);
@@ -167,6 +177,29 @@ export function updateSettings(update: (current: Settings) => Settings): void {
     // Changes still apply within this tab when storage is unavailable.
   }
   publish(settings);
+}
+
+export function setTheme(theme: string): void {
+  if (isTheme(theme)) {
+    updateSettings((settings) => (settings.theme === theme ? settings : { ...settings, theme }));
+  }
+}
+
+export function syncTheme(): () => void {
+  const systemLight = window.matchMedia("(prefers-color-scheme: light)");
+  const root = document.documentElement;
+  const apply = () => {
+    const { theme } = getSnapshot();
+    const resolved = theme === "system" ? (systemLight.matches ? "light" : "dark") : theme;
+    if (root.dataset.theme !== resolved) root.dataset.theme = resolved;
+  };
+  const unsubscribe = subscribe(apply);
+  systemLight.addEventListener("change", apply);
+  apply();
+  return () => {
+    systemLight.removeEventListener("change", apply);
+    unsubscribe();
+  };
 }
 
 export function resetLayout(): void {
