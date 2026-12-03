@@ -12,6 +12,7 @@ dependencies = [
     "boto3>=1.44.18",
     "duckdb>=2.0.0",
     "fastapi>=0.165.0",
+    "modal>=1.7.0",
     "numpy>=2.5.5",
     "opencv-python-headless>=5.1.0.95",
     "pillow>=11.0",

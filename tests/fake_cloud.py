@@ -7,19 +7,13 @@ run in CI. The fake platform runs each job through the real Vision Task entry po
 from __future__ import annotations
 
 import hashlib
-import tempfile
 import threading
 from dataclasses import dataclass
-from pathlib import Path
 
 from pb_tokei.player_vision import VisionBackend
 from pb_tokei.vision_tasks.platform import JobNotSucceededError, JobState, JobStatus
 from pb_tokei.vision_tasks.request import VisionTaskRequest
-from pb_tokei.vision_tasks.worker import cache_key, run_vision_task
-
-
-def result_key(request: VisionTaskRequest) -> str:
-    return f"results/{request.task_kind.value}/{cache_key(request)}"
+from pb_tokei.vision_tasks.stored import result_key, run_stored_task
 
 
 class FakeObjectStore:
@@ -40,6 +34,10 @@ class FakeObjectStore:
     def exists(self, key: str) -> bool:
         with self._lock:
             return key in self.objects
+
+    def delete(self, key: str) -> None:
+        with self._lock:
+            self.objects.pop(key, None)
 
     def start_multipart(self, key: str) -> str:
         with self._lock:
@@ -138,11 +136,7 @@ class FakeComputePlatform:
 
     def _run(self, job: _Job) -> JobStatus:
         try:
-            with tempfile.TemporaryDirectory() as tmp:
-                video = Path(tmp) / "range.mp4"
-                video.write_bytes(self._store.get(job.video_key))
-                payload = run_vision_task(job.request, video, backend=self._backend)
-            self._store.put(result_key(job.request), payload)
+            run_stored_task(self._store, job.request, job.video_key, backend=self._backend)
         except Exception as exc:
             return JobStatus(JobState.FAILED, f"{type(exc).__name__}: {exc}")
         return JobStatus(JobState.SUCCEEDED)

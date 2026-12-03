@@ -60,6 +60,11 @@ export type OperatorTime = Schemas["OperatorTimeOut"];
 export type OperatorSessionIn = Schemas["OperatorSessionIn"];
 export type CloudStorageSettings = Schemas["CloudStorageOut"];
 export type CloudStorageCredentials = Schemas["R2Config"];
+export type CloudGpu = Schemas["CloudGpuOut"];
+export type CloudWorker = Schemas["CloudWorkerOut"];
+export type CloudDeploy = Schemas["DeployOut"];
+export type ModalToken = Schemas["ModalTokenIn"];
+export type WorkerStorageKeys = Schemas["WorkerStorageIn"];
 
 export const STALE_MATCH_MESSAGE = "This Match was edited elsewhere; reload";
 
@@ -105,6 +110,37 @@ export async function saveCloudStorage(
 
 export async function removeCloudStorage(): Promise<CloudStorageSettings> {
   const { data, error, response } = await api.DELETE("/api/cloud-storage");
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function getCloudGpu(signal?: AbortSignal): Promise<CloudGpu> {
+  const { data, error, response } = await api.GET("/api/cloud-gpu", { signal });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+/** Asks Modal for the worker Secret and the deployed version; takes seconds on a cold worker. */
+export async function getCloudWorker(signal?: AbortSignal): Promise<CloudWorker> {
+  const { data, error, response } = await api.GET("/api/cloud-gpu/worker", { signal });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function saveModalToken(body: ModalToken): Promise<CloudGpu> {
+  const { data, error, response } = await api.PUT("/api/cloud-gpu/modal-token", { body });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function saveWorkerStorage(body: WorkerStorageKeys): Promise<CloudWorker> {
+  const { data, error, response } = await api.PUT("/api/cloud-gpu/worker-storage", { body });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function deployCloudWorker(): Promise<CloudDeploy> {
+  const { data, error, response } = await api.POST("/api/cloud-gpu/deploy");
   if (data === undefined) throw apiError(response, error);
   return data;
 }

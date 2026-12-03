@@ -27,6 +27,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from pb_tokei.annotate.cloud_gpu_settings import Deployer
+from pb_tokei.annotate.cloud_gpu_settings import router as cloud_gpu_router
 from pb_tokei.annotate.cloud_settings import router as cloud_settings_router
 from pb_tokei.annotate.footage_jobs import (
     FetchFootageIn,
@@ -1087,16 +1089,21 @@ def create_app(
         player_backend_factory=player_backend_factory,
     )
 
+    cloud_deployer = Deployer()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         try:
             yield
         finally:
+            cloud_deployer.close()
             rally_logs.close()
 
     app = FastAPI(title="pb-tokei annotate", lifespan=lifespan)
     app.state.rally_logs = rally_logs
+    app.state.cloud_deployer = cloud_deployer
     app.include_router(cloud_settings_router)
+    app.include_router(cloud_gpu_router)
 
     # Reject cross-site mutating requests (POST, PUT, DELETE, PATCH) from other pages open in the
     # browser. Added before TrustedHostMiddleware so Host is checked outermost first.

@@ -130,12 +130,10 @@ class R2ObjectStore:
     @classmethod
     def from_settings(cls) -> R2ObjectStore:
         _, config = load_r2_config()
-        return cls._from_config(config)
+        return cls.from_config(config)
 
     @classmethod
-    def _from_config(
-        cls, config: R2Config, *, client_config: Config | None = None
-    ) -> R2ObjectStore:
+    def from_config(cls, config: R2Config, *, client_config: Config | None = None) -> R2ObjectStore:
         client = boto3.client(
             "s3",
             endpoint_url=f"https://{config.account_id}.r2.cloudflarestorage.com",
@@ -149,7 +147,7 @@ class R2ObjectStore:
     @classmethod
     def check_bucket(cls, config: R2Config) -> None:
         try:
-            store = cls._from_config(config, client_config=_BUCKET_CHECK_CONFIG)
+            store = cls.from_config(config, client_config=_BUCKET_CHECK_CONFIG)
             store._client.head_bucket(Bucket=store._bucket)
         except BotoCoreError, ClientError:
             raise R2ConnectionError(
@@ -177,6 +175,9 @@ class R2ObjectStore:
                 return False
             raise
         return True
+
+    def delete(self, key: str) -> None:
+        self._client.delete_object(Bucket=self._bucket, Key=key)
 
     def start_multipart(self, key: str) -> str:
         response = self._client.create_multipart_upload(Bucket=self._bucket, Key=key)

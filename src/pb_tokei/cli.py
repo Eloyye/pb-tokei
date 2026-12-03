@@ -209,6 +209,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compute device for person detection and pose estimation (default: auto).",
     )
 
+    cloud = subparsers.add_parser(
+        "cloud", help="Deploy and check the cloud GPU worker for Vision Tasks (Modal)."
+    )
+    cloud_commands = cloud.add_subparsers(dest="cloud_command", required=True)
+    cloud_commands.add_parser(
+        "deploy", help="Build and deploy the worker to Modal (needs the worker's R2 Secret)."
+    ).set_defaults(handler=_cloud_deploy)
+    cloud_commands.add_parser(
+        "status", help="Show the Modal account, worker Secret and deployed worker version."
+    ).set_defaults(handler=_cloud_status)
+    smoke = cloud_commands.add_parser(
+        "smoke",
+        help="Track one short range on the cloud worker and compare it with a local run.",
+    )
+    smoke.add_argument("video", type=Path, help="A converted (.60fps.mp4) video.")
+    smoke.add_argument("--start", type=int, required=True, help="First frame of the range.")
+    smoke.add_argument("--end", type=int, required=True, help="Last frame of the range.")
+    smoke.set_defaults(handler=_cloud_smoke)
+
     dev = subparsers.add_parser("dev", help="Maintain this development checkout.")
     dev_commands = dev.add_subparsers(dest="dev_command", required=True)
     update = dev_commands.add_parser(
@@ -267,6 +286,8 @@ def main(
         return _run_track(args, parser=parser, backend=player_backend)
     if args.command == "dev":
         return args.handler(run=run)
+    if args.command == "cloud":
+        return args.handler(args, backend=player_backend)
 
     parser.error(f"Unknown command: {args.command}")
 
@@ -850,3 +871,99 @@ def _run_dev_update(*, run: CommandRunner | None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+_DEPLOY_HINT = "Run `pb-tokei cloud deploy`."
+
+
+def _cloud_setup_error() -> str | None:
+    from pb_tokei.cloud import modal_client
+
+    if modal_client.modal_profile() is None:
+        return "No Modal token. Add one in Settings > Cloud GPU, or run `modal token new`."
+    if not modal_client.worker_storage_saved():
+        return (
+            f"The worker's R2 key is not in Modal (Secret {modal_client.WORKER_SECRET}). "
+            "Save it in Settings > Cloud GPU."
+        )
+    return None
+
+
+def _cloud_deploy(_args: argparse.Namespace, *, backend: VisionBackend | None = None) -> int:
+    from pb_tokei.cloud import modal_client
+
+    try:
+        if (error := _cloud_setup_error()) is not None:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        version = modal_client.deploy()
+    except modal_client.ModalError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Deployed {modal_client.APP_NAME} ({modal_client.version_tag(version)}).")
+    return 0
+
+
+def _cloud_status(_args: argparse.Namespace, *, backend: VisionBackend | None = None) -> int:
+    from pb_tokei.cloud import modal_client
+    from pb_tokei.vision_tasks.stored import worker_version
+
+    profile = modal_client.modal_profile()
+    print(f"Modal profile:  {profile or 'none'}")
+    if profile is None:
+        return 1
+    try:
+        saved = modal_client.worker_storage_saved()
+        print(f"Worker R2 key:  {'saved in Modal' if saved else 'missing'}")
+        deployed = modal_client.deployed_version()
+    except modal_client.ModalError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    expected = worker_version()
+    print(f"Local worker:   {modal_client.version_tag(expected)}")
+    if deployed is None:
+        print(f"Deployed:       none. {_DEPLOY_HINT}")
+        return 1
+    print(f"Deployed:       {modal_client.version_tag(deployed)}")
+    if deployed != expected:
+        print(f"The deployed worker is out of date. {_DEPLOY_HINT}")
+        return 1
+    return 0 if saved else 1
+
+
+def _cloud_smoke(args: argparse.Namespace, *, backend: VisionBackend | None = None) -> int:
+    import tempfile
+
+    from pb_tokei.cloud import modal_client
+    from pb_tokei.cloud.r2 import R2ObjectStore
+    from pb_tokei.cloud.smoke import SmokeError, run_smoke
+    from pb_tokei.vision_tasks.stored import worker_version
+
+    try:
+        deployed = modal_client.deployed_version()
+        if deployed != worker_version():
+            state = "not deployed" if deployed is None else "out of date"
+            print(f"error: The cloud worker is {state}. {_DEPLOY_HINT}", file=sys.stderr)
+            return 1
+        store = R2ObjectStore.from_settings()
+        with tempfile.TemporaryDirectory(prefix="pb-tokei-smoke-") as clips:
+            result = run_smoke(
+                args.video,
+                args.start,
+                args.end,
+                store=store,
+                platform=modal_client.ModalComputePlatform(store),
+                clips_dir=Path(clips),
+                local_backend=backend,
+                on_status=lambda line: print(line, file=sys.stderr),
+            )
+    except (modal_client.ModalError, SmokeError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    c = result.comparison
+    print(
+        f"Cloud: {result.remote_seconds:.1f} s. Detections: {c.local} local, {c.remote} cloud, "
+        f"{c.matched} matched ({c.match_rate:.1%}), largest box difference {c.max_box_error:.4f}."
+    )
+    print("PASS" if c.passed else "FAIL: the cloud and local detections differ.")
+    return 0 if c.passed else 1

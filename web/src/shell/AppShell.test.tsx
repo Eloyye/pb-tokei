@@ -24,6 +24,11 @@ vi.mock("../api/client", async (importOriginal) => {
     getMatch: vi.fn<typeof actual.getMatch>(),
     saveCloudStorage: vi.fn<typeof actual.saveCloudStorage>(),
     removeCloudStorage: vi.fn<typeof actual.removeCloudStorage>(),
+    getCloudGpu: vi.fn<typeof actual.getCloudGpu>().mockResolvedValue({
+      modal_profile: null,
+      storage_ready: false,
+      deploy: { state: "idle", log: [] },
+    }),
   };
 });
 

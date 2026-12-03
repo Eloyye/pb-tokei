@@ -22,23 +22,29 @@ from pb_tokei.cloud.r2 import (
 )
 
 
-class _CloudSettingsRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handle_request = super().get_route_handler()
+def secret_settings_route(invalid_input: str) -> type[APIRoute]:
+    """A route class for write-only secrets: never cached, and a bad request body gets
+    `invalid_input` as its message without echoing what was sent."""
 
-        async def handle_cloud_settings(request: Request) -> Response:
-            try:
-                response = await handle_request(request)
-            except RequestValidationError:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Enter the 32-character account ID, bucket name, and both R2 keys.",
-                    headers={"Cache-Control": "no-store"},
-                ) from None
-            response.headers["Cache-Control"] = "no-store"
-            return response
+    class SecretSettingsRoute(APIRoute):
+        def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+            handle_request = super().get_route_handler()
 
-        return handle_cloud_settings
+            async def handle_secret_settings(request: Request) -> Response:
+                try:
+                    response = await handle_request(request)
+                except RequestValidationError:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=invalid_input,
+                        headers={"Cache-Control": "no-store"},
+                    ) from None
+                response.headers["Cache-Control"] = "no-store"
+                return response
+
+            return handle_secret_settings
+
+    return SecretSettingsRoute
 
 
 class CloudStorageOut(BaseModel):
@@ -52,7 +58,9 @@ class CloudStorageErrorOut(BaseModel):
 
 router = APIRouter(
     prefix="/api/cloud-storage",
-    route_class=_CloudSettingsRoute,
+    route_class=secret_settings_route(
+        "Enter the 32-character account ID, bucket name, and both R2 keys."
+    ),
     responses={500: {"model": CloudStorageErrorOut}},
 )
 
