@@ -228,6 +228,50 @@ describe("BackendSupervisor", () => {
     await expect(waitForProcessDead(grandchildPid)).resolves.toBe(true);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "escalates to process-group SIGKILL when leader exits on SIGTERM but grandchild ignores it",
+    async () => {
+      const dir = makeTempDir();
+      const port = await allocateFreePort();
+      const grandchildPidFile = path.join(dir, "grandchild.pid");
+
+      const supervisor = new BackendSupervisor({
+        command: process.execPath,
+        args: [
+          FAKE_BACKEND_PATH,
+          "--mode",
+          "leader-exits-grandchild-ignores-sigterm",
+          "--port",
+          String(port),
+          "--grandchild-pid-file",
+          grandchildPidFile,
+        ],
+        cwd: dir,
+        port,
+        pollIntervalMs: 25,
+        startupTimeoutMs: 5_000,
+        gracePeriodMs: 250,
+      });
+      supervisors.push(supervisor);
+
+      await supervisor.start();
+
+      const leaderPid = requirePid(supervisor.pid);
+      const grandchildPid = Number(fs.readFileSync(grandchildPidFile, "utf8").trim());
+      expect(Number.isInteger(grandchildPid)).toBe(true);
+      expect(isProcessAlive(grandchildPid)).toBe(true);
+
+      const stopStart = Date.now();
+      await supervisor.stop();
+      const elapsedMs = Date.now() - stopStart;
+
+      expect(elapsedMs).toBeGreaterThanOrEqual(200);
+      expect(supervisor.state).toEqual({ kind: "stopped" });
+      expect(isProcessAlive(leaderPid)).toBe(false);
+      expect(isProcessAlive(grandchildPid)).toBe(false);
+    },
+  );
+
   it("rejects with early_exit and captures the last 20 stderr lines when backend crashes at startup", async () => {
     const dir = makeTempDir();
     const port = await allocateFreePort();

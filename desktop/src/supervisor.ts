@@ -9,6 +9,8 @@ export const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 export const DEFAULT_GRACE_PERIOD_MS = 10_000;
 
 const CLOSE_DRAIN_FALLBACK_MS = 250;
+const PROCESS_GROUP_POLL_INTERVAL_MS = 25;
+const POST_KILL_FALLBACK_MS = 2_000;
 
 export type SupervisorError =
   | {
@@ -92,6 +94,18 @@ function formatSupervisorErrorMessage(detail: SupervisorError): string {
 
 function hasErrnoCode(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
+}
+
+function isPosixProcessGroupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error: unknown) {
+    if (hasErrnoCode(error) && error.code === "ESRCH") {
+      return false;
+    }
+    return true;
+  }
 }
 
 function sendPosixSignal(child: ChildProcess, pid: number, signal: NodeJS.Signals): void {
@@ -486,20 +500,46 @@ export class BackendSupervisor {
       let done = false;
       let graceTimer: NodeJS.Timeout | undefined;
       let closeFallbackTimer: NodeJS.Timeout | undefined;
+      let groupPollTimer: NodeJS.Timeout | undefined;
+      let postKillFallbackTimer: NodeJS.Timeout | undefined;
+
+      const clearGraceTimer = (): void => {
+        if (graceTimer !== undefined) {
+          clearTimeout(graceTimer);
+          graceTimer = undefined;
+        }
+      };
+
+      const clearCloseFallbackTimer = (): void => {
+        if (closeFallbackTimer !== undefined) {
+          clearTimeout(closeFallbackTimer);
+          closeFallbackTimer = undefined;
+        }
+      };
+
+      const clearGroupPollTimer = (): void => {
+        if (groupPollTimer !== undefined) {
+          clearInterval(groupPollTimer);
+          groupPollTimer = undefined;
+        }
+      };
+
+      const clearPostKillFallbackTimer = (): void => {
+        if (postKillFallbackTimer !== undefined) {
+          clearTimeout(postKillFallbackTimer);
+          postKillFallbackTimer = undefined;
+        }
+      };
 
       const finish = (): void => {
         if (done) {
           return;
         }
         done = true;
-        if (graceTimer !== undefined) {
-          clearTimeout(graceTimer);
-          graceTimer = undefined;
-        }
-        if (closeFallbackTimer !== undefined) {
-          clearTimeout(closeFallbackTimer);
-          closeFallbackTimer = undefined;
-        }
+        clearGraceTimer();
+        clearCloseFallbackTimer();
+        clearGroupPollTimer();
+        clearPostKillFallbackTimer();
         child.off("exit", onExit);
         child.off("close", onClose);
         if (child.stdin !== null && !child.stdin.destroyed) {
@@ -510,50 +550,109 @@ export class BackendSupervisor {
         resolve();
       };
 
+      const pid = child.pid;
+      const isPosix = this.platform !== "win32";
+      let childExited = child.exitCode !== null || child.signalCode !== null;
+      let streamsDrained = childExited;
+
+      const ensureGroupPoll = (): void => {
+        if (done || groupPollTimer !== undefined || pid === undefined) {
+          return;
+        }
+        groupPollTimer = setInterval(() => {
+          checkPosixCompletion();
+        }, PROCESS_GROUP_POLL_INTERVAL_MS);
+      };
+
+      const checkPosixCompletion = (): void => {
+        if (done || !childExited || pid === undefined) {
+          return;
+        }
+        if (!isPosixProcessGroupAlive(pid)) {
+          clearGraceTimer();
+          clearGroupPollTimer();
+          if (streamsDrained) {
+            finish();
+          }
+          return;
+        }
+        ensureGroupPoll();
+      };
+
       const onClose = (): void => {
-        finish();
+        childExited = true;
+        streamsDrained = true;
+        clearCloseFallbackTimer();
+        if (!isPosix) {
+          finish();
+          return;
+        }
+        checkPosixCompletion();
       };
 
       const onExit = (): void => {
-        if (graceTimer !== undefined) {
-          clearTimeout(graceTimer);
-          graceTimer = undefined;
+        childExited = true;
+        if (!isPosix) {
+          clearGraceTimer();
+          closeFallbackTimer = setTimeout(finish, CLOSE_DRAIN_FALLBACK_MS);
+          return;
         }
-        closeFallbackTimer = setTimeout(finish, CLOSE_DRAIN_FALLBACK_MS);
+        closeFallbackTimer = setTimeout(() => {
+          closeFallbackTimer = undefined;
+          streamsDrained = true;
+          checkPosixCompletion();
+        }, CLOSE_DRAIN_FALLBACK_MS);
+        checkPosixCompletion();
       };
 
-      if (child.exitCode !== null || child.signalCode !== null) {
-        finish();
-        return;
-      }
-
-      child.once("close", onClose);
-      child.once("exit", onExit);
-
-      if (child.stdin !== null && !child.stdin.destroyed) {
-        child.stdin.end();
-      }
-
-      const pid = child.pid;
       if (pid === undefined) {
         finish();
         return;
       }
 
-      if (this.platform !== "win32") {
+      if (childExited && (!isPosix || !isPosixProcessGroupAlive(pid))) {
+        finish();
+        return;
+      }
+
+      if (!childExited) {
+        child.once("close", onClose);
+        child.once("exit", onExit);
+
+        if (child.stdin !== null && !child.stdin.destroyed) {
+          child.stdin.end();
+        }
+      }
+
+      if (isPosix) {
         sendPosixSignal(child, pid, "SIGTERM");
+        if (childExited) {
+          ensureGroupPoll();
+        }
       }
 
       graceTimer = setTimeout(() => {
         graceTimer = undefined;
-        if (done || child.exitCode !== null || child.signalCode !== null) {
+        if (done) {
           return;
         }
-        if (this.platform === "win32") {
+        const childStillAlive = child.exitCode === null && child.signalCode === null;
+        if (!isPosix) {
+          if (!childStillAlive) {
+            return;
+          }
           void Promise.resolve(this.killWindowsTree(pid)).catch(() => {});
-        } else {
-          sendPosixSignal(child, pid, "SIGKILL");
+          return;
         }
+
+        if (!childStillAlive && !isPosixProcessGroupAlive(pid)) {
+          checkPosixCompletion();
+          return;
+        }
+
+        sendPosixSignal(child, pid, "SIGKILL");
+        ensureGroupPoll();
+        postKillFallbackTimer = setTimeout(finish, POST_KILL_FALLBACK_MS);
       }, this.gracePeriodMs);
     });
 

@@ -6,6 +6,7 @@ import {
   checkFrontEndFresh,
   classifySupervisorError,
   formatStartupDialog,
+  formatUnexpectedExitDialog,
   frontEndCheckToStartupFailure,
 } from "./startup.js";
 
@@ -190,5 +191,37 @@ describe("formatStartupDialog", () => {
     expect(dialog.message).toContain("exit code 3");
     expect(dialog.detail).toContain("line 1\nline 2");
     expect(dialog.detail).toContain("/tmp/pb-tokei/backend.log");
+  });
+});
+
+describe("formatUnexpectedExitDialog", () => {
+  it("formats exit code, last 20 stderr lines, and log file path", () => {
+    const stderrTail = Array.from({ length: 25 }, (_, index) => `err-${index + 1}`);
+    const dialog = formatUnexpectedExitDialog({
+      exitCode: 42,
+      signal: null,
+      stderrTail,
+      logFilePath: "/tmp/pb-tokei/backend.log",
+    });
+
+    expect(dialog.title).toBe("pb-tokei server stopped unexpectedly");
+    expect(dialog.message).toContain("exit code 42");
+    expect(dialog.detail).not.toContain("err-5\n");
+    expect(dialog.detail).toContain("err-6");
+    expect(dialog.detail).toContain("err-25");
+    expect(dialog.detail).toContain("Log file: /tmp/pb-tokei/backend.log");
+  });
+
+  it("formats signal exits when no exit code is present", () => {
+    const dialog = formatUnexpectedExitDialog({
+      exitCode: null,
+      signal: "SIGSEGV",
+      stderrTail: [],
+      logFilePath: "/tmp/pb-tokei/backend.log",
+    });
+
+    expect(dialog.title).toBe("pb-tokei server stopped unexpectedly");
+    expect(dialog.message).toContain("signal SIGSEGV");
+    expect(dialog.detail).toBe("Log file: /tmp/pb-tokei/backend.log");
   });
 });

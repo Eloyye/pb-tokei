@@ -3,7 +3,7 @@ import path from "node:path";
 
 export const DEFAULT_DESKTOP_PORT = 8765;
 export const APP_HOST = "127.0.0.1";
-export const APP_ORIGIN = "http://127.0.0.1:8765";
+export const APP_ORIGIN = `http://${APP_HOST}:${DEFAULT_DESKTOP_PORT}`;
 
 export type DesktopArgsResult =
   | { readonly kind: "ok"; readonly dbPath: string | null }

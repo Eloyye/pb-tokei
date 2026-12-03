@@ -92,7 +92,10 @@ if (mode === "healthy") {
     );
 
     const waitForGrandchild = () => {
-      if (fs.existsSync(grandchildPidFile)) {
+      if (
+        fs.existsSync(grandchildPidFile) &&
+        fs.readFileSync(grandchildPidFile, "utf8").trim().length > 0
+      ) {
         startHealthServer();
         return;
       }
@@ -102,6 +105,42 @@ if (mode === "healthy") {
   } else {
     startHealthServer();
   }
+} else if (mode === "leader-exits-grandchild-ignores-sigterm") {
+  if (grandchildPidFile === undefined) {
+    process.stderr.write(
+      "leader-exits-grandchild-ignores-sigterm requires --grandchild-pid-file\n",
+    );
+    process.exit(2);
+  }
+
+  spawn(
+    process.execPath,
+    [process.argv[1], "--mode", "grandchild", "--grandchild-pid-file", grandchildPidFile],
+    {
+      stdio: "ignore",
+      detached: false,
+    },
+  );
+
+  let server = null;
+  process.on("SIGTERM", () => {
+    if (server !== null) {
+      server.close();
+    }
+    process.exit(0);
+  });
+
+  const waitForGrandchild = () => {
+    if (
+      fs.existsSync(grandchildPidFile) &&
+      fs.readFileSync(grandchildPidFile, "utf8").trim().length > 0
+    ) {
+      server = startHealthServer();
+      return;
+    }
+    setTimeout(waitForGrandchild, 10);
+  };
+  waitForGrandchild();
 } else if (mode === "crash") {
   const count = Number(getFlag("--stderr-lines") ?? "25");
   const exitCode = Number(getFlag("--exit-code") ?? "7");

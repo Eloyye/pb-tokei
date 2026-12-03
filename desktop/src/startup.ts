@@ -39,6 +39,13 @@ export interface StartupDialogContent {
   readonly detail: string;
 }
 
+export interface UnexpectedExitInfo {
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly stderrTail: readonly string[];
+  readonly logFilePath?: string;
+}
+
 function hasErrnoCode(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
 }
@@ -166,15 +173,16 @@ export function frontEndCheckToStartupFailure(
   }
 }
 
+function formatExitReason(exitCode: number | null, signal: NodeJS.Signals | null): string {
+  return signal !== null ? `signal ${signal}` : `exit code ${exitCode ?? "unknown"}`;
+}
+
 function summarizeBackendError(error: SupervisorError): string {
   switch (error.kind) {
     case "spawn_failed":
       return `Could not start the annotation server: ${error.message}`;
     case "early_exit": {
-      const reason =
-        error.signal !== null
-          ? `signal ${error.signal}`
-          : `exit code ${error.exitCode ?? "unknown"}`;
+      const reason = formatExitReason(error.exitCode, error.signal);
       return `The annotation server exited during startup (${reason}).`;
     }
     case "health_timeout": {
@@ -188,6 +196,23 @@ function summarizeBackendError(error: SupervisorError): string {
       return exhaustive;
     }
   }
+}
+
+export function formatUnexpectedExitDialog(info: UnexpectedExitInfo): StartupDialogContent {
+  const reason = formatExitReason(info.exitCode, info.signal);
+  const tailLines = info.stderrTail.slice(-DEFAULT_STDERR_TAIL_LINES);
+  const detailParts: string[] = [];
+  if (tailLines.length > 0) {
+    detailParts.push(tailLines.join("\n"));
+  }
+  if (info.logFilePath !== undefined) {
+    detailParts.push(`Log file: ${info.logFilePath}`);
+  }
+  return {
+    title: "pb-tokei server stopped unexpectedly",
+    message: `The annotation server stopped unexpectedly (${reason}).`,
+    detail: detailParts.join("\n\n"),
+  };
 }
 
 export function formatStartupDialog(failure: StartupFailure): StartupDialogContent {
