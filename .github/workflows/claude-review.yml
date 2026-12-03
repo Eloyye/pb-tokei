@@ -51,10 +51,6 @@ jobs:
                giving each the PR number and the list of changed files:
                security-reviewer, correctness-reviewer,
                maintainability-reviewer, test-reviewer.
-               Run every Task call in the foreground (never
-               run_in_background) and wait until all four have returned.
-               This run ends when your turn ends, so a reviewer still
-               running then is lost.
             3. When they return, merge their findings: drop duplicates, and
                drop anything you cannot confirm by reading the code yourself.
                Do not report style issues that ruff already enforces.
@@ -65,7 +61,6 @@ jobs:
             5. Post one summary comment with `gh pr comment`: a one-line
                verdict, then a short section per dimension (write "No issues
                found" where that is true). Keep it brief.
-            Do not end your turn before step 5's summary comment is posted.
           claude_args: |
             --model claude-opus-5-5
             --allowedTools "Task,Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(git diff:*),Bash(git log:*),mcp__github_inline_comment__create_inline_comment"
