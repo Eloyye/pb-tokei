@@ -335,6 +335,8 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
     JSON.stringify({
       version: 1,
       theme: "light",
+      palette: "high-contrast",
+      colourOverrides: { "team-a": "#123456" },
       panelSizes: { side: 380, bottom: 250, rallies: 355 },
       courtLayout: { swapped: false, orientation: { main: "horizontal", side: "horizontal" } },
     }),
@@ -356,6 +358,8 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
     expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null")).toEqual({
       version: 1,
       theme: "light",
+      palette: "high-contrast",
+      colourOverrides: { "team-a": "#123456" },
       panelSizes: { side: 380, bottom: 250, rallies: 360 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
     });

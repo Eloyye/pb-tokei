@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { isHexColour, readableInk } from "./colours";
 import {
   clampSize,
   type CourtLayout,
@@ -15,10 +16,22 @@ const LEGACY_COURT_KEY = "pb-tokei:court-layout";
 
 export const THEME_OPTIONS = { dark: "Dark", light: "Light", system: "Follow system" } as const;
 type Theme = keyof typeof THEME_OPTIONS;
+export const PALETTE_OPTIONS = {
+  default: "Default",
+  "high-contrast": "High contrast",
+  "colour-blind-safe": "Colour-blind safe",
+} as const;
+type Palette = keyof typeof PALETTE_OPTIONS;
+
+export const COLOUR_TARGETS = ["team-a", "team-b", "accent"] as const;
+type ColourTarget = (typeof COLOUR_TARGETS)[number];
+type ColourOverrides = Readonly<Partial<Record<ColourTarget, string>>>;
 
 export interface Settings {
   readonly version: typeof VERSION;
   readonly theme: Theme;
+  readonly palette: Palette;
+  readonly colourOverrides: ColourOverrides;
   readonly panelSizes: PanelSizes;
   readonly courtLayout: CourtLayout;
 }
@@ -26,6 +39,8 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   version: VERSION,
   theme: "dark",
+  palette: "default",
+  colourOverrides: {},
   panelSizes: DEFAULT_SIZES,
   courtLayout: DEFAULT_COURT_LAYOUT,
 };
@@ -46,6 +61,20 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function isTheme(value: unknown): value is Theme {
   return typeof value === "string" && Object.hasOwn(THEME_OPTIONS, value);
+}
+
+function isPalette(value: unknown): value is Palette {
+  return typeof value === "string" && Object.hasOwn(PALETTE_OPTIONS, value);
+}
+
+function readColourOverrides(value: unknown): ColourOverrides {
+  const record = asRecord(value);
+  const overrides: Partial<Record<ColourTarget, string>> = {};
+  for (const target of COLOUR_TARGETS) {
+    const colour = record?.[target];
+    if (isHexColour(colour)) overrides[target] = colour.toLowerCase();
+  }
+  return overrides;
 }
 
 function readPanelSizes(value: unknown): PanelSizes {
@@ -80,6 +109,8 @@ function parseSettings(stored: string | null): Settings {
   return {
     version: VERSION,
     theme: isTheme(record.theme) ? record.theme : DEFAULT_SETTINGS.theme,
+    palette: isPalette(record.palette) ? record.palette : DEFAULT_SETTINGS.palette,
+    colourOverrides: readColourOverrides(record.colourOverrides),
     panelSizes: readPanelSizes(record.panelSizes),
     courtLayout: readCourtLayout(record.courtLayout),
   };
@@ -185,13 +216,48 @@ export function setTheme(theme: string): void {
   }
 }
 
-export function syncTheme(): () => void {
+export function setPalette(palette: string): void {
+  if (isPalette(palette)) {
+    updateSettings((settings) =>
+      settings.palette === palette ? settings : { ...settings, palette },
+    );
+  }
+}
+
+export function setColourOverride(target: ColourTarget, hex: string | null): void {
+  if (hex !== null && !isHexColour(hex)) return;
+  const colour = hex?.toLowerCase();
+  updateSettings((settings) => {
+    if (settings.colourOverrides[target] === colour) return settings;
+    const colourOverrides = { ...settings.colourOverrides };
+    if (colour === undefined) delete colourOverrides[target];
+    else colourOverrides[target] = colour;
+    return { ...settings, colourOverrides };
+  });
+}
+
+export function syncAppearance(): () => void {
   const systemLight = window.matchMedia("(prefers-color-scheme: light)");
   const root = document.documentElement;
   const apply = () => {
-    const { theme } = getSnapshot();
+    const { theme, palette, colourOverrides } = getSnapshot();
     const resolved = theme === "system" ? (systemLight.matches ? "light" : "dark") : theme;
     if (root.dataset.theme !== resolved) root.dataset.theme = resolved;
+    if (root.dataset.palette !== palette) root.dataset.palette = palette;
+    for (const target of COLOUR_TARGETS) {
+      const colour = colourOverrides[target];
+      const property = `--${target}-override`;
+      if (colour === undefined) {
+        root.style.removeProperty(property);
+        root.style.removeProperty(`${property}-ink`);
+      } else if (
+        root.style.getPropertyValue(`${property}-ink`) === "" ||
+        root.style.getPropertyValue(property) !== colour
+      ) {
+        root.style.setProperty(property, colour);
+        root.style.setProperty(`${property}-ink`, readableInk(colour));
+      }
+    }
   };
   const unsubscribe = subscribe(apply);
   systemLight.addEventListener("change", apply);

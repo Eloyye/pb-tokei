@@ -10,10 +10,16 @@
   --text: #e2e2e2;
   --dim: #a2a2a2;
   --faint: #6c6c6c;
-  --accent: #2d8ceb;
-  --accent-fill: #1b67b2;
-  --team-a: #2bb3a3;
-  --team-b: #9b7cf6;
+  --palette-accent: #2d8ceb;
+  --palette-accent-fill: #1b67b2;
+  --dark-team-a: #2bb3a3;
+  --dark-team-b: #9b7cf6;
+  --palette-team-a: var(--dark-team-a);
+  --palette-team-b: var(--dark-team-b);
+  --accent: var(--accent-override, var(--palette-accent));
+  --accent-fill: var(--accent-override, var(--palette-accent-fill));
+  --team-a: var(--team-a-override, var(--palette-team-a));
+  --team-b: var(--team-b-override, var(--palette-team-b));
   --gender-m: #7ccfff;
   --gender-w: #ff829f;
   --gender-unknown: #f5df57;
@@ -45,16 +51,18 @@
   --shadow-light: rgb(0 0 0 / 30%);
   --backdrop: rgb(0 0 0 / 55%);
   --on-solid: #ffffff;
+  --on-accent-fill: var(--accent-override-ink, var(--on-solid));
   --on-solid-border: rgb(255 255 255 / 35%);
   --on-solid-soft: rgb(255 255 255 / 14%);
   --video: #000000;
   --media-text: #ffffff;
   --media-muted: #d5dce3;
-  --media-accent: #83c8ff;
+  --palette-media-accent: #83c8ff;
+  --media-accent: var(--accent-override, var(--palette-media-accent));
   --media-warn: #ffc872;
   --media-ok: #8cdda0;
-  --media-team-a: #2bb3a3;
-  --media-team-b: #9b7cf6;
+  --media-team-a: var(--team-a-override, var(--dark-team-a));
+  --media-team-b: var(--team-b-override, var(--dark-team-b));
   --media-dot-ink: #121212;
   --media-scrim: rgb(0 0 0 / 78%);
   --media-shade: rgb(0 0 0 / 35%);
@@ -88,10 +96,10 @@
   --text: #1a2836;
   --dim: #435160;
   --faint: #4c5967;
-  --accent: #095397;
-  --accent-fill: var(--accent);
-  --team-a: #005d55;
-  --team-b: #573482;
+  --palette-accent: #095397;
+  --palette-accent-fill: var(--palette-accent);
+  --palette-team-a: #005d55;
+  --palette-team-b: #573482;
   --gender-m: #0a5389;
   --gender-w: #8e3158;
   --gender-unknown: #6f4d06;
@@ -121,6 +129,89 @@
   --shadow: rgb(26 40 54 / 24%);
   --shadow-light: rgb(26 40 54 / 16%);
   --backdrop: rgb(26 40 54 / 44%);
+}
+
+:root[data-palette="high-contrast"] {
+  --app: #101010;
+  --panel: #171717;
+  --header: #202020;
+  --raised: #282828;
+  --hover: #303030;
+  --line: #909090;
+  --line-2: #bfbfbf;
+  --text: #ffffff;
+  --dim: #efefef;
+  --faint: #d9d9d9;
+  --palette-media-accent: #8fcbff;
+  --palette-accent: var(--palette-media-accent);
+  --dark-team-a: #65d7c8;
+  --dark-team-b: #cbb4ff;
+  --gender-m: #98dcff;
+  --gender-w: #ffb2c2;
+  --gender-unknown: #f8e873;
+  --warn: #ffcf85;
+  --fail: #ffb2b7;
+  --ok: #9ae9ad;
+  --court-line: #ecf6fc;
+  --court-label: #ecf6fc;
+  --report-track: #8f8f8f;
+  --on-pin: #121212;
+}
+
+:root[data-theme="light"][data-palette="high-contrast"] {
+  --app: #f1f5f9;
+  --panel: #ffffff;
+  --header: #edf1f5;
+  --raised: #e8eef3;
+  --hover: #e0e8ef;
+  --line: #62717d;
+  --line-2: #394955;
+  --text: #0e1720;
+  --dim: #22303d;
+  --faint: #303e4a;
+  --palette-accent: #084580;
+  --palette-team-a: #004c44;
+  --palette-team-b: #573482;
+  --gender-m: #084775;
+  --gender-w: #792448;
+  --gender-unknown: #603704;
+  --warn: #603704;
+  --fail: #812036;
+  --ok: #104c28;
+  --court-line: #142936;
+  --court-label: #142936;
+  --report-track: #697987;
+  --on-pin: #ffffff;
+}
+
+:root[data-palette="colour-blind-safe"] {
+  --dark-team-a: #56b4e9;
+  --dark-team-b: #e69f00;
+  --gender-m: #8ad5ff;
+  --gender-w: #ea8cbe;
+  --gender-unknown: #f0e442;
+  --warn: #f0e442;
+  --fail: #ff8650;
+  --fail-fill: #9b4100;
+  --ok: #56b4e9;
+  --media-warn: #f0e442;
+  --media-ok: #56b4e9;
+  --report-advantage: #17628b;
+  --report-disadvantage: #9b4100;
+}
+
+:root[data-theme="light"][data-palette="colour-blind-safe"] {
+  --palette-team-a: #005273;
+  --palette-team-b: #864b00;
+  --gender-m: #006187;
+  --gender-w: #6d194b;
+  --gender-unknown: #716500;
+  --warn: #716500;
+  --fail: #692200;
+  --fail-fill: var(--fail);
+  --ok: #006187;
+  --report-advantage: #006187;
+  --report-disadvantage: #692200;
 }
 
 * {
@@ -1642,7 +1733,7 @@ fieldset.transport-group {
 .button.primary {
   background: var(--accent-fill);
   border-color: var(--accent-fill);
-  color: var(--on-solid);
+  color: var(--on-accent-fill);
   font-weight: 600;
 }
 
@@ -1959,6 +2050,14 @@ fieldset.transport-group {
   fill: var(--team-b);
 }
 
+.court-player.team-a text {
+  fill: var(--team-a-override-ink, var(--on-team));
+}
+
+.court-player.team-b text {
+  fill: var(--team-b-override-ink, var(--on-team));
+}
+
 .court-player.inferred circle {
   stroke-dasharray: 3 2;
 }
@@ -2114,10 +2213,12 @@ fieldset.transport-group {
 
 .player-dot.team-a {
   background: var(--media-team-a);
+  color: var(--team-a-override-ink, var(--media-dot-ink));
 }
 
 .player-dot.team-b {
   background: var(--media-team-b);
+  color: var(--team-b-override-ink, var(--media-dot-ink));
 }
 
 .player-dot.inferred {
@@ -3297,7 +3398,7 @@ fieldset.transport-group {
   color: var(--dim);
 }
 
-.settings-theme-select,
+.settings-row select,
 .settings-r2-fields input {
   padding: 4px 8px;
   border: 1px solid var(--line-2);
@@ -3307,8 +3408,32 @@ fieldset.transport-group {
   font: inherit;
 }
 
-.settings-theme-select {
+.settings-row select {
   min-width: 132px;
+}
+
+.settings-colour-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-colour-control input {
+  width: 44px;
+  height: 26px;
+  padding: 2px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  background: var(--raised);
+  cursor: pointer;
+}
+
+.settings-colour-warning {
+  color: var(--warn);
+}
+
+.settings-colour-warning p {
+  margin: 4px 0 0;
 }
 
 .settings-r2-status,
@@ -4232,7 +4357,7 @@ fieldset.transport-group {
 
 .pin.team-a {
   background: var(--team-a);
-  color: var(--on-team);
+  color: var(--team-a-override-ink, var(--on-team));
 }
 
 .pin.team-a::after {
@@ -4241,7 +4366,7 @@ fieldset.transport-group {
 
 .pin.team-b {
   background: var(--team-b);
-  color: var(--on-team);
+  color: var(--team-b-override-ink, var(--on-team));
 }
 
 .pin.team-b::after {

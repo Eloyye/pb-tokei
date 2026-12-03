@@ -545,6 +545,7 @@
 .home-thumbnail[href]:hover .home-thumb-action,
 .home-thumbnail[href]:focus-visible .home-thumb-action {
   background: var(--accent-fill);
+  color: var(--on-accent-fill);
   transform: scale(1.04);
 }
 
@@ -614,7 +615,7 @@
   border: 0;
   border-radius: 4px;
   background: var(--accent-fill);
-  color: var(--on-solid);
+  color: var(--on-accent-fill);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;

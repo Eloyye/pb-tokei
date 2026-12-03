@@ -19,6 +19,9 @@ function initialAppearance(getItem: Storage["getItem"], systemLight: boolean) {
   return [
     page.documentElement.dataset.theme,
     page.querySelector('meta[name="color-scheme"]')?.getAttribute("content"),
+    page.documentElement.dataset.palette,
+    page.documentElement.style.getPropertyValue("--team-a-override"),
+    page.documentElement.style.getPropertyValue("--accent-override"),
   ];
 }
 
@@ -33,16 +36,38 @@ it.each([
   (theme, systemLight, expected) => {
     const stored = JSON.stringify({ ...DEFAULT_SETTINGS, theme });
     const getItem = (key: string) => (key === SETTINGS_KEY ? stored : null);
-    expect(initialAppearance(getItem, systemLight)).toEqual([expected, expected]);
+    expect(initialAppearance(getItem, systemLight)).toEqual([
+      expected,
+      expected,
+      "default",
+      "",
+      "",
+    ]);
   },
 );
+
+it("applies a stored palette and valid colour overrides before mounting", () => {
+  const stored = JSON.stringify({
+    version: 1,
+    theme: "system",
+    palette: "colour-blind-safe",
+    colourOverrides: { "team-a": "#ABCDEF", accent: "url(https://example.test)" },
+  });
+  expect(initialAppearance(() => stored, true)).toEqual([
+    "light",
+    "light",
+    "colour-blind-safe",
+    "#abcdef",
+    "",
+  ]);
+});
 
 it.each([
   null,
   "not JSON",
   JSON.stringify({ version: DEFAULT_SETTINGS.version + 1, theme: "light" }),
 ])("defaults to Dark before mounting for stored value %j", (stored) => {
-  expect(initialAppearance(() => stored, true)).toEqual(["dark", "dark"]);
+  expect(initialAppearance(() => stored, true)).toEqual(["dark", "dark", "default", "", ""]);
 });
 
 it("defaults to Dark before mounting when browser storage is blocked", () => {
@@ -50,5 +75,5 @@ it("defaults to Dark before mounting when browser storage is blocked", () => {
     initialAppearance(() => {
       throw new DOMException("Storage blocked", "SecurityError");
     }, true),
-  ).toEqual(["dark", "dark"]);
+  ).toEqual(["dark", "dark", "default", "", ""]);
 });
