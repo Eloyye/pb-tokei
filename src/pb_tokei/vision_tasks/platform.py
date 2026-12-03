@@ -44,6 +44,27 @@ class ObjectStore(Protocol):
 
     def exists(self, key: str) -> bool: ...
 
+    def start_multipart(self, key: str) -> str:
+        """Starts a multipart upload to `key` and returns its upload id. Nothing is visible under
+        `key` until `complete_multipart`."""
+        ...
+
+    def uploaded_parts(self, key: str, upload_id: str) -> dict[int, str]:
+        """Returns the etag of each part uploaded so far by part number, or raises `KeyError` if
+        the upload is unknown, completed, aborted or expired."""
+        ...
+
+    def put_part(self, key: str, upload_id: str, part_number: int, data: bytes) -> str:
+        """Uploads one part (numbered from 1) and returns its etag."""
+        ...
+
+    def complete_multipart(self, key: str, upload_id: str, parts: dict[int, str]) -> None:
+        """Publishes the upload under `key`. Raises `FileExistsError`, leaving the upload pending,
+        if an object already exists under `key`."""
+        ...
+
+    def abort_multipart(self, key: str, upload_id: str) -> None: ...
+
 
 class ComputePlatform(Protocol):
     def submit(self, request: VisionTaskRequest, video_key: str) -> str:
