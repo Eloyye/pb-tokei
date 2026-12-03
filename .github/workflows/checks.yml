@@ -38,8 +38,19 @@ jobs:
       UV_NO_SYNC: "1"
     steps:
       - uses: actions/checkout@v5
+      # The Ubuntu mirror sometimes stalls on one package for minutes, so keep the downloaded
+      # packages per runner image and fail over to another mirror after 10 s without data.
+      - uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: ffmpeg-debs-${{ env.ImageOS }}-${{ env.ImageVersion }}
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        run: |
+          mkdir -p ~/apt-archives/partial
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            -o Dir::Cache::Archives="$HOME/apt-archives" -o Acquire::http::Timeout=10 ffmpeg
+          sudo chown -R "$USER" ~/apt-archives
       - uses: astral-sh/setup-uv@v6
       - run: scripts/ci/sync-python.sh
       - run: uv run pytest -q -m ffmpeg
