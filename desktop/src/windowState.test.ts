@@ -136,6 +136,29 @@ describe("chooseInitialWindowState", () => {
     });
   });
 
+  it("falls back to the default when no connected display has a snapshot", () => {
+    const file = {
+      version: 1 as const,
+      lastDisplayId: 2,
+      byDisplay: { "3": snapshot({ displayId: 3 }) },
+    };
+    expect(chooseInitialWindowState(file, [PRIMARY, EXTERNAL], DEFAULTS)).toEqual(DEFAULT_STATE);
+  });
+
+  it("keeps the minimum size on a work area smaller than it, pinned to the origin", () => {
+    const small: DisplayInfo = { id: 1, workArea: { x: 0, y: 0, width: 800, height: 500 } };
+    const file = recordSnapshot(
+      null,
+      snapshot({ bounds: { x: 50, y: 50, width: 700, height: 400 } }),
+    );
+    expect(chooseInitialWindowState(file, [small], DEFAULTS).bounds).toEqual({
+      x: 0,
+      y: 0,
+      width: 960,
+      height: 600,
+    });
+  });
+
   it("falls back to the default when the window would be offscreen", () => {
     const file = recordSnapshot(
       null,

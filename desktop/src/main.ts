@@ -24,13 +24,14 @@ import {
 const MAIN_WINDOW_DEFAULTS = { width: 1440, height: 900, minWidth: 960, minHeight: 600 };
 
 let mainWindow: BrowserWindow | null = null;
+let mainWindowShown = false;
 
 function windowStatePath(): string {
   return path.join(app.getPath("userData"), "window-state.json");
 }
 
 function saveMainWindowState(): void {
-  if (mainWindow === null || mainWindow.isDestroyed()) {
+  if (mainWindow === null || mainWindow.isDestroyed() || !mainWindowShown) {
     return;
   }
   const bounds = mainWindow.getNormalBounds();
@@ -62,6 +63,7 @@ function createMainBrowserWindow(iconPath: string): BrowserWindow {
     webPreferences: SECURE_WEB_PREFERENCES,
   });
   win.once("show", () => {
+    mainWindowShown = true;
     if (initial.isMaximized) {
       win.maximize();
     }

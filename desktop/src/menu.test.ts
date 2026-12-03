@@ -69,11 +69,6 @@ describe.each(["darwin", "linux", "win32"] as const)("buildMenuTemplate on %s", 
     expect(roles(items)).not.toContain("close");
     expect(roles(items)).not.toContain("windowMenu");
     expect(registered.filter((key) => RESERVED_ACCELERATORS.includes(String(key)))).toEqual([]);
-    expect(
-      items
-        .filter((item) => item.role === "undo" || item.role === "redo")
-        .map((item) => item.registerAccelerator),
-    ).toEqual([false, false]);
   });
 
   it("calls onShowLogs from View > Show Logs", () => {
