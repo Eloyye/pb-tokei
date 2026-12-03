@@ -97,6 +97,16 @@ def test_upload_play_segment_uploads_the_clip_once(converted_video: Path, tmp_pa
     assert store.uploads == {}
 
 
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg and ffprobe are required")
+@pytest.mark.parametrize(("start", "end"), [(300, 360), (5, 359), (0, 359)])
+def test_cut_rejects_ranges_past_the_video_or_covering_all_of_it(
+    converted_video: Path, tmp_path: Path, start: int, end: int
+) -> None:
+    with pytest.raises(ValueError):
+        cut_play_segment(converted_video, start, end, tmp_path)
+    assert not any(tmp_path.rglob("*.mp4"))
+
+
 def _clip(tmp_path: Path, data: bytes) -> FootageClip:
     path = tmp_path / "footage" / "abc" / "0-10.mp4"
     path.parent.mkdir(parents=True)
@@ -175,6 +185,103 @@ def test_cancelled_upload_leaves_no_object_and_no_pending_upload(tmp_path: Path)
     assert list(clip.path.parent.iterdir()) == [clip.path]
 
 
+@pytest.mark.parametrize("size", [3, 23])
+def test_cancel_during_the_last_part_publishes_nothing(tmp_path: Path, size: int) -> None:
+    clip = _clip(tmp_path, bytes(range(size)))
+    cancel = threading.Event()
+    last_part = -(-size // PART)
+
+    class CancelDuringLastPart(CountingStore):
+        def put_part(self, key: str, upload_id: str, part_number: int, data: bytes) -> str:
+            if part_number == last_part:
+                cancel.set()
+            return super().put_part(key, upload_id, part_number, data)
+
+    store = CancelDuringLastPart()
+    with pytest.raises(UploadCancelledError):
+        upload_clip(store, clip, cancel=cancel, part_size=PART)
+
+    assert not store.exists(clip.key)
+    assert store.uploads == {}
+    assert list(clip.path.parent.iterdir()) == [clip.path]
+
+
+def test_cancel_after_every_part_was_staged_publishes_nothing(tmp_path: Path) -> None:
+    clip = _clip(tmp_path, bytes(range(23)))
+
+    class DropsOnComplete(CountingStore):
+        def complete_multipart(self, key: str, upload_id: str, parts: dict[int, str]) -> None:
+            raise ConnectionError("network dropped")
+
+    store = DropsOnComplete()
+    with pytest.raises(ConnectionError):
+        upload_clip(store, clip, part_size=PART)
+    cancel = threading.Event()
+    cancel.set()
+
+    with pytest.raises(UploadCancelledError):
+        upload_clip(store, clip, cancel=cancel, part_size=PART)
+    assert not store.exists(clip.key)
+    assert store.uploads == {}
+
+
+def test_retry_with_another_part_size_uploads_the_whole_clip(tmp_path: Path) -> None:
+    data = bytes(range(23))
+    clip = _clip(tmp_path, data)
+    store = CountingStore(fail_on_part=2)
+    with pytest.raises(ConnectionError):
+        upload_clip(store, clip, part_size=PART)
+
+    assert upload_clip(store, clip, part_size=PART + 3) is True
+    assert store.get(clip.key) == data
+    assert store.uploads == {}
+
+
+def test_upload_finished_elsewhere_first_is_kept(tmp_path: Path) -> None:
+    clip = _clip(tmp_path, bytes(range(23)))
+
+    class OtherUploaderWins(CountingStore):
+        def complete_multipart(self, key: str, upload_id: str, parts: dict[int, str]) -> None:
+            self.put(key, b"from another cache")
+            super().complete_multipart(key, upload_id, parts)
+
+    store = OtherUploaderWins()
+    assert upload_clip(store, clip, part_size=PART) is False
+    assert store.get(clip.key) == b"from another cache"
+    assert store.uploads == {}
+    assert list(clip.path.parent.iterdir()) == [clip.path]
+
+
+def test_concurrent_uploads_of_one_clip_upload_it_once(tmp_path: Path) -> None:
+    data = bytes(range(23))
+    clip = _clip(tmp_path, data)
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowStore(CountingStore):
+        def put_part(self, key: str, upload_id: str, part_number: int, data: bytes) -> str:
+            entered.set()
+            release.wait(5)
+            return super().put_part(key, upload_id, part_number, data)
+
+    store = SlowStore()
+    results: list[bool] = []
+    threads = [
+        threading.Thread(target=lambda: results.append(upload_clip(store, clip, part_size=PART)))
+        for _ in range(2)
+    ]
+    threads[0].start()
+    entered.wait(5)
+    threads[1].start()
+    release.set()
+    for thread in threads:
+        thread.join(5)
+
+    assert sorted(results) == [False, True]
+    assert store.parts_put == [1, 2, 3, 4, 5]
+    assert store.get(clip.key) == data
+
+
 def _stubbed_r2() -> tuple[R2ObjectStore, Stubber]:
     client = boto3.client(
         "s3",
@@ -201,6 +308,17 @@ def test_r2_maps_missing_objects_and_uploads_to_the_store_contract() -> None:
         expected_params={**key, "UploadId": "v"},
     )
     stub.add_response("get_object", {"Body": io.BytesIO(b"clip")}, expected_params=key)
+    stub.add_client_error(
+        "complete_multipart_upload",
+        "PreconditionFailed",
+        http_status_code=412,
+        expected_params={
+            **key,
+            "UploadId": "v",
+            "IfNoneMatch": "*",
+            "MultipartUpload": {"Parts": [{"PartNumber": 1, "ETag": '"e1"'}]},
+        },
+    )
 
     with stub:
         assert store.exists(key["Key"]) is False
@@ -211,6 +329,8 @@ def test_r2_maps_missing_objects_and_uploads_to_the_store_contract() -> None:
             store.uploaded_parts(key["Key"], "u")
         assert store.uploaded_parts(key["Key"], "v") == {1: '"e1"', 2: '"e2"'}
         assert store.get(key["Key"]) == b"clip"
+        with pytest.raises(FileExistsError):
+            store.complete_multipart(key["Key"], "v", {1: '"e1"'})
         stub.assert_no_pending_responses()
 
 

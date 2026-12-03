@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import math
 import os
 import subprocess
@@ -12,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from pb_tokei.camera_motion import video_frame_count
 from pb_tokei.convert import KEYFRAME_INTERVAL, TARGET_FPS, video_sha256
 from pb_tokei.process import (
     CommandRunner,
@@ -25,7 +27,9 @@ from pb_tokei.vision_tasks.platform import ObjectStore
 PART_SIZE = 8 * 1024 * 1024
 """R2 needs every part but the last to be the same size, at least 5 MiB."""
 
-_UPLOAD_ID_SUFFIX = ".upload-id"
+_UPLOAD_STATE_SUFFIX = ".upload.json"
+_UPLOAD_LOCKS: dict[Path, threading.Lock] = {}
+_UPLOAD_LOCKS_GUARD = threading.Lock()
 
 
 class ClipCutError(RuntimeError):
@@ -67,16 +71,29 @@ def cut_play_segment(
     The clip starts on the keyframe at or before `start_frame` and runs to a keyframe boundary
     after `end_frame`, or to the end of the video. It is written under `clips_dir` at a path that
     mirrors its key. An existing clip is reused, so a resumed upload reads the same bytes.
+    Raises `ValueError` if the range runs past the video, or if the clip would hold the whole
+    video: full Matches never go to the cloud (ADR 0019).
     """
-    if not 0 <= start_frame <= end_frame:
-        raise ValueError(f"invalid Play Segment range {start_frame}-{end_frame}")
-    key = clip_key(video_sha256(video), start_frame, end_frame)
+    video_frames = video_frame_count(video)
+    if video_frames is None:
+        raise ClipCutError(f"cannot read the frame count of {video}")
+    if not 0 <= start_frame <= end_frame < video_frames:
+        raise ValueError(
+            f"invalid Play Segment range {start_frame}-{end_frame} for a video of "
+            f"{video_frames} frames"
+        )
     frame_offset = start_frame - start_frame % KEYFRAME_INTERVAL
+    frame_count = math.ceil((end_frame - frame_offset + 1) / KEYFRAME_INTERVAL) * KEYFRAME_INTERVAL
+    if frame_offset == 0 and frame_count >= video_frames:
+        raise ValueError(
+            f"Play Segment {start_frame}-{end_frame} would upload the whole video, "
+            "and full Matches never go to the cloud"
+        )
+    key = clip_key(video_sha256(video), start_frame, end_frame)
     clip = FootageClip(clips_dir / key, key, frame_offset)
     if clip.path.is_file() and clip.path.stat().st_size > 0:
         return clip
 
-    frame_count = math.ceil((end_frame - frame_offset + 1) / KEYFRAME_INTERVAL) * KEYFRAME_INTERVAL
     clip.path.parent.mkdir(parents=True, exist_ok=True)
     fd, raw_temp = tempfile.mkstemp(dir=clip.path.parent, prefix=".cut.", suffix=".tmp.mp4")
     os.close(fd)
@@ -128,31 +145,53 @@ def upload_clip(
 ) -> bool:
     """Uploads `clip` to `clip.key` by multipart upload. Returns False if the key already existed.
 
-    The upload id is kept in a file beside the clip until the upload completes, so a call after
-    a failure uploads only the missing parts. `cancel` is checked before each part. Cancelling
-    aborts the upload and raises `UploadCancelledError`.
+    The upload id and part size are kept in a file beside the clip until the upload completes,
+    so a call after a failure uploads only the missing parts. A retry with another part size
+    starts over. `cancel` is checked before each part and before completing. Cancelling aborts
+    the upload and raises `UploadCancelledError`. Uploads of one clip in this process run one at
+    a time, and completion never overwrites an object another uploader finished first.
     """
+    with _UPLOAD_LOCKS_GUARD:
+        lock = _UPLOAD_LOCKS.setdefault(clip.path, threading.Lock())
+    with lock:
+        return _upload_clip(store, clip, cancel, part_size)
+
+
+def _upload_clip(
+    store: ObjectStore, clip: FootageClip, cancel: threading.Event | None, part_size: int
+) -> bool:
     if store.exists(clip.key):
         return False
-    id_file = clip.path.with_name(clip.path.name + _UPLOAD_ID_SUFFIX)
-    upload_id, parts = _resume(store, clip.key, id_file)
+    state_file = clip.path.with_name(clip.path.name + _UPLOAD_STATE_SUFFIX)
+    upload_id, parts = _resume(store, clip.key, state_file, part_size)
     if upload_id is None:
         upload_id = store.start_multipart(clip.key)
-        id_file.write_text(upload_id)
+        state_file.write_text(json.dumps({"upload_id": upload_id, "part_size": part_size}))
+
+    def abort() -> None:
+        store.abort_multipart(clip.key, upload_id)
+        state_file.unlink(missing_ok=True)
+
+    def check_cancel() -> None:
+        if cancel is not None and cancel.is_set():
+            abort()
+            raise UploadCancelledError(f"upload of {clip.key} cancelled")
 
     part_count = max(1, math.ceil(clip.path.stat().st_size / part_size))
     with clip.path.open("rb") as f:
         for part_number in range(1, part_count + 1):
             if part_number in parts:
                 continue
-            if cancel is not None and cancel.is_set():
-                store.abort_multipart(clip.key, upload_id)
-                id_file.unlink(missing_ok=True)
-                raise UploadCancelledError(f"upload of {clip.key} cancelled")
+            check_cancel()
             f.seek((part_number - 1) * part_size)
             parts[part_number] = store.put_part(clip.key, upload_id, part_number, f.read(part_size))
-    store.complete_multipart(clip.key, upload_id, parts)
-    id_file.unlink(missing_ok=True)
+    check_cancel()
+    try:
+        store.complete_multipart(clip.key, upload_id, parts)
+    except FileExistsError:
+        abort()
+        return False
+    state_file.unlink(missing_ok=True)
     return True
 
 
@@ -172,11 +211,18 @@ def upload_play_segment(
     return clip
 
 
-def _resume(store: ObjectStore, key: str, id_file: Path) -> tuple[str | None, dict[int, str]]:
+def _resume(
+    store: ObjectStore, key: str, state_file: Path, part_size: int
+) -> tuple[str | None, dict[int, str]]:
     try:
-        upload_id = id_file.read_text().strip()
+        state = json.loads(state_file.read_text())
+        upload_id = state["upload_id"]
+        if state["part_size"] != part_size:
+            with contextlib.suppress(KeyError):
+                store.abort_multipart(key, upload_id)
+            return None, {}
         return upload_id, store.uploaded_parts(key, upload_id)
-    except FileNotFoundError, KeyError:
+    except FileNotFoundError, KeyError, ValueError, TypeError:
         return None, {}
 
 

@@ -60,6 +60,8 @@ class FakeObjectStore:
     def complete_multipart(self, key: str, upload_id: str, parts: dict[int, str]) -> None:
         with self._lock:
             uploaded = self._upload(key, upload_id)
+            if key in self.objects:
+                raise FileExistsError(key)
             if {n: _etag(data) for n, data in uploaded.items()} != parts:
                 raise ValueError(f"parts of {upload_id} do not match the uploaded parts")
             self.objects[key] = b"".join(uploaded[n] for n in sorted(uploaded))

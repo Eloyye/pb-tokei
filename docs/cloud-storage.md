@@ -32,6 +32,8 @@ These commands use [Wrangler](https://developers.cloudflare.com/workers/wrangler
 
 4. Create an API token. In the Cloudflare dashboard, open **R2 > Manage API tokens > Create API token**, choose **Object Read & Write**, and scope it to this bucket only. Copy the Access Key ID and Secret Access Key. The secret is shown once.
 
+   Use a bucket that holds nothing but pb-tokei's footage and results. An R2 API token can't be narrowed to a prefix, and Object Read & Write can list the bucket. That is broader than [ADR 0019](adr/0019-vision-tasks-may-run-on-a-serverless-gpu.md) asks for. pb-tokei itself never lists the bucket.
+
 ## Credentials
 
 pb-tokei reads the bucket's credentials only from these environment variables. Never put them in `state.json`, the Rally Log folder or the repository.
@@ -47,4 +49,4 @@ If any is missing, the upload fails with an error naming the missing variables.
 
 ## Uploads
 
-Clips upload in 8 MiB parts. An interrupted upload resumes from the parts already in the bucket: the upload id waits in a `.upload-id` file beside the local clip until the upload completes. Cancelling aborts the upload, so no partial object is left. pb-tokei never lists the bucket. It checks whether a clip exists with a HEAD request.
+Clips upload in 8 MiB parts. An interrupted upload resumes from the parts already in the bucket: the upload id and part size wait in a `.upload.json` file beside the local clip until the upload completes. Cancelling aborts the upload, so no partial object is left. Completion is conditional on the key being absent, so two uploads of the same clip never overwrite each other. pb-tokei never lists the bucket. It checks whether a clip exists with a HEAD request.
