@@ -1,17 +1,90 @@
+import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, dialog, session, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, screen, session, shell } from "electron";
 import {
   initializeDesktopApp,
   type ManagedMainWindow,
   type ManagedWindow,
 } from "./appLifecycle.js";
 import { buildBackendArgs } from "./cli.js";
-import { RotatingLog } from "./log.js";
+import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
+import { buildMenuTemplate } from "./menu.js";
 import { checkPortFree } from "./port.js";
 import { SECURE_WEB_PREFERENCES } from "./security.js";
 import { checkSecondInstanceDb } from "./singleInstance.js";
 import { checkFrontEndFresh, type StartupDialogContent } from "./startup.js";
 import { BackendSupervisor } from "./supervisor.js";
+import {
+  chooseInitialWindowState,
+  loadWindowState,
+  recordSnapshot,
+  saveWindowState,
+} from "./windowState.js";
+
+const MAIN_WINDOW_DEFAULTS = { width: 1440, height: 900, minWidth: 960, minHeight: 600 };
+
+let mainWindow: BrowserWindow | null = null;
+let mainWindowShown = false;
+
+function windowStatePath(): string {
+  return path.join(app.getPath("userData"), "window-state.json");
+}
+
+function saveMainWindowState(): void {
+  if (mainWindow === null || mainWindow.isDestroyed() || !mainWindowShown) {
+    return;
+  }
+  const bounds = mainWindow.getNormalBounds();
+  const filePath = windowStatePath();
+  saveWindowState(
+    filePath,
+    recordSnapshot(loadWindowState(filePath), {
+      bounds,
+      displayId: screen.getDisplayMatching(bounds).id,
+      isMaximized: mainWindow.isMaximized(),
+      isFullScreen: mainWindow.isFullScreen(),
+    }),
+  );
+}
+
+function createMainBrowserWindow(iconPath: string): BrowserWindow {
+  const initial = chooseInitialWindowState(
+    loadWindowState(windowStatePath()),
+    screen.getAllDisplays().map((display) => ({ id: display.id, workArea: display.workArea })),
+    MAIN_WINDOW_DEFAULTS,
+  );
+  const win = new BrowserWindow({
+    ...initial.bounds,
+    minWidth: MAIN_WINDOW_DEFAULTS.minWidth,
+    minHeight: MAIN_WINDOW_DEFAULTS.minHeight,
+    show: false,
+    title: "pb-tokei",
+    icon: iconPath,
+    webPreferences: SECURE_WEB_PREFERENCES,
+  });
+  win.once("show", () => {
+    mainWindowShown = true;
+    if (initial.isMaximized) {
+      win.maximize();
+    }
+    if (initial.isFullScreen) {
+      win.setFullScreen(true);
+    }
+  });
+  win.on("close", saveMainWindowState);
+  mainWindow = win;
+  return win;
+}
+
+function showLogs(): void {
+  const logsDir = app.getPath("logs");
+  const logFile = path.join(logsDir, DEFAULT_LOG_FILE_NAME);
+  if (fs.existsSync(logFile)) {
+    shell.showItemInFolder(logFile);
+  } else {
+    void shell.openPath(logsDir);
+  }
+}
 
 function showStartupErrorBox(content: StartupDialogContent): void {
   const body =
@@ -68,6 +141,7 @@ function runDesktopApp(): void {
   app.setName("pb-tokei");
 
   const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+  const iconPath = path.resolve(import.meta.dirname, "..", "assets", "icon.png");
   const init = initializeDesktopApp({
     argv: process.argv,
     cwd: process.env.INIT_CWD ?? process.cwd(),
@@ -90,6 +164,7 @@ function runDesktopApp(): void {
         maximizable: false,
         show: true,
         title: "pb-tokei",
+        icon: iconPath,
         webPreferences: SECURE_WEB_PREFERENCES,
       });
       splash.webContents.on("will-navigate", (event) => {
@@ -101,18 +176,7 @@ function runDesktopApp(): void {
       splash.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       return wrapLoadingWindow(splash);
     },
-    createMainWindow: () => {
-      const window = new BrowserWindow({
-        width: 1440,
-        height: 900,
-        minWidth: 960,
-        minHeight: 600,
-        show: false,
-        title: "pb-tokei",
-        webPreferences: SECURE_WEB_PREFERENCES,
-      });
-      return wrapMainWindow(window);
-    },
+    createMainWindow: () => wrapMainWindow(createMainBrowserWindow(iconPath)),
     createLog: () => new RotatingLog({ logsDir: app.getPath("logs") }),
     createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
       new BackendSupervisor({
@@ -153,6 +217,7 @@ function runDesktopApp(): void {
   });
 
   app.on("before-quit", (event) => {
+    saveMainWindowState();
     if (controller.handleBeforeQuit()) {
       event.preventDefault();
     }
@@ -168,7 +233,21 @@ function runDesktopApp(): void {
 
   void app
     .whenReady()
-    .then(() => controller.onReady())
+    .then(() => {
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate(
+          buildMenuTemplate({
+            platform: process.platform,
+            appName: app.name,
+            onShowLogs: showLogs,
+          }),
+        ),
+      );
+      if (process.platform === "darwin") {
+        app.dock?.setIcon(iconPath);
+      }
+      return controller.onReady();
+    })
     .catch(() => {
       app.exit(1);
     });
