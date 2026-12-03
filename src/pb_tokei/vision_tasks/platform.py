@@ -44,6 +44,10 @@ class ObjectStore(Protocol):
 
     def exists(self, key: str) -> bool: ...
 
+    def delete(self, key: str) -> None:
+        """Deletes the object under `key`, if any."""
+        ...
+
     def start_multipart(self, key: str) -> str:
         """Starts a multipart upload to `key` and returns its upload id. Nothing is visible under
         `key` until `complete_multipart`."""

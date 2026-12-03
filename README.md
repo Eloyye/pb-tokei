@@ -122,6 +122,8 @@ The annotation app tracks Players on demand. To track all four Players across ev
 uv run pb-tokei track <match-id> [--db <path>] [--device auto|mps|cuda|cpu]
 ```
 
+To run Player Tracking on a serverless GPU, set it up in **Settings > Cloud GPU**, or deploy the worker with `uv run pb-tokei cloud deploy`. See [Cloud GPU worker](docs/cloud-gpu.md).
+
 ### Annotation app
 
 A local web app for Chrome. Home lists Matches and puts the one you were last working on first, as the Continue Match. Each Match opens in a Premiere-style workspace (Calibrate, Annotate, Review), with the Match's 60 fps video, a Timeline and keyboard playback:
@@ -183,6 +185,7 @@ docs/
   adr/             architecture decision records
   annotation-ui.md the annotation app's layout, keys and interaction model
   cloud-storage.md the private R2 bucket that Track on cloud uploads footage to
+  cloud-gpu.md     setting up and deploying the Modal GPU worker for Track on cloud
   design/          clickable UI prototypes
 scripts/           developer check pages
 GLOSSARY.md        the project's vocabulary

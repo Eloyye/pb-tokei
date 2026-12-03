@@ -48,6 +48,7 @@ export function CloudStorageSettings() {
       const settings = await request();
       await queryClient.cancelQueries({ queryKey: CLOUD_STORAGE_QUERY });
       queryClient.setQueryData(CLOUD_STORAGE_QUERY, settings);
+      void queryClient.invalidateQueries({ queryKey: ["cloud-gpu"], exact: true });
       setFeedback({
         error: false,
         message:
@@ -88,15 +89,15 @@ export function CloudStorageSettings() {
     <section>
       <h3>Cloud storage</h3>
       {status.isError ? (
-        <p className="settings-r2-feedback notice error" role="alert">
+        <p className="settings-cloud-feedback notice error" role="alert">
           {status.error.message}
         </p>
       ) : (
-        <p className="settings-r2-status" aria-live="polite">
+        <p className="settings-cloud-status" aria-live="polite">
           {storageStatus(status.data)}
         </p>
       )}
-      <p className="settings-r2-help">
+      <p className="settings-cloud-help">
         Create a private R2 bucket in the{" "}
         <a href="https://dash.cloudflare.com/" target="_blank" rel="noreferrer">
           Cloudflare dashboard
@@ -106,7 +107,7 @@ export function CloudStorageSettings() {
       </p>
       <form onSubmit={(event) => void submit(event)} method="post" autoComplete="off">
         <fieldset
-          className="settings-r2-fields"
+          className="settings-cloud-fields"
           aria-label="R2 credentials"
           disabled={working !== null}
         >
@@ -145,7 +146,7 @@ export function CloudStorageSettings() {
       </form>
       {feedback && (
         <p
-          className={`settings-r2-feedback${feedback.error ? " notice error" : ""}`}
+          className={`settings-cloud-feedback${feedback.error ? " notice error" : ""}`}
           role={feedback.error ? "alert" : undefined}
           aria-live={feedback.error ? undefined : "polite"}
         >
