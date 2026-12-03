@@ -19,22 +19,6 @@ jobs:
       UV_NO_SYNC: "1"
     steps:
       - uses: actions/checkout@v5
-      # ffmpeg installs in the background while Python is set up; pytest waits for it below.
-      # Removing man-db's auto-update flag skips rebuilding the man page index after install, and
-      # unsafe-io skips dpkg's fsync calls, which a throwaway runner doesn't need.
-      - name: Start installing ffmpeg
-        run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          (
-            set +e
-            t0=$SECONDS
-            sudo apt-get update && t1=$SECONDS &&
-              sudo apt-get install -y --no-install-recommends \
-                -o Dpkg::Options::=--force-unsafe-io ffmpeg
-            status=$?
-            echo "TIMING update=$((t1 - t0))s install=$((SECONDS - t1))s"
-            echo $status > "$RUNNER_TEMP/ffmpeg.status"
-          ) > "$RUNNER_TEMP/ffmpeg.log" 2>&1 &
       - uses: astral-sh/setup-uv@v6
       - run: scripts/ci/sync-python.sh
       - run: uv run ruff format --check
@@ -43,14 +27,22 @@ jobs:
         if: matrix.shard == 1
       - run: uv run ty check
         if: matrix.shard == 1
-      - name: Wait for ffmpeg
-        timeout-minutes: 3
-        run: |
-          until [ -f "$RUNNER_TEMP/ffmpeg.status" ]; do sleep 1; done
-          grep "^TIMING" "$RUNNER_TEMP/ffmpeg.log"
-          status=$(cat "$RUNNER_TEMP/ffmpeg.status")
-          if [ "$status" != 0 ]; then cat "$RUNNER_TEMP/ffmpeg.log"; exit "$status"; fi
-      - run: uv run pytest -q -n auto --dist worksteal --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      - run: >-
+          uv run pytest -q -n auto --dist worksteal -m "not ffmpeg"
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The few tests that run the real ffmpeg get their own job, so the shards skip its install.
+  checks-ffmpeg:
+    runs-on: ubuntu-latest
+    env:
+      UV_NO_SYNC: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - uses: astral-sh/setup-uv@v6
+      - run: scripts/ci/sync-python.sh
+      - run: uv run pytest -q -m ffmpeg
 
   web:
     runs-on: ubuntu-latest

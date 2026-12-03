@@ -472,6 +472,7 @@ def test_cli_convert_returns_nonzero_on_error(
 # --- Real ffmpeg integration tests --------------------------------------------------------
 
 
+@pytest.mark.ffmpeg
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg and ffprobe are required")
 @pytest.mark.parametrize(
     ("name", "rate", "ext", "audio_codec"),
@@ -594,6 +595,7 @@ def test_real_ffmpeg_conversion_produces_exact_60fps_cfr_with_audio(
     assert forced.output_path.stat().st_size > 0
 
 
+@pytest.mark.ffmpeg
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg and ffprobe are required")
 @pytest.mark.parametrize(
     ("name", "ext", "ffmpeg_source_args"),
