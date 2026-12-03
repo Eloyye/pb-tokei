@@ -14,13 +14,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       UV_NO_SYNC: "1"
     steps:
       - uses: actions/checkout@v5
       # ffmpeg installs in the background while Python is set up; pytest waits for it below.
-      # Removing man-db's auto-update flag skips rebuilding the man page index after install.
+      # Removing man-db's auto-update flag skips rebuilding the man page index after install, and
+      # unsafe-io skips dpkg's fsync calls, which a throwaway runner doesn't need.
       - name: Start installing ffmpeg
         run: |
           sudo rm -f /var/lib/man-db/auto-update
@@ -28,7 +29,8 @@ jobs:
             set +e
             t0=$SECONDS
             sudo apt-get update && t1=$SECONDS &&
-              sudo apt-get install -y --no-install-recommends ffmpeg
+              sudo apt-get install -y --no-install-recommends \
+                -o Dpkg::Options::=--force-unsafe-io ffmpeg
             status=$?
             echo "TIMING update=$((t1 - t0))s install=$((SECONDS - t1))s"
             echo $status > "$RUNNER_TEMP/ffmpeg.status"
@@ -45,7 +47,7 @@ jobs:
         timeout-minutes: 3
         run: |
           until [ -f "$RUNNER_TEMP/ffmpeg.status" ]; do sleep 1; done
-          grep -E "^TIMING|^Need to get|newly installed" "$RUNNER_TEMP/ffmpeg.log"
+          grep "^TIMING" "$RUNNER_TEMP/ffmpeg.log"
           status=$(cat "$RUNNER_TEMP/ffmpeg.status")
           if [ "$status" != 0 ]; then cat "$RUNNER_TEMP/ffmpeg.log"; exit "$status"; fi
       - run: uv run pytest -q -n auto --dist worksteal --shard ${{ matrix.shard }}/${{ strategy.job-total }}
