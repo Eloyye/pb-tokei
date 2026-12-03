@@ -1384,7 +1384,8 @@ export function Workspace({
 
   const gridRect = () => gridRef.current?.getBoundingClientRect();
 
-  // Fixed per Match: a URL that changed on a later render would reload the video.
+  // Fixed per Match: a URL that changed on a later render would reload the video. Keep this a
+  // plain string derived only from id and video_status so equal renders compare equal.
   const src = match.video_status === "ready" ? matchVideoUrl(match.id) : null;
 
   const swapButton = !calibrating && (

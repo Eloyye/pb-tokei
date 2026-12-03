@@ -65,10 +65,12 @@ export function PlayersPanel({
   onDeleteTeamEnd: (effectiveFromFrame: number) => void;
   courtNavigation?: CourtNavigation;
 }) {
-  // Kept: without it the compiler treats these Maps as mutable up to their last read and merges
-  // the JSX below into one cache block, so every frame rebuilds all of it.
+  // Kept: without it the compiler treats initials as mutable up to its last read and merges the
+  // JSX below into one cache block, so every frame rebuilds all of it.
   const initials = useMemo(() => playerInitialsMap(match.players), [match.players]);
+  // Not memoized: the compiler already caches this one on match.players.
   const playerById = new Map(match.players.map((p) => [p.id, p]));
+  // Kept for the same reason as initials.
   const trackedById = useMemo(
     () => new Map((frameData?.players ?? []).map((p) => [p.player_id, p])),
     [frameData],
