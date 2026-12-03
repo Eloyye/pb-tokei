@@ -177,6 +177,7 @@ src/pb_tokei/      the Python package: CLI, Rally Log, footage, Calibration, Cam
   annotate/        the annotation app's API server (it also serves the built front end)
   rally_log/       the Rally Log's DuckDB schema and queries
 web/               the annotation app's front end (React, TypeScript, Vite, Bun)
+desktop/           the Electron desktop shell and backend supervisor (TypeScript, Electron Forge, Bun)
 tests/             pytest suite
 docs/
   adr/             architecture decision records

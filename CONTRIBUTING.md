@@ -43,6 +43,16 @@ bun run test
 bun run build
 ```
 
+Run the desktop shell checks from `desktop/`:
+
+```bash
+bun run typecheck
+bun run lint
+bun run fmt:check
+bun run test
+bun run build
+```
+
 ## Working on the annotation app
 
 Run the API and the Vite dev server side by side. Vite serves on port 5173 and forwards `/api` to the API on port 8000:

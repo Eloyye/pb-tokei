@@ -21,5 +21,9 @@ src/pb_tokei/annotate/static/
 # Front-end dependencies.
 web/node_modules/
 
+desktop/node_modules/
+desktop/dist/
+desktop/out/
+
 # Rebuildable derived caches (e.g. per-frame Camera Motion).
 .pb-tokei-cache/

@@ -57,3 +57,20 @@ jobs:
             echo "web/src/api/schema.d.ts is out of date: run 'bun run gen:api' in web/" >&2
             exit 1
           }
+
+  desktop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: desktop/.bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run fmt:check
+      - run: bun run test
+      - run: bun run build
