@@ -1,5 +1,4 @@
 import io
-import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -21,7 +20,6 @@ from pb_tokei.cloud.clips import (
 from pb_tokei.cloud.r2 import R2ConfigError, R2ObjectStore
 from pb_tokei.convert import convert_footage
 
-HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 PART = 5
 
 
@@ -68,7 +66,7 @@ def _frames(path: Path) -> list[np.ndarray]:
     return frames
 
 
-@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg and ffprobe are required")
+@pytest.mark.ffmpeg
 @pytest.mark.parametrize(("start", "end"), [(0, 45), (60, 60), (75, 140), (101, 101), (330, 359)])
 def test_cut_clip_matches_the_video_frame_for_frame_after_the_offset(
     converted_video: Path, tmp_path: Path, start: int, end: int
@@ -84,7 +82,7 @@ def test_cut_clip_matches_the_video_frame_for_frame_after_the_offset(
         assert np.array_equal(clip_frames[f - clip.frame_offset], video_frames[f]), f
 
 
-@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg and ffprobe are required")
+@pytest.mark.ffmpeg
 def test_upload_play_segment_uploads_the_clip_once(converted_video: Path, tmp_path: Path) -> None:
     store = FakeObjectStore()
 
@@ -97,7 +95,7 @@ def test_upload_play_segment_uploads_the_clip_once(converted_video: Path, tmp_pa
     assert store.uploads == {}
 
 
-@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg and ffprobe are required")
+@pytest.mark.ffmpeg
 @pytest.mark.parametrize(("start", "end"), [(300, 360), (5, 359), (0, 359)])
 def test_cut_rejects_ranges_past_the_video_or_covering_all_of_it(
     converted_video: Path, tmp_path: Path, start: int, end: int

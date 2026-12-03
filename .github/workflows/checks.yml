@@ -6,19 +6,59 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   checks:
+    name: checks (${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    # pytest is CPU-bound, so the suite is split across jobs to get more cores.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: scripts/ci/sync-python.sh
+      - run: uv run ruff format --check
+        if: matrix.shard == 1
+      - run: uv run ruff check
+        if: matrix.shard == 1
+      - run: uv run ty check
+        if: matrix.shard == 1
+      - run: >-
+          uv run pytest -q -n auto --dist worksteal -m "not ffmpeg"
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The few tests that run the real ffmpeg get their own job, so the shards skip its install.
+  checks-ffmpeg:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      # The Ubuntu mirror sometimes stalls on one package for minutes, so keep the downloaded
+      # packages per runner image and fail over to another mirror after 10 s without data.
+      - id: image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: ffmpeg-debs-${{ steps.image.outputs.version }}
+      # Removing man-db's auto-update flag skips rebuilding the man page index after install.
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          mkdir -p ~/apt-archives/partial
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            -o Dir::Cache::Archives="$HOME/apt-archives" -o Acquire::http::Timeout=10 ffmpeg
+          sudo chown -R "$USER" ~/apt-archives
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --locked
-      - run: uv run ruff format --check
-      - run: uv run ruff check
-      - run: uv run ty check
-      - run: uv run pytest -q
+      - run: scripts/ci/sync-python.sh
+      # Without these on PATH every ffmpeg test would skip and the job would still pass.
+      - run: ffmpeg -version && ffprobe -version
+      - run: uv run pytest -q -m ffmpeg
 
   web:
     runs-on: ubuntu-latest
@@ -27,17 +67,41 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
-      - run: uv sync --locked
-        working-directory: .
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: web/.bun-version
+      # The npm registry sometimes stalls a fetch for bun's full 5-minute timeout, so keep bun's
+      # package cache: a run with an unchanged lockfile then fetches nothing.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-web-${{ hashFiles('web/bun.lock') }}
+          restore-keys: bun-web-
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run fmt:check
       - run: bun run test
+
+  web-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: scripts/ci/sync-python.sh
+        working-directory: .
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: web/.bun-version
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-web-desktop-${{ hashFiles('web/bun.lock', 'desktop/bun.lock') }}
+          restore-keys: bun-web-desktop-
+      - run: bun install --frozen-lockfile
       - name: Verify checkout update builds once
         working-directory: .
         shell: bash
@@ -68,6 +132,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: desktop/.bun-version
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-desktop-${{ hashFiles('desktop/bun.lock') }}
+          restore-keys: bun-desktop-
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint

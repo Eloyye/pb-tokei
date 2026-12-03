@@ -33,6 +33,7 @@ build-backend = "uv_build"
 dev = [
     "httpx>=0.28.1",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.17.3",
     "ty>=0.0.97",
 ]
@@ -50,3 +51,6 @@ python-version = "3.15"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-markers"]
+markers = [
+    "ffmpeg: runs the real ffmpeg and ffprobe; skipped when either is missing from PATH",
+]

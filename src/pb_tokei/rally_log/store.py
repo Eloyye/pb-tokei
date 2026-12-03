@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import threading
 from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Iterable, Sequence
 from contextlib import contextmanager
@@ -97,6 +98,11 @@ Row = tuple[Any, ...]
 DEFAULT_DB_PATH = Path("rally_log.duckdb")
 """Fallback Rally Log filename in the current directory when `--db` and state aren't set."""
 
+# Held while connecting to and closing a Rally Log. If one thread connects to a file while
+# another is still closing the process's last connection to it, DuckDB opens the file a second
+# time and fails with "Unique file handle conflict".
+_CONNECT_LOCK = threading.Lock()
+
 _OPERATOR_TOTALS = """
     COALESCE(SUM(active_seconds) FILTER (WHERE workspace = 'calibrate'), 0) AS calibrate_seconds,
     COALESCE(SUM(active_seconds) FILTER (WHERE workspace = 'annotate'), 0) AS annotate_seconds,
@@ -184,21 +190,24 @@ class RallyLog:
 
     @classmethod
     def open(cls, path: Path | str) -> Self:
-        return cls(duckdb.connect(str(path)))
+        with _CONNECT_LOCK:
+            connection = duckdb.connect(str(path))
+        return cls(connection)
 
     @staticmethod
     def is_rally_log(path: Path | str) -> bool:
         """Whether the DuckDB file at `path` holds a Rally Log, checked without changing it
         (opening it would add the schema to any DuckDB file). Raises `duckdb.Error` if it can't
         be read as a DuckDB file."""
-        with duckdb.connect(str(path), read_only=True) as db:
+        with _CONNECT_LOCK, duckdb.connect(str(path), read_only=True) as db:
             found = db.execute(
                 "SELECT 1 FROM duckdb_tables() WHERE table_name = 'matches'"
             ).fetchone()
         return found is not None
 
     def close(self) -> None:
-        self._db.close()
+        with _CONNECT_LOCK:
+            self._db.close()
 
     def __enter__(self) -> Self:
         return self

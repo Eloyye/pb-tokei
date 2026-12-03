@@ -33,6 +33,8 @@ uv run ty check
 uv run pytest
 ```
 
+Add `-n auto` to run pytest on all your cores. Tests marked `ffmpeg` run the real ffmpeg and ffprobe, and they skip when either is missing from your `PATH`. CI runs those tests in their own job and splits the rest across four jobs with `--shard K/4`.
+
 Run the front-end checks from `web/`. `bun run build` requires `uv` on your `PATH` to hash the build inputs and stamp the bundle.
 
 ```bash

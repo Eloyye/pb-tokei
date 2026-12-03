@@ -1,7 +1,6 @@
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -24,8 +23,6 @@ from pb_tokei.convert import (
     converted_path_for,
     video_sha256,
 )
-
-HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
 class FakeFfmpeg:
@@ -472,7 +469,7 @@ def test_cli_convert_returns_nonzero_on_error(
 # --- Real ffmpeg integration tests --------------------------------------------------------
 
 
-@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg and ffprobe are required")
+@pytest.mark.ffmpeg
 @pytest.mark.parametrize(
     ("name", "rate", "ext", "audio_codec"),
     [
@@ -594,7 +591,7 @@ def test_real_ffmpeg_conversion_produces_exact_60fps_cfr_with_audio(
     assert forced.output_path.stat().st_size > 0
 
 
-@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg and ffprobe are required")
+@pytest.mark.ffmpeg
 @pytest.mark.parametrize(
     ("name", "ext", "ffmpeg_source_args"),
     [
