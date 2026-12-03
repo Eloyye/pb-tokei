@@ -28,11 +28,16 @@ import {
 const MAIN_WINDOW_DEFAULTS = { width: 1440, height: 900, minWidth: 960, minHeight: 600 };
 const SAVE_REASON_TIMEOUT_MS = 500;
 const READ_SAVE_FAILURE_REASON_SCRIPT = `(() => {
-  const el = document.querySelector(".save-state.refused, .save-state.retrying");
-  if (!el) return null;
-  const title = el.getAttribute("title");
-  if (title && title.trim().length > 0) return title.trim();
-  return el.textContent ? el.textContent.trim() : null;
+  const failed = document.querySelector(".save-state.refused, .save-state.retrying");
+  if (failed) {
+    const title = failed.getAttribute("title");
+    if (title && title.trim().length > 0) return title.trim();
+    return failed.textContent ? failed.textContent.trim() : null;
+  }
+  if (document.querySelector(".save-state.saving")) {
+    return "changes are still saving";
+  }
+  return null;
 })()`;
 
 let mainWindow: BrowserWindow | null = null;

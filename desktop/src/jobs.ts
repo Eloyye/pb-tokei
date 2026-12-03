@@ -197,6 +197,12 @@ function fetchJson(options: {
         response.once("error", () => {
           finish({ kind: "failed" });
         });
+
+        response.once("close", () => {
+          if (!response.complete) {
+            finish({ kind: "failed" });
+          }
+        });
       },
     );
 

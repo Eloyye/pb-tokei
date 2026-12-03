@@ -13,7 +13,6 @@ import {
   frontEndCheckToStartupFailure,
   type FrontEndCheckResult,
   type StartupDialogContent,
-  type UnexpectedExitInfo,
 } from "./startup.js";
 import { BackendSupervisorError } from "./supervisor.js";
 
@@ -171,10 +170,9 @@ function createDesktopController(context: ControllerContext): DesktopController 
   let supervisor: ManagedSupervisor | null = null;
   let log: LogSink | null = null;
   let backendState: BackendState = "idle";
-  let suppressQuitOnWindowClose = false;
   let failingStartup = false;
   let handlingCrash = false;
-  let pendingUnexpectedExit: UnexpectedExitInfo | null = null;
+  let pendingCrashDialog: StartupDialogContent | null = null;
 
   const closeLoadingWindow = (): void => {
     const win = loadingWindow;
@@ -216,10 +214,10 @@ function createDesktopController(context: ControllerContext): DesktopController 
       deps.exit(code);
     },
     onReturnedToIdle: () => {
-      if (pendingUnexpectedExit !== null && !failingStartup && !handlingCrash) {
-        const info = pendingUnexpectedExit;
-        pendingUnexpectedExit = null;
-        void handleUnexpectedBackendExit(info);
+      if (pendingCrashDialog !== null && !failingStartup && !handlingCrash) {
+        const dialogContent = pendingCrashDialog;
+        pendingCrashDialog = null;
+        void handleUnexpectedBackendExit(dialogContent);
       }
     },
     retryIntervalMs: deps.quitRetryIntervalMs,
@@ -237,7 +235,6 @@ function createDesktopController(context: ControllerContext): DesktopController 
       return;
     }
     failingStartup = true;
-    suppressQuitOnWindowClose = true;
     closeLoadingWindow();
     destroyMainWindow();
     deps.showErrorBox(content);
@@ -258,34 +255,36 @@ function createDesktopController(context: ControllerContext): DesktopController 
           return;
         }
         backendState = "crashed";
-        const info: UnexpectedExitInfo = {
+        const content = formatUnexpectedExitDialog({
           exitCode,
           signal,
           stderrTail: created.stderrTail(),
           logFilePath: backendLog.filePath,
-        };
+        });
         if (quitFlow.isQuitting()) {
-          pendingUnexpectedExit = info;
+          pendingCrashDialog = content;
           return;
         }
-        void handleUnexpectedBackendExit(info);
+        void handleUnexpectedBackendExit(content);
       },
     });
     return created;
   };
 
-  const handleUnexpectedBackendExit = async (initialInfo: UnexpectedExitInfo): Promise<void> => {
+  const handleUnexpectedBackendExit = async (
+    initialDialog: StartupDialogContent,
+  ): Promise<void> => {
     if (handlingCrash || failingStartup || quitFlow.isQuitting()) {
       return;
     }
 
     if (mainWindow === null || mainWindow.isDestroyed()) {
-      await failStartup(formatUnexpectedExitDialog(initialInfo));
+      await failStartup(initialDialog);
       return;
     }
 
     handlingCrash = true;
-    let dialogContent = formatUnexpectedExitDialog(initialInfo);
+    let dialogContent = initialDialog;
 
     try {
       while (true) {
@@ -312,19 +311,25 @@ function createDesktopController(context: ControllerContext): DesktopController 
         try {
           await restartedSupervisor.start();
         } catch (error: unknown) {
-          if (failingStartup || quitFlow.isQuitting()) {
+          backendState = "crashed";
+          const phase = quitFlow.phase.kind;
+          if (failingStartup || phase === "stopping_backend" || phase === "exited") {
             return;
           }
-          backendState = "crashed";
-          dialogContent = formatSupervisorStartError(error, activeLog.filePath);
+          const failureDialog = formatSupervisorStartError(error, activeLog.filePath);
+          if (quitFlow.isQuitting()) {
+            pendingCrashDialog = failureDialog;
+            return;
+          }
+          dialogContent = failureDialog;
           continue;
         }
 
+        backendState = "running";
         if (failingStartup || quitFlow.isQuitting()) {
           return;
         }
 
-        backendState = "running";
         if (mainWindow !== null && !mainWindow.isDestroyed()) {
           if (mainWindowRevealed) {
             mainWindow.reload();
@@ -359,7 +364,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
         splash.onClosed(() => {
           if (loadingWindow === splash) {
             loadingWindow = null;
-            if (!suppressQuitOnWindowClose && !failingStartup && !quitFlow.isQuitting()) {
+            if (!failingStartup && !quitFlow.isQuitting()) {
               void quitFlow.requestQuit("interactive");
             }
           }
@@ -432,7 +437,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
             mainWindowRevealed = false;
           }
           quitFlow.handleMainWindowClosed();
-          if (!suppressQuitOnWindowClose && !failingStartup && !quitFlow.isQuitting()) {
+          if (!failingStartup && !quitFlow.isQuitting()) {
             void quitFlow.requestQuit("interactive");
           }
         });
@@ -487,7 +492,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
     },
 
     handleWindowAllClosed(): void {
-      if (!suppressQuitOnWindowClose && !failingStartup && !quitFlow.isQuitting()) {
+      if (!failingStartup && !quitFlow.isQuitting()) {
         void quitFlow.requestQuit("interactive");
       }
     },

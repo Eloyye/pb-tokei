@@ -900,6 +900,58 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.crashDialogs[0]?.message).toContain("exit code 9");
   });
 
+  it("tracks restarted backend state accurately when a concurrent quit is cancelled", async () => {
+    vi.useFakeTimers();
+    try {
+      const restartStarted = createDeferred<void>();
+      const restartDeferred = createDeferred<void>();
+      let confirmChoice: QuitDialogChoice = "cancel";
+      const harness = createHarness({
+        startSupervisor: (index) => {
+          if (index === 1) {
+            restartStarted.resolve();
+            return restartDeferred.promise;
+          }
+          return Promise.resolve();
+        },
+        confirmBackendCrash: () => Promise.resolve("restart"),
+        confirmQuitDialog: () => Promise.resolve(confirmChoice),
+      });
+      const controller = harness.getController();
+
+      await controller.onReady();
+      const main = harness.getMainWindow();
+      expect(main).not.toBeNull();
+      if (main !== null) {
+        main.blockedUnloadAttempts = 100;
+      }
+
+      harness.supervisors[0]?.options.onUnexpectedExit(1, null);
+      await restartStarted.promise;
+
+      controller.handleBeforeQuit();
+      await vi.advanceTimersByTimeAsync(250);
+
+      restartDeferred.resolve();
+      await vi.advanceTimersByTimeAsync(4_750);
+
+      expect(harness.quitDialogs).toHaveLength(1);
+      expect(harness.getFetchJobsCalls()).toBe(0);
+
+      confirmChoice = "quit_anyway";
+      if (main !== null) {
+        main.blockedUnloadAttempts = 0;
+      }
+      controller.handleBeforeQuit();
+      const exitCode = await harness.waitForExit();
+      expect(exitCode).toBe(0);
+      expect(harness.getFetchJobsCalls()).toBe(1);
+      expect(harness.supervisors[1]?.stopCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shuts down cleanly with exit 0 and no error dialog when user closes splash during startup", async () => {
     const startEntered = createDeferred<void>();
     const startDeferred = createDeferred<void>();

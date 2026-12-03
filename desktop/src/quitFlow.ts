@@ -175,73 +175,62 @@ export class QuitFlowController {
   private async runQuitSequence(initialTrigger: QuitTrigger): Promise<void> {
     let trigger: QuitTrigger = initialTrigger;
 
-    if (trigger === "interactive" && this.deps.isBackendRunning()) {
-      this.currentPhase = { kind: "checking_jobs", trigger };
-      const jobsResult = await this.deps.fetchActiveJobs();
-
-      if (this.isStoppingOrExited()) {
-        return this.stopPromise ?? Promise.resolve();
-      }
-
-      if (this.shutdownRequested || this.currentPhase.trigger === "shutdown") {
-        trigger = "shutdown";
-      } else if (jobsResult.kind === "ok" && jobsResult.jobs.length > 0) {
-        this.currentPhase = { kind: "confirming_jobs" };
-        const choice = await this.deps.confirmQuitWithJobs(
-          formatRunningJobsDialog(jobsResult.jobs, jobsResult.matchNames),
-        );
+    try {
+      if (trigger === "interactive" && this.deps.isBackendRunning()) {
+        this.currentPhase = { kind: "checking_jobs", trigger };
+        const jobsResult = await this.deps
+          .fetchActiveJobs()
+          .catch((): JobsCheckResult => ({ kind: "unreachable" }));
 
         if (this.isStoppingOrExited()) {
+          return this.stopPromise ?? Promise.resolve();
+        }
+
+        if (this.shutdownRequested || this.currentPhase.trigger === "shutdown") {
+          trigger = "shutdown";
+        } else if (jobsResult.kind === "ok" && jobsResult.jobs.length > 0) {
+          this.currentPhase = { kind: "confirming_jobs" };
+          const choice = await this.deps.confirmQuitWithJobs(
+            formatRunningJobsDialog(jobsResult.jobs, jobsResult.matchNames),
+          );
+
+          if (this.isStoppingOrExited()) {
+            return this.stopPromise ?? Promise.resolve();
+          }
+
+          if (this.shutdownRequested) {
+            trigger = "shutdown";
+          } else if (choice === "cancel") {
+            this.returnToIdle();
+            return;
+          }
+        }
+      }
+
+      this.deps.closeLoadingWindow();
+
+      let closedGracefully = false;
+      const win = this.deps.getMainWindow();
+      if (win !== null && !win.isDestroyed()) {
+        const outcome = await this.waitForMainWindowClose(win, trigger);
+
+        if (this.isStoppingOrExited() || outcome === "aborted") {
           return this.stopPromise ?? Promise.resolve();
         }
 
         if (this.shutdownRequested) {
           trigger = "shutdown";
-        } else if (choice === "cancel") {
-          this.returnToIdle();
-          return;
-        }
-      }
-    }
-
-    this.deps.closeLoadingWindow();
-
-    let closedGracefully = false;
-    const win = this.deps.getMainWindow();
-    if (win !== null && !win.isDestroyed()) {
-      const outcome = await this.waitForMainWindowClose(win, trigger);
-
-      if (this.isStoppingOrExited() || outcome === "aborted") {
-        return this.stopPromise ?? Promise.resolve();
-      }
-
-      if (this.shutdownRequested) {
-        trigger = "shutdown";
-      } else if (this.currentPhase.kind === "closing_window") {
-        trigger = this.currentPhase.trigger;
-      }
-
-      if (outcome === "closed" || win.isDestroyed()) {
-        closedGracefully = true;
-      } else if (trigger === "shutdown") {
-        win.destroy();
-      } else {
-        const reason = await win.readSaveFailureReason().catch(() => null);
-
-        if (this.isStoppingOrExited()) {
-          return this.stopPromise ?? Promise.resolve();
+        } else if (this.currentPhase.kind === "closing_window") {
+          trigger = this.currentPhase.trigger;
         }
 
-        if (win.isDestroyed()) {
+        if (outcome === "closed" || win.isDestroyed()) {
           closedGracefully = true;
-        } else if (
-          this.shutdownRequested ||
-          (this.currentPhase.kind === "closing_window" && this.currentPhase.trigger === "shutdown")
-        ) {
+        } else if (trigger === "shutdown") {
           win.destroy();
         } else {
           this.currentPhase = { kind: "confirming_unsaved" };
-          const choice = await this.deps.confirmQuitWithUnsaved(formatUnsavedChangesDialog(reason));
+          const reason = await win.readSaveFailureReason().catch(() => null);
 
           if (this.isStoppingOrExited()) {
             return this.stopPromise ?? Promise.resolve();
@@ -249,18 +238,37 @@ export class QuitFlowController {
 
           if (win.isDestroyed()) {
             closedGracefully = true;
-          } else if (choice === "cancel" && !this.shutdownRequested) {
-            this.returnToIdle();
-            return;
-          } else {
+          } else if (this.shutdownRequested) {
             win.destroy();
+          } else {
+            const choice = await this.deps.confirmQuitWithUnsaved(
+              formatUnsavedChangesDialog(reason),
+            );
+
+            if (this.isStoppingOrExited()) {
+              return this.stopPromise ?? Promise.resolve();
+            }
+
+            if (win.isDestroyed()) {
+              closedGracefully = true;
+            } else if (choice === "cancel" && !this.shutdownRequested) {
+              this.returnToIdle();
+              return;
+            } else {
+              win.destroy();
+            }
           }
         }
       }
-    }
 
-    this.currentPhase = { kind: "stopping_backend", exitCode: 0 };
-    return this.stopBackendAndExit(0, closedGracefully);
+      this.currentPhase = { kind: "stopping_backend", exitCode: 0 };
+      return this.stopBackendAndExit(0, closedGracefully);
+    } catch {
+      if (!this.isStoppingOrExited()) {
+        this.returnToIdle();
+      }
+      return this.stopPromise ?? Promise.resolve();
+    }
   }
 
   private waitForMainWindowClose(win: QuitWindow, trigger: QuitTrigger): Promise<CloseWaitOutcome> {

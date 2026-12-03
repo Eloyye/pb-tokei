@@ -542,6 +542,66 @@ describe("QuitFlowController", () => {
     expect(harness.exitCodes).toEqual([]);
   });
 
+  it("blocks window close while reading save failure reason after timeout", async () => {
+    const reasonDeferred = createDeferred<string | null>();
+    const harness = createHarness({
+      confirmQuitWithUnsaved: () => Promise.resolve("cancel"),
+    });
+    if (harness.mainWindow !== null) {
+      harness.mainWindow.blockedAttempts = 100;
+      harness.mainWindow.readReasonDeferred = reasonDeferred;
+    }
+
+    const quitPromise = harness.controller.requestQuit("interactive");
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(harness.controller.phase).toEqual({ kind: "confirming_unsaved" });
+    expect(harness.controller.shouldPreventMainWindowClose()).toBe(true);
+
+    reasonDeferred.resolve("changes are still saving");
+    await quitPromise;
+
+    expect(harness.unsavedDialogs[0]?.message).toBe(
+      "Some changes aren't saved: changes are still saving",
+    );
+    expect(harness.controller.phase).toEqual({ kind: "idle" });
+  });
+
+  it("recovers cleanly when fetchActiveJobs or a confirmation dialog rejects", async () => {
+    const rejectingJobsHarness = createHarness({
+      fetchActiveJobs: () => Promise.reject(new Error("socket exploded")),
+    });
+    await rejectingJobsHarness.controller.requestQuit("interactive");
+    expect(rejectingJobsHarness.exitCodes).toEqual([0]);
+
+    let failDialog = true;
+    const rejectingDialogHarness = createHarness({
+      fetchActiveJobs: () =>
+        Promise.resolve({
+          kind: "ok",
+          jobs: [
+            {
+              kind: "camera_motion",
+              matchId: "m-1",
+              label: "Camera motion",
+              state: "running",
+            },
+          ],
+          matchNames: new Map(),
+        }),
+      confirmQuitWithJobs: () =>
+        failDialog ? Promise.reject(new Error("dialog failed")) : Promise.resolve("quit_anyway"),
+    });
+
+    await rejectingDialogHarness.controller.requestQuit("interactive");
+    expect(rejectingDialogHarness.controller.phase).toEqual({ kind: "idle" });
+    expect(rejectingDialogHarness.exitCodes).toEqual([]);
+
+    failDialog = false;
+    await rejectingDialogHarness.controller.requestQuit("interactive");
+    expect(rejectingDialogHarness.exitCodes).toEqual([0]);
+  });
+
   it("forceQuit cancels active close retries, destroys the window, stops backend, and exits with code", async () => {
     const harness = createHarness();
     if (harness.mainWindow !== null) {

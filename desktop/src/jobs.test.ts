@@ -215,6 +215,18 @@ describe("fetchActiveJobs", () => {
     });
     expect(Date.now() - start).toBeLessThan(1_000);
 
+    const truncatedServer = await startMockServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": "1000" });
+      res.write('[{"kind":');
+      res.socket?.destroy();
+    });
+    servers.push(truncatedServer.server);
+    const truncatedStart = Date.now();
+    await expect(
+      fetchActiveJobs({ port: truncatedServer.port, timeoutMs: 2_000 }),
+    ).resolves.toEqual({ kind: "unreachable" });
+    expect(Date.now() - truncatedStart).toBeLessThan(1_000);
+
     await closeServer(statusServer.server);
     await expect(fetchActiveJobs({ port: statusServer.port, timeoutMs: 200 })).resolves.toEqual({
       kind: "unreachable",
