@@ -11,6 +11,15 @@ describe("decideNavigation", () => {
     ).toEqual({ kind: "allow" });
   });
 
+  it("keeps in-app Report and Leaderboard routes in the window", () => {
+    expect(decideNavigation("http://127.0.0.1:8765/matches/m/report", APP_ORIGIN)).toEqual({
+      kind: "allow",
+    });
+    expect(decideNavigation("http://127.0.0.1:8765/leaderboard", APP_ORIGIN)).toEqual({
+      kind: "allow",
+    });
+  });
+
   it("routes external http and https URLs to the system browser", () => {
     expect(decideNavigation("https://example.com/docs", APP_ORIGIN)).toEqual({
       kind: "open_external",
