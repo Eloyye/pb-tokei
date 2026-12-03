@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
@@ -91,9 +91,17 @@ beforeEach(() => {
   vi.mocked(replaceTeamEnds).mockImplementation(async (_id, ends) => ends);
 });
 
-afterEach(() => {
-  vi.clearAllMocks();
+const heldSaves: (() => void)[] = [];
+
+afterEach(async () => {
   vi.useRealTimers();
+  for (const release of heldSaves.splice(0)) release();
+  cleanup();
+  await flush();
+  vi.clearAllMocks();
+  if (tabSaveStatus().state !== "saved") {
+    throw new Error(`useRecording test leaked save status: ${tabSaveStatus().state}`);
+  }
 });
 
 /** Holds the next Play Segments save in flight; the returned function lets it land. */
@@ -105,7 +113,12 @@ function holdNextSegmentsSave(): () => void {
         land = () => resolve(segments);
       }),
   );
-  return () => land?.();
+  const release = () => {
+    land?.();
+    land = undefined;
+  };
+  heldSaves.push(release);
+  return release;
 }
 
 function isUnloadBlocked(): boolean {

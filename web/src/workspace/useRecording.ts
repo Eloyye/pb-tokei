@@ -224,6 +224,7 @@ export function useRecording(
     return () => {
       cancelled = true;
       for (const q of allQueues) q.close();
+      // A closing queue still flushes its latest value; Rally Log switches and beforeunload wait for it.
       if (allQueues.some((q) => q.status().state !== "saved")) {
         reportSaveStatus(saveStatusOwner, { state: "saving" });
       }

@@ -1,3 +1,8 @@
+/**
+ * Tracks every editor's save status in this tab. Rally Log switches and Match reports wait on
+ * queued saves, and `beforeunload` blocks tab close while any editor is saving, retrying, or
+ * refused.
+ */
 import { combineStatus, type SaveStatus } from "./saveQueue";
 
 const statuses = new Map<object, SaveStatus>();
@@ -27,7 +32,10 @@ function syncBeforeUnloadGuard(): void {
   }
 }
 
-/** Records an editor's save status; null when the editor closes. */
+/**
+ * Records an editor's save status (`null` when the editor closes) and syncs the tab-wide
+ * `beforeunload` guard.
+ */
 export function reportSaveStatus(owner: object, status: SaveStatus | null): void {
   if (status === null) statuses.delete(owner);
   else statuses.set(owner, status);
