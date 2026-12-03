@@ -5,9 +5,9 @@ import electron = require("electron");
 const PICK_RALLY_LOG_CHANNEL = "pb-tokei:pick-rally-log";
 
 electron.contextBridge.exposeInMainWorld("pbTokeiDesktop", {
-  pickRallyLog: (request: { create: boolean; folder: string }): Promise<string | null> =>
+  pickRallyLog: (request: { create: boolean; openPath: string }): Promise<string | null> =>
     electron.ipcRenderer.invoke(PICK_RALLY_LOG_CHANNEL, {
       create: request.create,
-      folder: request.folder,
+      openPath: request.openPath,
     }),
 });

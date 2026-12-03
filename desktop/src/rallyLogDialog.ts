@@ -6,10 +6,13 @@ export const PICK_RALLY_LOG_CHANNEL = "pb-tokei:pick-rally-log";
 
 export const NEW_RALLY_LOG_NAME = "rally_log.duckdb";
 
-/** What the page asks for: open an existing Rally Log, or name a new one, starting in `folder`. */
+/**
+ * What the page asks for: open an existing Rally Log, or name a new one. `openPath` is the open
+ * Rally Log's path ("" when none), and the dialog starts in its folder.
+ */
 export interface PickRallyLogRequest {
   readonly create: boolean;
-  readonly folder: string;
+  readonly openPath: string;
 }
 
 export type RallyLogDialog =
@@ -38,15 +41,16 @@ export function parsePickRallyLogRequest(raw: unknown): PickRallyLogRequest | nu
   if (typeof raw !== "object" || raw === null) {
     return null;
   }
-  const { create, folder } = raw as Record<string, unknown>;
-  if (typeof create !== "boolean" || typeof folder !== "string") {
+  const { create, openPath } = raw as Record<string, unknown>;
+  if (typeof create !== "boolean" || typeof openPath !== "string") {
     return null;
   }
-  return { create, folder };
+  return { create, openPath };
 }
 
 export function buildRallyLogDialog(request: PickRallyLogRequest): RallyLogDialog {
-  const folder = path.isAbsolute(request.folder) ? request.folder : undefined;
+  // The host's path rules find the folder: on macOS a backslash is part of a file name.
+  const folder = path.isAbsolute(request.openPath) ? path.dirname(request.openPath) : undefined;
   if (request.create) {
     return {
       kind: "save",
@@ -94,7 +98,7 @@ export async function pickRallyLog(
   }
   const request = parsePickRallyLogRequest(raw);
   if (request === null) {
-    throw new Error("pickRallyLog needs { create: boolean, folder: string }");
+    throw new Error("pickRallyLog needs { create: boolean, openPath: string }");
   }
   return pickedPath(await deps.showDialog(buildRallyLogDialog(request)));
 }

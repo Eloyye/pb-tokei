@@ -1,5 +1,9 @@
 /** Asks the desktop app's native file dialog for a Rally Log: an absolute path, or `null` if cancelled. */
-export type PickRallyLog = (request: { create: boolean; folder: string }) => Promise<string | null>;
+export type PickRallyLog = (request: {
+  create: boolean;
+  /** The open Rally Log's path, or "" when none is open; the dialog starts in its folder. */
+  openPath: string;
+}) => Promise<string | null>;
 
 declare global {
   interface Window {

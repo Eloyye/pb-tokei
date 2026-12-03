@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type RallyLogInfo } from "../api/client";
 import { registerOperatorTimeFlush, reportSaveStatus } from "../lib/unsavedChanges";
 import { AppShell } from "./AppShell";
+import type { PickRallyLog } from "./desktopBridge";
 import { rallyLogFolder } from "./rallyLog";
 
 type Client = typeof import("../api/client");
@@ -211,8 +212,7 @@ describe("Rally Log picker", () => {
 });
 
 describe("Rally Log picker in the desktop app", () => {
-  const pickRallyLog =
-    vi.fn<(request: { create: boolean; folder: string }) => Promise<string | null>>();
+  const pickRallyLog = vi.fn<PickRallyLog>();
 
   beforeEach(() => {
     window.pbTokeiDesktop = { pickRallyLog };
@@ -240,7 +240,7 @@ describe("Rally Log picker in the desktop app", () => {
     fireEvent.click(screen.getByText("Open…"));
 
     await waitFor(() => expect(openRallyLog).toHaveBeenCalledWith(TWO, false));
-    expect(pickRallyLog).toHaveBeenCalledWith({ create: false, folder: rallyLogFolder(ONE) });
+    expect(pickRallyLog).toHaveBeenCalledWith({ create: false, openPath: ONE });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
@@ -252,7 +252,33 @@ describe("Rally Log picker in the desktop app", () => {
     fireEvent.click(screen.getByText("New Rally Log…"));
 
     await waitFor(() => expect(openRallyLog).toHaveBeenCalledWith("/data/new.duckdb", true));
-    expect(pickRallyLog).toHaveBeenCalledWith({ create: true, folder: rallyLogFolder(ONE) });
+    expect(pickRallyLog).toHaveBeenCalledWith({ create: true, openPath: ONE });
+  });
+
+  it("sends the natively chosen path verbatim, spaces included", async () => {
+    pickRallyLog.mockResolvedValue("/data/finals.duckdb ");
+    renderShell();
+    await openPicker();
+
+    fireEvent.click(screen.getByText("Open…"));
+
+    await waitFor(() => expect(openRallyLog).toHaveBeenCalledWith("/data/finals.duckdb ", false));
+  });
+
+  it("keeps the last error when the operator cancels the next dialog", async () => {
+    pickRallyLog.mockResolvedValueOnce("/data/two.duckdb").mockResolvedValueOnce(null);
+    vi.mocked(openRallyLog).mockRejectedValue(
+      new ApiError(409, "Already exists: /data/two.duckdb"),
+    );
+    renderShell();
+    await openPicker();
+
+    fireEvent.click(screen.getByText("New Rally Log…"));
+    expect((await screen.findByRole("alert")).textContent).toContain("Already exists");
+
+    fireEvent.click(screen.getByText("New Rally Log…"));
+    await waitFor(() => expect(pickRallyLog).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("alert").textContent).toContain("Already exists");
   });
 
   it("does nothing when the native dialog is cancelled", async () => {
@@ -276,7 +302,7 @@ describe("Rally Log picker in the desktop app", () => {
 
     fireEvent.click(screen.getByText("New Rally Log…"));
 
-    await waitFor(() => expect(pickRallyLog).toHaveBeenCalledWith({ create: true, folder: "" }));
+    await waitFor(() => expect(pickRallyLog).toHaveBeenCalledWith({ create: true, openPath: "" }));
   });
 
   it("shows why the server refused a natively chosen path, and stays open", async () => {

@@ -46,7 +46,7 @@ export function RallyLogPicker({
       await waitUntilSaved();
       setBusy(create ? "Creating…" : "Opening…");
       await flushOperatorTimeBeforeSwitch();
-      const info = await openRallyLog(path.trim(), create);
+      const info = await openRallyLog(path, create);
       announceRallyLogSwitch();
       queryClient.setQueryData(["rally-log"], info);
       await navigate({ to: "/" });
@@ -59,11 +59,11 @@ export function RallyLogPicker({
     }
   };
 
+  // A cancelled dialog leaves the picker as it was, error included; `choose` clears it.
   const chooseNative = async (pick: NonNullable<typeof pickNative>, create: boolean) => {
-    setError(null);
     let picked: string | null;
     try {
-      picked = await pick({ create, folder: openPath === null ? "" : rallyLogFolder(openPath) });
+      picked = await pick({ create, openPath: openPath ?? "" });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
       return;
@@ -159,7 +159,7 @@ export function RallyLogPicker({
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              if (hasPath) void choose(field, false);
+              if (hasPath) void choose(field.trim(), false);
             }}
           >
             <h3>
@@ -184,7 +184,7 @@ export function RallyLogPicker({
                 type="button"
                 className="button"
                 disabled={disabled || !hasPath}
-                onClick={() => void choose(field, true)}
+                onClick={() => void choose(field.trim(), true)}
               >
                 New Rally Log
               </button>
