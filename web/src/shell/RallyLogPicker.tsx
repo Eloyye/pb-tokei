@@ -3,11 +3,13 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { openRallyLog, type RallyLogInfo } from "../api/client";
 import { flushOperatorTimeBeforeSwitch, waitUntilSaved } from "../lib/unsavedChanges";
+import { nativeRallyLogPicker } from "./desktopBridge";
 import { announceRallyLogSwitch, rallyLogFileName, rallyLogFolder } from "./rallyLog";
 
 /**
  * Switches the app to another Rally Log, or a new one, without restarting the server. Queued
- * saves land first; then the app goes Home on the new Rally Log and other tabs are told.
+ * saves land first; then the app goes Home on the new Rally Log and other tabs are told. The
+ * desktop app picks the file in a native dialog; a browser types its path.
  */
 export function RallyLogPicker({
   rallyLog,
@@ -24,6 +26,7 @@ export function RallyLogPicker({
   const [field, setField] = useState(() => (openPath === null ? "" : rallyLogFolder(openPath)));
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pickNative] = useState(nativeRallyLogPicker);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -43,7 +46,7 @@ export function RallyLogPicker({
       await waitUntilSaved();
       setBusy(create ? "Creating…" : "Opening…");
       await flushOperatorTimeBeforeSwitch();
-      const info = await openRallyLog(path.trim(), create);
+      const info = await openRallyLog(path, create);
       announceRallyLogSwitch();
       queryClient.setQueryData(["rally-log"], info);
       await navigate({ to: "/" });
@@ -54,6 +57,18 @@ export function RallyLogPicker({
     } finally {
       setBusy(null);
     }
+  };
+
+  // A cancelled dialog leaves the picker as it was, error included; `choose` clears it.
+  const chooseNative = async (pick: NonNullable<typeof pickNative>, create: boolean) => {
+    let picked: string | null;
+    try {
+      picked = await pick({ create, openPath: openPath ?? "" });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      return;
+    }
+    if (picked !== null) await choose(picked, create);
   };
 
   const disabled = busy !== null;
@@ -115,45 +130,72 @@ export function RallyLogPicker({
           </section>
         )}
 
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (hasPath) void choose(field, false);
-          }}
-        >
-          <h3>
-            <label htmlFor="rally-log-path">Path</label>
-          </h3>
-          <input
-            ref={inputRef}
-            id="rally-log-path"
-            className="picker-path mono"
-            value={field}
-            onChange={(event) => setField(event.target.value)}
-            placeholder="/path/to/rally_log.duckdb"
-            spellCheck={false}
-            autoComplete="off"
-            disabled={disabled}
-          />
-          <div className="picker-actions">
-            <button type="submit" className="button" disabled={disabled || !hasPath}>
-              Open
-            </button>
-            <button
-              type="button"
-              className="button"
-              disabled={disabled || !hasPath}
-              onClick={() => void choose(field, true)}
-            >
-              New Rally Log
-            </button>
-            {busy && <span className="picker-busy">{busy}</span>}
+        {pickNative ? (
+          <div>
+            <div className="picker-actions">
+              <button
+                type="button"
+                className="button"
+                disabled={disabled}
+                onClick={() => void chooseNative(pickNative, false)}
+              >
+                Open…
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={disabled}
+                onClick={() => void chooseNative(pickNative, true)}
+              >
+                New Rally Log…
+              </button>
+              {busy && <span className="picker-busy">{busy}</span>}
+            </div>
+            <p className="picker-hint">
+              New Rally Log makes an empty one and adds <code>.duckdb</code> if needed.
+            </p>
           </div>
-          <p className="picker-hint">
-            A relative path starts from the open Rally Log's folder. New Rally Log makes an empty
-            one at the path and adds <code>.duckdb</code> if needed.
-          </p>
-        </form>
+        ) : (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (hasPath) void choose(field.trim(), false);
+            }}
+          >
+            <h3>
+              <label htmlFor="rally-log-path">Path</label>
+            </h3>
+            <input
+              ref={inputRef}
+              id="rally-log-path"
+              className="picker-path mono"
+              value={field}
+              onChange={(event) => setField(event.target.value)}
+              placeholder="/path/to/rally_log.duckdb"
+              spellCheck={false}
+              autoComplete="off"
+              disabled={disabled}
+            />
+            <div className="picker-actions">
+              <button type="submit" className="button" disabled={disabled || !hasPath}>
+                Open
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={disabled || !hasPath}
+                onClick={() => void choose(field.trim(), true)}
+              >
+                New Rally Log
+              </button>
+              {busy && <span className="picker-busy">{busy}</span>}
+            </div>
+            <p className="picker-hint">
+              A relative path starts from the open Rally Log's folder. New Rally Log makes an empty
+              one at the path and adds <code>.duckdb</code> if needed.
+            </p>
+          </form>
+        )}
         {error && (
           <p className="picker-error" role="alert">
             {error}

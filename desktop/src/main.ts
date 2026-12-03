@@ -1,6 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, dialog, Menu, powerMonitor, screen, session, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  powerMonitor,
+  screen,
+  session,
+  shell,
+} from "electron";
 import {
   initializeDesktopApp,
   type ManagedMainWindow,
@@ -20,6 +30,7 @@ import {
   type ConfirmDialogContent,
   type QuitDialogChoice,
 } from "./quitDialogs.js";
+import { PICK_RALLY_LOG_CHANNEL, pickRallyLog, type RallyLogDialog } from "./rallyLogDialog.js";
 import { SECURE_WEB_PREFERENCES } from "./security.js";
 import { checkSecondInstanceDb } from "./singleInstance.js";
 import { checkFrontEndFresh, type StartupDialogContent } from "./startup.js";
@@ -70,7 +81,10 @@ function createMainBrowserWindow(iconPath: string): BrowserWindow {
     show: false,
     title: "pb-tokei",
     icon: iconPath,
-    webPreferences: SECURE_WEB_PREFERENCES,
+    webPreferences: {
+      ...SECURE_WEB_PREFERENCES,
+      preload: path.join(import.meta.dirname, "preload.cjs"),
+    },
   });
   win.once("show", () => {
     mainWindowShown = true;
@@ -90,6 +104,20 @@ function createMainBrowserWindow(iconPath: string): BrowserWindow {
   });
   mainWindow = win;
   return win;
+}
+
+function showRallyLogDialog(
+  parent: BrowserWindow | null,
+  request: RallyLogDialog,
+): Promise<Electron.OpenDialogReturnValue | Electron.SaveDialogReturnValue> {
+  if (request.kind === "save") {
+    return parent === null
+      ? dialog.showSaveDialog(request.options)
+      : dialog.showSaveDialog(parent, request.options);
+  }
+  return parent === null
+    ? dialog.showOpenDialog(request.options)
+    : dialog.showOpenDialog(parent, request.options);
 }
 
 function showLogs(): void {
@@ -342,6 +370,18 @@ function runDesktopApp(): void {
       if (process.platform === "darwin") {
         app.dock?.setIcon(iconPath);
       }
+
+      ipcMain.handle(PICK_RALLY_LOG_CHANNEL, (event, raw: unknown) =>
+        pickRallyLog(
+          {
+            appOrigin: APP_ORIGIN,
+            showDialog: (request) =>
+              showRallyLogDialog(BrowserWindow.fromWebContents(event.sender), request),
+          },
+          event.senderFrame?.origin,
+          raw,
+        ),
+      );
 
       const apiFilter = { urls: [`${APP_ORIGIN}/api/*`] };
       session.defaultSession.webRequest.onBeforeRequest(apiFilter, (details, callback) => {
