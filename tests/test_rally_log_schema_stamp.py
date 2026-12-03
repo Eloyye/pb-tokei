@@ -1,6 +1,7 @@
 """The schema stamp lets `RallyLog.open` skip creating and migrating a current file (ADR 0021)."""
 
 import threading
+import time
 from pathlib import Path
 
 import duckdb
@@ -85,7 +86,9 @@ def legacy_tournaments_with_a_current_stamp(path: Path) -> None:
         db.execute("DROP TABLE tournaments")
         db.execute("CREATE TABLE tournaments (id UUID PRIMARY KEY, name VARCHAR, tour VARCHAR)")
         db.execute("INSERT INTO tournaments VALUES (?, 'Old Open', 'app')", [new_id()])
-        db.execute(f"UPDATE schema_stamp SET catalog_fingerprint = {schema._CATALOG_FINGERPRINT}")
+        db.execute(
+            f"UPDATE schema_stamp SET catalog_fingerprint = {schema._CATALOG_FINGERPRINT_SQL}"
+        )
 
 
 def test_a_stamp_matching_the_catalog_is_trusted(tmp_path: Path, migrations: list[None]) -> None:
@@ -149,10 +152,12 @@ def test_tables_changed_after_stamping_are_brought_back(
 
     assert len(migrations) == 2
     with duckdb.connect(str(path), read_only=True) as db:
-        assert db.execute(
-            "SELECT 1 FROM duckdb_columns() WHERE table_name = 'matches' "
-            "AND column_name = 'reviewed'"
-        ).fetchone()
+        columns = db.execute(
+            "SELECT table_name, column_name FROM duckdb_columns() "
+            "WHERE (table_name, column_name) IN "
+            "(('matches', 'reviewed'), ('rallies', 'cleared_start_fields'))"
+        ).fetchall()
+    assert sorted(columns) == [("matches", "reviewed"), ("rallies", "cleared_start_fields")]
 
 
 def test_a_file_stamped_by_a_newer_pb_tokei_runs_the_full_schema_path(
@@ -172,16 +177,30 @@ def test_a_file_stamped_by_a_newer_pb_tokei_runs_the_full_schema_path(
     assert len(migrations) == 2
     ((fingerprint, _),) = stamp(path)
     assert fingerprint == SCHEMA_FINGERPRINT
+    with duckdb.connect(str(path), read_only=True) as db:
+        # The full path leaves tables it doesn't know alone (ADR 0021).
+        assert db.execute(
+            "SELECT 1 FROM duckdb_tables() WHERE table_name = 'from_the_future'"
+        ).fetchone()
     with RallyLog.open(path):
         pass
     assert len(migrations) == 2
 
 
 def test_concurrent_opens_of_an_old_file_migrate_it_once(
-    tmp_path: Path, migrations: list[None]
+    tmp_path: Path, migrations: list[None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "legacy.duckdb"
     tournament_id = legacy_log(path)
+    counted = schema.migrate
+
+    def slow_migrate(db: duckdb.DuckDBPyConnection) -> None:
+        # Long enough that every other thread has found the stamp stale and is waiting to
+        # migrate, so this test fails without the lock or the re-check after taking it.
+        time.sleep(0.3)
+        counted(db)
+
+    monkeypatch.setattr(schema, "migrate", slow_migrate)
     start = threading.Barrier(4)
     errors: list[BaseException] = []
 
@@ -197,7 +216,61 @@ def test_concurrent_opens_of_an_old_file_migrate_it_once(
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=30)
+        assert not thread.is_alive()
 
     assert errors == []
     assert len(migrations) == 1
+
+
+def test_a_failed_migration_leaves_the_file_to_migrate_on_the_next_open(
+    tmp_path: Path, migrations: list[None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "legacy.duckdb"
+    tournament_id = legacy_log(path)
+    counted = schema.migrate
+
+    def failing_migrate(db: duckdb.DuckDBPyConnection) -> None:
+        raise RuntimeError("migration failed")
+
+    connections: list[duckdb.DuckDBPyConnection] = []
+    real_connect = duckdb.connect
+
+    def recorded_connect(database: str) -> duckdb.DuckDBPyConnection:
+        connections.append(real_connect(database))
+        return connections[-1]
+
+    monkeypatch.setattr(schema, "migrate", failing_migrate)
+    monkeypatch.setattr(duckdb, "connect", recorded_connect)
+    with pytest.raises(RuntimeError, match="migration failed"):
+        RallyLog.open(path)
+    monkeypatch.setattr(duckdb, "connect", real_connect)
+
+    # The failed open closed its connection and wrote no stamp.
+    ((connection,),) = [connections]
+    with pytest.raises(duckdb.ConnectionException):
+        connection.execute("SELECT 1")
+    assert stamp(path) == []
+    monkeypatch.setattr(schema, "migrate", counted)
+    with RallyLog.open(path) as log:
+        assert log.get_tournament(tournament_id).rulebook == "ppa-2026"
+    assert len(migrations) == 1
+    ((fingerprint, _),) = stamp(path)
+    assert fingerprint == SCHEMA_FINGERPRINT
+
+
+def test_a_failed_stamp_write_rolls_back_and_keeps_the_old_stamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "current.duckdb"
+    with RallyLog.open(path):
+        pass
+    before = stamp(path)
+    # A NULL fingerprint makes the stamp look stale and makes its INSERT fail after the DELETE.
+    monkeypatch.setattr(schema, "SCHEMA_FINGERPRINT", None)
+
+    with duckdb.connect(str(path)) as db:
+        with pytest.raises(duckdb.ConstraintException):
+            RallyLog(db)
+        # The stamp's transaction was rolled back, so the connection is still usable.
+        assert db.execute("SELECT * FROM schema_stamp").fetchall() == before

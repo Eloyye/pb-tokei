@@ -190,7 +190,13 @@ class RallyLog:
     def open(cls, path: Path | str) -> Self:
         with _CONNECT_LOCK:
             connection = duckdb.connect(str(path))
-        return cls(connection)
+        try:
+            return cls(connection)
+        except BaseException:
+            # A schema migration failed: release the file rather than leak the connection.
+            with _CONNECT_LOCK:
+                connection.close()
+            raise
 
     @staticmethod
     def is_rally_log(path: Path | str) -> bool:

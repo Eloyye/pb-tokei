@@ -907,9 +907,10 @@ SCHEMA_FINGERPRINT = hashlib.sha256(
 ).hexdigest()
 """Identifies the schema this pb-tokei creates and migrates to."""
 
-# A hash of every table's DDL in the Rally Log, as DuckDB reports it. Any CREATE, DROP, ALTER or
-# rename changes it, whoever runs it.
-_CATALOG_FINGERPRINT = """(
+# SQL for a hash of every table's DDL in the Rally Log, as DuckDB reports it. Any CREATE, DROP,
+# ALTER or rename changes it, whoever runs it. Keep it a parenthesised scalar subquery: it is
+# spliced into other queries as a value.
+_CATALOG_FINGERPRINT_SQL = """(
     SELECT sha256(string_agg(table_name || chr(10) || sql, chr(10) ORDER BY table_name))
     FROM duckdb_tables()
     WHERE database_name = current_database() AND schema_name = current_schema()
@@ -941,7 +942,7 @@ def ensure_schema(db: duckdb.DuckDBPyConnection) -> None:
             db.execute("DELETE FROM schema_stamp")
             db.execute(
                 "INSERT INTO schema_stamp (schema_fingerprint, catalog_fingerprint) "
-                f"SELECT ?, {_CATALOG_FINGERPRINT}",
+                f"SELECT ?, {_CATALOG_FINGERPRINT_SQL}",
                 [SCHEMA_FINGERPRINT],
             )
         except BaseException:
@@ -954,7 +955,7 @@ def _stamped_current(db: duckdb.DuckDBPyConnection) -> bool:
     try:
         rows = db.execute(
             "SELECT schema_fingerprint, catalog_fingerprint IS NOT DISTINCT FROM "
-            f"{_CATALOG_FINGERPRINT} FROM schema_stamp"
+            f"{_CATALOG_FINGERPRINT_SQL} FROM schema_stamp"
         ).fetchall()
     except duckdb.CatalogException, duckdb.BinderException:
         # No stamp table: a Rally Log from before stamps, or a new file.
