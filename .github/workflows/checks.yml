@@ -69,6 +69,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: web/.bun-version
+      # The npm registry sometimes stalls a fetch for bun's full 5-minute timeout, so keep bun's
+      # package cache: a run with an unchanged lockfile then fetches nothing.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-web-${{ hashFiles('web/bun.lock') }}
+          restore-keys: bun-web-
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
@@ -90,6 +97,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: web/.bun-version
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-web-desktop-${{ hashFiles('web/bun.lock', 'desktop/bun.lock') }}
+          restore-keys: bun-web-desktop-
       - run: bun install --frozen-lockfile
       - name: Verify checkout update builds once
         working-directory: .
@@ -121,6 +133,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: desktop/.bun-version
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-desktop-${{ hashFiles('desktop/bun.lock') }}
+          restore-keys: bun-desktop-
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
