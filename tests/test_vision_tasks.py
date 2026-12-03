@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
-from fake_cloud import FakeComputePlatform, FakeObjectStore, result_key
+from fake_cloud import FakeComputePlatform, FakeObjectStore
 
 from pb_tokei.player_tracking import PlayerTrackingCache
 from pb_tokei.player_vision import APPEARANCE_DIM, DeviceKind, PlayerTrackingError, RawDetection
@@ -33,6 +33,7 @@ from pb_tokei.vision_tasks.player_layer1 import (
     shared_backend,
 )
 from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.stored import result_key, run_stored_task
 from pb_tokei.vision_tasks.worker import run_vision_task
 
 _BITS = 8
@@ -348,3 +349,29 @@ def test_fake_cloud_reports_failed_jobs(tmp_path: Path) -> None:
     platform.cancel(too_long)
     assert platform.poll(too_long) == finished
     assert not store.exists(result_key(_request(37, 70, frame_offset=30)))
+
+
+def test_request_round_trips_through_json() -> None:
+    request = _request(37, 50, frame_offset=30)
+    assert VisionTaskRequest.from_json(request.to_json()) == request
+
+
+def test_request_from_json_rejects_an_unknown_task_kind() -> None:
+    data = _request(37, 50, frame_offset=30).to_json() | {"task_kind": "ball"}
+    with pytest.raises(ValueError):
+        VisionTaskRequest.from_json(data)
+
+
+def test_stored_task_keeps_a_payload_already_in_the_store(tmp_path: Path) -> None:
+    store, _platform, video_key = _cloud(tmp_path)
+    request = _request(37, 50, frame_offset=30)
+    backend = _FrameNumberBackend()
+
+    key = run_stored_task(store, request, video_key, backend=backend)
+    first = store.get(key)
+    seen = len(backend.seen)
+    assert run_stored_task(store, request, video_key, backend=backend) == key
+
+    assert len(backend.seen) == seen
+    assert store.get(key) == first
+    assert decode_payload(request, first).sample_frames == sample_frames_for_segment(37, 50, 4)

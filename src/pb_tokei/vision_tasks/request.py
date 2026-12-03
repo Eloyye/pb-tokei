@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 
 class TaskKind(StrEnum):
@@ -37,3 +38,30 @@ class VisionTaskRequest:
             )
         if self.stride < 1:
             raise ValueError(f"Vision Task stride must be >= 1: {self.stride}")
+
+    def to_json(self) -> dict[str, Any]:
+        """The request as JSON-compatible values, to send to a `cloud` worker."""
+        return {
+            "task_kind": self.task_kind.value,
+            "video_sha256": self.video_sha256,
+            "start_frame": self.start_frame,
+            "end_frame": self.end_frame,
+            "frame_offset": self.frame_offset,
+            "stride": self.stride,
+            "models": dict(self.models),
+            "method_version": self.method_version,
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> VisionTaskRequest:
+        """Parses `to_json` output, raising `ValueError` or `KeyError` if it is not a request."""
+        return cls(
+            task_kind=TaskKind(data["task_kind"]),
+            video_sha256=str(data["video_sha256"]),
+            start_frame=int(data["start_frame"]),
+            end_frame=int(data["end_frame"]),
+            frame_offset=int(data["frame_offset"]),
+            stride=int(data["stride"]),
+            models={str(role): str(model) for role, model in data["models"].items()},
+            method_version=int(data["method_version"]),
+        )

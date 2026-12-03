@@ -4,6 +4,91 @@
  */
 
 export interface paths {
+  "/api/cloud-gpu": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Cloud Gpu */
+    get: operations["getCloudGpu"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/cloud-gpu/deploy": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Deploy Cloud Worker */
+    post: operations["deployCloudWorker"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/cloud-gpu/modal-token": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Save Modal Token */
+    put: operations["saveModalToken"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/cloud-gpu/worker": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Cloud Worker */
+    get: operations["getCloudWorker"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/cloud-gpu/worker-storage": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Save Worker Storage */
+    put: operations["saveWorkerStorage"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/cloud-storage": {
     parameters: {
       query?: never;
@@ -968,6 +1053,22 @@ export interface components {
       original_call: components["schemas"]["FactIO_str_"];
       ruling: components["schemas"]["FactIO_Ruling_"];
     };
+    /** CloudGpuErrorOut */
+    CloudGpuErrorOut: {
+      /** Detail */
+      detail: string;
+    };
+    /**
+     * CloudGpuOut
+     * @description What the app knows without a network call.
+     */
+    CloudGpuOut: {
+      deploy: components["schemas"]["DeployOut"];
+      /** Modal Profile */
+      modal_profile: string | null;
+      /** Storage Ready */
+      storage_ready: boolean;
+    };
     /** CloudStorageErrorOut */
     CloudStorageErrorOut: {
       /** Detail */
@@ -981,6 +1082,19 @@ export interface components {
       source:
         | ("saved" | "environment")
         | ("unconfigured" | "invalid_environment" | "invalid_saved");
+    };
+    /**
+     * CloudWorkerOut
+     * @description What Modal reports. Takes a few seconds when no container is warm.
+     */
+    CloudWorkerOut: {
+      /** Deployed Tag */
+      deployed_tag: string | null;
+      deployment: components["schemas"]["WorkerDeployment"];
+      /** Expected Tag */
+      expected_tag: string;
+      /** Worker Storage Saved */
+      worker_storage_saved: boolean;
     };
     /**
      * CompareMarks
@@ -1108,6 +1222,17 @@ export interface components {
        */
       id: string;
     };
+    /** DeployOut */
+    DeployOut: {
+      /** Log */
+      log: string[];
+      state: components["schemas"]["DeployState"];
+    };
+    /**
+     * DeployState
+     * @enum {string}
+     */
+    DeployState: "idle" | "running" | "succeeded" | "failed";
     /**
      * DeviceKind
      * @enum {string}
@@ -1775,6 +1900,13 @@ export interface components {
        * Format: uuid
        */
       into: string;
+    };
+    /** ModalTokenIn */
+    ModalTokenIn: {
+      /** Token Id */
+      token_id: string;
+      /** Token Secret */
+      token_secret: string;
     };
     /** MultiMatchHeader */
     MultiMatchHeader: {
@@ -2769,6 +2901,24 @@ export interface components {
      */
     WinnerSource: "challenge" | "referee_call" | "scoreboard" | "next_serve" | "play";
     /**
+     * WorkerDeployment
+     * @enum {string}
+     */
+    WorkerDeployment: "current" | "outdated" | "missing";
+    /** WorkerStorageIn */
+    WorkerStorageIn: {
+      /**
+       * Access Key Id
+       * Format: password
+       */
+      access_key_id: string;
+      /**
+       * Secret Access Key
+       * Format: password
+       */
+      secret_access_key: string;
+    };
+    /**
      * Zone
      * @enum {string}
      */
@@ -2782,6 +2932,222 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+  getCloudGpu: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuOut"];
+        };
+      };
+      /** @description Unprocessable Content */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Bad Gateway */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+    };
+  };
+  deployCloudWorker: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DeployOut"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Unprocessable Content */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Bad Gateway */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+    };
+  };
+  saveModalToken: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ModalTokenIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuOut"];
+        };
+      };
+      /** @description Unprocessable Content */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Bad Gateway */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+    };
+  };
+  getCloudWorker: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudWorkerOut"];
+        };
+      };
+      /** @description Unprocessable Content */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Bad Gateway */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+    };
+  };
+  saveWorkerStorage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WorkerStorageIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudWorkerOut"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Unprocessable Content */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Bad Gateway */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+    };
+  };
   getCloudStorage: {
     parameters: {
       query?: never;
