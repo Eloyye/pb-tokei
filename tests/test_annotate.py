@@ -2,6 +2,8 @@ import hashlib
 import json
 import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -35,7 +37,7 @@ from pb_tokei.rally_log import (
     RallyLog,
     SourceVideo,
 )
-from pb_tokei.roster import parse_roster, set_up_match
+from pb_tokei.roster import match_write_lock, parse_roster, set_up_match
 from pb_tokei.state import read_last_rally_log
 from pb_tokei.vision_tasks.player_layer1 import (
     SegmentDetections,
@@ -71,8 +73,16 @@ def add_match(
         return set_up_match(log, roster).id
 
 
+@contextmanager
+def edit_log(db: Path) -> Generator[RallyLog]:
+    """Opens the Rally Log for a direct write while the app runs, serialized with the app's own
+    writers (such as its background video hasher) so the two never conflict."""
+    with match_write_lock, RallyLog.open(db) as log:
+        yield log
+
+
 def set_video(db: Path, match_id: MatchId, path: Path) -> None:
-    with RallyLog.open(db) as log:
+    with edit_log(db) as log:
         log.set_match_source_video(match_id, SourceVideo(URL, "abc123", path))
 
 
@@ -1714,7 +1724,7 @@ def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
         return counts
 
     # A Calibration alone, with no Play Segments, calibrates nothing.
-    with RallyLog.open(db) as log:
+    with edit_log(db) as log:
         log.replace_calibrations(
             match_id, CameraView.MAIN, [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
         )
@@ -1722,7 +1732,7 @@ def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
 
     # Partly mapped: the Sideline View's Calibration has too few Landmarks for a fit.
     two = [Landmark.NEAR_KITCHEN_CENTRE, Landmark.FAR_KITCHEN_CENTRE]
-    with RallyLog.open(db) as log:
+    with edit_log(db) as log:
         log.replace_play_segments(match_id, [main_seg, side_seg])
         log.replace_calibrations(
             match_id,
@@ -1732,7 +1742,7 @@ def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
     assert progress() == (2, 1, 0)
 
     # All mapped, none tracked.
-    with RallyLog.open(db) as log:
+    with edit_log(db) as log:
         log.replace_calibrations(
             match_id,
             CameraView.SIDELINE,
@@ -1797,7 +1807,7 @@ def test_listing_replaces_a_stale_recorded_video_sha256(
     # A re-converted video keeps its path, so the recorded hash goes stale.
     match_id = add_match(db)
     set_video(db, match_id, footage(tmp_path, converted=True))
-    with RallyLog.open(db) as log:
+    with edit_log(db) as log:
         source = log.get_match_summary(match_id).source_video
         log.set_match_video_sha256(match_id, "0" * 64, expected_source=source)
 
@@ -1896,7 +1906,7 @@ def test_calibrate_progress_uses_only_cached_off_reference_registrations(
         lm: replace(point, frame=0 if lm in on_ref else 50) for lm, point in MAIN.placed(0).items()
     }
     calibration = Calibration(CameraView.MAIN, 0, 0, landmarks)
-    with RallyLog.open(db) as log:
+    with edit_log(db) as log:
         log.replace_play_segments(match_id, [segment])
         log.replace_calibrations(match_id, CameraView.MAIN, [calibration])
 
@@ -1933,12 +1943,12 @@ def test_review_confirms_only_the_current_done_assisted_rallies(
     gold = client.put(f"{url}/review", json=[])
     assert gold.status_code == 422
     assert gold.json()["detail"] == "Only Assisted Matches have a Review step"
-    with RallyLog.open(db) as log:
+    with edit_log(db) as log:
         log.save_match(replace(log.load_match(match_id), annotation_mode=AnnotationMode.ASSISTED))
     uncalibrated = client.put(f"{url}/review", json=[])
     assert uncalibrated.status_code == 422
     assert uncalibrated.json()["detail"] == "Add a Calibration before completing Review"
-    with RallyLog.open(db) as log:
+    with edit_log(db) as log:
         log.replace_calibrations(
             match_id, CameraView.MAIN, [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
         )
