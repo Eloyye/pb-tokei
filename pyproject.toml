@@ -9,6 +9,7 @@ requires-python = ">=3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
+    "boto3>=1.44.18",
     "duckdb>=2.0.0",
     "fastapi>=0.165.0",
     "numpy>=2.5.5",

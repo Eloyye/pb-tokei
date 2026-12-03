@@ -6,6 +6,7 @@ run in CI. The fake platform runs each job through the real Vision Task entry po
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -24,6 +25,8 @@ def result_key(request: VisionTaskRequest) -> str:
 class FakeObjectStore:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
+        self.uploads: dict[str, tuple[str, dict[int, bytes]]] = {}
+        self._upload_count = 0
         self._lock = threading.Lock()
 
     def put(self, key: str, data: bytes) -> None:
@@ -37,6 +40,45 @@ class FakeObjectStore:
     def exists(self, key: str) -> bool:
         with self._lock:
             return key in self.objects
+
+    def start_multipart(self, key: str) -> str:
+        with self._lock:
+            self._upload_count += 1
+            upload_id = f"upload-{self._upload_count}"
+            self.uploads[upload_id] = (key, {})
+            return upload_id
+
+    def uploaded_parts(self, key: str, upload_id: str) -> dict[int, str]:
+        with self._lock:
+            return {n: _etag(data) for n, data in self._upload(key, upload_id).items()}
+
+    def put_part(self, key: str, upload_id: str, part_number: int, data: bytes) -> str:
+        with self._lock:
+            self._upload(key, upload_id)[part_number] = bytes(data)
+            return _etag(data)
+
+    def complete_multipart(self, key: str, upload_id: str, parts: dict[int, str]) -> None:
+        with self._lock:
+            uploaded = self._upload(key, upload_id)
+            if {n: _etag(data) for n, data in uploaded.items()} != parts:
+                raise ValueError(f"parts of {upload_id} do not match the uploaded parts")
+            self.objects[key] = b"".join(uploaded[n] for n in sorted(uploaded))
+            del self.uploads[upload_id]
+
+    def abort_multipart(self, key: str, upload_id: str) -> None:
+        with self._lock:
+            self._upload(key, upload_id)
+            del self.uploads[upload_id]
+
+    def _upload(self, key: str, upload_id: str) -> dict[int, bytes]:
+        upload_key, parts = self.uploads[upload_id]
+        if upload_key != key:
+            raise KeyError(upload_id)
+        return parts
+
+
+def _etag(data: bytes) -> str:
+    return hashlib.md5(data).hexdigest()
 
 
 @dataclass

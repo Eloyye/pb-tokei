@@ -182,6 +182,7 @@ tests/             pytest suite
 docs/
   adr/             architecture decision records
   annotation-ui.md the annotation app's layout, keys and interaction model
+  cloud-storage.md the private R2 bucket that Track on cloud uploads footage to
   design/          clickable UI prototypes
 scripts/           developer check pages
 GLOSSARY.md        the project's vocabulary
