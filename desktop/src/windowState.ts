@@ -139,15 +139,30 @@ export function chooseInitialWindowState(
   if (file === null) {
     return fallback;
   }
-  const snapshot = file.byDisplay[String(file.lastDisplayId)];
-  const display = displays.find((candidate) => candidate.id === file.lastDisplayId);
-  if (snapshot === undefined || display === undefined) {
-    return fallback;
+  const candidates = [
+    ...displays.filter((display) => display.id === file.lastDisplayId),
+    ...displays.filter((display) => display.id !== file.lastDisplayId),
+  ];
+  for (const display of candidates) {
+    const snapshot = file.byDisplay[String(display.id)];
+    if (snapshot !== undefined) {
+      const restored = restoreOnDisplay(snapshot, display.workArea, defaults);
+      if (restored !== null) {
+        return restored;
+      }
+    }
   }
-  const area = display.workArea;
+  return fallback;
+}
+
+function restoreOnDisplay(
+  snapshot: WindowSnapshot,
+  area: Rect,
+  defaults: WindowDefaults,
+): InitialWindowState | null {
   const visible = overlap(snapshot.bounds, area);
   if (visible.width < MIN_VISIBLE_WIDTH || visible.height < MIN_VISIBLE_HEIGHT) {
-    return fallback;
+    return null;
   }
   const width = Math.max(defaults.minWidth, Math.min(snapshot.bounds.width, area.width));
   const height = Math.max(defaults.minHeight, Math.min(snapshot.bounds.height, area.height));

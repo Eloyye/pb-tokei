@@ -126,6 +126,16 @@ describe("chooseInitialWindowState", () => {
     expect(chooseInitialWindowState(file, [PRIMARY], DEFAULTS)).toEqual(DEFAULT_STATE);
   });
 
+  it("restores another connected display's state when the last display is gone", () => {
+    const onPrimary = recordSnapshot(null, snapshot({ displayId: 1, isMaximized: true }));
+    const file = recordSnapshot(onPrimary, snapshot({ displayId: 2 }));
+    expect(chooseInitialWindowState(file, [PRIMARY], DEFAULTS)).toEqual({
+      bounds: { x: 100, y: 120, width: 1200, height: 800 },
+      isMaximized: true,
+      isFullScreen: false,
+    });
+  });
+
   it("falls back to the default when the window would be offscreen", () => {
     const file = recordSnapshot(
       null,
