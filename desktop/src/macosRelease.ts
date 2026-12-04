@@ -1,7 +1,12 @@
 import path from "node:path";
+import {
+  STANDALONE_BACKEND_DIR,
+  STANDALONE_PYTHON_RELATIVE_PATH,
+  type StandaloneRuntimeManifest,
+} from "./localLaunch.js";
 
-export const MACOS_BUNDLE_ID = "io.github.eloyye.pb-tokei";
 export const MACOS_APP_NAME = "pb-tokei";
+const STANDALONE_BACKEND_PREFIX = `Contents/Resources/${STANDALONE_BACKEND_DIR}/`;
 
 export type ElectronArch = "arm64" | "x64";
 export type UvArch = "aarch64" | "x86_64";
@@ -272,7 +277,7 @@ export function classifySigningTarget(relativeToApp: string, isDirectory: boolea
     entitlementKind = "app";
   } else if (/Helper \(Plugin\)\.app(?:\/|$)/.test(normalized)) {
     entitlementKind = "plugin_helper";
-  } else if (normalized.startsWith("Contents/Resources/backend/")) {
+  } else if (normalized.startsWith(STANDALONE_BACKEND_PREFIX)) {
     if (isDirectory) {
       entitlementKind = normalized.endsWith(".app") ? "python_executable" : "library";
     } else if (SHARED_LIBRARY_SUFFIX.test(normalized)) {
@@ -556,6 +561,156 @@ export function findInvalidBundleSymlinks(
   }
 
   return invalid;
+}
+
+export interface PackageDmgCliOptions {
+  readonly arch: string;
+  readonly sign: boolean;
+  readonly notarize: boolean;
+  readonly skipFrontendBuild: boolean;
+  readonly outDir: string;
+  readonly help: boolean;
+}
+
+export function buildStandaloneRuntimeManifest(options: {
+  readonly version: string;
+  readonly arch: ElectronArch;
+}): StandaloneRuntimeManifest {
+  const version = options.version.trim();
+  if (version.length === 0 || version.includes("\0")) {
+    throw new Error(`Invalid standalone runtime version: "${options.version}".`);
+  }
+  return {
+    version,
+    arch: options.arch,
+    pythonRelativePath: STANDALONE_PYTHON_RELATIVE_PATH,
+  };
+}
+
+function parseCpythonVersionParts(
+  dirName: string,
+  pythonVersion: string,
+  uvArch: UvArch,
+): number[] | null {
+  const suffix = `-macos-${uvArch}-none`;
+  if (!dirName.startsWith("cpython-") || !dirName.endsWith(suffix)) {
+    return null;
+  }
+  const versionPart = dirName.slice("cpython-".length, -suffix.length);
+  if (versionPart !== pythonVersion && !versionPart.startsWith(`${pythonVersion}.`)) {
+    return null;
+  }
+  const segments = versionPart.split(".");
+  if (segments.length === 0 || segments.some((segment) => !/^\d+$/.test(segment))) {
+    return null;
+  }
+  return segments.map((segment) => Number.parseInt(segment, 10));
+}
+
+function compareVersionParts(left: readonly number[], right: readonly number[]): number {
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i += 1) {
+    const a = left[i] ?? 0;
+    const b = right[i] ?? 0;
+    if (a !== b) {
+      return a - b;
+    }
+  }
+  return 0;
+}
+
+export function selectInstalledPythonDir(
+  dirNames: readonly string[],
+  pythonVersion: string,
+  uvArch: UvArch,
+): string | null {
+  const candidates: Array<{ readonly name: string; readonly parts: readonly number[] }> = [];
+  for (const name of dirNames) {
+    const parts = parseCpythonVersionParts(name, pythonVersion, uvArch);
+    if (parts !== null) {
+      candidates.push({ name, parts });
+    }
+  }
+  if (candidates.length === 0) {
+    return null;
+  }
+  candidates.sort((left, right) => {
+    const cmp = compareVersionParts(left.parts, right.parts);
+    return cmp !== 0 ? cmp : left.name.localeCompare(right.name);
+  });
+  return candidates.at(-1)?.name ?? null;
+}
+
+export function parsePackageDmgCliArgs(
+  argv: readonly string[],
+  defaults: { readonly arch: string; readonly outDir: string },
+): PackageDmgCliOptions {
+  let arch = defaults.arch;
+  let sign = false;
+  let notarize = false;
+  let skipFrontendBuild = false;
+  let outDir = defaults.outDir;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined || arg === "--") {
+      continue;
+    }
+    if (arg === "-h" || arg === "--help") {
+      help = true;
+      continue;
+    }
+    if (arg === "--sign") {
+      sign = true;
+      continue;
+    }
+    if (arg === "--notarize") {
+      notarize = true;
+      continue;
+    }
+    if (arg === "--skip-frontend-build") {
+      skipFrontendBuild = true;
+      continue;
+    }
+    if (arg === "--arch") {
+      const value = argv[i + 1];
+      if (value === undefined || value.length === 0 || value.startsWith("-")) {
+        throw new Error("--arch requires a value (arm64 or x64).");
+      }
+      arch = value;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--arch=")) {
+      const value = arg.slice("--arch=".length);
+      if (value.length === 0) {
+        throw new Error("--arch requires a value (arm64 or x64).");
+      }
+      arch = value;
+      continue;
+    }
+    if (arg === "--out-dir") {
+      const value = argv[i + 1];
+      if (value === undefined || value.length === 0 || value.startsWith("-")) {
+        throw new Error("--out-dir requires a directory path.");
+      }
+      outDir = path.resolve(value);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--out-dir=")) {
+      const value = arg.slice("--out-dir=".length);
+      if (value.length === 0) {
+        throw new Error("--out-dir requires a directory path.");
+      }
+      outDir = path.resolve(value);
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+
+  return { arch, sign, notarize, skipFrontendBuild, outDir, help };
 }
 
 export function formatSha256File(digestHex: string, filename: string): string {

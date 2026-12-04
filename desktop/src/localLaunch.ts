@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  findMissingCommands,
   findMissingFootageTools,
   FOOTAGE_TOOL_COMMANDS,
   type FootageToolName,
@@ -13,6 +14,7 @@ export const BACKEND_COMMAND = "uv";
 export const DEV_CHECKOUT_FILENAME = "dev-checkout.json";
 export const STANDALONE_BACKEND_DIR = "backend";
 export const STANDALONE_MANIFEST_FILENAME = "runtime.json";
+export const STANDALONE_PYTHON_RELATIVE_PATH = "python/bin/python3";
 
 const LOCAL_REQUIRED_COMMANDS = [BACKEND_COMMAND, ...FOOTAGE_TOOL_COMMANDS];
 const CHECKOUT_FILES = ["pyproject.toml", "src/pb_tokei/annotate/frontend.py", "web/package.json"];
@@ -224,7 +226,7 @@ function buildStandaloneEnv(
 ): NodeJS.ProcessEnv {
   const cleaned: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (!STRIPPED_PYTHON_ENV_VARS.has(key)) {
+    if (!STRIPPED_PYTHON_ENV_VARS.has(key) && !key.startsWith("DYLD_")) {
       cleaned[key] = value;
     }
   }
@@ -324,9 +326,7 @@ export async function preparePackagedLaunch(
   }
 
   const searchPath = await resolveLoginSearchPath(login);
-  const missing = LOCAL_REQUIRED_COMMANDS.filter(
-    (command) => !searchPath.some((directory) => isExecutableFile(path.join(directory, command))),
-  );
+  const missing = findMissingCommands(LOCAL_REQUIRED_COMMANDS, searchPath, isExecutableFile);
   if (missing.length > 0) {
     return {
       kind: "error",

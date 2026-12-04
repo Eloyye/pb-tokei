@@ -14,22 +14,13 @@ import {
 } from "electron";
 import {
   initializeDesktopApp,
-  type ManagedBackend,
   type ManagedMainWindow,
   type ManagedWindow,
 } from "./appLifecycle.js";
-import { APP_ORIGIN, buildBackendArgs, buildBundledBackendArgs } from "./cli.js";
-import {
-  findMissingFootageTools,
-  FOOTAGE_TOOLS_GUIDE_URL,
-  formatAllToolsInstalledDialog,
-  formatGuidedInstallDialog,
-  HOMEBREW_INSTALL_COMMAND,
-  mapGuidedInstallResponse,
-  type FootageToolName,
-} from "./footageTools.js";
+import { APP_ORIGIN } from "./cli.js";
+import { FootageToolsDialogController, resolveDesktopBackend } from "./desktopRuntime.js";
 import { fetchActiveJobs } from "./jobs.js";
-import { BACKEND_COMMAND, isExecutableFile, preparePackagedLaunch } from "./localLaunch.js";
+import { isExecutableFile, preparePackagedLaunch } from "./localLaunch.js";
 import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
 import { buildMenuTemplate } from "./menu.js";
 import { PendingWriteTracker } from "./pendingWrites.js";
@@ -55,16 +46,9 @@ import {
 } from "./windowState.js";
 
 const MAIN_WINDOW_DEFAULTS = { width: 1440, height: 900, minWidth: 960, minHeight: 600 };
-const STANDALONE_STARTUP_TIMEOUT_MS = 60_000;
 
 let mainWindow: BrowserWindow | null = null;
 let mainWindowShown = false;
-let footageToolsDialogAbort: AbortController | null = null;
-
-function dismissFootageToolsDialog(): void {
-  footageToolsDialogAbort?.abort();
-  footageToolsDialogAbort = null;
-}
 
 function windowStatePath(): string {
   return path.join(app.getPath("userData"), "window-state.json");
@@ -165,57 +149,6 @@ function showModalMessageBox(
   return dialog.showMessageBox(options);
 }
 
-function showGuidedInstallSheet(missing: readonly FootageToolName[]): void {
-  if (footageToolsDialogAbort !== null) {
-    return;
-  }
-  const abortController = new AbortController();
-  footageToolsDialogAbort = abortController;
-  const content = formatGuidedInstallDialog(missing);
-  void showModalMessageBox(mainWindow, {
-    type: "info",
-    title: content.title,
-    message: content.message,
-    detail: content.detail,
-    buttons: [...content.buttons],
-    defaultId: content.defaultId,
-    cancelId: content.cancelId,
-    noLink: true,
-    signal: abortController.signal,
-  })
-    .then((result) => {
-      const choice = mapGuidedInstallResponse(result.response);
-      if (choice === "copy_command") {
-        clipboard.writeText(HOMEBREW_INSTALL_COMMAND);
-      } else if (choice === "open_guide") {
-        void shell.openExternal(FOOTAGE_TOOLS_GUIDE_URL);
-      }
-    })
-    .catch(() => {})
-    .finally(() => {
-      if (footageToolsDialogAbort === abortController) {
-        footageToolsDialogAbort = null;
-      }
-    });
-}
-
-function createUvBackend(repoRoot: string, env: NodeJS.ProcessEnv): ManagedBackend {
-  return {
-    backendKind: "uv",
-    checkFrontEndFresh: () => checkFrontEndFresh({ command: BACKEND_COMMAND, repoRoot, env }),
-    createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
-      new BackendSupervisor({
-        command: BACKEND_COMMAND,
-        args: buildBackendArgs({ port, dbPath }),
-        cwd: repoRoot,
-        env,
-        port,
-        logSink,
-        onUnexpectedExit,
-      }),
-  };
-}
-
 function readSaveFailureReason(win: BrowserWindow): Promise<string | null> {
   return readSaveFailureReasonWithTimeout({
     isDestroyed: () => win.isDestroyed() || win.webContents.isDestroyed(),
@@ -303,35 +236,30 @@ function runDesktopApp(): void {
     .split(path.delimiter)
     .filter((directory) => path.isAbsolute(directory));
 
+  const footageToolsDialog = new FootageToolsDialogController({
+    showMessageBox: (options) =>
+      showModalMessageBox(mainWindow, {
+        type: "info",
+        title: options.title,
+        message: options.message,
+        detail: options.detail,
+        buttons: [...options.buttons],
+        defaultId: options.defaultId,
+        cancelId: options.cancelId,
+        noLink: true,
+        signal: options.signal,
+      }),
+    copyText: (text) => {
+      clipboard.writeText(text);
+    },
+    openExternal: (url) => {
+      void shell.openExternal(url);
+    },
+    isExecutable: isExecutableFile,
+  });
+
   const checkFootageTools = (): void => {
-    if (footageToolsDialogAbort !== null) {
-      return;
-    }
-    const missing = findMissingFootageTools(activeSearchPath, isExecutableFile);
-    if (missing.length > 0) {
-      showGuidedInstallSheet(missing);
-      return;
-    }
-    const abortController = new AbortController();
-    footageToolsDialogAbort = abortController;
-    const content = formatAllToolsInstalledDialog();
-    void showModalMessageBox(mainWindow, {
-      type: "info",
-      title: content.title,
-      message: content.message,
-      detail: content.detail,
-      buttons: ["OK"],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-      signal: abortController.signal,
-    })
-      .catch(() => {})
-      .finally(() => {
-        if (footageToolsDialogAbort === abortController) {
-          footageToolsDialogAbort = null;
-        }
-      });
+    void footageToolsDialog.checkAndShow(activeSearchPath);
   };
 
   const init = initializeDesktopApp({
@@ -346,50 +274,24 @@ function runDesktopApp(): void {
       session.defaultSession.setPermissionCheckHandler(() => false);
     },
     checkPortFree,
-    prepareBackend: async () => {
-      if (process.platform === "darwin" && app.isPackaged) {
-        const launch = await preparePackagedLaunch({
-          appPath: app.getAppPath(),
-          resourcesPath: process.resourcesPath,
-        });
-        if (launch.kind === "error") {
-          return launch;
-        }
-        activeSearchPath = launch.searchPath;
-        if (launch.kind === "standalone") {
-          return {
-            kind: "ready",
-            missingFootageTools: launch.missingFootageTools,
-            backend: {
-              backendKind: "bundled",
-              checkFrontEndFresh: () => Promise.resolve({ kind: "ok" }),
-              createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
-                new BackendSupervisor({
-                  command: launch.pythonExecutable,
-                  args: buildBundledBackendArgs({ port, dbPath }),
-                  cwd: launch.cwd,
-                  env: launch.env,
-                  port,
-                  startupTimeoutMs: STANDALONE_STARTUP_TIMEOUT_MS,
-                  logSink,
-                  onUnexpectedExit,
-                }),
-            },
-          };
-        }
-        return {
-          kind: "ready",
-          backend: createUvBackend(launch.repoRoot, launch.env),
-        };
-      }
-
-      const repoRoot = path.resolve(import.meta.dirname, "..", "..");
-      return {
-        kind: "ready",
-        backend: createUvBackend(repoRoot, process.env),
-      };
+    prepareBackend: () =>
+      resolveDesktopBackend({
+        platform: process.platform,
+        isPackaged: app.isPackaged,
+        appPath: app.getAppPath(),
+        resourcesPath: process.resourcesPath,
+        devRepoRoot: path.resolve(import.meta.dirname, "..", ".."),
+        env: process.env,
+        preparePackagedLaunch,
+        checkFrontEndFresh,
+        createSupervisor: (options) => new BackendSupervisor(options),
+        onSearchPathResolved: (searchPath) => {
+          activeSearchPath = searchPath;
+        },
+      }),
+    onMissingFootageTools: (missing) => {
+      void footageToolsDialog.showGuidedInstall(missing);
     },
-    onMissingFootageTools: showGuidedInstallSheet,
     createLoadingWindow: () => {
       const splash = new BrowserWindow({
         width: 360,
@@ -476,7 +378,7 @@ function runDesktopApp(): void {
   });
 
   app.on("before-quit", (event) => {
-    dismissFootageToolsDialog();
+    footageToolsDialog.dismiss();
     saveMainWindowState();
     if (controller.handleBeforeQuit()) {
       event.preventDefault();
@@ -484,13 +386,13 @@ function runDesktopApp(): void {
   });
 
   process.on("SIGINT", () => {
-    dismissFootageToolsDialog();
+    footageToolsDialog.dismiss();
     saveMainWindowState();
     controller.handleSignal();
   });
 
   process.on("SIGTERM", () => {
-    dismissFootageToolsDialog();
+    footageToolsDialog.dismiss();
     saveMainWindowState();
     controller.handleSignal();
   });
@@ -538,7 +440,7 @@ function runDesktopApp(): void {
 
       powerMonitor.on("shutdown", (event?: Electron.Event) => {
         event?.preventDefault();
-        dismissFootageToolsDialog();
+        footageToolsDialog.dismiss();
         saveMainWindowState();
         controller.handleSystemShutdown();
       });

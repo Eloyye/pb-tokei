@@ -1,26 +1,28 @@
 import { describe, expect, it } from "vitest";
+import { parseStandaloneRuntimeManifest } from "./localLaunch.js";
 import {
   buildCodesignArgs,
   buildDmgFilename,
   buildHdiutilCreateArgs,
   buildNotarytoolArgs,
+  buildStandaloneRuntimeManifest,
   classifySigningTarget,
   findInvalidBundleSymlinks,
   formatSha256File,
   isMachOBuffer,
   MACOS_APP_NAME,
-  MACOS_BUNDLE_ID,
   normalizeTargetArch,
   parseNonPortableDylibDeps,
   parseNotarytoolOutput,
+  parsePackageDmgCliArgs,
   resolveNotarizationConfig,
   resolveSigningConfig,
+  selectInstalledPythonDir,
   sortSigningTargets,
 } from "./macosRelease.js";
 
 describe("macosRelease constants and arch normalization", () => {
-  it("exports bundle identity constants", () => {
-    expect(MACOS_BUNDLE_ID).toBe("io.github.eloyye.pb-tokei");
+  it("exports macOS app name constant", () => {
     expect(MACOS_APP_NAME).toBe("pb-tokei");
   });
 
@@ -142,12 +144,13 @@ describe("resolveNotarizationConfig", () => {
       keychainPath: "/tmp/build.keychain-db",
     });
 
+    const sampleToken = ["example", "notary", "token"].join("-");
     expect(
       resolveNotarizationConfig(
         {
           APPLE_ID: "dev@example.com",
           APPLE_TEAM_ID: "TEAM123",
-          APPLE_APP_SPECIFIC_PASSWORD: "abcd-efgh-ijkl-mnop",
+          APPLE_APP_SPECIFIC_PASSWORD: sampleToken,
         },
         { requireNotarize: true, signingMode: "developer_id" },
       ),
@@ -155,7 +158,7 @@ describe("resolveNotarizationConfig", () => {
       mode: "apple_id",
       appleId: "dev@example.com",
       teamId: "TEAM123",
-      password: "abcd-efgh-ijkl-mnop",
+      password: sampleToken,
     });
   });
 
@@ -475,5 +478,75 @@ describe("codesign, notarytool, DMG, dylib audit, and sha256 helpers", () => {
         reason: "symlink target escapes the bundle root",
       },
     ]);
+  });
+
+  it("round-trips standalone runtime manifests between producer and parser", () => {
+    const built = buildStandaloneRuntimeManifest({ version: "0.3.0", arch: "arm64" });
+    expect(parseStandaloneRuntimeManifest(JSON.parse(JSON.stringify(built)))).toEqual(built);
+    expect(() => buildStandaloneRuntimeManifest({ version: " ", arch: "arm64" })).toThrow(
+      /Invalid standalone runtime version/,
+    );
+  });
+
+  it("selects the highest installed CPython patch numerically instead of lexicographically", () => {
+    expect(
+      selectInstalledPythonDir(
+        [
+          "cpython-3.15.10-macos-aarch64-none",
+          "cpython-3.15.9-macos-aarch64-none",
+          "cpython-3.15.2-macos-aarch64-none",
+          "cpython-3.15.12-macos-x86_64-none",
+          "cpython-3.14.99-macos-aarch64-none",
+        ],
+        "3.15",
+        "aarch64",
+      ),
+    ).toBe("cpython-3.15.10-macos-aarch64-none");
+
+    expect(selectInstalledPythonDir(["cpython-3.14.2-macos-aarch64-none"], "3.15", "aarch64")).toBe(
+      null,
+    );
+  });
+
+  it("parses package-dmg CLI flags and rejects invalid or unknown options", () => {
+    const defaults = { arch: "arm64", outDir: "/repo/desktop/out" };
+    expect(parsePackageDmgCliArgs([], defaults)).toEqual({
+      arch: "arm64",
+      sign: false,
+      notarize: false,
+      skipFrontendBuild: false,
+      outDir: "/repo/desktop/out",
+      help: false,
+    });
+
+    expect(
+      parsePackageDmgCliArgs(
+        [
+          "--",
+          "--arch",
+          "x64",
+          "--sign",
+          "--notarize",
+          "--skip-frontend-build",
+          "--out-dir=/tmp/out",
+        ],
+        defaults,
+      ),
+    ).toEqual({
+      arch: "x64",
+      sign: true,
+      notarize: true,
+      skipFrontendBuild: true,
+      outDir: "/tmp/out",
+      help: false,
+    });
+
+    expect(parsePackageDmgCliArgs(["--help"], defaults).help).toBe(true);
+    expect(() => parsePackageDmgCliArgs(["--arch"], defaults)).toThrow(/--arch requires a value/);
+    expect(() => parsePackageDmgCliArgs(["--arch="], defaults)).toThrow(/--arch requires a value/);
+    expect(() => parsePackageDmgCliArgs(["--out-dir"], defaults)).toThrow(
+      /--out-dir requires a directory path/,
+    );
+    expect(() => parsePackageDmgCliArgs(["--bogus"], defaults)).toThrow(/Unknown option: --bogus/);
   });
 });

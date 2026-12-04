@@ -163,6 +163,8 @@ describe("preparePackagedLaunch", () => {
             VIRTUAL_ENV: "/bad/venv",
             CONDA_PREFIX: "/bad/conda",
             UV_PROJECT_ENVIRONMENT: "/bad/uv-env",
+            DYLD_INSERT_LIBRARIES: "/bad/inject.dylib",
+            DYLD_LIBRARY_PATH: "/bad/lib",
           },
           homebrewPaths: [],
         },
@@ -182,6 +184,8 @@ describe("preparePackagedLaunch", () => {
       expect(launch.env.VIRTUAL_ENV).toBeUndefined();
       expect(launch.env.CONDA_PREFIX).toBeUndefined();
       expect(launch.env.UV_PROJECT_ENVIRONMENT).toBeUndefined();
+      expect(launch.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
+      expect(launch.env.DYLD_LIBRARY_PATH).toBeUndefined();
     });
 
     it("succeeds and reports missingFootageTools when ffmpeg or yt-dlp are absent", async () => {

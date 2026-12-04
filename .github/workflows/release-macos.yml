@@ -14,32 +14,36 @@ on:
           - arm64
           - x64
       sign_and_notarize:
-        description: Sign with Developer ID and notarize with Apple
+        description: Sign with Developer ID and notarize with Apple (main or v* tags only)
         type: boolean
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-dmg:
     runs-on: macos-15
+    permissions:
+      contents: read
     env:
       TARGET_ARCH: ${{ inputs.arch || 'arm64' }}
+      WILL_SIGN: ${{ github.event_name != 'workflow_dispatch' || inputs.sign_and_notarize }}
+      TRUSTED_SIGNING_REF: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
     steps:
-      - uses: actions/checkout@v5
+      - name: Guard signing credentials to main or release tags
+        if: ${{ env.WILL_SIGN == 'true' && env.TRUSTED_SIGNING_REF != 'true' }}
+        run: |
+          echo "Signed and notarized builds only run on main or v* tags. Re-run with sign_and_notarize=false for a branch preview." >&2
+          exit 1
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: web/.bun-version
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-macos-release-${{ hashFiles('web/bun.lock', 'desktop/bun.lock') }}
-          restore-keys: bun-macos-release-
 
       - name: Sync Python environment
         run: uv sync --locked
@@ -69,7 +73,7 @@ jobs:
           bun run build
 
       - name: Configure ephemeral signing keychain and credentials
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.sign_and_notarize }}
+        if: ${{ env.WILL_SIGN == 'true' && env.TRUSTED_SIGNING_REF == 'true' }}
         shell: bash
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
@@ -127,7 +131,7 @@ jobs:
           fi
 
       - name: Package, sign, and notarize macOS DMG
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.sign_and_notarize }}
+        if: ${{ env.WILL_SIGN == 'true' && env.TRUSTED_SIGNING_REF == 'true' }}
         working-directory: desktop
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -140,7 +144,7 @@ jobs:
         run: bun run package:dmg -- --arch "$TARGET_ARCH" --sign --notarize --skip-frontend-build
 
       - name: Package ad-hoc preview macOS DMG
-        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.sign_and_notarize }}
+        if: ${{ env.WILL_SIGN != 'true' }}
         working-directory: desktop
         run: bun run package:dmg -- --arch "$TARGET_ARCH" --skip-frontend-build
 
@@ -155,7 +159,7 @@ jobs:
           rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary-api-key.p8"
 
       - name: Upload DMG artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pb-tokei-macos-${{ inputs.arch || 'arm64' }}
           path: |
@@ -163,18 +167,31 @@ jobs:
             desktop/out/*.dmg.sha256
           if-no-files-found: error
 
+  publish-release:
+    needs: build-dmg
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && (github.event_name != 'workflow_dispatch' || inputs.sign_and_notarize) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed DMG artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pb-tokei-macos-${{ inputs.arch || 'arm64' }}
+          path: release-assets
+
       - name: Publish GitHub Release assets
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" desktop/out/*.dmg desktop/out/*.dmg.sha256 --clobber
+            gh release upload "$TAG_NAME" release-assets/*.dmg release-assets/*.dmg.sha256 --clobber
           else
-            gh release create "$TAG_NAME" desktop/out/*.dmg desktop/out/*.dmg.sha256 \
+            gh release create "$TAG_NAME" release-assets/*.dmg release-assets/*.dmg.sha256 \
               --title "$TAG_NAME" \
               --generate-notes
           fi

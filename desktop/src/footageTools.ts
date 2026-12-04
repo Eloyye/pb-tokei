@@ -23,13 +23,21 @@ export interface AllToolsInstalledDialogContent {
   readonly detail: string;
 }
 
+export function findMissingCommands<T extends string>(
+  commands: readonly T[],
+  searchPath: readonly string[],
+  isExecutable: (filePath: string) => boolean,
+): T[] {
+  return commands.filter(
+    (command) => !searchPath.some((directory) => isExecutable(path.join(directory, command))),
+  );
+}
+
 export function findMissingFootageTools(
   searchPath: readonly string[],
   isExecutable: (filePath: string) => boolean,
 ): FootageToolName[] {
-  return FOOTAGE_TOOL_COMMANDS.filter(
-    (command) => !searchPath.some((directory) => isExecutable(path.join(directory, command))),
-  );
+  return findMissingCommands(FOOTAGE_TOOL_COMMANDS, searchPath, isExecutable);
 }
 
 export function formatGuidedInstallDialog(

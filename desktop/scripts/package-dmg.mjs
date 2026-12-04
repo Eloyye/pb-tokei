@@ -9,6 +9,7 @@ import {
   buildDmgFilename,
   buildHdiutilCreateArgs,
   buildNotarytoolArgs,
+  buildStandaloneRuntimeManifest,
   classifySigningTarget,
   findInvalidBundleSymlinks,
   formatSha256File,
@@ -17,8 +18,10 @@ import {
   normalizeTargetArch,
   parseNonPortableDylibDeps,
   parseNotarytoolOutput,
+  parsePackageDmgCliArgs,
   resolveNotarizationConfig,
   resolveSigningConfig,
+  selectInstalledPythonDir,
   sortSigningTargets,
 } from "../dist/macosRelease.js";
 
@@ -56,71 +59,6 @@ function printUsage() {
       "  -h, --help              Show this help text",
     ].join("\n"),
   );
-}
-
-function parseCliArgs(argv) {
-  let arch = process.arch;
-  let sign = false;
-  let notarize = false;
-  let skipFrontendBuild = false;
-  let outDir = DEFAULT_OUT_DIR;
-  let help = false;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "--") {
-      continue;
-    }
-    if (arg === "-h" || arg === "--help") {
-      help = true;
-      continue;
-    }
-    if (arg === "--sign") {
-      sign = true;
-      continue;
-    }
-    if (arg === "--notarize") {
-      notarize = true;
-      continue;
-    }
-    if (arg === "--skip-frontend-build") {
-      skipFrontendBuild = true;
-      continue;
-    }
-    if (arg === "--arch") {
-      const value = argv[i + 1];
-      if (!value || value.startsWith("-")) {
-        throw new Error("--arch requires a value (arm64 or x64).");
-      }
-      arch = value;
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith("--arch=")) {
-      arch = arg.slice("--arch=".length);
-      continue;
-    }
-    if (arg === "--out-dir") {
-      const value = argv[i + 1];
-      if (!value || value.startsWith("-")) {
-        throw new Error("--out-dir requires a directory path.");
-      }
-      outDir = path.resolve(value);
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith("--out-dir=")) {
-      const value = arg.slice("--out-dir=".length);
-      if (!value) {
-        throw new Error("--out-dir requires a directory path.");
-      }
-      outDir = path.resolve(value);
-      continue;
-    }
-    throw new Error(`Unknown option: ${arg}`);
-  }
-
-  return { arch, sign, notarize, skipFrontendBuild, outDir, help };
 }
 
 const REDACTED_FLAGS = new Set(["--password"]);
@@ -263,22 +201,12 @@ function discoverSigningTargets(appPath) {
 }
 
 function locateInstalledPythonDir(pythonCacheDir, pythonVersion, uvArch) {
-  const suffix = `-macos-${uvArch}-none`;
-  const candidates = fs
+  const dirNames = fs
     .readdirSync(pythonCacheDir, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isDirectory() &&
-        !entry.name.startsWith(".") &&
-        (entry.name.startsWith(`cpython-${pythonVersion}.`) ||
-          entry.name.startsWith(`cpython-${pythonVersion}-`)) &&
-        entry.name.endsWith(suffix),
-    )
-    .map((entry) => entry.name)
-    .toSorted();
-
-  const chosen = candidates.at(-1);
-  if (!chosen) {
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => entry.name);
+  const chosen = selectInstalledPythonDir(dirNames, pythonVersion, uvArch);
+  if (chosen === null) {
     throw new Error(
       `Could not find installed cpython-${pythonVersion}*-macos-${uvArch}-none directory in ${pythonCacheDir}.`,
     );
@@ -365,7 +293,7 @@ async function ensureFrontendBuilt(skipFrontendBuild) {
 }
 
 async function stageStandaloneBackend({ stageRoot, pythonCacheDir, version, arch, isNativeArch }) {
-  const backendDir = path.join(stageRoot, "backend");
+  const backendDir = path.join(stageRoot, STANDALONE_BACKEND_DIR);
   const stagedPythonDir = path.join(backendDir, "python");
   const pythonVersion = fs.readFileSync(path.join(REPO_ROOT, ".python-version"), "utf8").trim();
   const pythonSpec = `cpython-${pythonVersion}-macos-${arch.uvArch}-none`;
@@ -468,11 +396,7 @@ async function stageStandaloneBackend({ stageRoot, pythonCacheDir, version, arch
   const auditedCount = await auditBackendMachOBinaries(backendDir);
   console.log(`Verified ${auditedCount} Mach-O binaries in standalone backend.`);
 
-  const manifest = {
-    version,
-    arch: arch.electronArch,
-    pythonRelativePath: "python/bin/python3",
-  };
+  const manifest = buildStandaloneRuntimeManifest({ version, arch: arch.electronArch });
   fs.writeFileSync(
     path.join(backendDir, STANDALONE_MANIFEST_FILENAME),
     `${JSON.stringify(manifest, null, 2)}\n`,
@@ -564,7 +488,10 @@ function formatMiB(bytes) {
 }
 
 async function main() {
-  const cli = parseCliArgs(process.argv.slice(2));
+  const cli = parsePackageDmgCliArgs(process.argv.slice(2), {
+    arch: process.arch,
+    outDir: DEFAULT_OUT_DIR,
+  });
   if (cli.help) {
     printUsage();
     return;
