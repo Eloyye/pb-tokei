@@ -28,6 +28,7 @@ from pb_tokei.ball_labels import (
 )
 from pb_tokei.ball_tracking import BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
+from pb_tokei.vision_tasks.ball import BallPoint
 
 MAX_LABEL_CLIP_FRAMES = 3_600
 """The longest Label Clip, and the most proposals one request returns: a minute of video."""
@@ -228,7 +229,8 @@ class BallLabelService:
                 status_code=422,
                 detail=f"A Label Clip is at most {MAX_LABEL_CLIP_FRAMES} frames long",
             )
-        self._main_view_segment(target, clip.start_frame, clip.end_frame)
+        segment = self._main_view_segment(target, clip.start_frame, clip.end_frame)
+        self._tracked_proposals(target.video_sha256, segment)
         with BallLabelStore.open(self._path) as store:
             try:
                 store.add_clip(target.video_sha256, clip)
@@ -257,7 +259,7 @@ class BallLabelService:
             if segment is None:
                 return None
             if segment not in cached:
-                cached[segment] = self._proposals(target.video_sha256, segment)
+                cached[segment] = self._tracked_proposals(target.video_sha256, segment)
             return cached[segment][frame - segment.start_frame]
 
         try:
@@ -292,11 +294,29 @@ class BallLabelService:
             )
         return segment
 
+    def _tracked_proposals(
+        self, video_sha256: str, segment: PlaySegment
+    ) -> tuple[Proposal | None, ...]:
+        """The segment's proposals, refusing (409) when its ball points aren't cached: a label
+        there would record no proposal, so an `absent` label would count as `confirmed`."""
+        ball = self._cache.get(video_sha256, segment)
+        if ball is None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Track the ball on the Main View Play Segment {segment.start_frame}-"
+                f"{segment.end_frame} first: labels correct the ball model's proposals",
+            )
+        return _to_proposals(ball.points)
+
     def _proposals(self, video_sha256: str, segment: PlaySegment) -> tuple[Proposal | None, ...]:
         """One proposal per frame of `segment`, all None when its ball points aren't cached."""
         ball = self._cache.get(video_sha256, segment)
         if ball is None:
             return (None,) * (segment.end_frame - segment.start_frame + 1)
-        return tuple(
-            None if p is None else Proposal(ImagePoint(p.x, p.y), p.confidence) for p in ball.points
-        )
+        return _to_proposals(ball.points)
+
+
+def _to_proposals(points: Sequence[BallPoint | None]) -> tuple[Proposal | None, ...]:
+    return tuple(
+        None if p is None else Proposal(ImagePoint(p.x, p.y), p.confidence) for p in points
+    )

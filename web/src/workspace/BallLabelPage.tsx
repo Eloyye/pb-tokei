@@ -242,10 +242,13 @@ function BallLabeller({
       start_frame: Math.min(pendingStart, frame),
       end_frame: Math.max(pendingStart, frame),
     };
-    const inside = segments.some(
+    const inside = segments.find(
       (s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame,
     );
     if (!inside) return setMessage("A Label Clip must lie inside one Main View Play Segment");
+    if (!inside.ball_tracked) {
+      return setMessage("Track the ball on this Play Segment first (Calibrate → Players)");
+    }
     const added = addClip(labelling, range);
     if (typeof added === "string") return setMessage(added);
     record(commit(history, added));
@@ -427,7 +430,7 @@ function BallLabeller({
                           {s.start_frame}–{s.end_frame}
                         </span>
                         <span className={s.ball_tracked ? "ball-tracked" : "ball-untracked"}>
-                          {s.ball_tracked ? "Ball tracked" : "No proposals"}
+                          {s.ball_tracked ? "Ball tracked" : "Track ball first"}
                         </span>
                       </button>
                     </li>

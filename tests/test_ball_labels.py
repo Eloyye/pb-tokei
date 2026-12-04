@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -260,6 +261,24 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
     }
     assert (db.parent / BALL_LABELS_FILE_NAME).is_file()
     assert not (db.parent / DEFAULT_CACHE_DIR_NAME / BALL_LABELS_FILE_NAME).exists()
+
+
+def test_labelling_a_segment_without_cached_ball_points_is_refused(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    absent = {"state": "absent"}
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 0, "end_frame": 1})
+        client.put(f"{url}/frames", json=[{"frame": 0, "label": absent}])
+        shutil.rmtree(default_ball_cache_dir(db))
+
+        new_clip = client.post(f"{url}/clips", json={"start_frame": 5, "end_frame": 6})
+        relabel = client.put(f"{url}/frames", json=[{"frame": 1, "label": absent}])
+        cleared = client.put(f"{url}/frames", json=[{"frame": 0, "label": None}])
+
+    assert (new_clip.status_code, relabel.status_code) == (409, 409)
+    assert "Track the ball" in new_clip.json()["detail"]
+    assert cleared.status_code == 204
 
 
 def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> None:

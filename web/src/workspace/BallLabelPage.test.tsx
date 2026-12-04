@@ -194,3 +194,21 @@ it("refuses to label a Gold Set Match", () => {
   expect(document.querySelector("video")).toBeNull();
   expect(api.getBallLabels).not.toHaveBeenCalled();
 });
+
+it("refuses a Label Clip on a Play Segment whose ball isn't tracked", async () => {
+  api.getBallLabels.mockResolvedValue({
+    segments: [{ start_frame: 0, end_frame: 600, ball_tracked: false }],
+    clips: [],
+  });
+  renderPage();
+  const video = await openVideo();
+  await screen.findByText("Track ball first");
+
+  fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(1));
+  fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
+
+  await screen.findByText(/Track the ball on this Play Segment first/);
+  expect(api.addLabelClip).not.toHaveBeenCalled();
+});
