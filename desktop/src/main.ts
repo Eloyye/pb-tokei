@@ -18,7 +18,7 @@ import {
 } from "./appLifecycle.js";
 import { APP_ORIGIN, buildBackendArgs } from "./cli.js";
 import { fetchActiveJobs } from "./jobs.js";
-import { prepareLocalLaunch } from "./localLaunch.js";
+import { BACKEND_COMMAND, prepareLocalLaunch } from "./localLaunch.js";
 import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
 import { buildMenuTemplate } from "./menu.js";
 import { PendingWriteTracker } from "./pendingWrites.js";
@@ -260,10 +260,10 @@ function runDesktopApp(): void {
       return {
         kind: "ready",
         backend: {
-          checkFrontEndFresh: () => checkFrontEndFresh({ command: "uv", repoRoot, env }),
+          checkFrontEndFresh: () => checkFrontEndFresh({ command: BACKEND_COMMAND, repoRoot, env }),
           createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
             new BackendSupervisor({
-              command: "uv",
+              command: BACKEND_COMMAND,
               args: buildBackendArgs({ port, dbPath }),
               cwd: repoRoot,
               env,

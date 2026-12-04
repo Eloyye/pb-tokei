@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import type { StartupDialogContent } from "./startup.js";
 
-const REQUIRED_COMMANDS = ["uv", "ffmpeg", "ffprobe", "yt-dlp"];
+export const BACKEND_COMMAND = "uv";
+
+const REQUIRED_COMMANDS = [BACKEND_COMMAND, "ffmpeg", "ffprobe", "yt-dlp"];
 const CHECKOUT_FILES = ["pyproject.toml", "src/pb_tokei/annotate/frontend.py", "web/package.json"];
 // Shell startup and logout files can write to stdout. Bracket PATH with NUL markers.
 const PATH_COMMAND = "/usr/bin/printf '\\000'; /usr/bin/printenv PATH; /usr/bin/printf '\\000'";

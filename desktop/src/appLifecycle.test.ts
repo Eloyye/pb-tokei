@@ -878,6 +878,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.crashDialogs).toHaveLength(1);
     expect(harness.supervisors).toHaveLength(2);
     expect(harness.supervisors[1]?.startCalls).toBe(1);
+    expect(harness.events.filter((event) => event === "prepareBackend")).toHaveLength(1);
     expect(main?.destroyed).toBe(false);
     expect(harness.exitCodes).toEqual([]);
 
@@ -1033,7 +1034,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
             return firstCrashChoice.promise;
           }
           secondCrashDialogShown.resolve();
-          return Promise.resolve("quit");
+          return Promise.resolve("restart");
         },
         confirmQuitDialog: () => Promise.resolve("cancel"),
       });
@@ -1059,10 +1060,13 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
       await vi.advanceTimersByTimeAsync(4_750);
       await secondCrashDialogShown.promise;
 
-      const exitCode = await harness.waitForExit();
-      expect(exitCode).toBe(1);
+      await vi.waitFor(() => {
+        expect(main?.reloadCount).toBe(1);
+      });
       expect(harness.crashDialogs).toHaveLength(2);
       expect(harness.quitDialogs).toHaveLength(1);
+      expect(harness.supervisors).toHaveLength(2);
+      expect(harness.events.filter((event) => event === "prepareBackend")).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
