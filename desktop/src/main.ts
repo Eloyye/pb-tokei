@@ -18,6 +18,7 @@ import {
 } from "./appLifecycle.js";
 import { APP_ORIGIN, buildBackendArgs } from "./cli.js";
 import { fetchActiveJobs } from "./jobs.js";
+import { BACKEND_COMMAND, prepareLocalLaunch } from "./localLaunch.js";
 import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
 import { buildMenuTemplate } from "./menu.js";
 import { PendingWriteTracker } from "./pendingWrites.js";
@@ -227,7 +228,6 @@ function wrapMainWindow(win: BrowserWindow): ManagedMainWindow {
 function runDesktopApp(): void {
   app.setName("pb-tokei");
 
-  const repoRoot = path.resolve(import.meta.dirname, "..", "..");
   const iconPath = path.resolve(import.meta.dirname, "..", "assets", "icon.png");
   const pendingWrites = new PendingWriteTracker();
 
@@ -243,7 +243,37 @@ function runDesktopApp(): void {
       session.defaultSession.setPermissionCheckHandler(() => false);
     },
     checkPortFree,
-    checkFrontEndFresh: () => checkFrontEndFresh({ command: "uv", repoRoot }),
+    prepareBackend: async () => {
+      const launch =
+        process.platform === "darwin" && app.isPackaged
+          ? await prepareLocalLaunch(app.getAppPath())
+          : {
+              kind: "ready" as const,
+              repoRoot: path.resolve(import.meta.dirname, "..", ".."),
+              env: process.env,
+            };
+      if (launch.kind === "error") {
+        return launch;
+      }
+
+      const { repoRoot, env } = launch;
+      return {
+        kind: "ready",
+        backend: {
+          checkFrontEndFresh: () => checkFrontEndFresh({ command: BACKEND_COMMAND, repoRoot, env }),
+          createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
+            new BackendSupervisor({
+              command: BACKEND_COMMAND,
+              args: buildBackendArgs({ port, dbPath }),
+              cwd: repoRoot,
+              env,
+              port,
+              logSink,
+              onUnexpectedExit,
+            }),
+        },
+      };
+    },
     createLoadingWindow: () => {
       const splash = new BrowserWindow({
         width: 360,
@@ -267,15 +297,6 @@ function runDesktopApp(): void {
     },
     createMainWindow: () => wrapMainWindow(createMainBrowserWindow(iconPath)),
     createLog: () => new RotatingLog({ logsDir: app.getPath("logs") }),
-    createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
-      new BackendSupervisor({
-        command: "uv",
-        args: buildBackendArgs({ port, dbPath }),
-        cwd: repoRoot,
-        port,
-        logSink,
-        onUnexpectedExit,
-      }),
     fetchActiveJobs: (port) => fetchActiveJobs({ port }),
     confirmQuitDialog: async (
       content: ConfirmDialogContent,

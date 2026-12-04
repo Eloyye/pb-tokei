@@ -56,6 +56,11 @@ export interface CreateSupervisorOptions {
   readonly onUnexpectedExit: (exitCode: number | null, signal: NodeJS.Signals | null) => void;
 }
 
+export interface ManagedBackend {
+  readonly checkFrontEndFresh: () => Promise<FrontEndCheckResult>;
+  readonly createSupervisor: (options: CreateSupervisorOptions) => ManagedSupervisor;
+}
+
 export interface DesktopLifecycleDeps {
   readonly argv: readonly string[];
   readonly cwd: string;
@@ -69,11 +74,13 @@ export interface DesktopLifecycleDeps {
   ) => Promise<SecondInstanceAction>;
   readonly denyAllPermissions: () => void;
   readonly checkPortFree: (port: number) => Promise<PortCheckResult>;
-  readonly checkFrontEndFresh: () => Promise<FrontEndCheckResult>;
+  readonly prepareBackend: () => Promise<
+    | { readonly kind: "ready"; readonly backend: ManagedBackend }
+    | { readonly kind: "error"; readonly dialog: StartupDialogContent }
+  >;
   readonly createLoadingWindow: () => ManagedWindow;
   readonly createMainWindow: () => ManagedMainWindow;
   readonly createLog: () => LogSink;
-  readonly createSupervisor: (options: CreateSupervisorOptions) => ManagedSupervisor;
   readonly fetchActiveJobs: (port: number) => Promise<JobsCheckResult>;
   readonly confirmQuitDialog: (
     content: ConfirmDialogContent,
@@ -112,6 +119,11 @@ interface ControllerContext {
 }
 
 type BackendState = "idle" | "starting" | "running" | "crashed" | "restarting";
+
+interface BackendCrash {
+  readonly dialog: StartupDialogContent;
+  readonly backend: ManagedBackend;
+}
 
 function attachMainWindowSecurity(
   window: ManagedMainWindow,
@@ -179,7 +191,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
   let backendState: BackendState = "idle";
   let failingStartup = false;
   let handlingCrash = false;
-  let pendingCrashDialog: StartupDialogContent | null = null;
+  let pendingCrash: BackendCrash | null = null;
   let crashDialogAbortController: AbortController | null = null;
 
   const closeLoadingWindow = (): void => {
@@ -222,10 +234,10 @@ function createDesktopController(context: ControllerContext): DesktopController 
       deps.exit(code);
     },
     onReturnedToIdle: () => {
-      if (pendingCrashDialog !== null && !failingStartup && !handlingCrash) {
-        const dialogContent = pendingCrashDialog;
-        pendingCrashDialog = null;
-        void handleUnexpectedBackendExit(dialogContent);
+      if (pendingCrash !== null && !failingStartup && !handlingCrash) {
+        const crash = pendingCrash;
+        pendingCrash = null;
+        void handleUnexpectedBackendExit(crash);
       }
     },
     retryIntervalMs: deps.quitRetryIntervalMs,
@@ -250,8 +262,11 @@ function createDesktopController(context: ControllerContext): DesktopController 
     await quitFlow.forceQuit(1);
   };
 
-  const createManagedSupervisor = (backendLog: LogSink): ManagedSupervisor => {
-    const created = deps.createSupervisor({
+  const createManagedSupervisor = (
+    backend: ManagedBackend,
+    backendLog: LogSink,
+  ): ManagedSupervisor => {
+    const created = backend.createSupervisor({
       port,
       dbPath,
       logSink: backendLog,
@@ -264,36 +279,37 @@ function createDesktopController(context: ControllerContext): DesktopController 
           return;
         }
         backendState = "crashed";
-        const content = formatUnexpectedExitDialog({
-          exitCode,
-          signal,
-          stderrTail: created.stderrTail(),
-          logFilePath: backendLog.filePath,
-        });
+        const crash = {
+          backend,
+          dialog: formatUnexpectedExitDialog({
+            exitCode,
+            signal,
+            stderrTail: created.stderrTail(),
+            logFilePath: backendLog.filePath,
+          }),
+        };
         if (quitFlow.isQuitting()) {
-          pendingCrashDialog = content;
+          pendingCrash = crash;
           return;
         }
-        void handleUnexpectedBackendExit(content);
+        void handleUnexpectedBackendExit(crash);
       },
     });
     return created;
   };
 
-  const handleUnexpectedBackendExit = async (
-    initialDialog: StartupDialogContent,
-  ): Promise<void> => {
+  const handleUnexpectedBackendExit = async ({ dialog, backend }: BackendCrash): Promise<void> => {
     if (handlingCrash || failingStartup || quitFlow.isQuitting()) {
       return;
     }
 
     if (mainWindow === null || mainWindow.isDestroyed()) {
-      await failStartup(initialDialog);
+      await failStartup(dialog);
       return;
     }
 
     handlingCrash = true;
-    let dialogContent = initialDialog;
+    let dialogContent = dialog;
 
     const deferCrashIfQuitIsReversible = (): boolean => {
       if (!quitFlow.isQuitting()) {
@@ -301,7 +317,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
       }
       const phase = quitFlow.phase.kind;
       if (phase !== "stopping_backend" && phase !== "exited") {
-        pendingCrashDialog = dialogContent;
+        pendingCrash = { dialog: dialogContent, backend };
       }
       return true;
     };
@@ -340,7 +356,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
         const activeLog = log ?? deps.createLog();
         log = activeLog;
         backendState = "restarting";
-        const restartedSupervisor = createManagedSupervisor(activeLog);
+        const restartedSupervisor = createManagedSupervisor(backend, activeLog);
         supervisor = restartedSupervisor;
 
         try {
@@ -353,7 +369,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
           }
           const failureDialog = formatSupervisorStartError(error, activeLog.filePath);
           if (quitFlow.isQuitting()) {
-            pendingCrashDialog = failureDialog;
+            pendingCrash = { dialog: failureDialog, backend };
             return;
           }
           dialogContent = failureDialog;
@@ -410,10 +426,20 @@ function createDesktopController(context: ControllerContext): DesktopController 
           return;
         }
 
+        const prepared = await deps.prepareBackend();
+        if (isShuttingDown()) {
+          return;
+        }
+        if (prepared.kind === "error") {
+          await failStartup(prepared.dialog);
+          return;
+        }
+        const { backend } = prepared;
+
         const backendLog = deps.createLog();
         log = backendLog;
 
-        const frontEndStatus = await deps.checkFrontEndFresh();
+        const frontEndStatus = await backend.checkFrontEndFresh();
         if (isShuttingDown()) {
           return;
         }
@@ -424,7 +450,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
           return;
         }
 
-        const backendSupervisor = createManagedSupervisor(backendLog);
+        const backendSupervisor = createManagedSupervisor(backend, backendLog);
         supervisor = backendSupervisor;
         backendState = "starting";
 

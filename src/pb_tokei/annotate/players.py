@@ -289,10 +289,10 @@ class _TrackingItem:
     job: SavedCloudJob | None = None
     """The submitted cloud job, once there is one."""
     stopped: bool = False
-    """A Rally Log switch stopped polling this item's job without cancelling it."""
+    """The Rally Log is closing. Any submitted job stays saved for the next server."""
     cancel: threading.Event = field(default_factory=threading.Event)
-    wake: threading.Event = field(default_factory=threading.Event)
-    """Ends a cloud item's wait between polls early, on cancel or stop."""
+    interrupt: threading.Event = field(default_factory=threading.Event)
+    """Interrupts a cloud upload or wakes a waiting poll on cancel or stop."""
     done: threading.Event = field(default_factory=threading.Event)
 
     def snapshot(self) -> TrackingItemOut:
@@ -397,8 +397,8 @@ class PlayerTrackingService:
     def close(self) -> None:
         """Stops all work before a Rally Log switch and waits for it.
 
-        Cancels local items and cloud items not yet submitted. Submitted cloud jobs keep running:
-        polling stops, and the next server for this Rally Log picks them up from the saved jobs.
+        Cancels local items and interrupts cloud uploads. Any submission in flight records its
+        job ID before returning. The next server for this Rally Log picks up saved jobs.
         """
         with self._lock:
             self._closed = True
@@ -408,11 +408,8 @@ class PlayerTrackingService:
             if self._running is not None:
                 self._cancel_item(self._running)
             for item in self._cloud_running:
-                if item.job is None:
-                    self._cancel_item(item)
-                else:
-                    item.stopped = True
-                    item.wake.set()
+                item.stopped = True
+                item.interrupt.set()
             threads = [self._worker, *self._cloud_threads]
         for thread in threads:
             if thread is not None:
@@ -735,7 +732,7 @@ class PlayerTrackingService:
             item.done.set()
         elif item.status is TrackingItemState.RUNNING:
             item.cancel.set()
-            item.wake.set()
+            item.interrupt.set()
 
     def _find_item(self, match_id: MatchId, item_id: UUID) -> _TrackingItem:
         for item in self._items.get(match_id, {}).values():
