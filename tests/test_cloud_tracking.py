@@ -73,7 +73,8 @@ CURRENT_PLAYER = KindVersion(
     payload_version=PAYLOAD_VERSION,
     models={DETECTOR: DETECTOR_MODEL, POSE: POSE_MODEL},
 )
-CURRENT = WorkerVersion(kinds={TaskKind.PLAYER_LAYER1: CURRENT_PLAYER})
+CURRENT_BALL = worker_version().kinds[TaskKind.BALL]
+CURRENT = WorkerVersion(kinds={TaskKind.PLAYER_LAYER1: CURRENT_PLAYER, TaskKind.BALL: CURRENT_BALL})
 CLOUD = ComputeBackend.CLOUD
 STORAGE = R2Config(
     account_id="a" * 32, access_key_id="key", secret_access_key="secret", bucket="footage"
@@ -601,7 +602,8 @@ def test_failed_job_errors_its_item_and_the_dispatcher_carries_on(tmp_path: Path
                 kinds={
                     TaskKind.PLAYER_LAYER1: CURRENT_PLAYER.model_copy(
                         update={"method_version": METHOD_VERSION - 1}
-                    )
+                    ),
+                    TaskKind.BALL: CURRENT_BALL,
                 }
             ),
             "out of date for player_layer1",
@@ -611,7 +613,8 @@ def test_failed_job_errors_its_item_and_the_dispatcher_carries_on(tmp_path: Path
                 kinds={
                     TaskKind.PLAYER_LAYER1: CURRENT_PLAYER.model_copy(
                         update={"models": {DETECTOR: "other", POSE: POSE_MODEL}}
-                    )
+                    ),
+                    TaskKind.BALL: CURRENT_BALL,
                 }
             ),
             "out of",

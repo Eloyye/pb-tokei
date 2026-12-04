@@ -23,13 +23,10 @@ pros stack. Cross-gap narrowing uses only near/far Team ends (`y < 0` vs `y > 0`
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import io
 import json
 import math
-import os
-import tempfile
 import threading
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
@@ -75,6 +72,7 @@ from pb_tokei.rally_log import (
     team_end_at,
     zone_for_point,
 )
+from pb_tokei.state import atomic_write_bytes
 from pb_tokei.vision_tasks.player_layer1 import (
     DETECTOR,
     POSE,
@@ -641,9 +639,8 @@ class PlayerTrackingCache:
 
     def put(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
         """Atomically stores a `player_layer1` payload for `segment`."""
-        self._dir.mkdir(parents=True, exist_ok=True)
         target = self._layer1_path(self.layer1_key(video_sha256, segment))
-        _atomic_write_bytes(self._dir, target, payload, prefix=".l1-")
+        atomic_write_bytes(target, payload, prefix=".l1-")
 
     def get_or_extract_layer1(
         self,
@@ -775,7 +772,7 @@ class PlayerTrackingCache:
             sort_keys=True,
         ).encode("utf-8")
         arrays["meta"] = np.frombuffer(meta_bytes, dtype=np.uint8)
-        _atomic_savez(self._dir, target, prefix=".l2-", **arrays)
+        _atomic_savez(target, prefix=".l2-", **arrays)
 
     def load_or_solve(
         self,
@@ -915,23 +912,10 @@ def prioritise_segments(
     return [*first, *rest]
 
 
-def _atomic_savez(cache_dir: Path, target: Path, *, prefix: str, **arrays: Any) -> None:
+def _atomic_savez(target: Path, *, prefix: str, **arrays: Any) -> None:
     out = io.BytesIO()
     np.savez_compressed(out, allow_pickle=False, **arrays)
-    _atomic_write_bytes(cache_dir, target, out.getvalue(), prefix=prefix)
-
-
-def _atomic_write_bytes(cache_dir: Path, target: Path, data: bytes, *, prefix: str) -> None:
-    fd, raw_tmp = tempfile.mkstemp(dir=cache_dir, prefix=prefix, suffix=".tmp.npz")
-    tmp = Path(raw_tmp)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        tmp.replace(target)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
-        raise
+    atomic_write_bytes(target, out.getvalue(), prefix=prefix)
 
 
 # --- Layer 2 court solve ------------------------------------------------------------------

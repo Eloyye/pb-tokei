@@ -360,7 +360,7 @@ def test_request_round_trips_through_json() -> None:
 
 
 def test_request_from_json_rejects_an_unknown_task_kind() -> None:
-    data = _request(37, 50, frame_offset=30).to_json() | {"task_kind": "ball"}
+    data = _request(37, 50, frame_offset=30).to_json() | {"task_kind": "landmarks"}
     with pytest.raises(ValueError):
         VisionTaskRequest.from_json(data)
 

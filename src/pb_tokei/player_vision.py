@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import cv2
 import numpy as np
@@ -182,6 +182,7 @@ class RawDetection:
         return ImagePoint(fx, fy), False, cropped
 
 
+@runtime_checkable
 class VisionBackend(Protocol):
     """Interface for Layer 1 person detection + ankle pose + appearance extraction."""
 

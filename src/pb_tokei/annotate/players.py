@@ -26,6 +26,7 @@ from pb_tokei.annotate.cloud_tracking import (
     default_cloud_services,
 )
 from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
+from pb_tokei.ball_tracking import BallTrackingCache
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cloud.cost import (
@@ -332,7 +333,12 @@ class PlayerTrackingService:
         stride: int = DEFAULT_DETECTION_STRIDE,
         detector_model: str | None = None,
         pose_model: str | None = None,
+        ball_cache_dir: Path | None = None,
     ) -> None:
+        """`ball_cache_dir` defaults to `ball_tracking` beside `cache_dir`."""
+        self._ball_cache = BallTrackingCache(
+            cache_dir.parent / "ball_tracking" if ball_cache_dir is None else ball_cache_dir
+        )
         self._cache = PlayerTrackingCache(
             cache_dir,
             stride=stride,
@@ -343,7 +349,7 @@ class PlayerTrackingService:
         self._backend_factory = backend_factory
         self._lock = threading.Lock()
         self._cloud = CloudDispatcher(
-            {TaskKind.PLAYER_LAYER1: self._cache},
+            {TaskKind.PLAYER_LAYER1: self._cache, TaskKind.BALL: self._ball_cache},
             self._lock,
             jobs_dir=self._cache.cache_dir,
             factory=cloud_factory,

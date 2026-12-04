@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 class TaskKind(StrEnum):
     PLAYER_LAYER1 = "player_layer1"
+    BALL = "ball"
 
 
 class KindVersion(BaseModel):

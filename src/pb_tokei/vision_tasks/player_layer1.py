@@ -17,6 +17,7 @@ import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -31,6 +32,9 @@ from pb_tokei.player_vision import (
     select_device,
 )
 from pb_tokei.vision_tasks.frames import read_frames
+
+if TYPE_CHECKING:
+    from pb_tokei.vision_tasks.ball import BallBackend
 from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
 PAYLOAD_VERSION = 1
@@ -129,11 +133,15 @@ def run(
     request: VisionTaskRequest,
     video_path: Path,
     *,
-    backend: VisionBackend | None = None,
+    backend: VisionBackend | BallBackend | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> bytes:
     """Runs Layer 1 on the request's frames of `video_path` and returns the encoded payload."""
+    if backend is not None and not isinstance(backend, VisionBackend):
+        raise TypeError(
+            f"A player_layer1 Vision Task needs a VisionBackend, not {type(backend).__name__}"
+        )
     active = (
         backend
         if backend is not None

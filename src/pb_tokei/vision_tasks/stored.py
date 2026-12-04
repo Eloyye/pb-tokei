@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from pb_tokei.player_vision import VisionBackend
+from pb_tokei.vision_tasks.ball import BallBackend
 from pb_tokei.vision_tasks.platform import ObjectStore
 from pb_tokei.vision_tasks.request import KindVersion, TaskKind, VisionTaskRequest
 from pb_tokei.vision_tasks.worker import TASK_KINDS, cache_key, prepare_vision_task, run_vision_task
@@ -79,7 +80,7 @@ def run_stored_task(
     request: VisionTaskRequest,
     video_key: str,
     *,
-    backend: VisionBackend | None = None,
+    backend: VisionBackend | BallBackend | None = None,
     device: str | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> StoredTaskResult:
