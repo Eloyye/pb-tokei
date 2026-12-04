@@ -15,6 +15,7 @@ from uuid import UUID
 import duckdb
 
 if TYPE_CHECKING:
+    from pb_tokei.ball_labels import ExportVideo, LabelledClip
     from pb_tokei.player_vision import DeviceKind, VisionBackend
     from pb_tokei.rally_log import (
         Calibration,
@@ -226,6 +227,21 @@ def build_parser() -> argparse.ArgumentParser:
         "Calibration needed).",
     )
 
+    ball_labels = subparsers.add_parser(
+        "ball-labels", help="Export the ball labels made in the annotation app."
+    )
+    ball_labels_commands = ball_labels.add_subparsers(dest="ball_labels_command", required=True)
+    export = ball_labels_commands.add_parser(
+        "export",
+        help=(
+            "Write every finished Label Clip in TrackNet's CSV layout, skipping videos of Gold "
+            "Set Matches."
+        ),
+    )
+    export.add_argument("out_dir", type=Path, help="Directory to write clips.csv and the clips to.")
+    _db_argument(export)
+    export.set_defaults(handler=_ball_labels_export)
+
     cloud = subparsers.add_parser(
         "cloud", help="Deploy and check the cloud GPU worker for Vision Tasks (Modal)."
     )
@@ -293,6 +309,8 @@ def main(
     if args.command == "match":
         return args.handler(args)
     if args.command == "player":
+        return args.handler(args)
+    if args.command == "ball-labels":
         return args.handler(args)
     if args.command == "annotate":
         return _run_annotate(args)
@@ -727,6 +745,100 @@ def _run_annotate(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def _ball_labels_export(args: argparse.Namespace) -> int:
+    """Exports finished Label Clips (see `pb_tokei.ball_labels.export_clips` for the layout)."""
+    import sqlite3
+
+    from pb_tokei.ball_labels import (
+        BallLabelStore,
+        NewerBallLabelsError,
+        default_ball_labels_path,
+        export_clips,
+    )
+
+    db_path = _resolve_cli_db(args.db)
+    if db_path is None:
+        return 1
+    labels_path = default_ball_labels_path(db_path)
+    if not labels_path.is_file():
+        print(f"error: No ball labels beside the Rally Log ({labels_path})", file=sys.stderr)
+        return 1
+    try:
+        with RallyLog.open(db_path) as log:
+            summaries = log.list_matches()
+        with BallLabelStore.open(labels_path) as store:
+            clips = {sha256: store.clips(sha256) for sha256 in store.videos()}
+    except (duckdb.Error, sqlite3.Error, NewerBallLabelsError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    gold_set = {s.source_video_sha256 for s in summaries if s.gold_set}
+    recorded = {s.source_video_sha256: s for s in summaries if s.source_video is not None}
+    selected: list[tuple[str, ExportVideo, LabelledClip]] = []
+    unfinished = 0
+    for sha256, labelled in clips.items():
+        finished = [c for c in labelled if c.finished]
+        unfinished += len(labelled) - len(finished)
+        if not finished:
+            continue
+        what = f"{len(finished)} finished Label Clip{'s' if len(finished) != 1 else ''}"
+        if sha256 in gold_set:
+            print(
+                f"Skipped {what} of video {sha256[:12]}: it belongs to a Gold Set Match",
+                file=sys.stderr,
+            )
+            continue
+        summary = recorded.get(sha256)
+        video = None if summary is None else _export_video(summary, db_path)
+        if video is None:
+            print(
+                f"Skipped {what} of video {sha256[:12]}: no Match has it as converted footage",
+                file=sys.stderr,
+            )
+            continue
+        selected.extend((sha256, video, clip) for clip in finished)
+    if unfinished:
+        print(
+            f"Skipped {unfinished} unfinished Label Clip{'s' if unfinished != 1 else ''}",
+            file=sys.stderr,
+        )
+    try:
+        exported = export_clips(args.out_dir, selected)
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Exported {len(exported)} Label Clip{'s' if len(exported) != 1 else ''} to {args.out_dir}"
+    )
+    return 0
+
+
+def _export_video(summary: MatchSummary, db_path: Path) -> ExportVideo | None:
+    """The Match's converted video and its frame size, or None if it can't be read."""
+    import cv2
+
+    from pb_tokei.ball_labels import ExportVideo
+    from pb_tokei.rally_log import resolve_video_path
+
+    assert summary.source_video is not None
+    source_path = resolve_video_path(summary.source_video.path, db_path)
+    try:
+        video_path = converted_path_for(source_path)
+    except FootageConversionError:
+        video_path = source_path
+    if not video_path.is_file():
+        return None
+    cap = cv2.VideoCapture(str(video_path))
+    try:
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) if cap.isOpened() else 0
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) if cap.isOpened() else 0
+    finally:
+        cap.release()
+    if width <= 0 or height <= 0:
+        return None
+    return ExportVideo(video_path.resolve(), width, height)
 
 
 def _run_track(

@@ -13,9 +13,10 @@ consecutive frames.
 
 from __future__ import annotations
 
+import csv
 import math
 import sqlite3
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -351,4 +352,87 @@ def _label_from_row(
         None
         if px is None or py is None or confidence is None
         else Proposal(ImagePoint(px, py), confidence),
+    )
+
+
+# --- Export ------------------------------------------------------------------------------------
+
+CLIPS_CSV = "clips.csv"
+LABEL_CSV = "Label.csv"
+
+VISIBILITY = {LabelState.ABSENT: 0, LabelState.VISIBLE: 1, LabelState.OCCLUDED: 3}
+"""TrackNet's visibility codes."""
+
+
+@dataclass(frozen=True)
+class ExportVideo:
+    """A converted video's file and frame size in pixels."""
+
+    path: Path
+    width: int
+    height: int
+
+
+def clip_id(video_sha256: str, clip: LabelClip) -> str:
+    return f"{video_sha256[:12]}_{clip.start_frame}_{clip.end_frame}"
+
+
+def frame_file_name(frame: int) -> str:
+    """How `Label.csv` names a frame: its absolute frame number, as an image file name."""
+    return f"{frame:07d}.jpg"
+
+
+def export_clips(
+    out_dir: Path, clips: Iterable[tuple[str, ExportVideo, LabelledClip]]
+) -> tuple[str, ...]:
+    """Writes finished Label Clips in TrackNet's CSV layout and returns their ids.
+
+    `<out_dir>/clips.csv` lists each clip: `clip,video_sha256,video_path,start_frame,end_frame,
+    width,height`. `<out_dir>/<clip>/Label.csv` has one row per frame: `file name,visibility,
+    x-coordinate,y-coordinate`. The file name references the absolute video frame (frame 12345
+    is `0012345.jpg`): frames are not extracted. Visibility is 1 visible, 3 occluded and 0 absent.
+    Coordinates are pixels of the original frame with the top-left pixel's centre at (0, 0), as
+    OpenCV has it, and are `0,0` when there is no point. Unfinished clips are skipped.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows: list[Sequence[object]] = []
+    for video_sha256, video, labelled in clips:
+        if not labelled.finished:
+            continue
+        clip = labelled.clip
+        name = clip_id(video_sha256, clip)
+        rows.append(
+            (
+                name,
+                video_sha256,
+                video.path,
+                clip.start_frame,
+                clip.end_frame,
+                video.width,
+                video.height,
+            )
+        )
+        (out_dir / name).mkdir(exist_ok=True)
+        with (out_dir / name / LABEL_CSV).open("w", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file, lineterminator="\n")
+            writer.writerow(("file name", "visibility", "x-coordinate", "y-coordinate"))
+            for label in labelled.labels:
+                writer.writerow(
+                    (frame_file_name(label.frame), VISIBILITY[label.state], *_pixels(label, video))
+                )
+    with (out_dir / CLIPS_CSV).open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(
+            ("clip", "video_sha256", "video_path", "start_frame", "end_frame", "width", "height")
+        )
+        writer.writerows(rows)
+    return tuple(str(row[0]) for row in rows)
+
+
+def _pixels(label: BallLabel, video: ExportVideo) -> tuple[str, str]:
+    if label.point is None:
+        return "0", "0"
+    return (
+        f"{label.point.x * video.width - 0.5:.2f}",
+        f"{label.point.y * video.height - 0.5:.2f}",
     )

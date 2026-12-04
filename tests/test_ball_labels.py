@@ -1,4 +1,4 @@
-"""Ball labels: the label file and the annotation app's labelling API."""
+"""Ball labels: the label file, the annotation app's labelling API, and the export command."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from test_player_tracking import _setup_api_match
+from test_player_tracking import _make_roster, _setup_api_match, _write_dummy_video
 
+from pb_tokei import main
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.ball_labels import BallLabelService, BallLabelTarget
 from pb_tokei.ball_labels import (
@@ -31,7 +32,14 @@ from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_vision import DeviceKind
-from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog
+from pb_tokei.rally_log import (
+    CameraView,
+    Match,
+    MatchId,
+    PlaySegment,
+    RallyLog,
+    SourceVideo,
+)
 from pb_tokei.vision_tasks.ball import (
     DEFAULT_BALL_MODEL_ID,
     METHOD_VERSION,
@@ -314,3 +322,78 @@ def test_labelling_needs_converted_video(tmp_path: Path) -> None:
 
     assert refused.status_code == 422
     assert "convert footage" in refused.json()["detail"]
+
+
+# --- Export ------------------------------------------------------------------------------------
+
+
+def _add_match(db: Path, name: str, *, width: int, height: int) -> tuple[MatchId, Path, str]:
+    tournament, team_a, team_b, roster = _make_roster()
+    conv = db.parent / "footage" / f"{name}.60fps.mp4"
+    conv.parent.mkdir(exist_ok=True)
+    (db.parent / "footage" / f"{name}.webm").write_bytes(b"orig")
+    _write_dummy_video(conv, n_frames=12, w=width, h=height)
+    sha256 = video_sha256(conv)
+    source = SourceVideo(f"https://example.com/{name}", name, Path(f"footage/{name}.webm"))
+    with RallyLog.open(db) as log:
+        log.save_tournament(tournament)
+        for player in roster.players:
+            log.save_player(player)
+        log.save_team(team_a)
+        log.save_team(team_b)
+        log.save_match(
+            Match(
+                id=roster.match_id,
+                tournament_id=tournament.id,
+                team_a_id=team_a.id,
+                team_b_id=team_b.id,
+                source_video=source,
+            )
+        )
+        log.set_match_video_sha256(roster.match_id, sha256, expected_source=source)
+    return roster.match_id, conv, sha256
+
+
+def test_export_writes_finished_clips_and_skips_unfinished_and_gold_set_ones(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _match, conv, sha256 = _add_match(db, "training", width=160, height=90)
+    gold, _gold_conv, gold_sha256 = _add_match(db, "gold", width=64, height=48)
+    with RallyLog.open(db) as log:
+        log.set_match_gold_set(gold, True)
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.add_clip(sha256, LabelClip(2, 4))
+        store.add_clip(sha256, LabelClip(8, 9))
+        store.add_clip(gold_sha256, LabelClip(0, 0))
+        store.put_labels(
+            sha256,
+            {
+                2: BallLabel(2, LabelState.VISIBLE, POINT, PROPOSAL),
+                3: BallLabel(3, LabelState.OCCLUDED, ImagePoint(0.25, 0.5), None),
+                4: BallLabel(4, LabelState.ABSENT, None, None),
+                8: BallLabel(8, LabelState.ABSENT, None, None),
+            },
+        )
+        store.put_labels(gold_sha256, {0: BallLabel(0, LabelState.ABSENT, None, None)})
+    out = tmp_path / "export"
+
+    assert main(["ball-labels", "export", str(out), "--db", str(db)]) == 0
+
+    captured = capsys.readouterr()
+    clip = f"{sha256[:12]}_2_4"
+    assert captured.out == f"Exported 1 Label Clip to {out}\n"
+    assert f"Skipped 1 finished Label Clip of video {gold_sha256[:12]}" in captured.err
+    assert "Gold Set" in captured.err
+    assert "Skipped 1 unfinished Label Clip\n" in captured.err
+    assert {p.name for p in out.iterdir()} == {clip, "clips.csv"}
+    assert (out / "clips.csv").read_text() == (
+        "clip,video_sha256,video_path,start_frame,end_frame,width,height\n"
+        f"{clip},{sha256},{conv.resolve()},2,4,160,90\n"
+    )
+    assert (out / clip / "Label.csv").read_text() == (
+        "file name,visibility,x-coordinate,y-coordinate\n"
+        "0000002.jpg,1,79.50,22.00\n"
+        "0000003.jpg,3,39.50,44.50\n"
+        "0000004.jpg,0,0,0\n"
+    )
