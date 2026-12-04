@@ -2,6 +2,7 @@ import { type ComponentType, type KeyboardEvent, type RefObject, useEffect } fro
 import { resetLayout } from "../lib/settings";
 import { AccessibilitySettings } from "./AccessibilitySettings";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { useBackdropClick } from "./backdropClick";
 import { CloudGpuSettings } from "./CloudGpuSettings";
 import { CloudStorageSettings } from "./CloudStorageSettings";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./settings";
@@ -61,6 +62,7 @@ export function SettingsDialog({
     dialogRef.current?.close();
     onClose();
   };
+  const backdrop = useBackdropClick(close);
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     const move = MENU_KEYS[event.key];
@@ -79,6 +81,7 @@ export function SettingsDialog({
       className="sheet-card settings-card"
       aria-labelledby="settings-title"
       onClose={onClose}
+      {...backdrop}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape" && !event.defaultPrevented) {

@@ -3420,6 +3420,21 @@ fieldset.transport-group {
   font-size: 0.8125rem;
 }
 
+/* The grid scrolls, not the dialog, so the dialog itself is hit only from the backdrop. */
+.shortcut-sheet {
+  overflow: hidden;
+}
+
+.shortcut-sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcut-sheet .sheet-grid {
+  min-height: 0;
+  overflow: auto;
+}
+
 .sheet-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));

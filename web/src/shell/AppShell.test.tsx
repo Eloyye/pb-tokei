@@ -377,6 +377,49 @@ describe("AppShell", () => {
     expect(dialog.queryByRole("button", { name: "Remove saved credentials" })).toBeNull();
   });
 
+  it("closes Settings when a press starts and ends on the backdrop", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.pointerDown(dialog);
+    fireEvent.click(dialog);
+
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("keeps Settings open when a press crosses between the card and the backdrop", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.pointerDown(screen.getByRole("heading", { name: "Appearance" }));
+    fireEvent.click(dialog);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+
+    fireEvent.pointerDown(dialog);
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Data");
+  });
+
+  it("closes the shortcut sheet when a press starts and ends on the backdrop", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Keyboard shortcuts" }));
+    const sheet = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    fireEvent.pointerDown(screen.getByRole("heading", { name: "Playback" }));
+    fireEvent.click(sheet);
+    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBe(sheet);
+
+    fireEvent.pointerDown(sheet);
+    fireEvent.click(sheet);
+    expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
+  });
+
   it("exposes useOpenSettings so child pages can open Settings directly", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
     renderShell(function PageWithOpenSettings() {

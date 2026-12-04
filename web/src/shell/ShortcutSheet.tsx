@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useBackdropClick } from "./backdropClick";
 
 const GROUPS: [string, [string[], string][]][] = [
   [
@@ -172,8 +173,15 @@ export function ShortcutSheet({ onClose }: { onClose: () => void }) {
     const dialog = dialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
   }, []);
+  const backdrop = useBackdropClick(onClose);
   return (
-    <dialog ref={dialogRef} className="sheet-card" aria-labelledby="sheet-title" onClose={onClose}>
+    <dialog
+      ref={dialogRef}
+      className="sheet-card shortcut-sheet"
+      aria-labelledby="sheet-title"
+      onClose={onClose}
+      {...backdrop}
+    >
       <header>
         <h2 id="sheet-title">Keyboard shortcuts</h2>
         <button type="button" className="button" onClick={onClose}>
