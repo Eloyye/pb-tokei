@@ -31,9 +31,18 @@ export const SettingsPaneContext = createContext<{
   report: (key: string, unsaved: UnsavedForm | null) => void;
 } | null>(null);
 
-const differsFromDefault = (field: Element) =>
-  (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
-  field.value !== field.defaultValue;
+function differsFromDefault(field: Element): boolean {
+  if (field instanceof HTMLSelectElement) {
+    return Array.from(field.options).some((option) => option.selected !== option.defaultSelected);
+  }
+  if (field instanceof HTMLInputElement && (field.type === "checkbox" || field.type === "radio")) {
+    return field.checked !== field.defaultChecked;
+  }
+  return (
+    (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
+    field.value !== field.defaultValue
+  );
+}
 
 /**
  * Tells Settings while a form holds values that differ from where they started, so a backdrop

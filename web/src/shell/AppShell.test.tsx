@@ -26,6 +26,13 @@ vi.mock("../api/client", async (importOriginal) => {
     saveCloudStorage: vi.fn<typeof actual.saveCloudStorage>(),
     removeCloudStorage: vi.fn<typeof actual.removeCloudStorage>(),
     saveCloudGuardrails: vi.fn<typeof actual.saveCloudGuardrails>(),
+    saveModalToken: vi.fn<typeof actual.saveModalToken>(),
+    getCloudWorker: vi.fn<typeof actual.getCloudWorker>().mockResolvedValue({
+      worker_storage_saved: false,
+      deployment: "missing",
+      deployed_tag: null,
+      expected_tag: "m2-p1-models",
+    }),
     getCloudGpu: vi.fn<typeof actual.getCloudGpu>().mockResolvedValue({
       modal_profile: null,
       storage_ready: false,
@@ -46,6 +53,7 @@ import {
   removeCloudStorage,
   saveCloudGuardrails,
   saveCloudStorage,
+  saveModalToken,
 } from "../api/client";
 
 afterEach(() => {
@@ -54,6 +62,15 @@ afterEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
 });
+
+/** A press as a browser reports it: the click goes to the nearest element holding both ends. */
+function press(from: Element, to: Element, clicked: Element) {
+  fireEvent.pointerDown(from);
+  fireEvent.pointerUp(to);
+  fireEvent.click(clicked);
+}
+
+const pressBackdrop = (dialog: Element) => press(dialog, dialog, dialog);
 
 function renderShell(Page = () => <div>Home content</div>, initialPath = "/") {
   const rootRoute = createRootRoute({ component: AppShell });
@@ -395,8 +412,7 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.pointerDown(dialog);
-    fireEvent.click(dialog);
+    pressBackdrop(dialog);
 
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
   });
@@ -407,14 +423,12 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.pointerDown(screen.getByRole("heading", { name: "Appearance" }));
-    fireEvent.click(dialog);
+    const heading = screen.getByRole("heading", { name: "Appearance" });
+    press(heading, dialog, dialog);
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
 
-    fireEvent.pointerDown(dialog);
-    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
+    press(dialog, heading, dialog);
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
-    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Data");
   });
 
   it("keeps unsaved Cloud storage values from closing on a backdrop press, and shows where they are", async () => {
@@ -431,8 +445,7 @@ describe("AppShell", () => {
     expect(screen.getByRole("tab", { name: "Appearance" })).toBeTruthy();
 
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.pointerDown(dialog);
-    fireEvent.click(dialog);
+    pressBackdrop(dialog);
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
     expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
       "Cloud storage (unsaved changes)",
@@ -456,8 +469,7 @@ describe("AppShell", () => {
     fireEvent.input(reopened, { target: { value: "" } });
     expect(screen.getByRole("tab", { name: "Cloud storage" })).toBeTruthy();
     const dialogAgain = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.pointerDown(dialogAgain);
-    fireEvent.click(dialogAgain);
+    pressBackdrop(dialogAgain);
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
   });
 
@@ -477,16 +489,66 @@ describe("AppShell", () => {
     expect(screen.getByRole("tab", { name: "Cloud GPU (unsaved changes)" })).toBeTruthy();
 
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.pointerDown(dialog);
-    fireEvent.click(dialog);
+    pressBackdrop(dialog);
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
     expect(limit.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
     await screen.findByText("Per-batch limit saved ($5.00).");
     expect(screen.getByRole("tab", { name: "Cloud GPU" })).toBeTruthy();
-    fireEvent.pointerDown(dialog);
-    fireEvent.click(dialog);
+    pressBackdrop(dialog);
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("shows the first unsaved section in menu order, whichever was edited first", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud GPU" }));
+    const limit = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Per-batch spending limit (USD)",
+    });
+    await waitFor(() => expect(limit.value).toBe("2"));
+    fireEvent.change(limit, { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud GPU (unsaved changes)" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud storage" }));
+    const account = screen.getByRole("textbox", { name: "Cloudflare account ID" });
+    fireEvent.input(account, { target: { value: "draft-account" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
+
+    pressBackdrop(screen.getByRole("dialog", { name: "Settings" }));
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
+      "Cloud storage (unsaved changes)",
+    );
+    expect(account.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(true);
+    expect(limit.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(false);
+  });
+
+  it("counts a typed Modal token as unsaved until the token is saved", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    const gpu = await vi.mocked(getCloudGpu)();
+    vi.mocked(saveModalToken).mockResolvedValueOnce({ ...gpu, modal_profile: "demo" });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud GPU" }));
+    const tokenId = await screen.findByRole("textbox", { name: "Token ID" });
+    fireEvent.input(tokenId, { target: { value: "ak-demo" } });
+    fireEvent.input(screen.getByLabelText("Token secret"), { target: { value: "as-demo" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.getByRole("tab", { name: "Cloud GPU (unsaved changes)" })).toBeTruthy();
+
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    pressBackdrop(dialog);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
+      "Cloud GPU (unsaved changes)",
+    );
+    expect(tokenId.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Check and save token" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Cloud GPU" })).toBeTruthy());
+    pressBackdrop(dialog);
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
   });
 
@@ -496,12 +558,13 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Keyboard shortcuts" }));
     const sheet = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
-    fireEvent.pointerDown(screen.getByRole("heading", { name: "Playback" }));
-    fireEvent.click(sheet);
+    const heading = screen.getByRole("heading", { name: "Playback" });
+    press(heading, sheet, sheet);
+    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBe(sheet);
+    press(sheet, heading, sheet);
     expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBe(sheet);
 
-    fireEvent.pointerDown(sheet);
-    fireEvent.click(sheet);
+    pressBackdrop(sheet);
     expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
   });
 
