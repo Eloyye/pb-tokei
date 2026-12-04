@@ -7,7 +7,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, updateSettings, useSettings } from "../lib/settings";
 import { AppShell } from "./AppShell";
@@ -25,6 +25,14 @@ vi.mock("../api/client", async (importOriginal) => {
     getMatch: vi.fn<typeof actual.getMatch>(),
     saveCloudStorage: vi.fn<typeof actual.saveCloudStorage>(),
     removeCloudStorage: vi.fn<typeof actual.removeCloudStorage>(),
+    saveCloudGuardrails: vi.fn<typeof actual.saveCloudGuardrails>(),
+    saveModalToken: vi.fn<typeof actual.saveModalToken>(),
+    getCloudWorker: vi.fn<typeof actual.getCloudWorker>().mockResolvedValue({
+      worker_storage_saved: false,
+      deployment: "missing",
+      deployed_tag: null,
+      expected_tag: "m2-p1-models",
+    }),
     getCloudGpu: vi.fn<typeof actual.getCloudGpu>().mockResolvedValue({
       modal_profile: null,
       storage_ready: false,
@@ -38,7 +46,15 @@ vi.mock("../api/client", async (importOriginal) => {
   };
 });
 
-import { getCloudStorage, getRallyLog, removeCloudStorage, saveCloudStorage } from "../api/client";
+import {
+  getCloudGpu,
+  getCloudStorage,
+  getRallyLog,
+  removeCloudStorage,
+  saveCloudGuardrails,
+  saveCloudStorage,
+  saveModalToken,
+} from "../api/client";
 
 afterEach(() => {
   cleanup();
@@ -46,6 +62,15 @@ afterEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
 });
+
+/** A press as a browser reports it: the click goes to the nearest element holding both ends. */
+function press(from: Element, to: Element, clicked: Element) {
+  fireEvent.pointerDown(from);
+  fireEvent.pointerUp(to);
+  fireEvent.click(clicked);
+}
+
+const pressBackdrop = (dialog: Element) => press(dialog, dialog, dialog);
 
 function renderShell(Page = () => <div>Home content</div>, initialPath = "/") {
   const rootRoute = createRootRoute({ component: AppShell });
@@ -117,17 +142,16 @@ describe("AppShell", () => {
         fireEvent.click(settings);
         const dialog = screen.getByRole("dialog", { name: "Settings" });
         expect(dialog.hasAttribute("open")).toBe(true);
-        for (const name of [
+        expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
           "Appearance",
           "Accessibility",
-          "Keyboard",
-          "Playback & Timeline",
           "Cloud storage",
+          "Cloud GPU",
           "Data",
-        ]) {
-          expect(screen.getByRole("heading", { name })).toBeTruthy();
-        }
+        ]);
+        expect(screen.getByRole("tabpanel", { name: "Appearance" })).toBeTruthy();
 
+        fireEvent.click(screen.getByRole("tab", { name: "Data" }));
         fireEvent.keyDown(dialog, { key: "?" });
         fireEvent.keyDown(dialog, { key: "ArrowRight" });
         fireEvent.keyDown(window, { key: "ArrowRight" });
@@ -184,6 +208,7 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     expect(screen.getByRole("status").textContent).toContain('"swapped":true');
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
     const { panelSizes, courtLayout } = DEFAULT_SETTINGS;
@@ -208,11 +233,13 @@ describe("AppShell", () => {
     fireEvent.change(palette, { target: { value: "colour-blind-safe" } });
     fireEvent.change(theme, { target: { value: "light" } });
     fireEvent.input(accent, { target: { value: "#123456" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(theme.value).toBe("light");
     expect(palette.value).toBe("colour-blind-safe");
     fireEvent.click(screen.getByRole("button", { name: "Close Esc" }));
     fireEvent.click(settings);
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Theme" }).value).toBe("light");
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Palette" }).value).toBe(
       "colour-blind-safe",
@@ -226,6 +253,7 @@ describe("AppShell", () => {
 
     const settings = await screen.findByRole("button", { name: "Settings" });
     fireEvent.click(settings);
+    fireEvent.click(screen.getByRole("tab", { name: "Accessibility" }));
     const uiScale = screen.getByRole<HTMLSelectElement>("combobox", { name: "UI scale" });
     expect(uiScale.value).toBe("100");
     for (const label of ["90%", "100%", "110%", "125%", "150%"]) {
@@ -234,11 +262,13 @@ describe("AppShell", () => {
 
     fireEvent.change(uiScale, { target: { value: "125" } });
     expect(uiScale.value).toBe("125");
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(uiScale.value).toBe("125");
 
     fireEvent.click(screen.getByRole("button", { name: "Close Esc" }));
     fireEvent.click(settings);
+    fireEvent.click(screen.getByRole("tab", { name: "Accessibility" }));
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "UI scale" }).value).toBe("125");
   });
 
@@ -295,6 +325,7 @@ describe("AppShell", () => {
     const settings = await screen.findByRole("button", { name: "Settings" });
     fireEvent.click(settings);
     const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Cloud storage" }));
     await dialog.findByText("No bucket configured.");
     const account = dialog.getByRole("textbox", { name: "Cloudflare account ID" });
     const bucket = dialog.getByRole("textbox", { name: "Bucket name" });
@@ -311,6 +342,7 @@ describe("AppShell", () => {
       "Could not verify access to the R2 bucket.",
     );
     expect(secret.value).toBe("secret-key");
+    expect(dialog.getByRole("tab", { name: "Cloud storage (unsaved changes)" })).toBeTruthy();
 
     fireEvent.click(dialog.getByRole("button", { name: "Check and save" }));
     await dialog.findByText("Bucket reached and credentials saved.");
@@ -322,6 +354,9 @@ describe("AppShell", () => {
     });
     expect(access.value).toBe("");
     expect(secret.value).toBe("");
+    await waitFor(() =>
+      expect(dialog.getByRole("tab", { name: "Cloud storage" }).textContent).toBe("Cloud storage"),
+    );
     expect(localStorage.getItem("pb-tokei:settings") ?? "").not.toContain("secret-key");
 
     vi.mocked(getCloudStorage).mockResolvedValueOnce({ source: "saved", bucket: "match-footage" });
@@ -345,6 +380,7 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Cloud storage" }));
     await dialog.findByText(/Environment credentials are invalid/);
     expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Check and save" }).disabled).toBe(
       false,
@@ -363,10 +399,173 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Cloud storage" }));
     await dialog.findByText(/Saved R2 credentials could not be loaded/);
     fireEvent.click(dialog.getByRole("button", { name: "Remove saved credentials" }));
     await dialog.findByText("Using environment credentials for env-footage.");
     expect(dialog.queryByRole("button", { name: "Remove saved credentials" })).toBeNull();
+  });
+
+  it("closes Settings when a press starts and ends on the backdrop", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    pressBackdrop(dialog);
+
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("keeps Settings open when a press crosses between the card and the backdrop", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    const heading = screen.getByRole("heading", { name: "Appearance" });
+    press(heading, dialog, dialog);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+
+    press(dialog, heading, dialog);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+  });
+
+  it("keeps unsaved Cloud storage values from closing on a backdrop press, and shows where they are", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+    const settings = await screen.findByRole("button", { name: "Settings" });
+
+    fireEvent.click(settings);
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud storage" }));
+    const account = screen.getByRole("textbox", { name: "Cloudflare account ID" });
+    fireEvent.input(account, { target: { value: "draft-account" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.getByRole("tab", { name: "Cloud storage (unsaved changes)" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Appearance" })).toBeTruthy();
+
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    pressBackdrop(dialog);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
+      "Cloud storage (unsaved changes)",
+    );
+    const form = account.closest("form");
+    expect(form?.hasAttribute("data-unsaved-flash")).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Cloudflare account ID" })).toBe(
+      account,
+    );
+    expect((account as HTMLInputElement).value).toBe("draft-account");
+    await waitFor(() => expect(form?.hasAttribute("data-unsaved-flash")).toBe(false), {
+      timeout: 2000,
+    });
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+
+    fireEvent.click(settings);
+    const reopened = screen.getByRole("textbox", { name: "Cloudflare account ID" });
+    fireEvent.input(reopened, { target: { value: "typo" } });
+    fireEvent.input(reopened, { target: { value: "" } });
+    expect(screen.getByRole("tab", { name: "Cloud storage" })).toBeTruthy();
+    const dialogAgain = screen.getByRole("dialog", { name: "Settings" });
+    pressBackdrop(dialogAgain);
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("counts an edited spend limit as unsaved until it is saved", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    const gpu = await vi.mocked(getCloudGpu)();
+    vi.mocked(saveCloudGuardrails).mockResolvedValueOnce({ ...gpu, max_batch_cost_usd: 5 });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud GPU" }));
+    const limit = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Per-batch spending limit (USD)",
+    });
+    await waitFor(() => expect(limit.value).toBe("2"));
+    fireEvent.change(limit, { target: { value: "5" } });
+    expect(screen.getByRole("tab", { name: "Cloud GPU (unsaved changes)" })).toBeTruthy();
+
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    pressBackdrop(dialog);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(limit.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+    await screen.findByText("Per-batch limit saved ($5.00).");
+    expect(screen.getByRole("tab", { name: "Cloud GPU" })).toBeTruthy();
+    pressBackdrop(dialog);
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("shows the first unsaved section in menu order, whichever was edited first", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud GPU" }));
+    const limit = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Per-batch spending limit (USD)",
+    });
+    await waitFor(() => expect(limit.value).toBe("2"));
+    fireEvent.change(limit, { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud GPU (unsaved changes)" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud storage" }));
+    const account = screen.getByRole("textbox", { name: "Cloudflare account ID" });
+    fireEvent.input(account, { target: { value: "draft-account" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
+
+    pressBackdrop(screen.getByRole("dialog", { name: "Settings" }));
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
+      "Cloud storage (unsaved changes)",
+    );
+    expect(account.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(true);
+    expect(limit.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(false);
+  });
+
+  it("counts a typed Modal token as unsaved until the token is saved", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    const gpu = await vi.mocked(getCloudGpu)();
+    vi.mocked(saveModalToken).mockResolvedValueOnce({ ...gpu, modal_profile: "demo" });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud GPU" }));
+    const tokenId = await screen.findByRole("textbox", { name: "Token ID" });
+    fireEvent.input(tokenId, { target: { value: "ak-demo" } });
+    fireEvent.input(screen.getByLabelText("Token secret"), { target: { value: "as-demo" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.getByRole("tab", { name: "Cloud GPU (unsaved changes)" })).toBeTruthy();
+
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    pressBackdrop(dialog);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
+      "Cloud GPU (unsaved changes)",
+    );
+    expect(tokenId.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Check and save token" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Cloud GPU" })).toBeTruthy());
+    pressBackdrop(dialog);
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("closes the shortcut sheet when a press starts and ends on the backdrop", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Keyboard shortcuts" }));
+    const sheet = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    const heading = screen.getByRole("heading", { name: "Playback" });
+    press(heading, sheet, sheet);
+    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBe(sheet);
+    press(sheet, heading, sheet);
+    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBe(sheet);
+
+    pressBackdrop(sheet);
+    expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
   });
 
   it("exposes useOpenSettings so child pages can open Settings directly", async () => {
@@ -374,7 +573,7 @@ describe("AppShell", () => {
     renderShell(function PageWithOpenSettings() {
       const openSettings = useOpenSettings();
       return (
-        <button type="button" onClick={openSettings}>
+        <button type="button" onClick={() => openSettings()}>
           Open Settings from page
         </button>
       );
@@ -382,5 +581,70 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Open Settings from page" }));
     expect(screen.getByRole("dialog", { name: "Settings" }).hasAttribute("open")).toBe(true);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Appearance");
+  });
+
+  it("opens Settings on a requested section, then reopens on the section last viewed", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell(function PageWithOpenSettings() {
+      const openSettings = useOpenSettings();
+      return (
+        <>
+          <button type="button" onClick={() => openSettings("cloud-gpu")}>
+            Raise the limit
+          </button>
+          <button type="button" onClick={() => openSettings()}>
+            Open Settings from page
+          </button>
+        </>
+      );
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Raise the limit" }));
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Cloud GPU");
+    expect(
+      within(screen.getByRole("tabpanel")).getByRole("heading", { name: "Cloud GPU" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Settings" }), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Open Settings from page" }));
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Data");
+    expect(screen.getByRole("button", { name: "Reset layout" })).toBeTruthy();
+  });
+
+  it("moves through the Settings menu with the arrow keys, wrapping at the ends", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+    const shortcut = vi.fn<(event: KeyboardEvent) => void>();
+    window.addEventListener("keydown", shortcut);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+      const appearance = screen.getByRole("tab", { name: "Appearance" });
+      appearance.focus();
+
+      fireEvent.keyDown(appearance, { key: "ArrowUp" });
+      const data = screen.getByRole("tab", { name: "Data" });
+      expect(data.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(data);
+      expect(screen.getByRole("tabpanel", { name: "Data" })).toBeTruthy();
+
+      fireEvent.keyDown(data, { key: "ArrowDown" });
+      fireEvent.keyDown(appearance, { key: "ArrowDown" });
+      const accessibility = screen.getByRole("tab", { name: "Accessibility" });
+      expect(document.activeElement).toBe(accessibility);
+      expect(screen.getAllByRole("tab").map((tab) => tab.tabIndex)).toEqual([-1, 0, -1, -1, -1]);
+      expect(
+        within(screen.getByRole("tabpanel")).getByRole("heading", { name: "Accessibility" }),
+      ).toBeTruthy();
+
+      fireEvent.keyDown(accessibility, { key: "End" });
+      expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Data");
+      fireEvent.keyDown(data, { key: "Home" });
+      expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Appearance");
+      expect(shortcut).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", shortcut);
+    }
   });
 });

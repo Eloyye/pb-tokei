@@ -220,6 +220,17 @@
   display: none !important;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 html,
 body,
 #root {
@@ -3420,6 +3431,21 @@ fieldset.transport-group {
   font-size: 0.8125rem;
 }
 
+/* The grid scrolls, not the dialog, so the dialog itself is hit only from the backdrop. */
+.shortcut-sheet {
+  overflow: hidden;
+}
+
+.shortcut-sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcut-sheet .sheet-grid {
+  min-height: 0;
+  overflow: auto;
+}
+
 .sheet-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
@@ -3455,22 +3481,95 @@ fieldset.transport-group {
 }
 
 .settings-card {
-  width: min(26.25rem, calc(100% - 2rem));
+  width: min(47.5rem, calc(100% - 2rem));
+  height: min(35rem, calc(100% - 2rem));
+  overflow: hidden;
 }
 
-.settings-sections {
-  padding: 0 0.875rem;
+.settings-card[open] {
+  display: flex;
+  flex-direction: column;
 }
 
-.settings-sections section {
-  padding: 0.625rem 0;
+.settings-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
 
-.settings-sections section + section {
-  border-top: 1px solid var(--line);
+.settings-menu {
+  display: flex;
+  flex: 0 0 11.25rem;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.5rem;
+  border-right: 1px solid var(--line);
 }
 
-.settings-sections h3 {
+.settings-menu [role="tab"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border: 0;
+  border-radius: 0.1875rem;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-menu [role="tab"]:hover {
+  color: var(--text);
+}
+
+.settings-menu [role="tab"][aria-selected="true"] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: inset 2px 0 var(--accent);
+}
+
+.settings-unsaved-dot {
+  flex: none;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.settings-pane form[data-unsaved-flash] {
+  border-radius: 0.1875rem;
+  outline: 2px solid var(--warn);
+  outline-offset: 0.25rem;
+  animation: settings-unsaved-flash 1s ease-out forwards;
+}
+
+@keyframes settings-unsaved-flash {
+  0%,
+  50% {
+    outline-color: var(--warn);
+  }
+  100% {
+    outline-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-pane form[data-unsaved-flash] {
+    animation: none;
+  }
+}
+
+.settings-pane {
+  flex: 1;
+  min-width: 0;
+  padding: 0.625rem 0.875rem 1rem;
+  overflow: auto;
+}
+
+.settings-pane h3 {
   margin: 0;
   font-size: 0.75rem;
 }

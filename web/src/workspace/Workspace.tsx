@@ -1889,7 +1889,7 @@ export function Workspace({
                 });
             }
           }}
-          onOpenSettings={openSettings}
+          onOpenSettings={() => openSettings("cloud-gpu")}
           onClose={() => setPendingCloudTrack(null)}
         />
       )}

@@ -7,6 +7,7 @@ import {
   removeCloudStorage,
   saveCloudStorage,
 } from "../api/client";
+import { useUnsavedForm } from "./settings";
 
 const CLOUD_STORAGE_QUERY = ["cloud-storage"];
 
@@ -34,6 +35,7 @@ export function CloudStorageSettings() {
     queryFn: ({ signal }) => getCloudStorage(signal),
     retry: false,
   });
+  const unsavedFormRef = useUnsavedForm();
   const [working, setWorking] = useState<"saving" | "removing" | null>(null);
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
   const source = status.data?.source;
@@ -105,7 +107,12 @@ export function CloudStorageSettings() {
         . Set a 14-day expiry for <code>footage/</code> and create an Object Read &amp; Write token
         scoped to that bucket.
       </p>
-      <form onSubmit={(event) => void submit(event)} method="post" autoComplete="off">
+      <form
+        ref={unsavedFormRef}
+        onSubmit={(event) => void submit(event)}
+        method="post"
+        autoComplete="off"
+      >
         <fieldset
           className="settings-cloud-fields"
           aria-label="R2 credentials"
