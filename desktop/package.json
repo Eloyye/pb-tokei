@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "bun run build && electron-forge start",
+    "package:mac": "bun run build && electron-forge package --platform=darwin",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings",
     "fmt": "oxfmt",

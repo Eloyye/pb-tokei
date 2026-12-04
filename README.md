@@ -150,6 +150,15 @@ Prerequisites are the same as [Quick start](#quick-start) (`uv`, Bun, `yt-dlp`, 
 uv run pb-tokei desktop [--db <path>]
 ```
 
+To open pb-tokei from Finder, the Dock, or Spotlight, build the local macOS app after running `uv run pb-tokei dev update`.
+
+```bash
+cd desktop
+bun run package:mac
+```
+
+Open `desktop/out/pb-tokei-darwin-<arch>/pb-tokei.app` in Finder. You can move the unsigned app to `~/Applications` to find it in Spotlight or add it to the Dock. The app uses the checkout that built it and recovers `PATH` from your login shell. Build the app again if you move the checkout or change the Electron shell.
+
 The desktop app starts its own annotation server on `127.0.0.1:8765`, separate from `annotate` on port 8000, and reopens the last Rally Log unless you pass `--db <path>`.
 
 Closing the window quits the app, stops the annotation server, and releases the Rally Log's DuckDB lock. If footage, Camera Motion, or Player Tracking jobs are running or queued, the app asks you to confirm before cancelling them. It waits up to 5 seconds for pending saves to land, prompts if a save is failing, and then stops the backend.

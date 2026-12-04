@@ -18,6 +18,7 @@ import {
 } from "./appLifecycle.js";
 import { APP_ORIGIN, buildBackendArgs } from "./cli.js";
 import { fetchActiveJobs } from "./jobs.js";
+import { prepareLocalLaunch } from "./localLaunch.js";
 import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
 import { buildMenuTemplate } from "./menu.js";
 import { PendingWriteTracker } from "./pendingWrites.js";
@@ -227,7 +228,7 @@ function wrapMainWindow(win: BrowserWindow): ManagedMainWindow {
 function runDesktopApp(): void {
   app.setName("pb-tokei");
 
-  const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+  let backend = { repoRoot: path.resolve(import.meta.dirname, "..", ".."), env: process.env };
   const iconPath = path.resolve(import.meta.dirname, "..", "assets", "icon.png");
   const pendingWrites = new PendingWriteTracker();
 
@@ -243,7 +244,7 @@ function runDesktopApp(): void {
       session.defaultSession.setPermissionCheckHandler(() => false);
     },
     checkPortFree,
-    checkFrontEndFresh: () => checkFrontEndFresh({ command: "uv", repoRoot }),
+    checkFrontEndFresh: () => checkFrontEndFresh({ command: "uv", ...backend }),
     createLoadingWindow: () => {
       const splash = new BrowserWindow({
         width: 360,
@@ -271,7 +272,8 @@ function runDesktopApp(): void {
       new BackendSupervisor({
         command: "uv",
         args: buildBackendArgs({ port, dbPath }),
-        cwd: repoRoot,
+        cwd: backend.repoRoot,
+        env: backend.env,
         port,
         logSink,
         onUnexpectedExit,
@@ -357,7 +359,7 @@ function runDesktopApp(): void {
 
   void app
     .whenReady()
-    .then(() => {
+    .then(async () => {
       Menu.setApplicationMenu(
         Menu.buildFromTemplate(
           buildMenuTemplate({
@@ -400,6 +402,16 @@ function runDesktopApp(): void {
         saveMainWindowState();
         controller.handleSystemShutdown();
       });
+
+      if (process.platform === "darwin" && app.isPackaged) {
+        const launch = await prepareLocalLaunch(app.getAppPath());
+        if (launch.kind === "error") {
+          showStartupErrorBox(launch.dialog);
+          app.exit(1);
+          return;
+        }
+        backend = launch;
+      }
 
       return controller.onReady();
     })
