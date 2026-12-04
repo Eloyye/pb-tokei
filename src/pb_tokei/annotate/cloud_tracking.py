@@ -8,6 +8,7 @@ check. The shared queue, its order, its threads and the items' final states live
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import tempfile
 import threading
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 
 from pb_tokei import convert
 from pb_tokei.cloud.clips import FootageClip, clip_frame_offset, clip_key, upload_play_segment
+from pb_tokei.cloud.cost import DEFAULT_GPU, CloudRunLog, CloudRunRecord
 from pb_tokei.player_tracking import PlayerTrackingCache
 from pb_tokei.player_vision import PlayerTrackingCancelledError
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment
@@ -32,6 +34,7 @@ from pb_tokei.vision_tasks.player_layer1 import (
     POSE,
     InvalidPayloadError,
     decode_payload,
+    sample_frames_for_segment,
 )
 from pb_tokei.vision_tasks.request import VisionTaskRequest
 from pb_tokei.vision_tasks.stored import WorkerVersion, result_key
@@ -213,6 +216,12 @@ class CloudWork(Protocol):
 
 
 @dataclass(frozen=True)
+class CloudItemResult:
+    payload: bytes | None
+    run: CloudRunRecord | None = None
+
+
+@dataclass(frozen=True)
 class _WorkerCheck:
     mismatch: str | None
     """Why the deployed worker can't take jobs, or None if it can."""
@@ -233,18 +242,28 @@ class CloudDispatcher:
         *,
         factory: Callable[[], CloudServices],
         poll_seconds: float,
+        run_log: CloudRunLog | None = None,
     ) -> None:
         self._cache = cache
         self._queue_lock = queue_lock
         self._factory = factory
         self._poll_seconds = poll_seconds
         self._jobs = CloudJobLog(cache.cache_dir)
+        self._run_log = CloudRunLog() if run_log is None else run_log
         self._lock = threading.Lock()
         self._check_lock = threading.Lock()
         self._services: CloudServices | None = None
         self._worker_check: _WorkerCheck | None = None
         self._held: set[str] = set()
         """Saved job ids an item is working on, which no other item may take over."""
+
+    @property
+    def run_log(self) -> CloudRunLog:
+        return self._run_log
+
+    def record_run(self, run: CloudRunRecord) -> None:
+        with contextlib.suppress(OSError):
+            self._run_log.record(run)
 
     def resume_jobs(self) -> list[SavedCloudJob]:
         """The jobs a previous server for this Rally Log saved, now held by the caller's items."""
@@ -285,15 +304,15 @@ class CloudDispatcher:
             self._services = None
             self._worker_check = None
 
-    def run(self, item: CloudWork) -> bytes | None:
-        """Takes one item through upload, submit, poll and fetch. Returns the payload to cache,
-        or None if there is nothing to cache (already cached, or cancelled before submitting).
+    def run(self, item: CloudWork) -> CloudItemResult:
+        """Takes one item through upload, submit, poll and fetch. Returns the payload to cache
+        (or None if already cached or cancelled before submitting) and any measured GPU run.
 
         Raises `CloudStoppedError` when polling stops for a Rally Log switch, and
         `CloudCancelError` when a cancel was not confirmed.
         """
         if item.job is None and item.cancel.is_set():
-            return None
+            return CloudItemResult(None)
         if item.video_sha256 is None:
             item.video_sha256 = convert.video_sha256(item.video_path)
         request = self._cache.layer1_request(item.video_sha256, item.segment)
@@ -309,9 +328,9 @@ class CloudDispatcher:
                 )
             if self._cache.has_layer1(item.video_sha256, item.segment):
                 self.forget(item.job.job_id)
-                return None
+                return CloudItemResult(None)
         elif item.job is None and self._cache.has_layer1(item.video_sha256, item.segment):
-            return None
+            return CloudItemResult(None)
         cloud = self._cloud_services()
 
         if item.job is None:
@@ -320,7 +339,7 @@ class CloudDispatcher:
                 self._set(item, job=saved, phase=CloudPhase.SUBMITTED)
             elif cloud.store.exists(key):
                 self._set(item, phase=CloudPhase.FETCHING)
-                return _checked(request, cloud.store.get(key))
+                return CloudItemResult(_checked(request, cloud.store.get(key)), run=None)
             else:
                 self._check_worker(cloud)
                 self._submit(item, cloud, request, key)
@@ -335,13 +354,37 @@ class CloudDispatcher:
             self.forget(job.job_id)
             raise RuntimeError("The cloud job was cancelled on the GPU platform.")
         self._set(item, phase=CloudPhase.FETCHING)
+        job_request = VisionTaskRequest.from_json(job.request)
         try:
-            return _checked(
-                VisionTaskRequest.from_json(job.request), cloud.platform.fetch(job.job_id)
-            )
+            payload = _checked(job_request, cloud.platform.fetch(job.job_id))
         except InvalidPayloadError:
             self.forget(job.job_id)
             raise
+        run: CloudRunRecord | None = None
+        if (
+            status.metrics is not None
+            and math.isfinite(status.metrics.gpu_seconds)
+            and status.metrics.gpu_seconds > 0
+        ):
+            frames = len(
+                sample_frames_for_segment(
+                    job_request.start_frame, job_request.end_frame, job_request.stride
+                )
+            )
+            device = (
+                status.metrics.device.strip()
+                if status.metrics.device and status.metrics.device.strip()
+                else DEFAULT_GPU
+            )
+            run = CloudRunRecord(
+                task_kind=job_request.task_kind,
+                device=device,
+                frames=frames,
+                gpu_seconds=status.metrics.gpu_seconds,
+                models=dict(job_request.models),
+                method_version=job_request.method_version,
+            )
+        return CloudItemResult(payload, run=run)
 
     def _take_saved(self, key: str) -> SavedCloudJob | None:
         """A saved job for `key` that no other item holds and that is not being cancelled."""

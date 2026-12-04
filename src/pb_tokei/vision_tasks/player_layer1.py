@@ -138,6 +138,10 @@ def shared_backend(
         return backend
 
 
+def prepare(request: VisionTaskRequest) -> None:
+    shared_backend("auto", request.models[DETECTOR], request.models[POSE]).load()
+
+
 def run(
     request: VisionTaskRequest,
     video_path: Path,

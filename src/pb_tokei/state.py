@@ -49,8 +49,8 @@ def _read_state_dict(path: Path) -> dict[str, object]:
     return data if isinstance(data, dict) else {}
 
 
-def _write_state_dict(target: Path, payload: dict[str, object]) -> bool:
-    encoded = json.dumps(payload, indent=2) + "\n"
+def atomic_write_text(target: Path, text: str, *, prefix: str) -> None:
+    """Atomically writes UTF-8 `text` to `target` via a same-directory temp file and replace."""
     tmp_path: Path | None = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -58,18 +58,25 @@ def _write_state_dict(target: Path, payload: dict[str, object]) -> bool:
             mode="w",
             encoding="utf-8",
             dir=target.parent,
-            prefix=f".{STATE_FILENAME}.",
+            prefix=prefix,
             suffix=".tmp",
             delete=False,
         ) as tmp:
             tmp_path = Path(tmp.name)
-            tmp.write(encoded)
+            tmp.write(text)
             tmp.flush()
         os.replace(tmp_path, target)
-    except OSError as exc:
+    finally:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
+
+
+def _write_state_dict(target: Path, payload: dict[str, object]) -> bool:
+    encoded = json.dumps(payload, indent=2) + "\n"
+    try:
+        atomic_write_text(target, encoded, prefix=f".{STATE_FILENAME}.")
+    except OSError as exc:
         print(f"warning: could not save Rally Log state to {target}: {exc}", file=sys.stderr)
         return False
     return True

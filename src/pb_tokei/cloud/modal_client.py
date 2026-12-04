@@ -9,13 +9,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from pb_tokei.cloud.r2 import R2Config
-from pb_tokei.vision_tasks.platform import JobNotSucceededError, JobState, JobStatus, ObjectStore
+from pb_tokei.vision_tasks.platform import (
+    JobNotSucceededError,
+    JobRunMetrics,
+    JobState,
+    JobStatus,
+    ObjectStore,
+)
 from pb_tokei.vision_tasks.request import VisionTaskRequest
-from pb_tokei.vision_tasks.stored import WorkerVersion, worker_version
+from pb_tokei.vision_tasks.stored import StoredTaskResult, WorkerVersion, worker_version
 
 APP_NAME = "pb-tokei-vision"
 WORKER_SECRET = "pb-tokei-worker-r2"
@@ -185,7 +191,7 @@ def _outcome(get_result: Callable[[], object]) -> tuple[JobStatus, str | None]:
     from modal.exception import FunctionTimeoutError, OutputExpiredError
 
     try:
-        key = get_result()
+        raw = get_result()
     except FunctionTimeoutError:
         return JobStatus(JobState.FAILED, "The job ran past its timeout."), None
     except OutputExpiredError:
@@ -196,7 +202,20 @@ def _outcome(get_result: Callable[[], object]) -> tuple[JobStatus, str | None]:
         if _is_cancellation(exc):
             return JobStatus(JobState.CANCELLED), None
         return JobStatus(JobState.FAILED, _describe(exc)), None
-    return JobStatus(JobState.SUCCEEDED), str(key)
+    if isinstance(raw, Mapping):
+        try:
+            result = StoredTaskResult.from_json(raw)
+        except (KeyError, TypeError, ValueError) as exc:
+            return JobStatus(JobState.FAILED, f"Invalid worker result: {exc}"), None
+        metrics = (
+            JobRunMetrics(gpu_seconds=result.gpu_seconds, device=result.device)
+            if result.gpu_seconds is not None
+            else None
+        )
+        return JobStatus(JobState.SUCCEEDED, metrics=metrics), result.result_key
+    if isinstance(raw, str) and raw:
+        return JobStatus(JobState.SUCCEEDED), raw
+    return JobStatus(JobState.FAILED, f"Invalid worker result: {raw!r}"), None
 
 
 def _is_cancellation(exc: Exception) -> bool:

@@ -38,6 +38,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/cloud-gpu/guardrails": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Save Cloud Gpu Guardrails */
+    put: operations["saveCloudGuardrails"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/cloud-gpu/modal-token": {
     parameters: {
       query?: never;
@@ -492,6 +509,27 @@ export interface paths {
     get: operations["getPlayerTracking"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/player-tracking/cloud-estimate": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Estimate Cloud Player Tracking
+     * @description Estimates cloud GPU cost and time for one Play Segment or all untracked, mapped
+     *     Play Segments.
+     */
+    post: operations["estimateCloudPlayerTracking"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1053,6 +1091,46 @@ export interface components {
       original_call: components["schemas"]["FactIO_str_"];
       ruling: components["schemas"]["FactIO_Ruling_"];
     };
+    /**
+     * CloudBatchEstimate
+     * @description Estimated GPU cost, wall-clock duration, and guardrail decision for one cloud batch.
+     */
+    CloudBatchEstimate: {
+      basis: components["schemas"]["EstimateBasis"];
+      /** Cold Start Seconds */
+      cold_start_seconds: number;
+      /** Compute Gpu Seconds */
+      compute_gpu_seconds: number;
+      /** Estimated Cost Usd */
+      estimated_cost_usd: number;
+      /** Estimated Gpu Seconds */
+      estimated_gpu_seconds: number;
+      /** Estimated Wall Seconds */
+      estimated_wall_seconds: number;
+      /** Frames */
+      frames: number;
+      /** Gpu */
+      gpu: string;
+      /** Gpu Seconds Per Frame */
+      gpu_seconds_per_frame: number;
+      /** Max Batch Cost Usd */
+      max_batch_cost_usd: number;
+      /** Min Samples For Median */
+      min_samples_for_median: number;
+      /** Price Per Second Usd */
+      price_per_second_usd: number;
+      /** Refusal Reason */
+      refusal_reason: string | null;
+      /** Refused */
+      refused: boolean;
+      /** Sample Count */
+      sample_count: number;
+      /** Segment Count */
+      segment_count: number;
+      /** Skipped Segments */
+      skipped_segments: number;
+      task_kind: components["schemas"]["TaskKind"];
+    };
     /** CloudGpuErrorOut */
     CloudGpuErrorOut: {
       /** Detail */
@@ -1064,10 +1142,31 @@ export interface components {
      */
     CloudGpuOut: {
       deploy: components["schemas"]["DeployOut"];
+      /** Gpu */
+      gpu: string;
+      /** Max Batch Cost Usd */
+      max_batch_cost_usd: number;
+      /** Min Runs For Median */
+      min_runs_for_median: number;
       /** Modal Profile */
       modal_profile: string | null;
+      /** Price Per Second Usd */
+      price_per_second_usd: number;
+      /** Recorded Runs */
+      recorded_runs: number;
       /** Storage Ready */
       storage_ready: boolean;
+    };
+    /**
+     * CloudGuardrails
+     * @description Per-user cloud spending guardrails stored in `state_dir()/cloud_guardrails.json`.
+     */
+    CloudGuardrails: {
+      /**
+       * Max Batch Cost Usd
+       * @default 2
+       */
+      max_batch_cost_usd: number;
     };
     /**
      * CloudPhase
@@ -1088,6 +1187,15 @@ export interface components {
       source:
         | ("saved" | "environment")
         | ("unconfigured" | "invalid_environment" | "invalid_saved");
+    };
+    /**
+     * CloudTrackEstimateIn
+     * @description Estimates cloud cost for one Play Segment, or all mapped Play Segments when omitted.
+     */
+    CloudTrackEstimateIn: {
+      /** Priority Frame */
+      priority_frame?: number | null;
+      segment?: components["schemas"]["TrackingSegment"] | null;
     };
     /**
      * CloudWorkerOut
@@ -1275,6 +1383,11 @@ export interface components {
       | "net_plane"
       | "service_fault"
       | "two_bounce";
+    /**
+     * EstimateBasis
+     * @enum {string}
+     */
+    EstimateBasis: "fixed" | "median";
     /** ExistingPlayerBackfillIn */
     ExistingPlayerBackfillIn: {
       gender: components["schemas"]["Gender"];
@@ -2680,6 +2793,11 @@ export interface components {
       /** Tournament */
       tournament: string;
     };
+    /**
+     * TaskKind
+     * @enum {string}
+     */
+    TaskKind: "player_layer1";
     /** TeamComparison */
     TeamComparison: {
       a: components["schemas"]["CompareTeamSide"] | null;
@@ -2975,8 +3093,8 @@ export interface operations {
           "application/json": components["schemas"]["CloudGpuOut"];
         };
       };
-      /** @description Unprocessable Content */
-      422: {
+      /** @description Internal Server Error */
+      500: {
         headers: {
           [name: string]: unknown;
         };
@@ -3022,8 +3140,59 @@ export interface operations {
           "application/json": components["schemas"]["CloudGpuErrorOut"];
         };
       };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Bad Gateway */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+    };
+  };
+  saveCloudGuardrails: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CloudGuardrails"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuOut"];
+        };
+      };
       /** @description Unprocessable Content */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
         headers: {
           [name: string]: unknown;
         };
@@ -3073,6 +3242,15 @@ export interface operations {
           "application/json": components["schemas"]["CloudGpuErrorOut"];
         };
       };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
       /** @description Bad Gateway */
       502: {
         headers: {
@@ -3102,8 +3280,8 @@ export interface operations {
           "application/json": components["schemas"]["CloudWorkerOut"];
         };
       };
-      /** @description Unprocessable Content */
-      422: {
+      /** @description Internal Server Error */
+      500: {
         headers: {
           [name: string]: unknown;
         };
@@ -3155,6 +3333,15 @@ export interface operations {
       };
       /** @description Unprocessable Content */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudGpuErrorOut"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
         headers: {
           [name: string]: unknown;
         };
@@ -4118,6 +4305,41 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["PlayerTrackingOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  estimateCloudPlayerTracking: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["CloudTrackEstimateIn"] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CloudBatchEstimate"];
         };
       };
       /** @description Validation Error */

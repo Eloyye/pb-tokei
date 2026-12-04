@@ -29,11 +29,22 @@ class _Run(Protocol):
 class TaskKindSpec:
     run: _Run
     cache_key: Callable[[VisionTaskRequest], str]
+    prepare: Callable[[VisionTaskRequest], None] | None = None
 
 
 TASK_KINDS: Mapping[TaskKind, TaskKindSpec] = {
-    TaskKind.PLAYER_LAYER1: TaskKindSpec(run=player_layer1.run, cache_key=player_layer1.cache_key),
+    TaskKind.PLAYER_LAYER1: TaskKindSpec(
+        run=player_layer1.run,
+        cache_key=player_layer1.cache_key,
+        prepare=player_layer1.prepare,
+    ),
 }
+
+
+def prepare_vision_task(request: VisionTaskRequest) -> None:
+    prepare = TASK_KINDS[request.task_kind].prepare
+    if prepare is not None:
+        prepare(request)
 
 
 def run_vision_task(

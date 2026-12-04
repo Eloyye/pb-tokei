@@ -10,14 +10,31 @@ import re
 import sys
 import threading
 from collections import deque
+from collections.abc import Callable, Coroutine
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from pb_tokei.annotate.cloud_settings import secret_settings_route
 from pb_tokei.cloud import modal_client
+from pb_tokei.cloud.cost import (
+    DEFAULT_GPU,
+    GPU_PRICE_PER_SECOND_USD,
+    MAX_MAX_BATCH_COST_USD,
+    MIN_MAX_BATCH_COST_USD,
+    MIN_RUNS_FOR_MEDIAN,
+    CloudGuardrails,
+    CloudGuardrailsError,
+    CloudRunLog,
+    format_usd,
+    load_cloud_guardrails,
+    matching_runs,
+    save_cloud_guardrails,
+)
 from pb_tokei.cloud.r2 import (
     R2Config,
     R2ConfigError,
@@ -28,6 +45,7 @@ from pb_tokei.cloud.r2 import (
     load_r2_config,
 )
 from pb_tokei.process import CommandCancelledError, StreamRunner, stream_subprocess
+from pb_tokei.vision_tasks.request import TaskKind
 from pb_tokei.vision_tasks.stored import WorkerVersion, worker_version
 
 _LOG_LINES = 12
@@ -112,6 +130,11 @@ class CloudGpuOut(BaseModel):
     storage_ready: bool
     """Whether Cloud storage is set up, which the worker key and smoke test build on."""
     deploy: DeployOut
+    gpu: str
+    price_per_second_usd: float
+    max_batch_cost_usd: float
+    recorded_runs: int
+    min_runs_for_median: int
 
 
 class WorkerDeployment(StrEnum):
@@ -150,10 +173,59 @@ class CloudGpuErrorOut(BaseModel):
     detail: str
 
 
+class _NoStoreRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handle_request = super().get_route_handler()
+
+        async def handle_no_store(request: Request) -> Response:
+            response = await handle_request(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return handle_no_store
+
+
+class _GuardrailsRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handle_request = super().get_route_handler()
+        limit_message = (
+            f"Enter a per-batch spending limit between {format_usd(MIN_MAX_BATCH_COST_USD)} "
+            f"and {format_usd(MAX_MAX_BATCH_COST_USD)}."
+        )
+
+        async def handle_guardrails(request: Request) -> Response:
+            try:
+                response = await handle_request(request)
+            except RequestValidationError:
+                raise HTTPException(
+                    status_code=422,
+                    detail=limit_message,
+                    headers={"Cache-Control": "no-store"},
+                ) from None
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return handle_guardrails
+
+
 router = APIRouter(
     prefix="/api/cloud-gpu",
+    route_class=_NoStoreRoute,
+    responses={500: {"model": CloudGpuErrorOut}, 502: {"model": CloudGpuErrorOut}},
+)
+
+_secret_router = APIRouter(
     route_class=secret_settings_route("Paste the whole token ID and secret, or both R2 keys."),
-    responses={422: {"model": CloudGpuErrorOut}, 502: {"model": CloudGpuErrorOut}},
+    responses={
+        422: {"model": CloudGpuErrorOut},
+        500: {"model": CloudGpuErrorOut},
+        502: {"model": CloudGpuErrorOut},
+    },
+)
+
+_guardrails_router = APIRouter(
+    route_class=_GuardrailsRoute,
+    responses={422: {"model": CloudGpuErrorOut}, 500: {"model": CloudGpuErrorOut}},
 )
 
 
@@ -170,10 +242,27 @@ def _storage_config() -> R2Config | None:
 
 @router.get("", operation_id="getCloudGpu")
 def get_cloud_gpu(deployer: Annotated[Deployer, Depends(_deployer)]) -> CloudGpuOut:
+    try:
+        guardrails = load_cloud_guardrails()
+    except CloudGuardrailsError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from None
+    expected = worker_version()
+    recorded = matching_runs(
+        CloudRunLog().load(),
+        task_kind=TaskKind.PLAYER_LAYER1,
+        gpu=DEFAULT_GPU,
+        models=expected.models,
+        method_version=expected.method_version,
+    )
     return CloudGpuOut(
         modal_profile=modal_client.modal_profile(),
         storage_ready=_storage_config() is not None,
         deploy=deployer.status(),
+        gpu=DEFAULT_GPU,
+        price_per_second_usd=GPU_PRICE_PER_SECOND_USD[DEFAULT_GPU],
+        max_batch_cost_usd=guardrails.max_batch_cost_usd,
+        recorded_runs=len(recorded),
+        min_runs_for_median=MIN_RUNS_FOR_MEDIAN,
     )
 
 
@@ -199,7 +288,7 @@ def _deployment(deployed: WorkerVersion | None, expected: WorkerVersion) -> Work
     return WorkerDeployment.CURRENT if deployed == expected else WorkerDeployment.OUTDATED
 
 
-@router.put(
+@_secret_router.put(
     "/modal-token",
     operation_id="saveModalToken",
 )
@@ -213,7 +302,7 @@ def save_modal_token(
     return get_cloud_gpu(deployer)
 
 
-@router.put(
+@_secret_router.put(
     "/worker-storage",
     operation_id="saveWorkerStorage",
     responses={409: {"model": CloudGpuErrorOut}},
@@ -233,6 +322,20 @@ def save_worker_storage(keys: WorkerStorageIn) -> CloudWorkerOut:
     return get_cloud_worker()
 
 
+@_guardrails_router.put(
+    "/guardrails",
+    operation_id="saveCloudGuardrails",
+)
+def save_cloud_gpu_guardrails(
+    body: CloudGuardrails, deployer: Annotated[Deployer, Depends(_deployer)]
+) -> CloudGpuOut:
+    try:
+        save_cloud_guardrails(body)
+    except CloudGuardrailsError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from None
+    return get_cloud_gpu(deployer)
+
+
 @router.post(
     "/deploy",
     operation_id="deployCloudWorker",
@@ -242,3 +345,7 @@ def deploy_cloud_worker(deployer: Annotated[Deployer, Depends(_deployer)]) -> De
     if not deployer.start():
         raise HTTPException(status_code=409, detail="A deploy is already running.")
     return deployer.status()
+
+
+router.include_router(_secret_router)
+router.include_router(_guardrails_router)

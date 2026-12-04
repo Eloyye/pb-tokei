@@ -6,9 +6,17 @@ import {
   deployCloudWorker,
   getCloudGpu,
   getCloudWorker,
+  saveCloudGuardrails,
   saveModalToken,
   saveWorkerStorage,
 } from "../api/client";
+import {
+  formatHourlyRate,
+  formatUsd,
+  MAX_MAX_BATCH_COST_USD,
+  MIN_MAX_BATCH_COST_USD,
+  parseMaxBatchCostUsd,
+} from "../lib/cloudCost";
 
 const CLOUD_GPU_QUERY = ["cloud-gpu"];
 const CLOUD_WORKER_QUERY = ["cloud-gpu", "worker"];
@@ -117,6 +125,14 @@ function deploymentText(worker: CloudWorker): string {
   }
 }
 
+function telemetryStatus(gpu: CloudGpu): string {
+  const rate = `${gpu.gpu} GPU (${formatHourlyRate(gpu.price_per_second_usd)})`;
+  if (gpu.recorded_runs >= gpu.min_runs_for_median) {
+    return `${rate} · Using median of ${gpu.recorded_runs} real ${gpu.recorded_runs === 1 ? "run" : "runs"}.`;
+  }
+  return `${rate} · Using fixed estimate until ${gpu.min_runs_for_median} cloud runs finish (${gpu.recorded_runs}/${gpu.min_runs_for_median} recorded).`;
+}
+
 export function CloudGpuSettings() {
   const queryClient = useQueryClient();
   const gpu = useQuery({
@@ -135,6 +151,21 @@ export function CloudGpuSettings() {
   });
   const [replacingToken, setReplacingToken] = useState(false);
   const [deployError, setDeployError] = useState<string | null>(null);
+  const serverLimit = gpu.data?.max_batch_cost_usd;
+  const [limitDraft, setLimitDraft] = useState<{
+    base: number | undefined;
+    value: string;
+  } | null>(null);
+  const [savingLimit, setSavingLimit] = useState(false);
+  const [limitFeedback, setLimitFeedback] = useState<{ error: boolean; message: string } | null>(
+    null,
+  );
+  const limitValue =
+    limitDraft !== null && limitDraft.base === serverLimit
+      ? limitDraft.value
+      : serverLimit !== undefined
+        ? String(serverLimit)
+        : "";
   const deploy = gpu.data?.deploy;
   const deploying = deploy?.state === "running";
 
@@ -153,6 +184,34 @@ export function CloudGpuSettings() {
       if (gpu.data) setGpu({ ...gpu.data, deploy: started });
     } catch (error) {
       setDeployError(error instanceof Error ? error.message : "Could not start the deploy.");
+    }
+  };
+  const saveLimit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const parsed = parseMaxBatchCostUsd(limitValue);
+    if (!parsed.ok) {
+      setLimitFeedback({ error: true, message: parsed.error });
+      return;
+    }
+    setSavingLimit(true);
+    setLimitFeedback(null);
+    try {
+      const saved = await saveCloudGuardrails({ max_batch_cost_usd: parsed.value });
+      await queryClient.cancelQueries({ queryKey: CLOUD_GPU_QUERY });
+      setGpu(saved);
+      setLimitDraft(null);
+      setLimitFeedback({
+        error: false,
+        message: `Per-batch limit saved (${formatUsd(saved.max_batch_cost_usd)}).`,
+      });
+    } catch (error) {
+      setLimitFeedback({
+        error: true,
+        message:
+          error instanceof Error ? error.message : "Could not save the per-batch spending limit.",
+      });
+    } finally {
+      setSavingLimit(false);
     }
   };
 
@@ -299,13 +358,56 @@ export function CloudGpuSettings() {
           )}
         </Step>
       </ol>
-      <p className="settings-cloud-help">
-        Set a monthly budget of about $20 in your{" "}
-        <a href="https://modal.com/settings" target="_blank" rel="noreferrer">
-          Modal workspace settings
-        </a>{" "}
-        as a backstop.
-      </p>
+      <div className="settings-gpu-guardrails">
+        <h4>Spending guardrails</h4>
+        <form
+          onSubmit={(event) => void saveLimit(event)}
+          method="post"
+          autoComplete="off"
+          noValidate
+        >
+          <div className="settings-gpu-limit-row">
+            <label>
+              Per-batch spending limit (USD)
+              <input
+                name="max_batch_cost_usd"
+                type="number"
+                inputMode="decimal"
+                min={MIN_MAX_BATCH_COST_USD}
+                max={MAX_MAX_BATCH_COST_USD}
+                step="any"
+                value={limitValue}
+                disabled={savingLimit}
+                onChange={(event) => {
+                  setLimitDraft({ base: serverLimit, value: event.target.value });
+                  if (limitFeedback !== null) setLimitFeedback(null);
+                }}
+              />
+            </label>
+            <button className="button" type="submit" disabled={savingLimit}>
+              {savingLimit ? "Saving…" : "Save limit"}
+            </button>
+          </div>
+          {limitFeedback && (
+            <p
+              className={`settings-cloud-feedback${limitFeedback.error ? " notice error" : ""}`}
+              role={limitFeedback.error ? "alert" : undefined}
+              aria-live={limitFeedback.error ? undefined : "polite"}
+            >
+              {limitFeedback.message}
+            </p>
+          )}
+        </form>
+        {gpu.data && <p className="settings-cloud-help">{telemetryStatus(gpu.data)}</p>}
+        <p className="settings-cloud-help">
+          Checked per cloud submission, not across active queue items. Set a monthly spend limit
+          (for example, $20/month) in your{" "}
+          <a href="https://modal.com/settings" target="_blank" rel="noreferrer">
+            Modal workspace settings
+          </a>{" "}
+          as a cumulative backstop; pb-tokei does not manage Modal's workspace budget.
+        </p>
+      </div>
     </section>
   );
 }

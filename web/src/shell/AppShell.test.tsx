@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, updateSettings, useSettings } from "../lib/settings";
 import { AppShell } from "./AppShell";
 import { rallyLogFileName } from "./rallyLog";
+import { useOpenSettings } from "./settings";
 
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
@@ -28,6 +29,11 @@ vi.mock("../api/client", async (importOriginal) => {
       modal_profile: null,
       storage_ready: false,
       deploy: { state: "idle", log: [] },
+      gpu: "L4",
+      price_per_second_usd: 0.000222,
+      max_batch_cost_usd: 2,
+      recorded_runs: 0,
+      min_runs_for_median: 5,
     }),
   };
 });
@@ -339,5 +345,20 @@ describe("AppShell", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Remove saved credentials" }));
     await dialog.findByText("Using environment credentials for env-footage.");
     expect(dialog.queryByRole("button", { name: "Remove saved credentials" })).toBeNull();
+  });
+
+  it("exposes useOpenSettings so child pages can open Settings directly", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell(function PageWithOpenSettings() {
+      const openSettings = useOpenSettings();
+      return (
+        <button type="button" onClick={openSettings}>
+          Open Settings from page
+        </button>
+      );
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open Settings from page" }));
+    expect(screen.getByRole("dialog", { name: "Settings" }).hasAttribute("open")).toBe(true);
   });
 });

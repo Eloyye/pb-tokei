@@ -41,7 +41,7 @@ export interface PlayerTrackingState {
     error: string | null;
   };
   frameData: PlayerTrackingFrameOut | undefined;
-  startTracking: (options: Partial<TrackPlayersIn>) => void;
+  startTracking: (options: Partial<TrackPlayersIn>) => Promise<string | null>;
   cancelTracking: (itemId: string) => void;
   reorderTracking: (itemId: string, order: ReorderTrackingIn) => void;
   queueBusy: boolean;
@@ -247,9 +247,16 @@ export function usePlayerTracking(
   }, [matchId, windowScope, windowStart, windowEnd, windowKey]);
 
   const mutateQueue = useCallback(
-    async (target: QueueActionTarget, action: () => Promise<PlayerTrackingOut>) => {
-      if (statusRequest === null || statusRequestRef.current !== statusRequest) return;
-      if (queueActionRef.current?.request === statusRequest && queueActionRef.current.busy) return;
+    async (
+      target: QueueActionTarget,
+      action: () => Promise<PlayerTrackingOut>,
+    ): Promise<string | null> => {
+      if (statusRequest === null || statusRequestRef.current !== statusRequest) {
+        return "Player Tracking is not ready yet.";
+      }
+      if (queueActionRef.current?.request === statusRequest && queueActionRef.current.busy) {
+        return "Another Player Tracking action is already in progress.";
+      }
       const pending = { request: statusRequest, target, busy: true, error: null };
       queueActionRef.current = pending;
       setQueueAction(pending);
@@ -268,12 +275,13 @@ export function usePlayerTracking(
           if (mountedRef.current) setQueueAction(settled);
         }
       }
+      return error;
     },
     [statusRequest],
   );
 
-  const startTracking = (options: Partial<TrackPlayersIn>) =>
-    void mutateQueue(options.segment ? { segment: options.segment } : null, () =>
+  const startTracking = (options: Partial<TrackPlayersIn>): Promise<string | null> =>
+    mutateQueue(options.segment ? { segment: options.segment } : null, () =>
       trackPlayers(matchId, options),
     );
   const cancelTracking = (itemId: string) =>

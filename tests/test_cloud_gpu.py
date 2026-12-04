@@ -24,6 +24,16 @@ from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.cloud_gpu_settings import Deployer
 from pb_tokei.cli import main
 from pb_tokei.cloud import modal_client, modal_worker
+from pb_tokei.cloud.cost import (
+    DEFAULT_GPU,
+    DEFAULT_MAX_BATCH_COST_USD,
+    GPU_PRICE_PER_SECOND_USD,
+    GUARDRAILS_FILE,
+    MIN_RUNS_FOR_MEDIAN,
+    CloudGuardrailsError,
+    CloudRunLog,
+    CloudRunRecord,
+)
 from pb_tokei.cloud.r2 import ENV_VARS, R2Config, R2ConnectionError, R2ObjectStore
 from pb_tokei.cloud.smoke import compare_detections, run_smoke
 from pb_tokei.convert import convert_footage
@@ -33,8 +43,10 @@ from pb_tokei.player_vision import (
     DeviceKind,
     RawDetection,
 )
-from pb_tokei.vision_tasks.platform import JobState
+from pb_tokei.state import state_dir
+from pb_tokei.vision_tasks.platform import JobRunMetrics, JobState
 from pb_tokei.vision_tasks.player_layer1 import SegmentDetections
+from pb_tokei.vision_tasks.request import TaskKind
 from pb_tokei.vision_tasks.stored import WorkerVersion, worker_version
 
 ORIGIN = "http://127.0.0.1"
@@ -145,13 +157,103 @@ def test_settings_show_the_modal_profile_and_storage_without_calling_modal(
     modal: FakeModal,
 ) -> None:
     modal.profile = None
-    body = _client().get("/api/cloud-gpu").json()
+    response = _client().get("/api/cloud-gpu")
 
-    assert body == {
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {
         "modal_profile": None,
         "storage_ready": False,
         "deploy": {"state": "idle", "log": []},
+        "gpu": DEFAULT_GPU,
+        "price_per_second_usd": GPU_PRICE_PER_SECOND_USD[DEFAULT_GPU],
+        "max_batch_cost_usd": DEFAULT_MAX_BATCH_COST_USD,
+        "recorded_runs": 0,
+        "min_runs_for_median": MIN_RUNS_FOR_MEDIAN,
     }
+
+
+def test_settings_count_only_matching_recorded_runs(modal: FakeModal) -> None:
+    expected = worker_version()
+    log = CloudRunLog()
+    log.record(
+        CloudRunRecord(
+            task_kind=TaskKind.PLAYER_LAYER1,
+            device=DEFAULT_GPU,
+            frames=100,
+            gpu_seconds=7.0,
+            models=dict(expected.models),
+            method_version=expected.method_version,
+        )
+    )
+    log.record(
+        CloudRunRecord(
+            task_kind=TaskKind.PLAYER_LAYER1,
+            device="A10G",
+            frames=100,
+            gpu_seconds=5.0,
+            models=dict(expected.models),
+            method_version=expected.method_version,
+        )
+    )
+    log.record(
+        CloudRunRecord(
+            task_kind=TaskKind.PLAYER_LAYER1,
+            device=DEFAULT_GPU,
+            frames=100,
+            gpu_seconds=7.0,
+            models=dict(expected.models),
+            method_version=expected.method_version + 1,
+        )
+    )
+
+    body = _client().get("/api/cloud-gpu").json()
+    assert body["recorded_runs"] == 1
+
+
+def test_settings_save_and_validate_cloud_guardrails(
+    modal: FakeModal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client()
+    saved = client.put("/api/cloud-gpu/guardrails", json={"max_batch_cost_usd": 5.5})
+    assert saved.status_code == 200
+    assert saved.headers["Cache-Control"] == "no-store"
+    assert saved.json()["max_batch_cost_usd"] == 5.5
+    assert client.get("/api/cloud-gpu").json()["max_batch_cost_usd"] == 5.5
+
+    for invalid in (
+        {"max_batch_cost_usd": 0},
+        {"max_batch_cost_usd": -1.5},
+        {"max_batch_cost_usd": 1000.01},
+        {"max_batch_cost_usd": True},
+        {"max_batch_cost_usd": "NaN"},
+        {"max_batch_cost_usd": "not-a-number"},
+        {"max_batch_cost_usd": 5.0, "override": True},
+    ):
+        response = client.put("/api/cloud-gpu/guardrails", json=invalid)
+        assert response.status_code == 422
+        assert response.headers["Cache-Control"] == "no-store"
+        detail = response.json()["detail"]
+        assert isinstance(detail, str)
+        assert "spending limit" in detail.lower()
+        assert "token ID" not in detail
+
+    (state_dir() / GUARDRAILS_FILE).write_text("{corrupt", encoding="utf-8")
+    corrupt_get = client.get("/api/cloud-gpu")
+    assert corrupt_get.status_code == 500
+    assert "detail" in corrupt_get.json()
+
+    recovered = client.put("/api/cloud-gpu/guardrails", json={"max_batch_cost_usd": 3.0})
+    assert recovered.status_code == 200
+    assert recovered.json()["max_batch_cost_usd"] == 3.0
+
+    def fail_save(_guardrails: object) -> None:
+        raise CloudGuardrailsError("Disk full")
+
+    monkeypatch.setattr("pb_tokei.annotate.cloud_gpu_settings.save_cloud_guardrails", fail_save)
+    save_err = client.put("/api/cloud-gpu/guardrails", json={"max_batch_cost_usd": 4.0})
+    assert save_err.status_code == 500
+    assert save_err.json() == {"detail": "Disk full"}
 
 
 def test_settings_save_a_modal_token_and_report_its_workspace(modal: FakeModal) -> None:
@@ -292,6 +394,11 @@ def test_a_failed_deploy_can_be_retried() -> None:
         (RemoteError("Container crashed"), JobState.FAILED),
         (ValueError("Video ended early"), JobState.FAILED),
         ("results/player_layer1/abc", JobState.SUCCEEDED),
+        (
+            {"result_key": "results/player_layer1/abc", "gpu_seconds": 12.5, "device": "L4"},
+            JobState.SUCCEEDED,
+        ),
+        ({"gpu_seconds": 12.5}, JobState.FAILED),
     ],
 )
 def test_modal_call_results_map_to_job_states(outcome: object, state: JobState) -> None:
@@ -301,6 +408,39 @@ def test_modal_call_results_map_to_job_states(outcome: object, state: JobState) 
         return outcome
 
     assert modal_client.job_status(get).state is state
+
+
+def test_modal_outcome_parses_structured_metrics_and_legacy_string_results() -> None:
+    status, key = modal_client._outcome(
+        lambda: {"result_key": "results/player_layer1/abc", "gpu_seconds": 12.5, "device": "L4"}
+    )
+    assert status.state is JobState.SUCCEEDED
+    assert status.metrics == JobRunMetrics(gpu_seconds=12.5, device="L4")
+    assert key == "results/player_layer1/abc"
+
+    hit_status, hit_key = modal_client._outcome(
+        lambda: {"result_key": "results/player_layer1/abc", "gpu_seconds": None, "device": None}
+    )
+    assert hit_status.state is JobState.SUCCEEDED
+    assert hit_status.metrics is None
+    assert hit_key == "results/player_layer1/abc"
+
+    legacy_status, legacy_key = modal_client._outcome(lambda: "results/player_layer1/legacy")
+    assert legacy_status.state is JobState.SUCCEEDED
+    assert legacy_status.metrics is None
+    assert legacy_key == "results/player_layer1/legacy"
+
+    for bad_seconds in (0, -2.5, float("nan"), float("inf"), True, "fast"):
+        bad_status, bad_key = modal_client._outcome(
+            lambda bad=bad_seconds: {
+                "result_key": "results/player_layer1/abc",
+                "gpu_seconds": bad,
+                "device": "L4",
+            }
+        )
+        assert bad_status.state is JobState.SUCCEEDED
+        assert bad_status.metrics is None
+        assert bad_key == "results/player_layer1/abc"
 
 
 def test_a_failed_job_reports_the_worker_error() -> None:

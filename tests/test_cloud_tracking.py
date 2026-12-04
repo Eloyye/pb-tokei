@@ -37,14 +37,30 @@ from pb_tokei.annotate.cloud_tracking import (
 from pb_tokei.annotate.players import PlayerTrackingOut, PlayerTrackingService, ReorderTrackingIn
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cloud.clips import FootageClip, UploadCancelledError, clip_key
+from pb_tokei.cloud.cost import (
+    DEFAULT_GPU,
+    GUARDRAILS_FILE,
+    MIN_RUNS_FOR_MEDIAN,
+    CloudGuardrails,
+    CloudRunLog,
+    CloudRunRecord,
+    EstimateBasis,
+    save_cloud_guardrails,
+)
 from pb_tokei.cloud.r2 import R2Config
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import METHOD_VERSION, PlayerTrackingCache
 from pb_tokei.player_vision import PlayerTrackingError, RawDetection
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, new_id
+from pb_tokei.state import state_dir
 from pb_tokei.vision_tasks.platform import ComputeBackend, JobState, JobStatus, ObjectStore
-from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
-from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.player_layer1 import (
+    DETECTOR,
+    PAYLOAD_VERSION,
+    POSE,
+    sample_frames_for_segment,
+)
+from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
 from pb_tokei.vision_tasks.stored import WorkerVersion, result_key, worker_version
 from pb_tokei.vision_tasks.worker import run_vision_task
 
@@ -846,3 +862,223 @@ def test_default_cloud_services_say_what_to_set_up(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(modal_client, "deployed_version", unreachable)
     with pytest.raises(CloudSetupError, match="Could not check the cloud worker"):
         services.deployed_version()
+
+
+def test_real_cloud_runs_record_gpu_seconds_and_switch_estimate_to_median(tmp_path: Path) -> None:
+    h = Harness(tmp_path, segments=6)
+    try:
+        expected_frames = len(sample_frames_for_segment(0, 9, h.service.cache.stride))
+        assert expected_frames == 4
+        h.platform.job_duration = 1.6
+
+        before = h.service.estimate_cloud_batch(h.match, h.video, h.sha, h.segments[5:])
+        assert before.basis is EstimateBasis.FIXED
+        assert before.sample_count == 0
+
+        h.finish_jobs(h.track(h.segments[:MIN_RUNS_FOR_MEDIAN]))
+        recorded = CloudRunLog().load()
+        assert len(recorded) == MIN_RUNS_FOR_MEDIAN
+        assert all(
+            r.frames == expected_frames
+            and r.gpu_seconds == pytest.approx(1.6)
+            and r.device == DEFAULT_GPU
+            and r.models == {DETECTOR: DETECTOR_MODEL, POSE: POSE_MODEL}
+            and r.method_version == METHOD_VERSION
+            for r in recorded
+        )
+
+        after = h.service.estimate_cloud_batch(h.match, h.video, h.sha, h.segments[5:])
+        assert after.basis is EstimateBasis.MEDIAN
+        assert after.sample_count == MIN_RUNS_FOR_MEDIAN
+        assert after.gpu_seconds_per_frame == pytest.approx(1.6 / expected_frames)
+    finally:
+        h.service.close()
+
+
+def test_cache_hits_cancelled_and_failed_cloud_items_do_not_record_runs(tmp_path: Path) -> None:
+    h = Harness(tmp_path, segments=4)
+    try:
+        h.platform.job_duration = 2.0
+        r2_cached, cancelled_fetch, invalid_payload = h.segments[:3]
+
+        req = h.service.cache.layer1_request(h.sha, r2_cached)
+        payload = run_vision_task(req, h.video, backend=_FakeVisionBackend())
+        h.store.put(result_key(req), payload)
+        assert all(e.wait(timeout=10) for e in h.track([r2_cached]))
+        assert h.tracked(r2_cached)
+        assert CloudRunLog().load() == []
+
+        h.platform.gate_fetch = True
+        (cancel_done,) = h.track([cancelled_fetch])
+        wait_for(lambda: h.platform.submitted == 1)
+        h.platform.advance()
+        h.platform.advance()
+        assert h.platform.fetching.wait(timeout=5)
+        item_id = h.status().spans[1].item_id
+        assert item_id is not None
+        h.service.cancel(h.match, item_id)
+        h.platform.release_fetch.set()
+        assert cancel_done.wait(timeout=10)
+        assert h.status().spans[1].status == "cancelled"
+        assert CloudRunLog().load() == []
+
+        h.platform.gate_fetch = False
+        h.platform.fetched_payload = b"not a payload"
+        h.finish_jobs(h.track([invalid_payload]))
+        assert h.status().spans[2].status == "error"
+        assert CloudRunLog().load() == []
+    finally:
+        h.service.close()
+
+
+def test_http_cloud_estimate_and_server_side_refusal_without_override(tmp_path: Path) -> None:
+    db, match_id, _roster, _video = _setup_api_match(tmp_path)
+    store = FakeObjectStore()
+    platform = GatedPlatform(store, _FakeVisionBackend())
+    uploads = Uploads()
+    uploads.hold = True
+    services = CloudServices(store, platform, worker_version, uploads)
+    blocking = _BlockingVisionBackend()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: blocking,
+        cloud_factory=lambda: services,
+    )
+    url = f"/api/matches/{match_id}/player-tracking"
+    first = {"start_frame": 0, "end_frame": 16, "camera_view": "main"}
+    second = {"start_frame": 20, "end_frame": 36, "camera_view": "main"}
+
+    expected = worker_version()
+    log = CloudRunLog()
+    for _ in range(MIN_RUNS_FOR_MEDIAN):
+        log.record(
+            CloudRunRecord(
+                task_kind=TaskKind.PLAYER_LAYER1,
+                device=DEFAULT_GPU,
+                frames=5,
+                gpu_seconds=50.0,
+                models=dict(expected.models),
+                method_version=expected.method_version,
+            )
+        )
+    save_cloud_guardrails(CloudGuardrails(max_batch_cost_usd=0.02))
+
+    try:
+        with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+            one_est = client.post(f"{url}/cloud-estimate", json={"segment": first})
+            assert one_est.status_code == 200
+            assert one_est.headers["Cache-Control"] == "no-store"
+            one_body = one_est.json()
+            assert one_body["basis"] == "median"
+            assert one_body["segment_count"] == 1
+            assert one_body["skipped_segments"] == 0
+            assert one_body["frames"] == 5
+            assert one_body["refused"] is False
+            assert one_body["refusal_reason"] is None
+
+            all_est = client.post(f"{url}/cloud-estimate", json={})
+            assert all_est.status_code == 200
+            all_body = all_est.json()
+            assert all_body["segment_count"] == 2
+            assert all_body["skipped_segments"] == 0
+            assert all_body["frames"] == 10
+            assert all_body["refused"] is True
+            assert "$0.03" in (all_body["refusal_reason"] or "")
+            assert "$0.02" in (all_body["refusal_reason"] or "")
+            assert "Settings > Cloud GPU" in (all_body["refusal_reason"] or "")
+
+            refused = client.post(f"{url}/track", json={"backend": "cloud"})
+            assert refused.status_code == 409
+            detail = refused.json()["detail"]
+            assert "$0.03" in detail
+            assert "$0.02" in detail
+            assert "Settings > Cloud GPU" in detail
+            assert client.get(url).json()["queue"] == []
+            assert uploads.started == []
+            assert platform.submitted == 0
+
+            local_resp = client.post(f"{url}/track", json={"segment": first, "backend": "local"})
+            assert local_resp.status_code == 200
+            assert blocking.started.wait(timeout=5)
+            after_active = client.post(f"{url}/cloud-estimate", json={}).json()
+            assert after_active["segment_count"] == 1
+            assert after_active["skipped_segments"] == 1
+            assert after_active["frames"] == 5
+            assert after_active["refused"] is False
+
+            blocking.release.set()
+            wait_for(lambda: client.get(url).json()["spans"][0]["tracked"] is True)
+            after_cached = client.post(f"{url}/cloud-estimate", json={}).json()
+            assert after_cached["segment_count"] == 1
+            assert after_cached["skipped_segments"] == 1
+            assert after_cached["refused"] is False
+
+            assert (
+                client.put(
+                    "/api/cloud-gpu/guardrails", json={"max_batch_cost_usd": 0.01}
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    f"{url}/track", json={"segment": second, "backend": "cloud"}
+                ).status_code
+                == 409
+            )
+            assert platform.submitted == 0
+
+            assert (
+                client.put(
+                    "/api/cloud-gpu/guardrails", json={"max_batch_cost_usd": 0.05}
+                ).status_code
+                == 200
+            )
+            accepted = client.post(f"{url}/track", json={"segment": second, "backend": "cloud"})
+            assert accepted.status_code == 200
+            wait_for(lambda: uploads.started == [20])
+    finally:
+        blocking.release.set()
+        uploads.release.set()
+
+
+def test_corrupt_guardrails_blocks_cloud_submission_while_local_still_works(
+    tmp_path: Path,
+) -> None:
+    db, match_id, _roster, _video = _setup_api_match(tmp_path)
+    store = FakeObjectStore()
+    platform = GatedPlatform(store, _FakeVisionBackend())
+    uploads = Uploads()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _FakeVisionBackend(),
+        cloud_factory=lambda: CloudServices(store, platform, worker_version, uploads),
+    )
+    first = {"start_frame": 0, "end_frame": 16, "camera_view": "main"}
+    url = f"/api/matches/{match_id}/player-tracking"
+    guardrails_path = state_dir() / GUARDRAILS_FILE
+    guardrails_path.parent.mkdir(parents=True, exist_ok=True)
+    guardrails_path.write_text("{corrupt", encoding="utf-8")
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        est = client.post(f"{url}/cloud-estimate", json={})
+        assert est.status_code == 500
+        assert "Settings > Cloud GPU" in est.json()["detail"]
+
+        track_cloud = client.post(f"{url}/track", json={"backend": "cloud"})
+        assert track_cloud.status_code == 500
+        assert "Settings > Cloud GPU" in track_cloud.json()["detail"]
+        assert client.get(url).json()["queue"] == []
+        assert uploads.started == []
+        assert platform.submitted == 0
+
+        track_local = client.post(
+            f"{url}/track", json={"segment": first, "backend": "local", "wait": True}
+        )
+        assert track_local.status_code == 200
+        assert track_local.json()["spans"][0]["tracked"] is True

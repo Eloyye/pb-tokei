@@ -270,3 +270,61 @@ it("tracks Players locally unless the request names the cloud Compute Backend", 
   expect(bodies.map((body) => body.backend)).toEqual(["local", "cloud"]);
   expect(bodies[1]).toMatchObject({ priority_frame: 25, front: false, segment: null });
 });
+
+it("saves cloud spending guardrails via PUT /api/cloud-gpu/guardrails", async () => {
+  const client = await freshClient();
+  await client.saveCloudGuardrails({ max_batch_cost_usd: 5 });
+
+  const request = requests.at(-1)!;
+  expect(new URL(request.url).pathname).toBe("/api/cloud-gpu/guardrails");
+  expect(request.method).toBe("PUT");
+  expect(await request.json()).toEqual({ max_batch_cost_usd: 5 });
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            detail: "Enter a per-batch spending limit between $0.01 and $1000.00.",
+          }),
+          { status: 422, headers: { "Content-Type": "application/json" } },
+        ),
+    ),
+  );
+  const failingClient = await freshClient();
+  await expect(failingClient.saveCloudGuardrails({ max_batch_cost_usd: 0 })).rejects.toMatchObject({
+    status: 422,
+    message: "Enter a per-batch spending limit between $0.01 and $1000.00.",
+  });
+});
+
+it("estimates cloud Player Tracking batches via POST /api/matches/{id}/player-tracking/cloud-estimate", async () => {
+  const client = await freshClient();
+  await client.getRallyLog();
+  const segment = { start_frame: 10, end_frame: 199, camera_view: "main" as const };
+  const controller = new AbortController();
+
+  await client.estimateCloudPlayerTracking("match-1", { priority_frame: 42 });
+  await client.estimateCloudPlayerTracking("match-1", { segment }, controller.signal);
+  await client.estimateCloudPlayerTracking("match-1");
+
+  const estimateRequests = requests.filter((request) =>
+    new URL(request.url).pathname.endsWith("/player-tracking/cloud-estimate"),
+  );
+  expect(estimateRequests).toHaveLength(3);
+  for (const request of estimateRequests) {
+    expect(new URL(request.url).pathname).toBe(
+      "/api/matches/match-1/player-tracking/cloud-estimate",
+    );
+    expect(request.method).toBe("POST");
+    expect(request.headers.get("X-Rally-Log")).toBe(encodeURIComponent(ONE));
+  }
+  expect(estimateRequests[1]!.signal).toBeDefined();
+  const bodies = await Promise.all(estimateRequests.map((request) => request.json()));
+  expect(bodies).toEqual([
+    { segment: null, priority_frame: 42 },
+    { segment, priority_frame: null },
+    { segment: null, priority_frame: null },
+  ]);
+});

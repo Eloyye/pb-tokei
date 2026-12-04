@@ -8,10 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from pb_tokei.player_vision import VisionBackend
-from pb_tokei.vision_tasks.platform import JobNotSucceededError, JobState, JobStatus
+from pb_tokei.vision_tasks.platform import (
+    JobNotSucceededError,
+    JobRunMetrics,
+    JobState,
+    JobStatus,
+)
 from pb_tokei.vision_tasks.request import VisionTaskRequest
 from pb_tokei.vision_tasks.stored import result_key, run_stored_task
 
@@ -91,9 +98,20 @@ class _Job:
 class FakeComputePlatform:
     """Jobs move only when a test calls `advance()`, so every state can be observed."""
 
-    def __init__(self, store: FakeObjectStore, backend: VisionBackend) -> None:
+    def __init__(
+        self,
+        store: FakeObjectStore,
+        backend: VisionBackend,
+        *,
+        device: str = "L4",
+        clock: Callable[[], float] = time.monotonic,
+        job_duration: float | None = None,
+    ) -> None:
         self._store = store
         self._backend = backend
+        self.device = device
+        self._clock = clock
+        self.job_duration = job_duration
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.Lock()
 
@@ -135,8 +153,28 @@ class FakeComputePlatform:
                     job.status = status
 
     def _run(self, job: _Job) -> JobStatus:
+        clock = self._clock
+        if self.job_duration is not None:
+            ticks = iter((0.0, self.job_duration))
+
+            def _fixed_clock() -> float:
+                return next(ticks)
+
+            clock = _fixed_clock
         try:
-            run_stored_task(self._store, job.request, job.video_key, backend=self._backend)
+            result = run_stored_task(
+                self._store,
+                job.request,
+                job.video_key,
+                backend=self._backend,
+                device=self.device,
+                clock=clock,
+            )
         except Exception as exc:
             return JobStatus(JobState.FAILED, f"{type(exc).__name__}: {exc}")
-        return JobStatus(JobState.SUCCEEDED)
+        metrics = (
+            JobRunMetrics(gpu_seconds=result.gpu_seconds, device=result.device)
+            if result.gpu_seconds is not None
+            else None
+        )
+        return JobStatus(JobState.SUCCEEDED, metrics=metrics)
