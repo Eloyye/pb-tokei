@@ -75,7 +75,7 @@ Until enough real runs exist, `estimate_batch` uses fixed Modal L4 baseline figu
 | Input | L4 default | Constant in `src/pb_tokei/cloud/cost.py` |
 | --- | --- | --- |
 | GPU-seconds per sampled frame for `player_layer1` | 0.070 s | `FIXED_GPU_SECONDS_PER_FRAME` |
-| GPU-seconds per frame for `ball` | 0.010 s, a placeholder until real runs are recorded | `FIXED_GPU_SECONDS_PER_FRAME` |
+| GPU-seconds per frame for `ball` | 0.014 s | `FIXED_GPU_SECONDS_PER_FRAME` |
 | Cold start per batch | 25 s | `DEFAULT_COLD_START_SECONDS` |
 | Modal L4 price | $0.000222 per second, or $0.80 per hour | `GPU_PRICE_PER_SECOND_USD` |
 
@@ -124,3 +124,15 @@ Measured on 3 December 2026 with Modal 1.7 on an L4: a 10-second range (601 fram
 A cold start (container start, imports and model load) adds about 20 to 30 s. That is well under the 2-minute budget in ADR 0019, so the worker doesn't use Modal's memory snapshots. A batch pays one cold start per container, up to 4.
 
 The same range took about 7.5 minutes on an Apple-silicon laptop with MPS. The smoke run's detections matched: 1800 local, 1815 cloud, 1773 paired (97.7%), largest box difference 0.0068 of the frame.
+
+## Ball cost
+
+Measured on 3 December 2026 with Modal 1.7 on an L4: **Track ball** on cloud for all 42 Main View Play Segments of one Match (52,423 frames, 376 to 3,866 per segment), 4 containers at once.
+
+| Measure | Value |
+| --- | --- |
+| GPU-seconds per frame, median of 42 runs | 0.0141 s (0.0137 to 0.0169) |
+| GPU-seconds in all | 748 s, about $0.17 |
+| Wall-clock time for the batch | 283 s |
+
+GPU-seconds time the Vision Task itself, decode included, from after the model loads until the payload is ready, as for `player_layer1`. Cold starts are not in them. The time per frame barely varies with segment length, so `FIXED_GPU_SECONDS_PER_FRAME` uses 0.014 s for `ball`. What bounds it (video decode, preprocessing on the CPU, or the model) was not profiled.
