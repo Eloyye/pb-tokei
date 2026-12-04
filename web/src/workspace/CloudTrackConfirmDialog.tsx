@@ -25,7 +25,7 @@ function estimateRequest(target: CloudTrackTarget): Partial<CloudTrackEstimateIn
     case "all":
       return { priority_frame: target.priorityFrame };
     case "segment":
-      return { segment: target.segment };
+      return { segments: [target.segment] };
     case "ball":
       return { task_kind: "ball", priority_frame: target.priorityFrame };
     default: {

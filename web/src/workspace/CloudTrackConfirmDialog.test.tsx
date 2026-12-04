@@ -182,7 +182,7 @@ describe("CloudTrackConfirmDialog", () => {
     await screen.findByText("$0.006");
     expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
       "match-1",
-      { segment: SEGMENT },
+      { segments: [SEGMENT] },
       expect.any(AbortSignal),
     );
     expect(screen.getByText("Main View · 120–959")).toBeTruthy();

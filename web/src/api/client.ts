@@ -482,6 +482,7 @@ export type TrackPlayersIn = Schemas["TrackPlayersIn"];
 export type ReorderTrackingIn = Schemas["ReorderTrackingIn"];
 export type PlayerTrackingStatus = Schemas["PlayerTrackingStatus"];
 export type PlayerTrackingSpanOut = Schemas["PlayerTrackingSpanOut"];
+export type TrackingSpanOut = Schemas["TrackingSpanOut"];
 export type PlayerTrackingOut = Schemas["PlayerTrackingOut"];
 export type TrackingItemOut = Schemas["TrackingItemOut"];
 export type TrackedPlayerOut = Schemas["TrackedPlayerOut"];
@@ -722,7 +723,7 @@ export async function trackPlayers(
 ): Promise<PlayerTrackingOut> {
   const payload: TrackPlayersIn = {
     task_kind: body?.task_kind ?? "player_layer1",
-    segment: body?.segment ?? null,
+    segments: body?.segments ?? null,
     priority_frame: body?.priority_frame ?? null,
     front: body?.front ?? false,
     device: body?.device ?? "auto",
@@ -747,7 +748,7 @@ export async function estimateCloudPlayerTracking(
 ): Promise<CloudBatchEstimate> {
   const payload: CloudTrackEstimateIn = {
     task_kind: body?.task_kind ?? "player_layer1",
-    segment: body?.segment ?? null,
+    segments: body?.segments ?? null,
     priority_frame: body?.priority_frame ?? null,
   };
   const { data, error, response } = await api.POST(

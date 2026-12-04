@@ -22,7 +22,7 @@ import { segmentAt } from "../lib/segments";
 const POLL_MS = 1000;
 export const PLAYER_WINDOW_SIZE = 300;
 
-type QueueActionTarget = { segment: PlaySegment } | { itemId: string } | null;
+type QueueActionTarget = { segments: PlaySegment[] } | { itemId: string } | null;
 
 function sameSegment(a: PlaySegment, b: PlaySegment): boolean {
   return (
@@ -281,7 +281,7 @@ export function usePlayerTracking(
   );
 
   const startTracking = (options: Partial<TrackPlayersIn>): Promise<string | null> =>
-    mutateQueue(options.segment ? { segment: options.segment } : null, () =>
+    mutateQueue(options.segments ? { segments: options.segments } : null, () =>
       trackPlayers(matchId, options),
     );
   const cancelTracking = (itemId: string) =>
@@ -342,7 +342,7 @@ export function usePlayerTracking(
     target &&
     ("itemId" in target
       ? target.itemId === activeSpan?.item_id
-      : activeSegment && sameSegment(target.segment, activeSegment));
+      : activeSegment && target.segments.some((wanted) => sameSegment(wanted, activeSegment)));
   return {
     status,
     playhead: {

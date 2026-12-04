@@ -743,12 +743,12 @@ def test_http_api_queues_on_the_chosen_backend(tmp_path: Path) -> None:
     second = {"start_frame": 20, "end_frame": 36, "camera_view": "main"}
     try:
         with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
-            local = client.post(f"{url}/track", json={"segment": first}).json()
+            local = client.post(f"{url}/track", json={"segments": [first]}).json()
             assert local["queue"][0]["backend"] == "local"
             assert local["queue"][0]["phase"] is None
             assert blocking.started.wait(timeout=5)
 
-            cloud = client.post(f"{url}/track", json={"segment": second, "backend": "cloud"})
+            cloud = client.post(f"{url}/track", json={"segments": [second], "backend": "cloud"})
             assert cloud.status_code == 200
             wait_for(lambda: uploads.started == [20])
             status = client.get(url).json()
@@ -876,7 +876,9 @@ def test_ball_and_player_items_for_one_segment_queue_and_cancel_independently(
     h.finish_jobs(h.track([segment], task_kind=BALL))
     assert h.service.ball_cache.has(h.sha, segment)
     status = h.status()
-    assert (status.ball_tracked_segments, status.ball_segments) == (1, len(h.segments))
+    assert [span.status for span in status.ball_spans] == ["done"] + ["pending"] * (
+        len(h.segments) - 1
+    )
     request = h.service.ball_cache.request(h.sha, segment)
     stored = ball.decode_payload(request, h.store.get(result_key(request)))
     assert len(stored.points) == segment.end_frame - segment.start_frame + 1
@@ -930,6 +932,52 @@ class _BlockingBall(_FakeBall):
         return super().detect_windows(windows)
 
 
+class _GatedBall(_FakeBall):
+    """Holds every batch of windows until released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        self.started.set()
+        assert self.release.wait(timeout=10)
+        return super().detect_windows(windows)
+
+
+def test_ball_spans_report_each_main_view_play_segments_own_status(harness: Harness) -> None:
+    h = harness
+    sideline = PlaySegment(91, 99, CameraView.SIDELINE)
+    h.segments = [*h.segments[:4], sideline]
+    failed, done, running, queued = h.segments[:4]
+    h.local_ball = _FailingBall()
+    assert all(e.wait(timeout=10) for e in h.track([failed], ComputeBackend.LOCAL, task_kind=BALL))
+    h.local_ball = _FakeBall()
+    assert all(e.wait(timeout=10) for e in h.track([done], ComputeBackend.LOCAL, task_kind=BALL))
+    gated = _GatedBall()
+    h.local_ball = gated
+    events = h.track([running, queued], ComputeBackend.LOCAL, task_kind=BALL)
+    try:
+        assert gated.started.wait(timeout=10)
+        status = h.status()
+        assert [(s.start_frame, s.status, s.error) for s in status.ball_spans] == [
+            (failed.start_frame, "error", "Ball weights sha256 mismatch"),
+            (done.start_frame, "done", None),
+            (running.start_frame, "running", None),
+            (queued.start_frame, "queued", None),
+        ]
+        assert [s.item_id for s in status.ball_spans[2:]] == [item.id for item in status.queue]
+        assert status.status == "tracking"
+        assert [s.status for s in status.spans] == ["pending"] * 5  # No player items.
+    finally:
+        gated.release.set()
+    assert all(event.wait(timeout=10) for event in events)
+    assert [s.status for s in h.status().ball_spans] == ["error", "done", "done", "done"]
+
+
 def test_a_failed_ball_item_reports_its_error_apart_from_player_errors(harness: Harness) -> None:
     h = harness
     h.local_ball = _FailingBall()
@@ -937,8 +985,10 @@ def test_a_failed_ball_item_reports_its_error_apart_from_player_errors(harness: 
 
     assert all(event.wait(timeout=10) for event in done)
     status = h.status()
-    assert status.ball_error == "Ball weights sha256 mismatch"
+    failed = status.ball_spans[0]
+    assert (failed.status, failed.error) == ("error", "Ball weights sha256 mismatch")
     assert status.error is None
+    assert status.spans[0].error is None
     assert status.queue == []
 
     # Once the segment has ball points, the old failure is no longer reported.
@@ -946,7 +996,8 @@ def test_a_failed_ball_item_reports_its_error_apart_from_player_errors(harness: 
     assert all(
         e.wait(timeout=10) for e in h.track(h.segments[:1], ComputeBackend.LOCAL, task_kind=BALL)
     )
-    assert h.status().ball_error is None
+    tracked = h.status().ball_spans[0]
+    assert (tracked.status, tracked.error) == ("done", None)
 
 
 def test_a_running_local_ball_item_drives_progress_and_device(harness: Harness) -> None:
@@ -1190,7 +1241,8 @@ def test_an_invalid_payload_errors_and_is_not_cached(
     span = status.spans[0]
     if task_kind is BALL:
         assert span.status == "pending"
-        error = status.ball_error
+        assert status.ball_spans[0].status == "error"
+        error = status.ball_spans[0].error
     else:
         assert span.status == "error"
         error = span.error
@@ -1343,7 +1395,7 @@ def test_http_cloud_estimate_and_server_side_refusal_without_override(tmp_path: 
 
     try:
         with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
-            one_est = client.post(f"{url}/cloud-estimate", json={"segment": first})
+            one_est = client.post(f"{url}/cloud-estimate", json={"segments": [first]})
             assert one_est.status_code == 200
             assert one_est.headers["Cache-Control"] == "no-store"
             one_body = one_est.json()
@@ -1375,7 +1427,7 @@ def test_http_cloud_estimate_and_server_side_refusal_without_override(tmp_path: 
             assert uploads.started == []
             assert platform.submitted == 0
 
-            local_resp = client.post(f"{url}/track", json={"segment": first, "backend": "local"})
+            local_resp = client.post(f"{url}/track", json={"segments": [first], "backend": "local"})
             assert local_resp.status_code == 200
             assert blocking.started.wait(timeout=5)
             after_active = client.post(f"{url}/cloud-estimate", json={}).json()
@@ -1399,7 +1451,7 @@ def test_http_cloud_estimate_and_server_side_refusal_without_override(tmp_path: 
             )
             assert (
                 client.post(
-                    f"{url}/track", json={"segment": second, "backend": "cloud"}
+                    f"{url}/track", json={"segments": [second], "backend": "cloud"}
                 ).status_code
                 == 409
             )
@@ -1411,7 +1463,7 @@ def test_http_cloud_estimate_and_server_side_refusal_without_override(tmp_path: 
                 ).status_code
                 == 200
             )
-            accepted = client.post(f"{url}/track", json={"segment": second, "backend": "cloud"})
+            accepted = client.post(f"{url}/track", json={"segments": [second], "backend": "cloud"})
             assert accepted.status_code == 200
             wait_for(lambda: uploads.started == [20])
     finally:
@@ -1453,7 +1505,7 @@ def test_corrupt_guardrails_blocks_cloud_submission_while_local_still_works(
         assert platform.submitted == 0
 
         track_local = client.post(
-            f"{url}/track", json={"segment": first, "backend": "local", "wait": True}
+            f"{url}/track", json={"segments": [first], "backend": "local", "wait": True}
         )
         assert track_local.status_code == 200
         assert track_local.json()["spans"][0]["tracked"] is True

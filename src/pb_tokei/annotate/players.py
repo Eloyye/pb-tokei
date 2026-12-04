@@ -144,26 +144,33 @@ class TrackingSegment(BaseModel):
 _TASK_KIND_FIELD = Field(
     default=TaskKind.PLAYER_LAYER1,
     description=(
-        "What to track. Without a segment, `player_layer1` takes every mapped Play Segment and "
+        "What to track. Without segments, `player_layer1` takes every mapped Play Segment and "
         "`ball` every Main View Play Segment."
+    ),
+)
+_SEGMENTS_FIELD = Field(
+    default=None,
+    description=(
+        "The Play Segments to track, playhead one first when listed. Omitted means every Play "
+        "Segment the Task Kind can run on."
     ),
 )
 
 
 class CloudTrackEstimateIn(BaseModel):
-    """Estimates cloud cost for one Play Segment, or all of the Task Kind's Play Segments when
-    omitted."""
+    """Estimates cloud cost for the listed Play Segments, or all of the Task Kind's Play
+    Segments when omitted."""
 
-    segment: TrackingSegment | None = None
+    segments: list[TrackingSegment] | None = _SEGMENTS_FIELD
     priority_frame: int | None = Field(default=None, ge=0)
     task_kind: TaskKind = _TASK_KIND_FIELD
 
 
 class TrackPlayersIn(BaseModel):
-    """Enqueues one Play Segment, or all of the Task Kind's Play Segments when segment is
-    omitted."""
+    """Enqueues the listed Play Segments, or all of the Task Kind's Play Segments when segments
+    is omitted."""
 
-    segment: TrackingSegment | None = None
+    segments: list[TrackingSegment] | None = _SEGMENTS_FIELD
     priority_frame: int | None = Field(default=None, ge=0)
     task_kind: TaskKind = _TASK_KIND_FIELD
     front: bool = Field(
@@ -205,17 +212,22 @@ class TrackingItemOut(TrackingSegment):
     phase: CloudPhase | None = Field(description="Where a running cloud item is.")
 
 
-class PlayerTrackingSpanOut(TrackingSegment):
-    """Layer 1 tracking status for one Play Segment."""
+class TrackingSpanOut(TrackingSegment):
+    """One Task Kind's tracking status for one Play Segment."""
 
     tracked: bool
-    mapped: bool
     status: TrackingItemState | Literal["pending"]
     item_id: UUID | None
     backend: ComputeBackend | None = Field(description="The Compute Backend of `item_id`.")
     phase: CloudPhase | None = Field(description="Where an active cloud item is.")
     cancelling: bool
     error: str | None
+
+
+class PlayerTrackingSpanOut(TrackingSpanOut):
+    """Layer 1 tracking status for one Play Segment."""
+
+    mapped: bool
 
 
 class PlayerTrackingOut(BaseModel):
@@ -232,15 +244,10 @@ class PlayerTrackingOut(BaseModel):
     )
     tracked_segments: int
     total_segments: int
-    ball_tracked_segments: int = Field(description="Main View Play Segments with ball points.")
-    ball_segments: int = Field(description="Main View Play Segments, which ball tracking runs on.")
-    ball_error: str | None = Field(
-        description=(
-            "Why the latest failed ball item for this video failed, while its Play Segment has "
-            "no ball points."
-        )
-    )
     spans: list[PlayerTrackingSpanOut]
+    ball_spans: list[TrackingSpanOut] = Field(
+        description="Ball tracking status for each Main View Play Segment, in timeline order."
+    )
     queue: list[TrackingItemOut]
     opposite_end_flip_y_ft: float = OPPOSITE_END_FLIP_Y_FT
 
@@ -343,6 +350,41 @@ class _TrackingItem:
 
 def _describe(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
+
+
+def _span[S: TrackingSpanOut](
+    cls: type[S],
+    segment: PlaySegment,
+    item: _TrackingItem | None,
+    tracked: bool,
+    **extra: object,
+) -> S:
+    """`segment`'s status for one Task Kind, from its latest item and whether its result is
+    cached. A finished result outranks a later failed or cancelled retry."""
+    active = item is not None and item.status in _ACTIVE_STATES
+    if item is not None and active:
+        status: TrackingItemState | Literal["pending"] = item.status
+    elif tracked:
+        status = TrackingItemState.DONE
+    elif item is not None and item.status is not TrackingItemState.DONE:
+        status = item.status
+    else:
+        status = "pending"
+    return cls(
+        start_frame=segment.start_frame,
+        end_frame=segment.end_frame,
+        camera_view=segment.camera_view,
+        tracked=tracked,
+        status=status,
+        item_id=None if item is None else item.id,
+        backend=None if item is None else item.backend,
+        phase=item.phase if item is not None and active else None,
+        cancelling=bool(
+            item is not None and item.status is TrackingItemState.RUNNING and item.cancel.is_set()
+        ),
+        error=None if tracked or item is None else item.error,
+        **extra,
+    )
 
 
 class PlayerTrackingService:
@@ -524,8 +566,7 @@ class PlayerTrackingService:
             queue = self._queue_snapshot()
             local_running = None
             any_running = False
-            ball_failed: _TrackingItem | None = None
-            for (kind, segment), item in items.items():
+            for (kind, _segment), item in items.items():
                 if kind is not TaskKind.BALL or item.video_path != video_path:
                     continue
                 # Ball items keep the Match tracking, so its status is polled until they finish.
@@ -535,58 +576,43 @@ class PlayerTrackingService:
                     and item.backend is ComputeBackend.LOCAL
                 ):
                     local_running = item
-                if (
-                    item.status is TrackingItemState.ERROR
-                    and (ball_failed is None or item.created > ball_failed.created)
-                    and (video_sha256 is None or not self._ball_cache.has(video_sha256, segment))
-                ):
-                    ball_failed = item
+
+            def current(kind: TaskKind, segment: PlaySegment) -> _TrackingItem | None:
+                item = items.get((kind, segment))
+                return item if item is not None and item.video_path == video_path else None
+
+            def tracked(kind: TaskKind, segment: PlaySegment) -> bool:
+                return video_sha256 is not None and self._caches[kind].has(video_sha256, segment)
+
+            ordered = sorted(segments, key=lambda seg: seg.start_frame)
             spans = []
-            for segment in sorted(segments, key=lambda seg: seg.start_frame):
-                item = items.get((TaskKind.PLAYER_LAYER1, segment))
-                if item is not None and item.video_path != video_path:
-                    item = None
+            for segment in ordered:
+                item = current(TaskKind.PLAYER_LAYER1, segment)
                 if item is not None and item.status is TrackingItemState.RUNNING:
                     any_running = True
                     if item.backend is ComputeBackend.LOCAL:
                         local_running = item
-                tracked = video_sha256 is not None and self._cache.has(video_sha256, segment)
-                if item is not None and item.status in _ACTIVE_STATES:
-                    segment_status = item.status
-                elif tracked:
-                    segment_status = TrackingItemState.DONE
-                elif item is not None and item.status is not TrackingItemState.DONE:
-                    segment_status = item.status
-                else:
-                    segment_status = "pending"
-                active = item is not None and item.status in _ACTIVE_STATES
                 spans.append(
-                    PlayerTrackingSpanOut(
-                        start_frame=segment.start_frame,
-                        end_frame=segment.end_frame,
-                        camera_view=segment.camera_view,
-                        tracked=tracked,
+                    _span(
+                        PlayerTrackingSpanOut,
+                        segment,
+                        item,
+                        tracked(TaskKind.PLAYER_LAYER1, segment),
                         mapped=segment in mapped,
-                        status=segment_status,
-                        item_id=None if item is None else item.id,
-                        backend=None if item is None else item.backend,
-                        phase=item.phase if item is not None and active else None,
-                        cancelling=bool(
-                            item is not None
-                            and item.status is TrackingItemState.RUNNING
-                            and item.cancel.is_set()
-                        ),
-                        error=None if tracked or item is None else item.error,
                     )
                 )
+            ball_spans = [
+                _span(
+                    TrackingSpanOut,
+                    segment,
+                    current(TaskKind.BALL, segment),
+                    tracked(TaskKind.BALL, segment),
+                )
+                for segment in ordered
+                if segment.camera_view is CameraView.MAIN
+            ]
 
             tracked_count = sum(span.tracked for span in spans)
-            main_view = [s for s in segments if s.camera_view is CameraView.MAIN]
-            ball_tracked = (
-                0
-                if video_sha256 is None
-                else sum(self._ball_cache.has(video_sha256, s) for s in main_view)
-            )
             total = len(spans)
             error = next((span.error for span in spans if span.error), None)
             progress = 100.0 * tracked_count / total if total else 0.0
@@ -611,10 +637,8 @@ class PlayerTrackingService:
             progress=round(progress, 1),
             tracked_segments=tracked_count,
             total_segments=total,
-            ball_tracked_segments=ball_tracked,
-            ball_segments=len(main_view),
-            ball_error=None if ball_failed is None else ball_failed.error,
             spans=spans,
+            ball_spans=ball_spans,
             queue=queue,
         )
 

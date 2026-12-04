@@ -1050,7 +1050,7 @@ def test_player_tracking_queue_orders_and_cancels_across_matches(
 
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
         try:
-            assert client.post(f"{own}/track", json={"segment": first}).status_code == 200
+            assert client.post(f"{own}/track", json={"segments": [first]}).status_code == 200
             assert backend.started.wait(timeout=5)
             assert client.post(f"{own}/track", json={"priority_frame": 80}).status_code == 200
             assert client.post(f"{other}/track").status_code == 200
@@ -1087,7 +1087,7 @@ def test_player_tracking_queue_orders_and_cancels_across_matches(
         finally:
             backend.release.set()
 
-        own_result = client.post(f"{own}/track", json={"segment": last_own, "wait": True}).json()
+        own_result = client.post(f"{own}/track", json={"segments": [last_own], "wait": True}).json()
         assert [span["status"] for span in own_result["spans"]] == ["cancelled", "done", "done"]
         assert [span["tracked"] for span in own_result["spans"]] == [False, True, True]
         assert own_result["queue"] == []
@@ -1101,7 +1101,7 @@ def test_player_tracking_queue_orders_and_cancels_across_matches(
             len(backend.batch_sizes) == 4
         )  # The cancelled segment made only its first batch call.
 
-        retried = client.post(f"{own}/track", json={"segment": first, "wait": True}).json()
+        retried = client.post(f"{own}/track", json={"segments": [first], "wait": True}).json()
         assert [span["status"] for span in retried["spans"]] == ["done", "done", "done"]
         assert retried["spans"][0]["item_id"] != running
 
@@ -1133,24 +1133,24 @@ def test_track_now_moves_new_and_waiting_segments_ahead_of_waiting_work(tmp_path
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
         try:
             assert client.put(f"{match}/play-segments", json=[running, waiting, urgent]).is_success
-            assert client.post(f"{endpoint}/track", json={"segment": running}).is_success
+            assert client.post(f"{endpoint}/track", json={"segments": [running]}).is_success
             assert backend.started.wait(timeout=5)
-            initial = client.post(f"{endpoint}/track", json={"segment": waiting}).json()["queue"]
+            initial = client.post(f"{endpoint}/track", json={"segments": [waiting]}).json()["queue"]
 
             enqueued = client.post(
-                f"{endpoint}/track", json={"segment": urgent, "front": True}
+                f"{endpoint}/track", json={"segments": [urgent], "front": True}
             ).json()["queue"]
             assert [item["start_frame"] for item in enqueued] == [0, 20, 10]
             assert enqueued[0] == initial[0] and enqueued[0]["status"] == "running"
 
             promoted = client.post(
-                f"{endpoint}/track", json={"segment": waiting, "front": True}
+                f"{endpoint}/track", json={"segments": [waiting], "front": True}
             ).json()["queue"]
             assert promoted == [initial[0], initial[1], enqueued[1]]
             assert (
-                client.post(f"{endpoint}/track", json={"segment": running, "front": True}).json()[
-                    "queue"
-                ]
+                client.post(
+                    f"{endpoint}/track", json={"segments": [running], "front": True}
+                ).json()["queue"]
                 == promoted
             )
         finally:
@@ -1207,8 +1207,8 @@ def test_player_tracking_requires_current_mapped_segments(tmp_path: Path) -> Non
             client.post(f"{endpoint}/track", headers={"Origin": "https://evil.test"}).status_code
             == 403
         )
-        assert client.post(f"{endpoint}/track", json={"segment": segments[1]}).status_code == 422
-        rejected = client.post(f"{endpoint}/track", json={"segment": unmapped})
+        assert client.post(f"{endpoint}/track", json={"segments": [segments[1]]}).status_code == 422
+        rejected = client.post(f"{endpoint}/track", json={"segments": [unmapped]})
         assert rejected.status_code == 422
         assert "working Calibration" in rejected.json()["detail"]
         done = client.post(f"{endpoint}/track", json={"wait": True}).json()

@@ -9,6 +9,7 @@ import type {
   PlaySegment,
   ReorderTrackingIn,
   TrackingItemOut,
+  TrackingSpanOut,
 } from "../api/client";
 import { setComputeBackend } from "../lib/settings";
 import { PlayerTrackingQueue } from "./PlayerTrackingQueue";
@@ -41,9 +42,7 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
     total_segments: 5,
     tracked_segments: 1,
     opposite_end_flip_y_ft: 2,
-    ball_tracked_segments: 0,
-    ball_segments: 0,
-    ball_error: null,
+    ball_spans: [],
     spans: [first, second, span(30, "done", null), span(40, "pending", null), running],
     queue: [
       {
@@ -171,9 +170,7 @@ it("shows other Matches ahead of the first item for this Match", () => {
         total_segments: 0,
         tracked_segments: 0,
         opposite_end_flip_y_ft: 2,
-        ball_tracked_segments: 0,
-        ball_segments: 0,
-        ball_error: null,
+        ball_spans: [],
         spans: [],
         queue: [
           {
@@ -234,9 +231,7 @@ const idle = (spans: PlayerTrackingSpanOut[]): PlayerTrackingOut => ({
   total_segments: spans.length,
   tracked_segments: 0,
   opposite_end_flip_y_ft: 2,
-  ball_tracked_segments: 0,
-  ball_segments: 0,
-  ball_error: null,
+  ball_spans: [],
   spans,
   queue: [],
 });
@@ -358,11 +353,23 @@ const ballItem = (id: string, status: "queued" | "running", matchId = "match-1")
   phase: null,
 });
 
+const ballSpan = (start: number, tracked: boolean): TrackingSpanOut => ({
+  start_frame: start,
+  end_frame: start + 9,
+  camera_view: "main",
+  tracked,
+  status: tracked ? "done" : "pending",
+  item_id: null,
+  backend: null,
+  phase: null,
+  cancelling: false,
+  error: null,
+});
+
 it("tracks the ball on the chosen Compute Backend and lists this Match's ball items", () => {
   const tracking: PlayerTrackingOut = {
     ...idle([span(10, "pending", null), span(20, "pending", null)]),
-    ball_tracked_segments: 0,
-    ball_segments: 2,
+    ball_spans: [ballSpan(10, false), ballSpan(20, false)],
   };
   const props = queueProps(tracking);
   const { rerender } = render(<PlayerTrackingQueue {...props} />);
@@ -375,7 +382,7 @@ it("tracks the ball on the chosen Compute Backend and lists this Match's ball it
   const queued: PlayerTrackingOut = {
     ...tracking,
     status: "tracking",
-    ball_tracked_segments: 1,
+    ball_spans: [ballSpan(10, false), ballSpan(20, true)],
     queue: [ballItem("ball-1", "running"), ballItem("ball-other", "queued", "match-2")],
   };
   rerender(<PlayerTrackingQueue {...props} tracking={queued} />);
@@ -402,8 +409,7 @@ it("tracks the ball on the chosen Compute Backend and lists this Match's ball it
 it("shows why ball tracking failed beside the ball count", () => {
   const tracking: PlayerTrackingOut = {
     ...idle([span(10, "pending", null)]),
-    ball_segments: 1,
-    ball_error: "Ball weights sha256 mismatch",
+    ball_spans: [{ ...ballSpan(10, false), error: "Ball weights sha256 mismatch" }],
   };
   render(<PlayerTrackingQueue {...queueProps(tracking)} />);
 

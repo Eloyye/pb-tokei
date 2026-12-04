@@ -66,9 +66,7 @@ const IDLE_STATUS: PlayerTrackingOut = {
   tracked_segments: 0,
   total_segments: 1,
   opposite_end_flip_y_ft: 2.0,
-  ball_tracked_segments: 0,
-  ball_segments: 0,
-  ball_error: null,
+  ball_spans: [],
   spans: [SPAN],
   queue: [],
 };
@@ -478,8 +476,8 @@ describe("usePlayerTracking", () => {
     await act(async () => vi.advanceTimersByTimeAsync(1000));
     expect(result.current.status?.queue).toEqual(updated.queue);
     await act(async () => vi.advanceTimersByTimeAsync(1000));
-    await act(async () => result.current.startTracking({ segment: SEGMENT }));
-    expect(trackPlayers).toHaveBeenCalledWith("match-1", { segment: SEGMENT });
+    await act(async () => result.current.startTracking({ segments: [SEGMENT] }));
+    expect(trackPlayers).toHaveBeenCalledWith("match-1", { segments: [SEGMENT] });
     await act(async () => oldPoll.resolve(updated));
     expect(result.current.status).toEqual(TRACKING_STATUS);
 

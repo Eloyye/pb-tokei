@@ -339,9 +339,7 @@ beforeEach(() => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2.0,
-    ball_tracked_segments: 0,
-    ball_segments: 0,
-    ball_error: null,
+    ball_spans: [],
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue(liveTrackingFrames());
 });
@@ -544,9 +542,7 @@ describe("Court Player Tracking banner", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
-    ball_tracked_segments: 0,
-    ball_segments: 0,
-    ball_error: null,
+    ball_spans: [],
   };
   const span = pending.spans[0]!;
   const nextUp: PlayerTrackingOut = {
@@ -569,7 +565,10 @@ describe("Court Player Tracking banner", () => {
       );
       expect(await panel.findByText("Players not tracked for this Play Segment")).toBeTruthy();
       fireEvent.click(panel.getByRole("button", { name: "Track now" }));
-      expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, { segment, front: true });
+      expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
+        segments: [segment],
+        front: true,
+      });
       expect(await panel.findByText("Next up")).toBeTruthy();
     },
   );
@@ -610,7 +609,10 @@ describe("Court Player Tracking banner", () => {
     renderWorkspace("annotate");
     expect(await screen.findByText("Queued (3rd)")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Track now" }));
-    expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, { segment, front: true });
+    expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
+      segments: [segment],
+      front: true,
+    });
     expect(await screen.findByText("Next up")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(apiMocks.cancelPlayerTracking).toHaveBeenCalledWith(MATCH.id, waiting.id);
@@ -2880,9 +2882,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
-    ball_tracked_segments: 0,
-    ball_segments: 0,
-    ball_error: null,
+    ball_spans: [],
   };
   const queuedCloud: PlayerTrackingOut = {
     ...pending,
@@ -2960,7 +2960,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
     expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
       MATCH.id,
-      { segment },
+      { segments: [segment] },
       expect.any(AbortSignal),
     );
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
@@ -2968,7 +2968,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     fireEvent.click(await within(dialog).findByRole("button", { name: "Track on cloud" }));
     await waitFor(() =>
       expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
-        segment,
+        segments: [segment],
         backend: "cloud",
       }),
     );

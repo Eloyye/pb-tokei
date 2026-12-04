@@ -452,7 +452,7 @@ export function Workspace({
       busy={playerTracking.status === null || playerTracking.queueBusy}
       error={showingTrackingQueue ? null : (playheadTrackingError ?? playheadSpan?.error ?? null)}
       onTrackNow={(playSegment) =>
-        void playerTracking.startTracking({ segment: playSegment, front: true })
+        void playerTracking.startTracking({ segments: [playSegment], front: true })
       }
       onCancel={playerTracking.cancelTracking}
       onCalibrate={() => {
@@ -1621,7 +1621,7 @@ export function Workspace({
                   onTrack={(playSegment, backend) =>
                     backend === "cloud"
                       ? setPendingCloudTrack({ kind: "segment", segment: playSegment })
-                      : void playerTracking.startTracking({ segment: playSegment, backend })
+                      : void playerTracking.startTracking({ segments: [playSegment], backend })
                   }
                   onCancelTrack={playerTracking.cancelTracking}
                   onReorderTrack={playerTracking.reorderTracking}
@@ -1884,7 +1884,7 @@ export function Workspace({
                 });
               case "segment":
                 return playerTracking.startTracking({
-                  segment: pendingCloudTrack.segment,
+                  segments: [pendingCloudTrack.segment],
                   backend: "cloud",
                 });
             }

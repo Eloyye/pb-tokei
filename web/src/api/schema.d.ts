@@ -626,8 +626,8 @@ export interface paths {
     put?: never;
     /**
      * Estimate Cloud Player Tracking
-     * @description Estimates cloud GPU cost and time for one Play Segment or all of the Task Kind's
-     *     untracked Play Segments.
+     * @description Estimates cloud GPU cost and time for the listed Play Segments or all of the Task
+     *     Kind's untracked Play Segments.
      */
     post: operations["estimateCloudPlayerTracking"];
     delete?: never;
@@ -667,7 +667,7 @@ export interface paths {
     put?: never;
     /**
      * Track Players
-     * @description Queues a single Play Segment or all of the Task Kind's untracked Play Segments.
+     * @description Queues the listed Play Segments or all of the Task Kind's untracked Play Segments.
      */
     post: operations["trackPlayers"];
     delete?: never;
@@ -1352,15 +1352,19 @@ export interface components {
     };
     /**
      * CloudTrackEstimateIn
-     * @description Estimates cloud cost for one Play Segment, or all of the Task Kind's Play Segments when
-     *     omitted.
+     * @description Estimates cloud cost for the listed Play Segments, or all of the Task Kind's Play
+     *     Segments when omitted.
      */
     CloudTrackEstimateIn: {
       /** Priority Frame */
       priority_frame?: number | null;
-      segment?: components["schemas"]["TrackingSegment"] | null;
       /**
-       * @description What to track. Without a segment, `player_layer1` takes every mapped Play Segment and `ball` every Main View Play Segment.
+       * Segments
+       * @description The Play Segments to track, playhead one first when listed. Omitted means every Play Segment the Task Kind can run on.
+       */
+      segments?: components["schemas"]["TrackingSegment"][] | null;
+      /**
+       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View Play Segment.
        * @default player_layer1
        */
       task_kind: components["schemas"]["TaskKind"];
@@ -2518,20 +2522,10 @@ export interface components {
      */
     PlayerTrackingOut: {
       /**
-       * Ball Error
-       * @description Why the latest failed ball item for this video failed, while its Play Segment has no ball points.
+       * Ball Spans
+       * @description Ball tracking status for each Main View Play Segment, in timeline order.
        */
-      ball_error: string | null;
-      /**
-       * Ball Segments
-       * @description Main View Play Segments, which ball tracking runs on.
-       */
-      ball_segments: number;
-      /**
-       * Ball Tracked Segments
-       * @description Main View Play Segments with ball points.
-       */
-      ball_tracked_segments: number;
+      ball_spans: components["schemas"]["TrackingSpanOut"][];
       device: components["schemas"]["DeviceKind"] | null;
       /** Error */
       error: string | null;
@@ -3131,8 +3125,8 @@ export interface components {
     };
     /**
      * TrackPlayersIn
-     * @description Enqueues one Play Segment, or all of the Task Kind's Play Segments when segment is
-     *     omitted.
+     * @description Enqueues the listed Play Segments, or all of the Task Kind's Play Segments when segments
+     *     is omitted.
      */
     TrackPlayersIn: {
       /**
@@ -3154,9 +3148,13 @@ export interface components {
       front: boolean;
       /** Priority Frame */
       priority_frame?: number | null;
-      segment?: components["schemas"]["TrackingSegment"] | null;
       /**
-       * @description What to track. Without a segment, `player_layer1` takes every mapped Play Segment and `ball` every Main View Play Segment.
+       * Segments
+       * @description The Play Segments to track, playhead one first when listed. Omitted means every Play Segment the Task Kind can run on.
+       */
+      segments?: components["schemas"]["TrackingSegment"][] | null;
+      /**
+       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View Play Segment.
        * @default player_layer1
        */
       task_kind: components["schemas"]["TaskKind"];
@@ -3228,6 +3226,31 @@ export interface components {
       end_frame: number;
       /** Start Frame */
       start_frame: number;
+    };
+    /**
+     * TrackingSpanOut
+     * @description One Task Kind's tracking status for one Play Segment.
+     */
+    TrackingSpanOut: {
+      /** @description The Compute Backend of `item_id`. */
+      backend: components["schemas"]["ComputeBackend"] | null;
+      camera_view: components["schemas"]["CameraView"];
+      /** Cancelling */
+      cancelling: boolean;
+      /** End Frame */
+      end_frame: number;
+      /** Error */
+      error: string | null;
+      /** Item Id */
+      item_id: string | null;
+      /** @description Where an active cloud item is. */
+      phase: components["schemas"]["CloudPhase"] | null;
+      /** Start Frame */
+      start_frame: number;
+      /** Status */
+      status: components["schemas"]["TrackingItemState"] | "pending";
+      /** Tracked */
+      tracked: boolean;
     };
     /**
      * UnmappedRangeOut

@@ -17,9 +17,7 @@ function renderBanner(span: PlayerTrackingSpanOut, queue: PlayerTrackingOut["que
     total_segments: 1,
     tracked_segments: 0,
     opposite_end_flip_y_ft: 2,
-    ball_tracked_segments: 0,
-    ball_segments: 0,
-    ball_error: null,
+    ball_spans: [],
     spans: [span],
     queue,
   };

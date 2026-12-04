@@ -80,8 +80,10 @@ export function PlayerTrackingQueue({
   const onBackend = ON_BACKEND[computeBackend];
   const videoReady = tracking !== null && tracking.status !== "no_video";
   const ballItems = queue.filter((item) => item.match_id === matchId && item.task_kind === "ball");
-  const ballUntracked =
-    tracking !== null && tracking.ball_tracked_segments + ballItems.length < tracking.ball_segments;
+  const ballSpans = tracking?.ball_spans ?? [];
+  const ballTracked = ballSpans.filter((span) => span.tracked).length;
+  const ballError = ballSpans.find((span) => span.error)?.error;
+  const ballUntracked = ballTracked + ballItems.length < ballSpans.length;
 
   const canTrack = (span: PlayerTrackingSpanOut) =>
     span.mapped &&
@@ -153,20 +155,18 @@ export function PlayerTrackingQueue({
           type="button"
           className="button"
           disabled={busy || !videoReady || !ballUntracked}
-          title={
-            tracking && tracking.ball_segments === 0 ? "Needs Main View Play Segments" : undefined
-          }
+          title={tracking && ballSpans.length === 0 ? "Needs Main View Play Segments" : undefined}
           onClick={() => onTrackBall(computeBackend)}
         >
           Track ball{onBackend}
         </button>
         {tracking && (
           <span className="fit-summary">
-            Ball {tracking.ball_tracked_segments}/{tracking.ball_segments} tracked
+            Ball {ballTracked}/{ballSpans.length} tracked
           </span>
         )}
-        {tracking?.ball_error && (
-          <span className="fit-summary flagged">Ball tracking failed: {tracking.ball_error}</span>
+        {ballError && (
+          <span className="fit-summary flagged">Ball tracking failed: {ballError}</span>
         )}
       </div>
       {ballItems.length > 0 && (
