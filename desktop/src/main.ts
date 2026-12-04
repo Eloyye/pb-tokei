@@ -228,7 +228,6 @@ function wrapMainWindow(win: BrowserWindow): ManagedMainWindow {
 function runDesktopApp(): void {
   app.setName("pb-tokei");
 
-  let backend = { repoRoot: path.resolve(import.meta.dirname, "..", ".."), env: process.env };
   const iconPath = path.resolve(import.meta.dirname, "..", "assets", "icon.png");
   const pendingWrites = new PendingWriteTracker();
 
@@ -244,7 +243,37 @@ function runDesktopApp(): void {
       session.defaultSession.setPermissionCheckHandler(() => false);
     },
     checkPortFree,
-    checkFrontEndFresh: () => checkFrontEndFresh({ command: "uv", ...backend }),
+    prepareBackend: async () => {
+      const launch =
+        process.platform === "darwin" && app.isPackaged
+          ? await prepareLocalLaunch(app.getAppPath())
+          : {
+              kind: "ready" as const,
+              repoRoot: path.resolve(import.meta.dirname, "..", ".."),
+              env: process.env,
+            };
+      if (launch.kind === "error") {
+        return launch;
+      }
+
+      const { repoRoot, env } = launch;
+      return {
+        kind: "ready",
+        backend: {
+          checkFrontEndFresh: () => checkFrontEndFresh({ command: "uv", repoRoot, env }),
+          createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
+            new BackendSupervisor({
+              command: "uv",
+              args: buildBackendArgs({ port, dbPath }),
+              cwd: repoRoot,
+              env,
+              port,
+              logSink,
+              onUnexpectedExit,
+            }),
+        },
+      };
+    },
     createLoadingWindow: () => {
       const splash = new BrowserWindow({
         width: 360,
@@ -268,16 +297,6 @@ function runDesktopApp(): void {
     },
     createMainWindow: () => wrapMainWindow(createMainBrowserWindow(iconPath)),
     createLog: () => new RotatingLog({ logsDir: app.getPath("logs") }),
-    createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
-      new BackendSupervisor({
-        command: "uv",
-        args: buildBackendArgs({ port, dbPath }),
-        cwd: backend.repoRoot,
-        env: backend.env,
-        port,
-        logSink,
-        onUnexpectedExit,
-      }),
     fetchActiveJobs: (port) => fetchActiveJobs({ port }),
     confirmQuitDialog: async (
       content: ConfirmDialogContent,
@@ -359,7 +378,7 @@ function runDesktopApp(): void {
 
   void app
     .whenReady()
-    .then(async () => {
+    .then(() => {
       Menu.setApplicationMenu(
         Menu.buildFromTemplate(
           buildMenuTemplate({
@@ -402,16 +421,6 @@ function runDesktopApp(): void {
         saveMainWindowState();
         controller.handleSystemShutdown();
       });
-
-      if (process.platform === "darwin" && app.isPackaged) {
-        const launch = await prepareLocalLaunch(app.getAppPath());
-        if (launch.kind === "error") {
-          showStartupErrorBox(launch.dialog);
-          app.exit(1);
-          return;
-        }
-        backend = launch;
-      }
 
       return controller.onReady();
     })

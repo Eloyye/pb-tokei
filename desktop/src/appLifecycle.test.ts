@@ -5,6 +5,7 @@ import {
   type CreateSupervisorOptions,
   type DesktopController,
   type DesktopLifecycleDeps,
+  type ManagedBackend,
   type ManagedMainWindow,
   type ManagedSupervisor,
   type ManagedWindow,
@@ -242,6 +243,7 @@ interface HarnessOptions {
     options: SecondInstanceDbOptions,
   ) => Promise<SecondInstanceAction>;
   readonly checkPortFree?: (port: number) => Promise<PortCheckResult>;
+  readonly checkBackendPrerequisites?: () => Promise<StartupDialogContent | null>;
   readonly checkFrontEndFresh?: () => Promise<FrontEndCheckResult>;
   readonly onLoadingLoadUrl?: (url: string, win: FakeWindow) => Promise<void>;
   readonly onMainLoadUrl?: (url: string, win: FakeWindow) => Promise<void>;
@@ -301,6 +303,49 @@ function createHarness(options: HarnessOptions = {}) {
     }
   };
 
+  const backend: ManagedBackend = {
+    checkFrontEndFresh: async () => {
+      frontEndCheckCalls += 1;
+      events.push("checkFrontEndFresh");
+      if (options.checkFrontEndFresh) {
+        return options.checkFrontEndFresh();
+      }
+      return { kind: "ok" };
+    },
+    createSupervisor: (supervisorOptions): ManagedSupervisor => {
+      const index = supervisors.length;
+      const record: SupervisorRecord = {
+        index,
+        options: supervisorOptions,
+        startCalls: 0,
+        stopCalls: 0,
+      };
+      supervisors.push(record);
+      events.push("createSupervisor");
+      return {
+        start: () => {
+          record.startCalls += 1;
+          supervisorStartCalls += 1;
+          events.push("supervisor.start");
+          if (options.startSupervisor) {
+            return options.startSupervisor(index);
+          }
+          return Promise.resolve();
+        },
+        stop: () => {
+          record.stopCalls += 1;
+          supervisorStopCalls += 1;
+          events.push("supervisor.stop");
+          if (options.stopSupervisor) {
+            return options.stopSupervisor(index);
+          }
+          return Promise.resolve();
+        },
+        stderrTail: () => (options.stderrTail ? options.stderrTail() : stderrLines),
+      };
+    },
+  };
+
   const deps: DesktopLifecycleDeps = {
     argv: options.argv ?? ["electron", "."],
     cwd: options.cwd ?? "/tmp/pb-tokei-work",
@@ -319,13 +364,10 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return { available: true };
     },
-    checkFrontEndFresh: async () => {
-      frontEndCheckCalls += 1;
-      events.push("checkFrontEndFresh");
-      if (options.checkFrontEndFresh) {
-        return options.checkFrontEndFresh();
-      }
-      return { kind: "ok" };
+    prepareBackend: async () => {
+      events.push("prepareBackend");
+      const dialog = (await options.checkBackendPrerequisites?.()) ?? null;
+      return dialog === null ? { kind: "ready", backend } : { kind: "error", dialog };
     },
     createLoadingWindow: (): ManagedWindow => {
       events.push("createLoadingWindow");
@@ -360,38 +402,6 @@ function createHarness(options: HarnessOptions = {}) {
     createLog: () => {
       events.push("createLog");
       return log;
-    },
-    createSupervisor: (supervisorOptions): ManagedSupervisor => {
-      const index = supervisors.length;
-      const record: SupervisorRecord = {
-        index,
-        options: supervisorOptions,
-        startCalls: 0,
-        stopCalls: 0,
-      };
-      supervisors.push(record);
-      events.push("createSupervisor");
-      return {
-        start: () => {
-          record.startCalls += 1;
-          supervisorStartCalls += 1;
-          events.push("supervisor.start");
-          if (options.startSupervisor) {
-            return options.startSupervisor(index);
-          }
-          return Promise.resolve();
-        },
-        stop: () => {
-          record.stopCalls += 1;
-          supervisorStopCalls += 1;
-          events.push("supervisor.stop");
-          if (options.stopSupervisor) {
-            return options.stopSupervisor(index);
-          }
-          return Promise.resolve();
-        },
-        stderrTail: () => (options.stderrTail ? options.stderrTail() : stderrLines),
-      };
     },
     fetchActiveJobs: async (port) => {
       fetchJobsCalls += 1;
@@ -493,6 +503,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
       `checkPortFree:${DEFAULT_DESKTOP_PORT}`,
       "createLoadingWindow",
       "loadingWindow.loadURL",
+      "prepareBackend",
       "createLog",
       "checkFrontEndFresh",
       "createSupervisor",
@@ -525,6 +536,55 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.getFrontEndCheckCalls()).toBe(0);
     expect(harness.getSupervisorStartCalls()).toBe(0);
     expect(harness.getLoadingWindow()).toBeNull();
+  });
+
+  it("shows the splash while checking prerequisites and presents a startup error", async () => {
+    const checking = createDeferred();
+    const prerequisites = createDeferred<StartupDialogContent>();
+    const harness = createHarness({
+      checkBackendPrerequisites: () => {
+        checking.resolve();
+        return prerequisites.promise;
+      },
+    });
+    const startup = harness.getController().onReady();
+
+    await checking.promise;
+
+    expect(harness.getLoadingWindow()?.loadedUrls).toEqual([loadingWindowDataUrl()]);
+    expect(harness.getLoadingWindow()?.destroyed).toBe(false);
+
+    const dialog = { title: "Prerequisites missing", message: "Install uv.", detail: "" };
+    prerequisites.resolve(dialog);
+    await startup;
+
+    expect(harness.getLoadingWindow()?.destroyed).toBe(true);
+    expect(harness.errorDialogs).toEqual([dialog]);
+    expect(harness.getFrontEndCheckCalls()).toBe(0);
+    expect(harness.getSupervisorStartCalls()).toBe(0);
+    expect(harness.exitCodes).toEqual([1]);
+  });
+
+  it("does not start the backend when the splash closes during prerequisite checks", async () => {
+    const checking = createDeferred();
+    const prerequisites = createDeferred<null>();
+    const harness = createHarness({
+      checkBackendPrerequisites: () => {
+        checking.resolve();
+        return prerequisites.promise;
+      },
+    });
+    const startup = harness.getController().onReady();
+    await checking.promise;
+
+    harness.getLoadingWindow()?.close();
+    expect(await harness.waitForExit()).toBe(0);
+    prerequisites.resolve(null);
+    await startup;
+
+    expect(harness.getFrontEndCheckCalls()).toBe(0);
+    expect(harness.getSupervisorStartCalls()).toBe(0);
+    expect(harness.errorDialogs).toEqual([]);
   });
 
   it("closes splash, shows dev update dialog, and exits 1 when front end is stale", async () => {

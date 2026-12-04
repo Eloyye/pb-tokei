@@ -39,7 +39,29 @@ describe("prepareLocalLaunch", () => {
     fs.rmSync(temp, { recursive: true, force: true });
   });
 
-  it("uses the bundled checkout and recovers PATH despite noisy shell startup", async () => {
+  it("opens the checkout recorded by Forge from a separate packaged directory", async () => {
+    const stagingPath = path.join(temp, "package staging");
+    const tools = path.join(temp, "bin");
+    fs.mkdirSync(stagingPath);
+    installCommands(tools, COMMANDS);
+    const configUrl = new URL("../forge.config.mjs", import.meta.url);
+    const { default: forgeConfig } = await import(configUrl.href);
+    await forgeConfig.hooks.packageAfterCopy(forgeConfig, stagingPath, "", "darwin");
+
+    const launch = await prepareLocalLaunch(stagingPath, {
+      home,
+      shell: null,
+      env: { PATH: tools },
+      homebrewPaths: [],
+    });
+
+    expect(launch).toMatchObject({
+      kind: "ready",
+      repoRoot: path.resolve(import.meta.dirname, "../.."),
+    });
+  });
+
+  it("recovers PATH despite noisy shell startup and a non-zero exit after printing it", async () => {
     const tools = path.join(home, "custom tools");
     const shell = path.join(temp, "login-shell");
     installCommands(tools, COMMANDS);
@@ -51,6 +73,7 @@ export PATH="$HOME/custom tools:relative::/usr/bin"
 export SHELL_PROFILE_VAR=ignore-me
 /bin/sh -c "$2"
 printf 'goodbye from shell\\n'
+exit 1
 `,
       0o755,
     );
@@ -72,8 +95,9 @@ printf 'goodbye from shell\\n'
   });
 
   it("falls back to conventional tool locations if the shell cannot start", async () => {
+    const localBin = path.join(home, ".local", "bin");
     const homebrew = path.join(temp, "brew", "bin");
-    installCommands(path.join(home, ".local", "bin"), ["uv"]);
+    installCommands(localBin, ["uv"]);
     installCommands(homebrew, ["ffmpeg", "ffprobe", "yt-dlp"]);
 
     const launch = await prepareLocalLaunch(appPath, {
@@ -83,7 +107,33 @@ printf 'goodbye from shell\\n'
       homebrewPaths: [homebrew],
     });
 
-    expect(launch.kind).toBe("ready");
+    assert(launch.kind === "ready");
+    expect(launch.env.PATH?.split(path.delimiter)).toEqual(
+      expect.arrayContaining([localBin, homebrew]),
+    );
+  });
+
+  it.each([
+    ["exits", "exit 1"],
+    ["hangs", "exec /bin/sleep 60"],
+  ])("discards incomplete PATH output when the shell %s", async (_behavior, finish) => {
+    const fallback = path.join(temp, "bin");
+    const shell = path.join(temp, "login-shell");
+    const partialPath = path.join(home, "login-bin");
+    installCommands(fallback, COMMANDS);
+    writeFile(shell, `#!/bin/sh\nprintf '\\000%s\\n' "$HOME/login-bin"\n${finish}\n`, 0o755);
+
+    const launch = await prepareLocalLaunch(appPath, {
+      home,
+      shell,
+      env: { HOME: home, PATH: fallback },
+      homebrewPaths: [],
+      shellTimeoutMs: 250,
+    });
+
+    assert(launch.kind === "ready");
+    expect(launch.env.PATH?.split(path.delimiter)).toContain(fallback);
+    expect(launch.env.PATH?.split(path.delimiter)).not.toContain(partialPath);
   });
 
   it("reports unavailable or non-executable prerequisites", async () => {

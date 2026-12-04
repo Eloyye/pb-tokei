@@ -6,14 +6,15 @@ import type { StartupDialogContent } from "./startup.js";
 
 const REQUIRED_COMMANDS = ["uv", "ffmpeg", "ffprobe", "yt-dlp"];
 const CHECKOUT_FILES = ["pyproject.toml", "src/pb_tokei/annotate/frontend.py", "web/package.json"];
+// Shell startup and logout files can write to stdout. Bracket PATH with NUL markers.
 const PATH_COMMAND = "/usr/bin/printf '\\000'; /usr/bin/printenv PATH; /usr/bin/printf '\\000'";
-const SHELL_TIMEOUT_MS = 5000;
 
 interface LoginEnvironment {
   readonly shell: string | null;
   readonly home: string;
   readonly env: NodeJS.ProcessEnv;
   readonly homebrewPaths: readonly string[];
+  readonly shellTimeoutMs?: number;
 }
 
 type LocalLaunchResult =
@@ -48,7 +49,12 @@ function isExecutable(filePath: string): boolean {
   }
 }
 
-function readLoginPath({ shell, home, env }: LoginEnvironment): Promise<string> {
+function readLoginPath({
+  shell,
+  home,
+  env,
+  shellTimeoutMs = 5000,
+}: LoginEnvironment): Promise<string> {
   if (shell === null || !path.isAbsolute(shell)) {
     return Promise.resolve("");
   }
@@ -57,10 +63,10 @@ function readLoginPath({ shell, home, env }: LoginEnvironment): Promise<string> 
     const child = execFile(
       shell,
       ["-ilc", PATH_COMMAND],
-      { cwd: home, env, timeout: SHELL_TIMEOUT_MS, killSignal: "SIGKILL" },
+      { cwd: home, env, timeout: shellTimeoutMs, killSignal: "SIGKILL" },
       (_error, stdout) => {
-        const [, loginPath, suffix] = stdout.split("\0", 3);
-        resolve(suffix !== undefined ? (loginPath?.replace(/\n$/, "") ?? "") : "");
+        const framedPath = /\0([^\0]*)\0/.exec(stdout)?.[1];
+        resolve(framedPath?.replace(/\n$/, "") ?? "");
       },
     );
     child.stdin?.end();

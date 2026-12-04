@@ -1,12 +1,14 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
+const excludeNonRuntimeFiles = /^\/(?!(?:assets|dist|node_modules)(?:\/|$)|package\.json$)/;
+
 export default {
   packagerConfig: {
     name: "pb-tokei",
     asar: true,
     icon: "assets/icon",
-    ignore: [/^\/(?!(?:assets|dist|node_modules)(?:\/|$)|package\.json$)/],
+    ignore: [excludeNonRuntimeFiles],
   },
   makers: [],
   hooks: {
