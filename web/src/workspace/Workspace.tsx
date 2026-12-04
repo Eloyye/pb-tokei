@@ -243,6 +243,13 @@ interface MenuSelection {
   selection: Selection;
 }
 
+/** A cloud run waiting on the operator's confirmation. */
+interface PendingCloudTrack {
+  target: CloudTrackTarget;
+  /** Runs once the run is queued. */
+  onQueued?: () => void;
+}
+
 interface OpenMenu {
   workspace: WorkspaceName;
   target: ContextMenuTarget;
@@ -314,11 +321,7 @@ export function Workspace({
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const closeMenu = () => setMenu(null);
   const openSettings = useOpenSettings();
-  const [pendingCloudTrack, setPendingCloudTrack] = useState<{
-    target: CloudTrackTarget;
-    /** Runs once the confirmed run is queued. */
-    onQueued?: () => void;
-  } | null>(null);
+  const [pendingCloudTrack, setPendingCloudTrack] = useState<PendingCloudTrack | null>(null);
   const calibrating = workspace === "calibrate";
   const annotating = workspace === "annotate";
   const reviewing = workspace === "review";
@@ -496,13 +499,26 @@ export function Workspace({
         onCancel={playerTracking.cancelTracking}
       />
     ) : null;
-  const startTrackingTarget = (target: CloudTrackTarget, backend: ComputeBackend) =>
-    playerTracking.startTracking({
+  /** Queues the target and runs `onQueued` once it is queued; resolves to the error, if any. */
+  const startTrack = async (
+    target: CloudTrackTarget,
+    backend: ComputeBackend,
+    onQueued?: () => void,
+  ) => {
+    const error = await playerTracking.startTracking({
       task_kind: target.taskKind,
       segments: target.segments,
       priority_frame: target.priorityFrame,
       backend,
     });
+    if (error === null) onQueued?.();
+    return error;
+  };
+  /** Starts the target locally, or asks to confirm the cloud run first. */
+  const requestTrack = (target: CloudTrackTarget, backend: ComputeBackend, onQueued?: () => void) =>
+    backend === "cloud"
+      ? setPendingCloudTrack({ target, onQueued })
+      : void startTrack(target, backend, onQueued);
   const unmappedRanges = cameraMotion.motion?.unmapped_ranges ?? [];
   const unmappedHere = unmappedRangeAt(unmappedRanges, frame);
   const calibration = segment && calibrationAt(calibrations, segment.camera_view, frame);
@@ -1633,20 +1649,13 @@ export function Workspace({
                   tracking={playerTracking.status}
                   busy={playerTracking.queueBusy}
                   error={playerTracking.queueError}
-                  onTrack={(ballSegments, backend, onQueued) => {
-                    const target: CloudTrackTarget = {
-                      taskKind: "ball",
-                      segments: ballSegments,
-                      priorityFrame: frame,
-                    };
-                    if (backend === "cloud") {
-                      setPendingCloudTrack({ target, onQueued });
-                      return;
-                    }
-                    void startTrackingTarget(target, backend).then((error) => {
-                      if (error === null) onQueued();
-                    });
-                  }}
+                  onTrack={(ballSegments, backend, onQueued) =>
+                    requestTrack(
+                      { taskKind: "ball", segments: ballSegments, priorityFrame: frame },
+                      backend,
+                      onQueued,
+                    )
+                  }
                   onCancel={playerTracking.cancelTracking}
                   onReorder={playerTracking.reorderTracking}
                   onSeek={controls.seek}
@@ -1665,26 +1674,16 @@ export function Workspace({
                   queueBusy={playerTracking.queueBusy}
                   queueError={playerTracking.queueError}
                   onTrackAll={(backend) =>
-                    backend === "cloud"
-                      ? setPendingCloudTrack({
-                          target: {
-                            taskKind: "player_layer1",
-                            segments: null,
-                            priorityFrame: frame,
-                          },
-                        })
-                      : void playerTracking.startTracking({ priority_frame: frame, backend })
+                    requestTrack(
+                      { taskKind: "player_layer1", segments: null, priorityFrame: frame },
+                      backend,
+                    )
                   }
                   onTrack={(playSegment, backend) =>
-                    backend === "cloud"
-                      ? setPendingCloudTrack({
-                          target: {
-                            taskKind: "player_layer1",
-                            segments: [playSegment],
-                            priorityFrame: null,
-                          },
-                        })
-                      : void playerTracking.startTracking({ segments: [playSegment], backend })
+                    requestTrack(
+                      { taskKind: "player_layer1", segments: [playSegment], priorityFrame: null },
+                      backend,
+                    )
                   }
                   onCancelTrack={playerTracking.cancelTracking}
                   onReorderTrack={playerTracking.reorderTracking}
@@ -1932,11 +1931,9 @@ export function Workspace({
         <CloudTrackConfirmDialog
           matchId={match.id}
           target={pendingCloudTrack.target}
-          onConfirm={async () => {
-            const error = await startTrackingTarget(pendingCloudTrack.target, "cloud");
-            if (error === null) pendingCloudTrack.onQueued?.();
-            return error;
-          }}
+          onConfirm={() =>
+            startTrack(pendingCloudTrack.target, "cloud", pendingCloudTrack.onQueued)
+          }
           onOpenSettings={() => openSettings("cloud-gpu")}
           onClose={() => setPendingCloudTrack(null)}
         />

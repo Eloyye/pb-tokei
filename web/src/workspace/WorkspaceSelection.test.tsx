@@ -2938,6 +2938,8 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     expect(apiMocks.estimateCloudPlayerTracking).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull();
     expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
+      task_kind: "player_layer1",
+      segments: null,
       priority_frame: 0,
       backend: "local",
     });
@@ -3059,6 +3061,27 @@ describe("Calibrate Ball tab", () => {
     opposite_end_flip_y_ft: 2,
   };
 
+  const ballEstimate: CloudBatchEstimate = {
+    task_kind: "ball",
+    gpu: "L4",
+    segment_count: 2,
+    skipped_segments: 0,
+    frames: 600,
+    gpu_seconds_per_frame: 0.01,
+    basis: "fixed",
+    sample_count: 0,
+    min_samples_for_median: 5,
+    cold_start_seconds: 25,
+    compute_gpu_seconds: 6,
+    estimated_gpu_seconds: 31,
+    price_per_second_usd: 0.000222,
+    estimated_cost_usd: 0.0069,
+    estimated_wall_seconds: 31,
+    max_batch_cost_usd: 2,
+    refused: false,
+    refusal_reason: null,
+  };
+
   beforeEach(() => {
     apiMocks.getPlaySegments.mockResolvedValue([first, sideline, third, done]);
     apiMocks.getPlayerTracking.mockResolvedValue(status);
@@ -3105,27 +3128,54 @@ describe("Calibrate Ball tab", () => {
     ).toBe(false);
   });
 
-  it("asks for one cloud confirmation for the whole selection", async () => {
-    apiMocks.estimateCloudPlayerTracking.mockResolvedValue({
-      task_kind: "ball",
-      gpu: "L4",
-      segment_count: 2,
-      skipped_segments: 0,
-      frames: 600,
-      gpu_seconds_per_frame: 0.01,
-      basis: "fixed",
-      sample_count: 0,
-      min_samples_for_median: 5,
-      cold_start_seconds: 25,
-      compute_gpu_seconds: 6,
-      estimated_gpu_seconds: 31,
-      price_per_second_usd: 0.000222,
-      estimated_cost_usd: 0.0069,
-      estimated_wall_seconds: 31,
-      max_batch_cost_usd: 2,
-      refused: false,
-      refusal_reason: null,
+  it("keeps the selection when tracking it fails", async () => {
+    apiMocks.trackPlayers.mockRejectedValue(new Error("Tracking queue is full"));
+    const { panel } = await openBallTab();
+
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 601–900" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+
+    expect((await panel.findByRole("alert")).textContent).toBe("Tracking queue is full");
+    expect(apiMocks.trackPlayers).toHaveBeenCalledOnce();
+    expect(
+      panel.getByRole<HTMLButtonElement>("button", { name: "Track selected (2)" }).disabled,
+    ).toBe(false);
+    for (const name of ["Select Main View · 0–300", "Select Main View · 601–900"]) {
+      expect(panel.getByRole<HTMLInputElement>("checkbox", { name }).checked).toBe(true);
+    }
+  });
+
+  it("keeps the selection when the confirmed cloud run fails", async () => {
+    apiMocks.estimateCloudPlayerTracking.mockResolvedValue(ballEstimate);
+    apiMocks.trackPlayers.mockRejectedValue(new Error("Modal is unreachable"));
+    const { panel } = await openBallTab();
+    fireEvent.change(panel.getByRole("combobox", { name: "Compute Backend" }), {
+      target: { value: "cloud" },
     });
+
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 601–900" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Track ball on cloud" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Track on cloud" }));
+
+    expect((await dialog.findByRole("alert")).textContent).toBe("Modal is unreachable");
+    expect((await panel.findByRole("alert")).textContent).toBe("Modal is unreachable");
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Track ball on cloud" })).toBeNull(),
+    );
+    expect(
+      panel.getByRole<HTMLButtonElement>("button", { name: "Track selected (2)" }).disabled,
+    ).toBe(false);
+    for (const name of ["Select Main View · 0–300", "Select Main View · 601–900"]) {
+      expect(panel.getByRole<HTMLInputElement>("checkbox", { name }).checked).toBe(true);
+    }
+  });
+
+  it("asks for one cloud confirmation for the whole selection", async () => {
+    apiMocks.estimateCloudPlayerTracking.mockResolvedValue(ballEstimate);
     const { panel } = await openBallTab();
     fireEvent.change(panel.getByRole("combobox", { name: "Compute Backend" }), {
       target: { value: "cloud" },
