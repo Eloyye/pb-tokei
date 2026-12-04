@@ -65,13 +65,8 @@ from pb_tokei.rally_log import (
     Zone,
 )
 from pb_tokei.vision_tasks.platform import ComputeBackend
-from pb_tokei.vision_tasks.player_layer1 import (
-    DETECTOR,
-    POSE,
-    sample_frames_for_segment,
-    shared_backend,
-)
-from pb_tokei.vision_tasks.request import TaskKind
+from pb_tokei.vision_tasks.player_layer1 import DETECTOR, POSE, shared_backend
+from pb_tokei.vision_tasks.request import TaskKind, sample_frames_for_segment
 from pb_tokei.vision_tasks.worker import run_vision_task
 
 MAX_PLAYER_FRAME_WINDOW = 2_000

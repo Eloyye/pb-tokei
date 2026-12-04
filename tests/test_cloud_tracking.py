@@ -55,13 +55,8 @@ from pb_tokei.player_vision import PlayerTrackingError, RawDetection
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, new_id
 from pb_tokei.state import state_dir
 from pb_tokei.vision_tasks.platform import ComputeBackend, JobState, JobStatus, ObjectStore
-from pb_tokei.vision_tasks.player_layer1 import (
-    DETECTOR,
-    PAYLOAD_VERSION,
-    POSE,
-    sample_frames_for_segment,
-)
-from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
+from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
+from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest, sample_frames_for_segment
 from pb_tokei.vision_tasks.stored import WorkerVersion, result_key, worker_version
 from pb_tokei.vision_tasks.worker import run_vision_task
 

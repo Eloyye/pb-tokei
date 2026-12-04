@@ -66,8 +66,8 @@ from pb_tokei.rally_log import (
     new_id,
     observed,
 )
-from pb_tokei.vision_tasks.player_layer1 import SegmentDetections, sample_frames_for_segment
-from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.player_layer1 import SegmentDetections
+from pb_tokei.vision_tasks.request import VisionTaskRequest, sample_frames_for_segment
 
 LOCAL = "http://127.0.0.1"
 

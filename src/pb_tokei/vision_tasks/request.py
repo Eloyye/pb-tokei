@@ -12,6 +12,22 @@ class TaskKind(StrEnum):
     PLAYER_LAYER1 = "player_layer1"
 
 
+class InvalidPayloadError(ValueError):
+    """Raised when bytes are not a Task Kind's payload for the request that should key them."""
+
+
+def sample_frames_for_segment(start_frame: int, end_frame: int, stride: int) -> tuple[int, ...]:
+    """Frames sampled in `[start_frame, end_frame]` at `stride`, always including both endpoints."""
+    if start_frame < 0 or end_frame < start_frame:
+        raise ValueError(f"Invalid segment range: {start_frame}-{end_frame}")
+    if stride < 1:
+        raise ValueError(f"Detection stride must be >= 1: {stride}")
+    frames = list(range(start_frame, end_frame + 1, stride))
+    if frames[-1] != end_frame:
+        frames.append(end_frame)
+    return tuple(frames)
+
+
 @dataclass(frozen=True)
 class VisionTaskRequest:
     """One Vision Task over Play Segment frames `[start_frame, end_frame]` (absolute frames).
@@ -38,6 +54,10 @@ class VisionTaskRequest:
             )
         if self.stride < 1:
             raise ValueError(f"Vision Task stride must be >= 1: {self.stride}")
+
+    def sample_frames(self) -> tuple[int, ...]:
+        """The frames the Task Kind runs on: every `stride`-th frame and both endpoints."""
+        return sample_frames_for_segment(self.start_frame, self.end_frame, self.stride)
 
     def to_json(self) -> dict[str, Any]:
         """The request as JSON-compatible values, to send to a `cloud` worker."""

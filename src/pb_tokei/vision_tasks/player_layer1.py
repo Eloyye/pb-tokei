@@ -18,21 +18,20 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 from pb_tokei.player_vision import (
     APPEARANCE_DIM,
     DeviceKind,
     DevicePreference,
-    PlayerTrackingError,
     RawDetection,
     TorchVisionBackend,
     VisionBackend,
     raise_if_cancelled,
     select_device,
 )
-from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
+from pb_tokei.vision_tasks.frames import read_frames
+from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
 PAYLOAD_VERSION = 1
 """Bump whenever the payload layout changes, so payloads in the old layout are rejected."""
@@ -41,22 +40,6 @@ DETECTOR = "detector"
 POSE = "pose"
 
 _BATCH_SIZE = 16
-
-
-class InvalidPayloadError(ValueError):
-    """Raised when bytes are not a `player_layer1` payload for the request that should key them."""
-
-
-def sample_frames_for_segment(start_frame: int, end_frame: int, stride: int) -> tuple[int, ...]:
-    """Frames sampled in `[start_frame, end_frame]` at `stride`, always including both endpoints."""
-    if start_frame < 0 or end_frame < start_frame:
-        raise ValueError(f"Invalid segment range: {start_frame}-{end_frame}")
-    if stride < 1:
-        raise ValueError(f"Detection stride must be >= 1: {stride}")
-    frames = list(range(start_frame, end_frame + 1, stride))
-    if frames[-1] != end_frame:
-        frames.append(end_frame)
-    return tuple(frames)
 
 
 @dataclass(frozen=True)
@@ -171,23 +154,10 @@ def extract(
 ) -> SegmentDetections:
     """Decodes every frame of the request's range from `video_path` and runs `backend` on the
     sampled ones. Fewer decoded frames than the range holds is an error, never a shift."""
-    raise_if_cancelled(cancel)
-    if not video_path.is_file():
-        raise PlayerTrackingError(f"Source video not found: {video_path}")
-
-    samples = sample_frames_for_segment(request.start_frame, request.end_frame, request.stride)
-    sample_set = set(samples)
-    expected = request.end_frame - request.start_frame + 1
-
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        cap.release()
-        raise PlayerTrackingError(f"Could not open video for Player Tracking: {video_path}")
-
+    samples = request.sample_frames()
     detections_by_frame: dict[int, tuple[RawDetection, ...]] = {}
     batch_frames: list[int] = []
     batch_imgs: list[np.ndarray] = []
-    decoded = 0
 
     def flush_batch() -> None:
         if not batch_imgs:
@@ -201,32 +171,13 @@ def extract(
         if on_progress is not None:
             on_progress(len(detections_by_frame), len(samples))
 
-    try:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, request.start_frame - request.frame_offset)
-        for frame_num in range(request.start_frame, request.end_frame + 1):
-            raise_if_cancelled(cancel)
-            if frame_num in sample_set:
-                ok, frame_bgr = cap.read()
-                if not ok or frame_bgr is None:
-                    break
-                batch_frames.append(frame_num)
-                batch_imgs.append(frame_bgr)
-                if len(batch_imgs) >= batch_size:
-                    flush_batch()
-            elif not cap.grab():
-                break
-            decoded += 1
-        if decoded == expected:
+    # `read_frames` raises on a short read before the loop ends, so the last batch never runs.
+    for frame_num, frame_bgr in read_frames(request, video_path, set(samples), cancel):
+        batch_frames.append(frame_num)
+        batch_imgs.append(frame_bgr)
+        if len(batch_imgs) >= batch_size:
             flush_batch()
-    finally:
-        cap.release()
-
-    if decoded != expected:
-        raise PlayerTrackingError(
-            f"Video ended early or failed to decode: got {decoded} of {expected} frames of "
-            f"Play Segment {request.start_frame}-{request.end_frame} from {video_path}, "
-            f"whose first frame is frame {request.frame_offset}"
-        )
+    flush_batch()
     return SegmentDetections(
         start_frame=request.start_frame,
         end_frame=request.end_frame,
@@ -315,10 +266,7 @@ def decode_payload(request: VisionTaskRequest, data: bytes) -> SegmentDetections
 
     if meta != _meta(request):
         raise InvalidPayloadError(f"Payload is for {meta}, not {_meta(request)}")
-    expected_samples = sample_frames_for_segment(
-        request.start_frame, request.end_frame, request.stride
-    )
-    if sample_frames != expected_samples or offsets.shape != (len(sample_frames) + 1,):
+    if sample_frames != request.sample_frames() or offsets.shape != (len(sample_frames) + 1,):
         raise InvalidPayloadError("Payload sample frames do not match the request")
     n = len(boxes)
     if (

@@ -39,11 +39,8 @@ from pb_tokei.rally_log import (
 )
 from pb_tokei.roster import match_write_lock, parse_roster, set_up_match
 from pb_tokei.state import read_last_rally_log
-from pb_tokei.vision_tasks.player_layer1 import (
-    SegmentDetections,
-    encode_payload,
-    sample_frames_for_segment,
-)
+from pb_tokei.vision_tasks.player_layer1 import SegmentDetections, encode_payload
+from pb_tokei.vision_tasks.request import sample_frames_for_segment
 
 URL = "https://www.youtube.com/watch?v=abc123"
 VIDEO_BYTES = bytes(range(256)) * 40

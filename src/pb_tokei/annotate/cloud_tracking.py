@@ -28,15 +28,8 @@ from pb_tokei.player_tracking import PlayerTrackingCache
 from pb_tokei.player_vision import PlayerTrackingCancelledError
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment
 from pb_tokei.vision_tasks.platform import ComputePlatform, JobState, JobStatus, ObjectStore
-from pb_tokei.vision_tasks.player_layer1 import (
-    DETECTOR,
-    PAYLOAD_VERSION,
-    POSE,
-    InvalidPayloadError,
-    decode_payload,
-    sample_frames_for_segment,
-)
-from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE, decode_payload
+from pb_tokei.vision_tasks.request import InvalidPayloadError, VisionTaskRequest
 from pb_tokei.vision_tasks.stored import WorkerVersion, result_key
 
 MAX_CLOUD_ITEMS = 4
@@ -370,11 +363,7 @@ class CloudDispatcher:
             and math.isfinite(status.metrics.gpu_seconds)
             and status.metrics.gpu_seconds > 0
         ):
-            frames = len(
-                sample_frames_for_segment(
-                    job_request.start_frame, job_request.end_frame, job_request.stride
-                )
-            )
+            frames = len(job_request.sample_frames())
             device = (
                 status.metrics.device.strip()
                 if status.metrics.device and status.metrics.device.strip()

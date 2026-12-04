@@ -76,14 +76,16 @@ from pb_tokei.rally_log import (
     zone_for_point,
 )
 from pb_tokei.vision_tasks.player_layer1 import (
-    InvalidPayloadError,
     SegmentDetections,
     decode_payload,
     player_layer1_request,
-    sample_frames_for_segment,
     shared_backend,
 )
-from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.request import (
+    InvalidPayloadError,
+    VisionTaskRequest,
+    sample_frames_for_segment,
+)
 from pb_tokei.vision_tasks.worker import cache_key as layer1_cache_key
 from pb_tokei.vision_tasks.worker import run_vision_task
 

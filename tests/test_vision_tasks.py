@@ -24,16 +24,18 @@ from pb_tokei.vision_tasks.platform import (
     ObjectStore,
 )
 from pb_tokei.vision_tasks.player_layer1 import (
-    InvalidPayloadError,
     SegmentDetections,
     cache_key,
     decode_payload,
     encode_payload,
     player_layer1_request,
-    sample_frames_for_segment,
     shared_backend,
 )
-from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.request import (
+    InvalidPayloadError,
+    VisionTaskRequest,
+    sample_frames_for_segment,
+)
 from pb_tokei.vision_tasks.stored import StoredTaskResult, result_key, run_stored_task
 from pb_tokei.vision_tasks.worker import run_vision_task
 
