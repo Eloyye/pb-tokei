@@ -69,7 +69,7 @@ class CloudCancelError(RuntimeError):
 
 
 class CloudStoppedError(Exception):
-    """Polling stopped for a Rally Log switch. The job keeps running and stays saved."""
+    """The Rally Log is closing. A submitted job keeps running and stays saved."""
 
 
 class ClipUploader(Protocol):
@@ -212,7 +212,7 @@ class CloudWork(Protocol):
     phase: CloudPhase | None
     stopped: bool
     cancel: threading.Event
-    wake: threading.Event
+    interrupt: threading.Event
 
 
 @dataclass(frozen=True)
@@ -311,7 +311,7 @@ class CloudDispatcher:
         Raises `CloudStoppedError` when polling stops for a Rally Log switch, and
         `CloudCancelError` when a cancel was not confirmed.
         """
-        if item.job is None and item.cancel.is_set():
+        if item.job is None and item.interrupt.is_set():
             return CloudItemResult(None)
         if item.video_sha256 is None:
             item.video_sha256 = convert.video_sha256(item.video_path)
@@ -413,13 +413,15 @@ class CloudDispatcher:
                 segment.start_frame,
                 segment.end_frame,
                 self._cache.cache_dir / "clips",
-                cancel=item.cancel,
+                cancel=item.interrupt,
             )
             # The clip is in the store now. Keep only the cache, not a copy of the footage.
             clip.path.unlink(missing_ok=True)
             video_key, frame_offset = clip.key, clip.frame_offset
         if item.cancel.is_set():
             raise PlayerTrackingCancelledError("Player Tracking job was cancelled")
+        if item.stopped:
+            raise CloudStoppedError
         request = replace(request, frame_offset=frame_offset)
         job_id = cloud.platform.submit(request, video_key)
         job = SavedCloudJob(
@@ -468,7 +470,7 @@ class CloudDispatcher:
                     return status
                 if status.state is JobState.RUNNING:
                     self._set(item, phase=CloudPhase.RUNNING)
-            item.wake.wait(self._poll_seconds)
+            item.interrupt.wait(self._poll_seconds)
 
     def _cancel(self, cloud: CloudServices, job: SavedCloudJob) -> None:
         """Cancels the job and drops it. If the platform does not confirm, the job stays saved,

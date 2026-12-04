@@ -154,6 +154,7 @@ class Uploads:
         self.started: list[int] = []
         self.hold = False
         self.release = threading.Event()
+        self.interrupted = threading.Event()
 
     def __call__(
         self,
@@ -168,6 +169,7 @@ class Uploads:
         self.started.append(start_frame)
         while self.hold and not self.release.is_set():
             if cancel is not None and cancel.is_set():
+                self.interrupted.set()
                 raise UploadCancelledError("upload cancelled")
             time.sleep(0.005)
         key = clip_key(video_sha256(video), start_frame, end_frame)
@@ -367,7 +369,7 @@ def test_restart_resumes_saved_jobs_and_never_submits_them_twice(tmp_path: Path)
     h.service.close()
     assert h.platform.cancelled == []
     assert set(h.platform.states()) == {JobState.RUNNING}
-    assert h.saved_jobs() == ["job-1", "job-2", "job-3", "job-4"]
+    assert sorted(h.saved_jobs()) == ["job-1", "job-2", "job-3", "job-4"]
     assert not h.tracked(h.segments[4])
 
     h.service = h.new_service()
@@ -383,6 +385,62 @@ def test_restart_resumes_saved_jobs_and_never_submits_them_twice(tmp_path: Path)
     assert h.saved_jobs() == []
     assert sorted(h.uploads.started) == [0, 15, 30, 45]
     h.service.close()
+
+
+@pytest.mark.parametrize("stage", ["submit", "save"])
+def test_close_keeps_a_cloud_job_being_recorded_for_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    h = Harness(tmp_path)
+    paused = threading.Event()
+    release = threading.Event()
+
+    def pause() -> None:
+        paused.set()
+        assert release.wait(timeout=10)
+
+    if stage == "submit":
+        submit = h.platform.submit
+
+        def submit_then_pause(request: VisionTaskRequest, video_key: str) -> str:
+            job_id = submit(request, video_key)
+            pause()
+            return job_id
+
+        monkeypatch.setattr(h.platform, "submit", submit_then_pause)
+    else:
+        add = CloudJobLog.add
+
+        def save_then_pause(log: CloudJobLog, job: SavedCloudJob) -> None:
+            add(log, job)
+            pause()
+
+        monkeypatch.setattr(CloudJobLog, "add", save_then_pause)
+
+    closer = threading.Thread(target=h.service.close)
+    try:
+        h.track(h.segments[:1])
+        assert paused.wait(timeout=5)
+        h.platform.advance()
+
+        h.uploads.hold = True
+        h.track(h.segments[1:2])
+        wait_for(lambda: len(h.uploads.started) == 2)
+
+        closer.start()
+        assert h.uploads.interrupted.wait(timeout=5)
+    finally:
+        release.set()
+        if closer.ident is None:
+            h.service.close()
+        else:
+            closer.join(timeout=5)
+
+    assert not closer.is_alive()
+    assert h.platform.submitted == 1
+    assert h.platform.cancelled == []
+    assert h.platform.state("job-1") is JobState.RUNNING
+    assert h.saved_jobs() == ["job-1"]
 
 
 def test_restart_after_a_lost_poll_resumes_from_the_saved_job(tmp_path: Path) -> None:
