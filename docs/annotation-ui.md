@@ -66,19 +66,31 @@ The setting updates the root font size live and applies on load before the app m
 
 ## Workspaces
 
-The workspace tabs are how the operator switches jobs. All three tabs use the same frame.
+The workspace tabs are how the operator switches jobs. Calibrate, Annotate and Review use the same frame. **Label ball** has its own layout (see [Label ball](#label-ball)).
 
 | Workspace | Right column in the default layout | Timeline | Notes |
 |---|---|---|---|
 | **Calibrate** (#10, #11, #51) | Two tabs: **Landmarks** and **Players**. Under **Landmarks**: the Calibration in effect at the playhead (mini court, 12-Landmark checklist with leave-one-out errors in feet, Camera Motion status and clickable unmapped ranges with one-click re-anchoring), then every Calibration of each Camera View (click to seek, × to delete, **Use here**). Under **Players**: a shared Player Tracking queue with each Play Segment’s state, Compute Backend (Local or Cloud), active compute device, and progress. **Run on** picks the Compute Backend for the queue actions and is kept in Settings; Local is the default, and on Cloud the actions read **+ Track on cloud** and **Track all untracked on cloud**. Before a cloud batch queues, the app shows the estimated cost and wall-clock time for confirmation. If the estimate exceeds the per-batch limit in **Settings > Cloud GPU**, the server refuses the batch with no one-click override. See [Cloud GPU spending guardrails](cloud-gpu.md#spending-guardrails). A cloud item shows its phase (Uploading, Submitted, Running, Fetching), runs alongside the local item, up to 4 at once, and resumes after a server restart without being submitted again (see [ADR 0019](adr/0019-vision-tasks-may-run-on-a-serverless-gpu.md)). Use **+ Track**, **Track all untracked**, or **× Cancel**, which works in every phase. Drag waiting Play Segments or use **↑**, **↓**, and **Move to front** to reorder them among items on the same Compute Backend; 4-Player checklist showing Zone, Settled, certainty, and active selection; 1-click **Swap A**, **Swap B**, and **Swap ends** buttons acting from the playhead forward; interactive Court diagram preview; and clickable lists of anchors and end changes (click to seek, × to delete) | Segments track editable (with amber hatching on unmapped Camera Motion ranges); Issues track shows clickable amber bars for unmapped ranges; Rallies and Shots dimmed | Under **Landmarks**: Landmarks are clicked on the Monitor with a 4× magnifier and lens-corrected court template; `Tab` skips, `V` marks not visible, `C` confirms carried-over clicks, `X` clears, `N` starts a new Calibration. Under **Players**: detected person boxes, foot dots, and Player labels render over the Monitor for 1-click/1-drag anchoring (see [Player positions and anchoring](#player-positions-and-anchoring)). Play Segment keys (`Shift+I`/`Shift+O`, `⌘K`, `1`/`2`, `Backspace`, `Esc`, and edge drags) work on both tabs. |
 | **Annotate** (#11, #12, Gold) | Court diagram (the selected Shot's recorded positions, or live tracked Players when no Shot is selected) + Inspector | All tracks | Monitor header includes a toggleable **Players** overlay (boxes, foot dots, labels) plus quick **Swap A**, **Swap B**, and **Swap ends** controls; parked on the selected Shot's contact, Swap A / Swap B also swap those teammates on that Shot. A whole Game is entered with the keyboard (see [Keymap](#keymap)), apart from landing clicks on the Monitor or Court diagram. `Enter` marks the Rally Done. |
 | **Review** (#30, Assisted) | Court + Inspector | All tracks; Shot markers with low-confidence fields get an amber dot | Low-confidence fields get an amber outline and a percentage. `N`/`Shift+N` move between them. `Enter` accepts the Rally. Threshold slider in the status bar. |
+| **Label ball** (#248) | Ball labels panel: the playhead frame's proposal, label and source; Label Clips with `labelled/total`, a finished mark and × to delete; Main View Play Segments, marked ball tracked or not (click to seek); and the key legend | None | Labels the ball frame by frame on Main View Play Segments, pre-filled with the cached ball points. `Shift+I` / `Shift+O` set a Label Clip's start and end at the playhead, `A` accepts what's shown, a click places the ball, `O` marks occluded, `X` marks absent, `Backspace` clears, and `N` jumps to the next unlabelled frame. Refused on a Gold Set Match. |
 
 Each key's meaning is set by the workspace. If a binding conflicts with another action in the same workspace, Settings offers **Replace** to unbind the other action or **Cancel** to keep the existing bindings.
 
 In Calibrate, **Split Play Segment at playhead** (`⌘K` or `Ctrl+K`) ends the first Play Segment on the previous frame and starts the second on the playhead frame. Both keep the original Camera View. The edit autosaves and `⌘Z` undoes it in one step. Calibrate automatically rebuilds missing Camera Motion. Use **+ Track** on either half or **Track all untracked** in the Players tab. If a Calibration fit fails to reload, select **Retry Calibration fits** in the status bar. A split works from the frame after the start through the last frame. If the command is unavailable, the status bar explains why.
 
 Annotate and Review share the saved panel swap. In the small slot, the Monitor shows timecode in its header and keeps its playback controls. In Annotate it also keeps **Players**, **Swap A**, **Swap B**, and **Swap ends**. Click it to bring the focus outline to the Monitor.
+
+## Label ball
+
+Label ball makes training and test data for the ball model. It is not part of annotating a Match, so it records no operator time and doesn't count toward the Operator Time Ratio. A Match in the Gold Set shows a refusal instead, because the Gold Set only measures the system.
+
+- **Label Clips.** `Shift+I` marks a Label Clip's start at the playhead and `Shift+O` its end, which adds the clip. A clip lies inside one Main View Play Segment, never overlaps another, and is at most 3,600 frames (a minute). It is finished once every frame in it has a label, and only finished clips are exported (`pb-tokei ball-labels export`).
+- **Proposals.** The ball model's cached point shows as a hollow ring. A Play Segment that hasn't been ball-tracked shows no detection on every frame.
+- **Labels.** Each frame is `visible` with a point, `occluded` with an optional estimated point, or `absent`. The label shows as a solid marker: green when visible, a dashed amber ring when occluded. `NO BALL` marks an absent frame.
+- **Keys.** These are fixed and listed in the panel. `A` accepts what's shown (the existing label, else the proposal, else absent where the model found nothing) and moves to the next frame. A click on the Monitor places a visible point. `O` marks occluded, keeping the point on screen as the estimate, and moves on. `X` marks absent and moves on. Moving on stops at the clip's last frame. `Backspace` clears the frame's label. `N` jumps to the next unlabelled frame in the clip. `←` / `→`, `Space` and `/` work as in the other workspaces.
+- **Source.** A label equal to the proposal (visible at the proposed point, or absent where the model found nothing) is `confirmed`. Anything else is `changed`. Each label keeps the proposal it was made from, so the stand-in model's error rate can be measured.
+- **Saving.** Labels autosave to `ball_labels.sqlite` beside the Rally Log, keyed by the converted video's sha256 and the frame. A ball `METHOD_VERSION` bump never touches them. `⌘Z` / `⇧⌘Z` undo and redo, and each undo saves too.
 
 ## Home
 
@@ -112,7 +124,7 @@ The resume point is the first unfinished Rally in Game and Rally number order, i
 
 ## Operator time
 
-The clock starts idle in Calibrate, Annotate, or Review when the video is ready. It tracks keyboard presses, pointer presses, scrolling, and form input in a focused, visible Match window. Pointer movement and playback alone leave the clock idle. The clock stays idle on Home, on New Match, and while footage is fetching or unavailable.
+The clock starts idle in Calibrate, Annotate, or Review when the video is ready. Label ball has no clock. It tracks keyboard presses, pointer presses, scrolling, and form input in a focused, visible Match window. Pointer movement and playback alone leave the clock idle. The clock stays idle on Home, on New Match, and while footage is fetching or unavailable.
 
 The Active display ticks after the first deliberate input. Each subsequent input within two minutes commits the time since the previous input. Two minutes of inactivity, a hidden tab, lost window focus, or leaving the workspace pauses the clock and removes the uncommitted interval. The next input starts a fresh interval. Changing workspace starts a new session and carries forward the Match's totals.
 
@@ -382,6 +394,8 @@ This is the Annotate and Review keymap. **Today** marks the inputs that work in 
 | Next / previous low-confidence field (Review) | `N` / `Shift+N` | planned (in Calibrate, `N` starts a new Calibration) |
 | Undo / redo (Rally Log, anchors and Team ends alike) | `⌘Z` / `⇧⌘Z` | ✓ in all workspaces |
 | Shortcut sheet | `?` | ✓ |
+
+Label ball has its own fixed keys, listed under [Label ball](#label-ball). Its `O`, `X`, `N` and `Backspace` act on ball labels there.
 
 Premiere's `J/K/L` shuttle is deliberately left out: `L` is Lob, and `Space` plus `[ ]` cover shuttling. Premiere's `I`/`O` move to `Shift+I`/`Shift+O` because `O` is Overhead.
 
