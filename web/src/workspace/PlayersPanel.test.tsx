@@ -260,6 +260,7 @@ describe("PlayersPanel", () => {
         queueBusy={false}
         queueError={null}
         onTrackAll={onTrackAll}
+        onTrackBall={vi.fn<() => void>()}
         onTrack={onTrack}
         onCancelTrack={vi.fn<(id: string) => void>()}
         onReorderTrack={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}

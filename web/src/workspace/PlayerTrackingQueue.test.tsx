@@ -87,6 +87,7 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
     busy: false,
     error: null,
     onTrackAll: vi.fn<() => void>(),
+    onTrackBall: vi.fn<() => void>(),
     onTrack: vi.fn<(segment: PlaySegment) => void>(),
     onCancel,
     onReorder,
@@ -200,6 +201,7 @@ it("shows other Matches ahead of the first item for this Match", () => {
       busy={false}
       error={null}
       onTrackAll={vi.fn<() => void>()}
+      onTrackBall={vi.fn<() => void>()}
       onTrack={vi.fn<(segment: PlaySegment) => void>()}
       onCancel={vi.fn<(id: string) => void>()}
       onReorder={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
@@ -215,6 +217,7 @@ const queueProps = (tracking: PlayerTrackingOut) => ({
   busy: false,
   error: null,
   onTrackAll: vi.fn<(backend: ComputeBackend) => void>(),
+  onTrackBall: vi.fn<(backend: ComputeBackend) => void>(),
   onTrack: vi.fn<(segment: PlaySegment, backend: ComputeBackend) => void>(),
   onCancel: vi.fn<(id: string) => void>(),
   onReorder: vi.fn<(id: string, order: ReorderTrackingIn) => void>(),
@@ -338,4 +341,57 @@ it("shows each item's backend and cloud phase, numbering each backend's waiting 
   expect(
     screen.getByRole<HTMLButtonElement>("button", { name: "Move Main View · 50–59 up" }).disabled,
   ).toBe(true);
+});
+
+const ballItem = (id: string, status: "queued" | "running", matchId = "match-1") => ({
+  start_frame: 10,
+  end_frame: 19,
+  camera_view: "main" as const,
+  id,
+  match_id: matchId,
+  task_kind: "ball" as const,
+  status,
+  backend: "local" as const,
+  phase: null,
+});
+
+it("tracks the ball on the chosen Compute Backend and lists this Match's ball items", () => {
+  const tracking: PlayerTrackingOut = {
+    ...idle([span(10, "pending", null), span(20, "pending", null)]),
+    ball_tracked_segments: 0,
+    ball_segments: 2,
+  };
+  const props = queueProps(tracking);
+  const { rerender } = render(<PlayerTrackingQueue {...props} />);
+
+  expect(screen.getByText("Ball 0/2 tracked")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Track ball" }));
+  expect(props.onTrackBall.mock.calls).toEqual([["local"]]);
+  expect(screen.queryByRole("list", { name: "Ball tracking items" })).toBeNull();
+
+  const queued: PlayerTrackingOut = {
+    ...tracking,
+    status: "tracking",
+    ball_tracked_segments: 1,
+    queue: [ballItem("ball-1", "running"), ballItem("ball-other", "queued", "match-2")],
+  };
+  rerender(<PlayerTrackingQueue {...props} tracking={queued} />);
+  const rows = within(screen.getByRole("list", { name: "Ball tracking items" })).getAllByRole(
+    "listitem",
+  );
+  expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual([
+    "Ball · Main View · 10–19",
+  ]);
+  expect(screen.getByText("Ball 1/2 tracked")).toBeTruthy();
+  // Every Main View Play Segment is tracked or queued.
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Track ball" }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel Ball · Main View · 10–19" }));
+  expect(props.onCancel.mock.calls).toEqual([["ball-1"]]);
+
+  act(() => setComputeBackend("cloud"));
+  rerender(<PlayerTrackingQueue {...props} tracking={tracking} />);
+  fireEvent.click(screen.getByRole("button", { name: "Track ball on cloud" }));
+  expect(props.onTrackBall.mock.calls).toEqual([["local"], ["cloud"]]);
+  act(() => setComputeBackend("local"));
+  localStorage.clear();
 });

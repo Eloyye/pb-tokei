@@ -40,6 +40,7 @@ export function PlayerTrackingQueue({
   busy,
   error,
   onTrackAll,
+  onTrackBall,
   onTrack,
   onCancel,
   onReorder,
@@ -50,6 +51,7 @@ export function PlayerTrackingQueue({
   busy: boolean;
   error: string | null;
   onTrackAll: (backend: ComputeBackend) => void;
+  onTrackBall: (backend: ComputeBackend) => void;
   onTrack: (segment: PlaySegment, backend: ComputeBackend) => void;
   onCancel: (id: string) => void;
   onReorder: (id: string, order: ReorderTrackingIn) => void;
@@ -77,6 +79,9 @@ export function PlayerTrackingQueue({
   const runningHere = spans.some((span) => span.status === "running" && span.backend !== "cloud");
   const onBackend = ON_BACKEND[computeBackend];
   const videoReady = tracking !== null && tracking.status !== "no_video";
+  const ballItems = queue.filter((item) => item.match_id === matchId && item.task_kind === "ball");
+  const ballUntracked =
+    tracking !== null && tracking.ball_tracked_segments + ballItems.length < tracking.ball_segments;
 
   const canTrack = (span: PlayerTrackingSpanOut) =>
     span.mapped &&
@@ -144,7 +149,54 @@ export function PlayerTrackingQueue({
         >
           Track all untracked{onBackend}
         </button>
+        <button
+          type="button"
+          className="button"
+          disabled={busy || !videoReady || !ballUntracked}
+          title={
+            tracking && tracking.ball_segments === 0 ? "Needs Main View Play Segments" : undefined
+          }
+          onClick={() => onTrackBall(computeBackend)}
+        >
+          Track ball{onBackend}
+        </button>
+        {tracking && (
+          <span className="fit-summary">
+            Ball {tracking.ball_tracked_segments}/{tracking.ball_segments} tracked
+          </span>
+        )}
       </div>
+      {ballItems.length > 0 && (
+        <ul className="players-spans" aria-label="Ball tracking items">
+          {ballItems.map((item) => {
+            const label = `Ball · ${VIEW_LABELS[item.camera_view]} · ${item.start_frame}–${item.end_frame}`;
+            return (
+              <li key={item.id} className="tracking-segment">
+                <span>{label}</span>
+                <span className="span-state">
+                  <span className={`backend-tag ${item.backend}`}>
+                    {COMPUTE_BACKEND_OPTIONS[item.backend]}
+                  </span>
+                  <span className={`span-status ${item.status}`}>
+                    {item.phase ? CLOUD_PHASE_LABELS[item.phase] : STATUS_LABELS[item.status]}
+                  </span>
+                </span>
+                <div className="tracking-segment-actions">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                    aria-label={`Cancel ${label}`}
+                    onClick={() => onCancel(item.id)}
+                  >
+                    × Cancel
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {ahead.length > 0 && (
         <output className="fit-summary tracking-queue-note">
           {ahead.map(({ backend, count }) => aheadNote(count, backend)).join(" · ")}

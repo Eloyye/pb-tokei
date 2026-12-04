@@ -119,6 +119,19 @@ describe("CloudTrackConfirmDialog", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
+  it("estimates a ball batch with its own title", async () => {
+    vi.mocked(estimateCloudPlayerTracking).mockResolvedValueOnce(ALLOWED_ESTIMATE);
+    renderDialog({ kind: "ball", priorityFrame: 7 });
+
+    expect(await screen.findByRole("dialog", { name: "Track ball on cloud" })).toBeTruthy();
+    expect(screen.getByText("Ball on all untracked Main View Play Segments")).toBeTruthy();
+    expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
+      "match-1",
+      { task_kind: "ball", priority_frame: 7 },
+      expect.any(AbortSignal),
+    );
+  });
+
   it("refuses over-limit batches with no submit or override button and routes to Settings", async () => {
     vi.mocked(estimateCloudPlayerTracking).mockResolvedValueOnce(REFUSED_ESTIMATE);
     const { onConfirm, onOpenSettings, onClose } = renderDialog();
