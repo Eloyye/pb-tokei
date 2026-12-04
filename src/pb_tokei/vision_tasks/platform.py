@@ -33,9 +33,16 @@ class JobState(StrEnum):
 
 
 @dataclass(frozen=True)
+class JobRunMetrics:
+    gpu_seconds: float
+    device: str | None = None
+
+
+@dataclass(frozen=True)
 class JobStatus:
     state: JobState
     error: str | None = None
+    metrics: JobRunMetrics | None = None
 
 
 class JobNotSucceededError(RuntimeError):

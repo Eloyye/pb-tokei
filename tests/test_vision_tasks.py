@@ -15,10 +15,11 @@ from fake_cloud import FakeComputePlatform, FakeObjectStore
 from pb_tokei.player_tracking import PlayerTrackingCache
 from pb_tokei.player_vision import APPEARANCE_DIM, DeviceKind, PlayerTrackingError, RawDetection
 from pb_tokei.rally_log import CameraView, PlaySegment
-from pb_tokei.vision_tasks import player_layer1
+from pb_tokei.vision_tasks import player_layer1, stored
 from pb_tokei.vision_tasks.platform import (
     ComputePlatform,
     JobNotSucceededError,
+    JobRunMetrics,
     JobState,
     ObjectStore,
 )
@@ -33,7 +34,7 @@ from pb_tokei.vision_tasks.player_layer1 import (
     shared_backend,
 )
 from pb_tokei.vision_tasks.request import VisionTaskRequest
-from pb_tokei.vision_tasks.stored import result_key, run_stored_task
+from pb_tokei.vision_tasks.stored import StoredTaskResult, result_key, run_stored_task
 from pb_tokei.vision_tasks.worker import run_vision_task
 
 _BITS = 8
@@ -366,12 +367,68 @@ def test_stored_task_keeps_a_payload_already_in_the_store(tmp_path: Path) -> Non
     store, _platform, video_key = _cloud(tmp_path)
     request = _request(37, 50, frame_offset=30)
     backend = _FrameNumberBackend()
+    ticks = iter((10.0, 14.25))
 
-    key = run_stored_task(store, request, video_key, backend=backend)
-    first = store.get(key)
+    outcome = run_stored_task(
+        store, request, video_key, backend=backend, device="L4", clock=lambda: next(ticks)
+    )
+    assert outcome == StoredTaskResult(
+        result_key=result_key(request), gpu_seconds=4.25, device="L4"
+    )
+    assert StoredTaskResult.from_json(outcome.to_json()) == outcome
+    first = store.get(outcome.result_key)
     seen = len(backend.seen)
-    assert run_stored_task(store, request, video_key, backend=backend) == key
+
+    cached = run_stored_task(store, request, video_key, backend=backend, device="L4")
+    assert cached == StoredTaskResult(result_key=result_key(request), gpu_seconds=None, device=None)
 
     assert len(backend.seen) == seen
-    assert store.get(key) == first
+    assert store.get(outcome.result_key) == first
     assert decode_payload(request, first).sample_frames == sample_frames_for_segment(37, 50, 4)
+
+
+def test_stored_task_prepares_models_before_starting_inference_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _platform, video_key = _cloud(tmp_path)
+    request = _request(37, 50, frame_offset=30)
+    events: list[str] = []
+    times = iter((100.0, 102.5))
+
+    def fake_prepare(req: VisionTaskRequest) -> None:
+        assert req == request
+        events.append("prepare")
+
+    def fake_run(req: VisionTaskRequest, _video: Path, *, backend: object = None) -> bytes:
+        assert req == request
+        assert backend is None
+        events.append("run")
+        return b"payload"
+
+    def fake_clock() -> float:
+        events.append("clock")
+        return next(times)
+
+    monkeypatch.setattr(stored, "prepare_vision_task", fake_prepare)
+    monkeypatch.setattr(stored, "run_vision_task", fake_run)
+
+    outcome = run_stored_task(store, request, video_key, device="L4", clock=fake_clock)
+    assert events == ["prepare", "clock", "run", "clock"]
+    assert outcome == StoredTaskResult(result_key=result_key(request), gpu_seconds=2.5, device="L4")
+
+
+def test_fake_cloud_reports_metrics_only_on_real_runs(tmp_path: Path) -> None:
+    store, platform, video_key = _cloud(tmp_path)
+    platform.job_duration = 1.75
+    request = _request(37, 50, frame_offset=30)
+
+    first = platform.submit(request, video_key)
+    platform.advance()
+    platform.advance()
+    assert platform.poll(first).metrics == JobRunMetrics(gpu_seconds=1.75, device="L4")
+
+    second = platform.submit(request, video_key)
+    platform.advance()
+    platform.advance()
+    assert platform.poll(second).state is JobState.SUCCEEDED
+    assert platform.poll(second).metrics is None

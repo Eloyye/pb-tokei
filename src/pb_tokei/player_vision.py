@@ -427,6 +427,9 @@ class TorchVisionBackend:
         self._pose_needs_dataset_index = False
         self._dtype: Any = None
 
+    def load(self) -> None:
+        self._ensure_loaded()
+
     def _ensure_loaded(self) -> None:
         if self._det_model is not None and self._pose_model is not None:
             return
