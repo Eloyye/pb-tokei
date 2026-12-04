@@ -1,6 +1,6 @@
 # Operator-edited Player anchors, two-layer Player Tracking cache, and Settled on shot_positions
 
-_Extends [ADR 0001](0001-rally-log-is-the-seam.md), [ADR 0003](0003-judgments-are-derived-by-rule.md), [ADR 0005](0005-operators-edit-calibration-and-play-segments.md), [ADR 0006](0006-calibration-anchors-a-moving-camera.md), and [ADR 0011](0011-camera-motion-carries-the-lens.md). Amended by [ADR 0019](0019-vision-tasks-may-run-on-a-serverless-gpu.md): the Layer 1 key uses a content hash of the converted video and leaves out the device._
+_Extends [ADR 0001](0001-rally-log-is-the-seam.md), [ADR 0003](0003-judgments-are-derived-by-rule.md), [ADR 0005](0005-operators-edit-calibration-and-play-segments.md), [ADR 0006](0006-calibration-anchors-a-moving-camera.md), and [ADR 0011](0011-camera-motion-carries-the-lens.md). Amended by [ADR 0019](0019-vision-tasks-may-run-on-a-serverless-gpu.md): the Layer 1 key uses a content hash of the converted video and leaves out the device. Amended by [ADR 0022](0022-the-ball-model-may-be-mit.md): the ball model may be MIT-licensed._
 
 Player Tracking derives all four Players' court positions, Zones, and `Settled` facts across calibrated Play Segments from broadcast footage using person detection, ankle pose estimation, and each frame's `CourtMapping`. Three storage decisions keep Tracking fast to iterate on while preserving the Rally Log seam.
 

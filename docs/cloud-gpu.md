@@ -75,6 +75,7 @@ Until enough real runs exist, `estimate_batch` uses fixed Modal L4 baseline figu
 | Input | L4 default | Constant in `src/pb_tokei/cloud/cost.py` |
 | --- | --- | --- |
 | GPU-seconds per sampled frame for `player_layer1` | 0.070 s | `FIXED_GPU_SECONDS_PER_FRAME` |
+| GPU-seconds per frame for `ball` | 0.010 s, a placeholder until real runs are recorded | `FIXED_GPU_SECONDS_PER_FRAME` |
 | Cold start per batch | 25 s | `DEFAULT_COLD_START_SECONDS` |
 | Modal L4 price | $0.000222 per second, or $0.80 per hour | `GPU_PRICE_PER_SECOND_USD` |
 
@@ -94,9 +95,11 @@ The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch n
 | Timeout per job | 300 s. A warm worker tracks about 1 s of video per second. A 60-second Play Segment on a cold worker takes about 90 s, so 300 s is about 3 times that. |
 | Model weights | downloaded into the image at build time, so a cold start downloads nothing |
 
-The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/player_layer1/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
+The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/<Task Kind>/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
 
-The deploy is tagged with the method version, payload version and model IDs, for example `m2-p1-dfine-small-coco+vitpose-plus-small`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
+The deploy is tagged with each Task Kind's method version and payload version, then a hash of the model IDs, for example `ball.m1.p1-player_layer1.m2.p1-27f88fe3121f0d56a89`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
+
+The `ball` function runs the `ball` Task Kind on every frame of a Main View Play Segment. Its WASB-SBDT tennis weights are a stand-in under [ADR 0022](adr/0022-the-ball-model-may-be-mit.md). The build downloads them into `/models/ball` and fails if their sha256 differs from the pin in `src/pb_tokei/vision_tasks/ball.py`.
 
 ## Smoke test
 
