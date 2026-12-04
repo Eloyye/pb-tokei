@@ -31,7 +31,7 @@ import {
   observed,
   UNKNOWN,
 } from "../lib/rallyLog";
-import { setComputeBackend, SETTINGS_KEY } from "../lib/settings";
+import { setComputeBackend, setUiScale, SETTINGS_KEY } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
 import { OpenSettingsContext } from "../shell/settings";
@@ -382,6 +382,7 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
       theme: "light",
       palette: "high-contrast",
       colourOverrides: { "team-a": "#123456" },
+      uiScale: 100,
       panelSizes: { side: 380, bottom: 250, rallies: 360 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
       computeBackend: "local",
@@ -397,6 +398,105 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
   } finally {
     cleanup();
     write.mockRestore();
+    if (original === null) localStorage.removeItem(SETTINGS_KEY);
+    else localStorage.setItem(SETTINGS_KEY, original);
+  }
+});
+
+it("scales panel limits and uses rem lengths at 150% UI scale without losing base sizes", () => {
+  const original = localStorage.getItem(SETTINGS_KEY);
+  localStorage.setItem(
+    SETTINGS_KEY,
+    JSON.stringify({
+      version: 1,
+      uiScale: 150,
+      panelSizes: { side: 380, bottom: 250, rallies: 220 },
+    }),
+  );
+  try {
+    const { container } = renderAnnotateWorkspace();
+    const grid = container.querySelector<HTMLElement>(".workspace")!;
+    expect(grid.style.getPropertyValue("--w-side")).toBe("23.75rem");
+    expect(grid.style.getPropertyValue("--h-bottom")).toBe("15.625rem");
+    expect(grid.style.getPropertyValue("--w-rallies")).toBe("13.75rem");
+    const sideGutter = screen.getByRole("button", { name: "Resize the right column (570 px)" });
+    const bottomGutter = screen.getByRole("button", { name: "Resize the bottom row (375 px)" });
+
+    vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 0, y: 0, width: 1600, height: 900 }),
+    );
+    const ralliesGutter = screen.getByRole("button", {
+      name: "Resize the Rallies panel (330 px)",
+    });
+
+    fireEvent.pointerDown(sideGutter, { pointerId: 10, clientX: 1030 });
+    fireEvent.pointerMove(sideGutter, { pointerId: 10, clientX: 1000 });
+    fireEvent.pointerUp(sideGutter, { pointerId: 10, clientX: 1000 });
+    expect(screen.getByRole("button", { name: "Resize the right column (600 px)" })).toBeTruthy();
+    expect(grid.style.getPropertyValue("--w-side")).toBe("25rem");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null").panelSizes.side).toBe(400);
+
+    fireEvent.pointerDown(sideGutter, { pointerId: 11, clientX: 1000 });
+    fireEvent.pointerMove(sideGutter, { pointerId: 11, clientX: 500 });
+    fireEvent.pointerUp(sideGutter, { pointerId: 11, clientX: 500 });
+    expect(screen.getByRole("button", { name: "Resize the right column (840 px)" })).toBeTruthy();
+    expect(grid.style.getPropertyValue("--w-side")).toBe("35rem");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null").panelSizes.side).toBe(560);
+
+    fireEvent.pointerDown(bottomGutter, { pointerId: 12, clientY: 525 });
+    fireEvent.pointerMove(bottomGutter, { pointerId: 12, clientY: 510 });
+    fireEvent.pointerUp(bottomGutter, { pointerId: 12, clientY: 510 });
+    expect(screen.getByRole("button", { name: "Resize the bottom row (390 px)" })).toBeTruthy();
+    expect(grid.style.getPropertyValue("--h-bottom")).toBe("16.25rem");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null").panelSizes.bottom).toBe(260);
+
+    fireEvent.pointerDown(bottomGutter, { pointerId: 13, clientY: 510 });
+    fireEvent.pointerMove(bottomGutter, { pointerId: 13, clientY: 850 });
+    fireEvent.pointerUp(bottomGutter, { pointerId: 13, clientY: 850 });
+    expect(screen.getByRole("button", { name: "Resize the bottom row (255 px)" })).toBeTruthy();
+    expect(grid.style.getPropertyValue("--h-bottom")).toBe("10.625rem");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null").panelSizes.bottom).toBe(170);
+
+    fireEvent.pointerDown(ralliesGutter, { pointerId: 1, clientX: 330 });
+    fireEvent.pointerMove(ralliesGutter, { pointerId: 1, clientX: 600 });
+    fireEvent.pointerUp(ralliesGutter, { pointerId: 1, clientX: 600 });
+    expect(screen.getByRole("button", { name: "Resize the Rallies panel (540 px)" })).toBeTruthy();
+    expect(grid.style.getPropertyValue("--w-rallies")).toBe("22.5rem");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null").panelSizes.rallies).toBe(360);
+
+    fireEvent.pointerDown(ralliesGutter, { pointerId: 2, clientX: 540 });
+    fireEvent.pointerMove(ralliesGutter, { pointerId: 2, clientX: 100 });
+    fireEvent.pointerUp(ralliesGutter, { pointerId: 2, clientX: 100 });
+    expect(screen.getByRole("button", { name: "Resize the Rallies panel (255 px)" })).toBeTruthy();
+    expect(grid.style.getPropertyValue("--w-rallies")).toBe("10.625rem");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null").panelSizes.rallies).toBe(170);
+
+    fireEvent.pointerDown(ralliesGutter, { pointerId: 3, clientX: 255 });
+    fireEvent.pointerMove(ralliesGutter, { pointerId: 3, clientX: 525 });
+    fireEvent.pointerUp(ralliesGutter, { pointerId: 3, clientX: 525 });
+    expect(screen.getByRole("button", { name: "Resize the Rallies panel (525 px)" })).toBeTruthy();
+
+    fireEvent.keyDown(ralliesGutter, { key: "ArrowRight" });
+    expect(screen.getByRole("button", { name: "Resize the Rallies panel (540 px)" })).toBeTruthy();
+    fireEvent.keyDown(ralliesGutter, { key: "ArrowLeft" });
+    expect(screen.getByRole("button", { name: "Resize the Rallies panel (525 px)" })).toBeTruthy();
+    fireEvent.keyDown(ralliesGutter, { key: "ArrowRight" });
+    expect(screen.getByRole("button", { name: "Resize the Rallies panel (540 px)" })).toBeTruthy();
+
+    act(() => setUiScale(100));
+    expect(screen.getByRole("button", { name: "Resize the right column (560 px)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resize the bottom row (170 px)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resize the Rallies panel (360 px)" })).toBeTruthy();
+    expect(grid.style.getPropertyValue("--w-side")).toBe("35rem");
+    expect(grid.style.getPropertyValue("--h-bottom")).toBe("10.625rem");
+    expect(grid.style.getPropertyValue("--w-rallies")).toBe("22.5rem");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null").panelSizes).toEqual({
+      side: 560,
+      bottom: 170,
+      rallies: 360,
+    });
+  } finally {
+    cleanup();
     if (original === null) localStorage.removeItem(SETTINGS_KEY);
     else localStorage.setItem(SETTINGS_KEY, original);
   }

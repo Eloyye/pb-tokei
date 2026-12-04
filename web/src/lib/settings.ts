@@ -28,6 +28,9 @@ export const COLOUR_TARGETS = ["team-a", "team-b", "accent"] as const;
 type ColourTarget = (typeof COLOUR_TARGETS)[number];
 type ColourOverrides = Readonly<Partial<Record<ColourTarget, string>>>;
 
+export const UI_SCALE_OPTIONS = [90, 100, 110, 125, 150] as const;
+export type UiScale = (typeof UI_SCALE_OPTIONS)[number];
+
 export const COMPUTE_BACKEND_OPTIONS = {
   local: "Local",
   cloud: "Cloud",
@@ -38,6 +41,7 @@ export interface Settings {
   readonly theme: Theme;
   readonly palette: Palette;
   readonly colourOverrides: ColourOverrides;
+  readonly uiScale: UiScale;
   readonly panelSizes: PanelSizes;
   readonly courtLayout: CourtLayout;
   /** Where the Players tab's queue actions run Player Tracking. Cloud is never the default. */
@@ -49,6 +53,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "dark",
   palette: "default",
   colourOverrides: {},
+  uiScale: 100,
   panelSizes: DEFAULT_SIZES,
   courtLayout: DEFAULT_COURT_LAYOUT,
   computeBackend: "local",
@@ -84,6 +89,10 @@ function readColourOverrides(value: unknown): ColourOverrides {
     if (isHexColour(colour)) overrides[target] = colour.toLowerCase();
   }
   return overrides;
+}
+
+function isUiScale(value: unknown): value is UiScale {
+  return typeof value === "number" && UI_SCALE_OPTIONS.some((scale) => scale === value);
 }
 
 function isComputeBackend(value: unknown): value is ComputeBackend {
@@ -124,6 +133,7 @@ function parseSettings(stored: string | null): Settings {
     theme: isTheme(record.theme) ? record.theme : DEFAULT_SETTINGS.theme,
     palette: isPalette(record.palette) ? record.palette : DEFAULT_SETTINGS.palette,
     colourOverrides: readColourOverrides(record.colourOverrides),
+    uiScale: isUiScale(record.uiScale) ? record.uiScale : DEFAULT_SETTINGS.uiScale,
     panelSizes: readPanelSizes(record.panelSizes),
     courtLayout: readCourtLayout(record.courtLayout),
     computeBackend: isComputeBackend(record.computeBackend)
@@ -240,6 +250,14 @@ export function setPalette(palette: string): void {
   }
 }
 
+export function setUiScale(uiScale: number): void {
+  if (isUiScale(uiScale)) {
+    updateSettings((settings) =>
+      settings.uiScale === uiScale ? settings : { ...settings, uiScale },
+    );
+  }
+}
+
 export function setComputeBackend(computeBackend: string): void {
   if (isComputeBackend(computeBackend)) {
     updateSettings((settings) =>
@@ -264,10 +282,16 @@ export function syncAppearance(): () => void {
   const systemLight = window.matchMedia("(prefers-color-scheme: light)");
   const root = document.documentElement;
   const apply = () => {
-    const { theme, palette, colourOverrides } = getSnapshot();
+    const { theme, palette, colourOverrides, uiScale } = getSnapshot();
     const resolved = theme === "system" ? (systemLight.matches ? "light" : "dark") : theme;
     if (root.dataset.theme !== resolved) root.dataset.theme = resolved;
     if (root.dataset.palette !== palette) root.dataset.palette = palette;
+    if (uiScale === 100) {
+      root.style.removeProperty("font-size");
+    } else {
+      const fontSize = `${uiScale}%`;
+      if (root.style.fontSize !== fontSize) root.style.fontSize = fontSize;
+    }
     for (const target of COLOUR_TARGETS) {
       const colour = colourOverrides[target];
       const property = `--${target}-override`;

@@ -1,10 +1,11 @@
 import { type RefObject, useEffect } from "react";
 import { resetLayout } from "../lib/settings";
+import { AccessibilitySettings } from "./AccessibilitySettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { CloudGpuSettings } from "./CloudGpuSettings";
 import { CloudStorageSettings } from "./CloudStorageSettings";
 
-const EMPTY_SECTIONS = ["Accessibility", "Keyboard", "Playback & Timeline"];
+const EMPTY_SECTIONS = ["Keyboard", "Playback & Timeline"];
 
 export function SettingsDialog({
   dialogRef,
@@ -46,6 +47,7 @@ export function SettingsDialog({
       </header>
       <div className="settings-sections">
         <AppearanceSettings />
+        <AccessibilitySettings />
         {EMPTY_SECTIONS.map((title) => (
           <section key={title}>
             <h3>{title}</h3>

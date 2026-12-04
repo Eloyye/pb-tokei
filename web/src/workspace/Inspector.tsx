@@ -529,7 +529,7 @@ function ShotTab({
         <div className="t">
           {number === null ? "Shot ?" : `Shot ${number}`}
           {number === null && (
-            <span className="dimmed" style={{ fontWeight: 400, fontSize: 11 }}>
+            <span className="dimmed" style={{ fontWeight: 400, fontSize: "0.6875rem" }}>
               number unknown after an Observation Gap
             </span>
           )}

@@ -220,6 +220,28 @@ describe("AppShell", () => {
     expect(screen.getByLabelText<HTMLInputElement>("Accent colour").value).toBe("#123456");
   });
 
+  it("keeps the chosen UI scale when resetting layout and reopening Settings", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+
+    const settings = await screen.findByRole("button", { name: "Settings" });
+    fireEvent.click(settings);
+    const uiScale = screen.getByRole<HTMLSelectElement>("combobox", { name: "UI scale" });
+    expect(uiScale.value).toBe("100");
+    for (const label of ["90%", "100%", "110%", "125%", "150%"]) {
+      expect(screen.getByRole("option", { name: label })).toBeTruthy();
+    }
+
+    fireEvent.change(uiScale, { target: { value: "125" } });
+    expect(uiScale.value).toBe("125");
+    fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
+    expect(uiScale.value).toBe("125");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Esc" }));
+    fireEvent.click(settings);
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "UI scale" }).value).toBe("125");
+  });
+
   it.each([
     ["#232323", "#252525"],
     ["#fff", "#fdfdfd"],
