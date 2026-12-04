@@ -7,7 +7,7 @@ import {
   type TaskKind,
 } from "../api/client";
 import { formatDuration, formatEstimateBasis, formatUsd } from "../lib/cloudCost";
-import { VIEW_LABELS } from "../lib/segments";
+import { segmentKey, VIEW_LABELS } from "../lib/segments";
 
 /**
  * What a cloud run would track: one Task Kind on the listed Play Segments, or on all its untracked
@@ -50,10 +50,7 @@ function estimateRequest(target: CloudTrackTarget): CloudTrackEstimateIn {
 }
 
 function targetKey(matchId: string, target: CloudTrackTarget): string {
-  const segments =
-    target.segments
-      ?.map((segment) => `${segment.camera_view}:${segment.start_frame}-${segment.end_frame}`)
-      .join(",") ?? "all";
+  const segments = target.segments?.map(segmentKey).join(",") ?? "all";
   return `${matchId}:${target.taskKind}:${target.priorityFrame}:${segments}`;
 }
 

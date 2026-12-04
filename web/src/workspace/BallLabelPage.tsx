@@ -47,6 +47,7 @@ import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { createSaveQueue, type SaveQueue, type SaveStatus } from "../lib/saveQueue";
+import { sameSegment } from "../lib/segments";
 import { useSettings } from "../lib/settings";
 import { reportSaveStatus } from "../lib/unsavedChanges";
 import { usePlayer } from "../player/usePlayer";
@@ -255,9 +256,7 @@ function BallLabeller({
   const labelling = history.present;
 
   const ballSpan = (s: BallLabelSegment) =>
-    ballTracking.spans?.find(
-      (span) => span.start_frame === s.start_frame && span.end_frame === s.end_frame,
-    );
+    ballTracking.spans?.find((span) => sameSegment(span, playSegment(s)));
   /** The live ball tracking status once it loads, before that the overview's. */
   const ballTracked = (s: BallLabelSegment) => ballSpan(s)?.tracked ?? s.ball_tracked;
   const trackBall = (s: BallLabelSegment) => {

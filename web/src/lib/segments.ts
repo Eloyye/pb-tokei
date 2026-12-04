@@ -37,6 +37,11 @@ export function sameSegment(a: PlaySegment, b: PlaySegment): boolean {
   );
 }
 
+/** A Play Segment's identity as a string, for sets and keys: equal exactly when `sameSegment` is. */
+export function segmentKey(segment: PlaySegment): string {
+  return `${segment.camera_view}:${segment.start_frame}-${segment.end_frame}`;
+}
+
 export function segmentAt(segments: PlaySegment[], frame: number): PlaySegment | undefined {
   return segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
 }

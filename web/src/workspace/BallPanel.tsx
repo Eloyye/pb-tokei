@@ -6,6 +6,7 @@ import type {
   ReorderTrackingIn,
   TrackingSpanOut,
 } from "../api/client";
+import { segmentKey } from "../lib/segments";
 import { useSettings } from "../lib/settings";
 import {
   ON_BACKEND,
@@ -14,10 +15,6 @@ import {
   TrackingSpanList,
   untracked,
 } from "./TrackingSpanList";
-
-function segmentKey(segment: PlaySegment): string {
-  return `${segment.camera_view}:${segment.start_frame}-${segment.end_frame}`;
-}
 
 /**
  * Calibrate's Ball tab: ball tracking for the Main View Play Segments the operator ticks, or all
