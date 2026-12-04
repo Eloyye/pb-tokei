@@ -1,7 +1,6 @@
 import { type ReactNode, useState } from "react";
 import type {
   ComputeBackend,
-  PlayerTrackingOut,
   ReorderTrackingIn,
   TrackingItemOut,
   TrackingSpanOut,
@@ -35,19 +34,20 @@ export function untracked(span: TrackingSpanOut): boolean {
 }
 
 /**
- * The rows the operator ticked, kept only in the calling panel. Each loaded status drops the rows
- * `selectable` no longer allows, so a row that is queued and comes back untracked returns unticked.
- * A null status is a reload in flight and leaves the selection alone.
+ * The rows the operator ticked, kept only in the calling panel. Each newly loaded status object
+ * (compared by identity) drops the rows `selectable` no longer allows, so a row that is queued and
+ * comes back untracked returns unticked. A null status is a reload in flight and leaves the
+ * selection alone.
  */
 export function useSpanSelection<S extends TrackingSpanOut>(
-  status: PlayerTrackingOut | null,
+  loaded: object | null,
   spans: S[],
   selectable: (span: S) => boolean,
 ) {
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
-  const [prunedFor, setPrunedFor] = useState(status);
-  if (status !== null && status !== prunedFor) {
-    setPrunedFor(status);
+  const [prunedFor, setPrunedFor] = useState(loaded);
+  if (loaded !== null && loaded !== prunedFor) {
+    setPrunedFor(loaded);
     const keep = new Set(spans.filter(selectable).map(segmentKey));
     setPicked((current) => new Set([...current].filter((key) => keep.has(key))));
   }

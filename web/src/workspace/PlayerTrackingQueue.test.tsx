@@ -448,6 +448,19 @@ describe("selection", () => {
     expect(checkbox(0)!.checked).toBe(false);
   });
 
+  it("clears the selection once Track all untracked is queued", () => {
+    const props = queueProps(idle([span(0, "pending", null), span(10, "pending", null)]));
+    render(<PlayerTrackingQueue {...props} />);
+    fireEvent.click(checkbox(0)!);
+    fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
+
+    const [segments, , onQueued] = props.onTrack.mock.calls[0]!;
+    expect(segments).toBeNull();
+    expect(trackSelected(1)).toBeTruthy();
+    act(onQueued);
+    expect(trackSelected(0).disabled).toBe(true);
+  });
+
   it("drops a ticked row once it can no longer be tracked", () => {
     const props = queueProps(idle([span(0, "pending", null), span(10, "pending", null)]));
     const { rerender } = render(<PlayerTrackingQueue {...props} />);
