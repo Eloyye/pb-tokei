@@ -1030,6 +1030,19 @@ h1 {
   color: var(--dim);
 }
 
+.edit-gold-set {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  cursor: pointer;
+}
+
+.edit-gold-set input {
+  width: auto;
+  height: auto;
+  margin: 0;
+}
+
 .edit-field-with-action {
   position: relative;
   min-width: 0;

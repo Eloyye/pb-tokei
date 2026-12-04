@@ -128,6 +128,7 @@ class UpdateMatchIn(BaseModel):
     date: MatchDate | None = None
     tournament: UUID | NewTournamentIn | None = None
     franchise_match: FranchiseMatchIn | None = None
+    gold_set: bool | None = None
 
     @model_validator(mode="after")
     def _check_fields(self) -> UpdateMatchIn:
@@ -137,7 +138,14 @@ class UpdateMatchIn(BaseModel):
             raise ValueError("Match date cannot be cleared")
         if "tournament" in self.model_fields_set and self.tournament is None:
             raise ValueError("Tournament cannot be cleared")
+        if "gold_set" in self.model_fields_set and self.gold_set is None:
+            raise ValueError("Gold Set must be true or false")
         return self
+
+    @property
+    def edits_setup(self) -> bool:
+        """Whether it changes the date, Tournament or Franchise Match, not just flags."""
+        return bool(self.model_fields_set - {"gold_set"})
 
 
 class ReplacePlayerIn(BaseModel):

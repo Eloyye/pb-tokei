@@ -1165,6 +1165,8 @@ class MatchSummary:
     play_segments: tuple[PlaySegment, ...] = ()
     calibrations: tuple[Calibration, ...] = ()
     reviewed: bool = False
+    # In the Gold Set: used only to measure the system, never to train it.
+    gold_set: bool = False
     last_worked_at: datetime.datetime | None = None
 
     def __post_init__(self) -> None:

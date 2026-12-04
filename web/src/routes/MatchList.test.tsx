@@ -62,6 +62,7 @@ function makeMatch(id: string, overrides: Partial<Match> = {}): Match {
 function makeMatchDetail(match: Match, overrides: Partial<MatchDetail> = {}): MatchDetail {
   return {
     ...match,
+    gold_set: false,
     fix_command: null,
     source_url: null,
     original_present: false,

@@ -397,6 +397,7 @@ class MatchDetailOut(MatchOut):
     team_b_id: UUID
     players: list[MatchPlayerOut]
     games: tuple[GameProgress, ...]
+    gold_set: bool
 
     @classmethod
     def from_match(
@@ -412,6 +413,7 @@ class MatchDetailOut(MatchOut):
         source_video_path: Path | None,
         video_frames: int | None,
         games: tuple[GameProgress, ...],
+        gold_set: bool,
     ) -> MatchDetailOut:
         players = [
             *(
@@ -456,6 +458,7 @@ class MatchDetailOut(MatchOut):
             team_b_id=roster.team_b_id,
             players=players,
             games=games,
+            gold_set=gold_set,
         )
 
 
@@ -884,6 +887,7 @@ class _OpenRallyLog:
             source_video_path=video.source_path,
             video_frames=video_frames,
             games=games,
+            gold_set=summary.gold_set,
         )
 
     def motion_inputs(self, match_id: UUID) -> _MatchVideoInputs:
@@ -1497,7 +1501,7 @@ def create_app(
 
     @app.patch("/api/matches/{match_id}", operation_id="updateMatch")
     def update_match(match_id: UUID, body: UpdateMatchIn, rally_log: OpenLog) -> MatchDetailOut:
-        """Updates a Match's date, Tournament, and/or Franchise Match."""
+        """Updates a Match's date, Tournament, Franchise Match, and/or Gold Set flag."""
         mid = MatchId(match_id)
         date_arg: datetime.date | Unset = (
             body.date if "date" in body.model_fields_set and body.date is not None else UNSET
@@ -1521,16 +1525,21 @@ def create_app(
             fm_arg = body.franchise_match.to_edit_roster()
             create_new_fm = body.franchise_match.create_new
 
-        rally_log.run(
-            lambda log: edit_match_setup(
-                log,
-                mid,
-                date=date_arg,
-                tournament=tournament_arg,
-                franchise_match=fm_arg,
-                create_new_franchise_match=create_new_fm,
-            )
-        )
+        def apply(log: RallyLog) -> None:
+            with log.transaction():
+                if body.edits_setup:
+                    edit_match_setup(
+                        log,
+                        mid,
+                        date=date_arg,
+                        tournament=tournament_arg,
+                        franchise_match=fm_arg,
+                        create_new_franchise_match=create_new_fm,
+                    )
+                if body.gold_set is not None:
+                    log.set_match_gold_set(mid, body.gold_set)
+
+        rally_log.run(apply)
         return rally_log.match_detail(match_id)
 
     @app.delete("/api/matches/{match_id}", operation_id="deleteMatch")

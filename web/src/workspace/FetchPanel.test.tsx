@@ -50,6 +50,7 @@ function makeMatch(overrides: Partial<MatchDetail> = {}): MatchDetail {
     in_progress_rallies: 0,
     last_worked_at: null,
     reviewed: false,
+    gold_set: false,
     fix_command: `pb-tokei download <url> --match ${MATCH_ID} --db /data/log.duckdb`,
     source_url: null,
     original_present: false,

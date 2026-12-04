@@ -585,6 +585,43 @@ def test_replacing_recorded_match_content_or_players_clears_review(log: RallyLog
     assert not log.get_match_summary(match.id).reviewed
 
 
+def test_the_gold_set_flag_leaves_review_and_survives_a_full_save(log: RallyLog) -> None:
+    game = Game(1, (Rally(1, start_frame=10, end_frame=40, status=RallyStatus.DONE),))
+    match = replace(small_match(), annotation_mode=AnnotationMode.ASSISTED, games=(game,))
+    log.save_match(match)
+    assert not log.get_match_summary(match.id).gold_set
+    assert log.mark_match_reviewed(match.id, (game,))
+
+    log.set_match_gold_set(match.id, True)
+    summary = log.get_match_summary(match.id)
+    assert (summary.gold_set, summary.reviewed) == (True, True)
+
+    log.save_match(replace(match, date=date(2026, 4, 12)))
+    assert log.get_match_summary(match.id).gold_set
+    log.set_match_gold_set(match.id, False)
+    assert not log.get_match_summary(match.id).gold_set
+    with pytest.raises(MatchNotFound):
+        log.set_match_gold_set(MatchId(new_id()), True)
+
+
+def test_opening_a_rally_log_without_the_gold_set_flag_adds_it_as_false(tmp_path: Path) -> None:
+    path = tmp_path / "pre_gold_set.duckdb"
+    match = small_match()
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("ALTER TABLE matches DROP COLUMN gold_set")
+
+    with RallyLog.open(path) as log:
+        assert not log.get_match_summary(match.id).gold_set
+        assert log.load_match(match.id) == match
+
+    fresh = tmp_path / "fresh.duckdb"
+    RallyLog.open(fresh).close()
+    assert _matches_schema(path) == _matches_schema(fresh)
+
+
 @pytest.mark.parametrize("has_video_columns", [False, True])
 def test_opening_an_older_database_migrates_match_metadata(
     tmp_path: Path, has_video_columns: bool

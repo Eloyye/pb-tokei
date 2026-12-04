@@ -488,6 +488,11 @@ class RallyLog:
         self._require_match(match_id)
         self._db.execute("UPDATE matches SET date = ? WHERE id = ?", [match_date, match_id])
 
+    def set_match_gold_set(self, match_id: MatchId, gold_set: bool) -> None:
+        """Puts a Match in the Gold Set or takes it out. Review is unaffected."""
+        self._require_match(match_id)
+        self._db.execute("UPDATE matches SET gold_set = ? WHERE id = ?", [gold_set, match_id])
+
     def get_match_setup(self, match_id: MatchId) -> MatchSetup:
         """Returns a Match's date, Tournament, Teams, and optional Franchise Match."""
         row = self._db.execute(
@@ -1009,7 +1014,7 @@ class RallyLog:
                 fa.name, fb.name,
                 m.source_video_url, m.source_video_id, m.source_video_path, m.franchise_match_id,
                 COALESCE(rc.done, 0), COALESCE(rc.total, 0), COALESCE(rc.in_progress, 0),
-                m.reviewed, ot.last_worked_at
+                m.reviewed, m.gold_set, ot.last_worked_at
             FROM matches m
             JOIN tournaments t ON t.id = m.tournament_id
             LEFT JOIN (
@@ -1068,6 +1073,7 @@ class RallyLog:
                 play_segments=segments.get(MatchId(id_), ()),
                 calibrations=calibrations.get(MatchId(id_), ()),
                 reviewed=reviewed,
+                gold_set=gold_set,
                 last_worked_at=None if last_worked is None else last_worked.replace(tzinfo=UTC),
             )
             for (
@@ -1099,6 +1105,7 @@ class RallyLog:
                 total,
                 in_progress,
                 reviewed,
+                gold_set,
                 last_worked,
             ) in rows
         ]

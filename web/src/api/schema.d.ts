@@ -257,7 +257,7 @@ export interface paths {
     head?: never;
     /**
      * Update Match
-     * @description Updates a Match's date, Tournament, and/or Franchise Match.
+     * @description Updates a Match's date, Tournament, Franchise Match, and/or Gold Set flag.
      */
     patch: operations["updateMatch"];
     trace?: never;
@@ -1854,6 +1854,8 @@ export interface components {
       franchise_match_id: string | null;
       /** Games */
       games: components["schemas"]["GameProgress"][];
+      /** Gold Set */
+      gold_set: boolean;
       /**
        * Id
        * Format: uuid
@@ -3029,6 +3031,8 @@ export interface components {
       /** Date */
       date?: string | null;
       franchise_match?: components["schemas"]["FranchiseMatchIn"] | null;
+      /** Gold Set */
+      gold_set?: boolean | null;
       /** Tournament */
       tournament?: string | components["schemas"]["NewTournamentIn"] | null;
     };

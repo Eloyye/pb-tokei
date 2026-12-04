@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     annotation_mode VARCHAR NOT NULL DEFAULT '{AnnotationMode.GOLD}'
         {_one_of("annotation_mode", AnnotationMode)},
     reviewed BOOLEAN NOT NULL DEFAULT FALSE,
+    gold_set BOOLEAN NOT NULL DEFAULT FALSE,
     CHECK (team_a_id <> team_b_id),
     CHECK (
         (source_video_url IS NULL AND source_video_id IS NULL AND source_video_path IS NULL)
@@ -113,16 +114,19 @@ def _migrate_matches(db: duckdb.DuckDBPyConnection) -> None:
             "SELECT column_name FROM duckdb_columns() WHERE table_name = 'matches'"
         ).fetchall()
     }
-    if {"source_video_frames", "annotation_mode", "date", "reviewed"} <= columns:
+    flags = ("reviewed", "gold_set")
+    if {"source_video_frames", "annotation_mode", "date", *flags} <= columns:
         return
 
     if {"source_video_frames", "annotation_mode", "date"} <= columns:
-        # `reviewed` adds no CHECK constraint, so alter `matches` in place rather than rebuilding.
+        # The flags add no CHECK constraint, so alter `matches` in place rather than rebuilding.
         # DuckDB's ADD COLUMN ... DEFAULT FALSE fills existing rows before SET NOT NULL runs.
         db.execute("BEGIN TRANSACTION")
         try:
-            db.execute("ALTER TABLE matches ADD COLUMN reviewed BOOLEAN DEFAULT FALSE")
-            db.execute("ALTER TABLE matches ALTER COLUMN reviewed SET NOT NULL")
+            for flag in flags:
+                if flag not in columns:
+                    db.execute(f"ALTER TABLE matches ADD COLUMN {flag} BOOLEAN DEFAULT FALSE")
+                    db.execute(f"ALTER TABLE matches ALTER COLUMN {flag} SET NOT NULL")
         except BaseException:
             db.execute("ROLLBACK")
             raise
@@ -145,6 +149,7 @@ def _migrate_matches(db: duckdb.DuckDBPyConnection) -> None:
             "source_video_frames",
             "annotation_mode",
             "reviewed",
+            "gold_set",
         )
         if name in columns
     )
