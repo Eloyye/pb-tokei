@@ -13,10 +13,17 @@ import numpy as np
 import pytest
 import torch
 from fake_cloud import FakeComputePlatform, FakeObjectStore
+from fastapi.testclient import TestClient
+from test_player_tracking import _setup_api_match
 from test_vision_tasks import _frame_number, _FrameNumberBackend, _write_numbered_video
 
-from pb_tokei import player_vision
-from pb_tokei.player_vision import DeviceKind, PlayerTrackingError
+from pb_tokei import main, player_vision
+from pb_tokei.annotate.app import create_app
+from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
+from pb_tokei.camera_motion import default_cache_dir
+from pb_tokei.convert import video_sha256
+from pb_tokei.player_vision import DeviceKind, PlayerTrackingError, RawDetection
+from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog
 from pb_tokei.vision_tasks import ball, player_layer1
 from pb_tokei.vision_tasks.ball import (
     BallPoint,
@@ -236,7 +243,7 @@ class _NoVisionBackend:
     def load(self) -> None:
         pass
 
-    def detect_batch(self, frames_bgr: Sequence[np.ndarray]) -> list[tuple[()]]:
+    def detect_batch(self, frames_bgr: Sequence[np.ndarray]) -> list[tuple[RawDetection, ...]]:
         return [() for _ in frames_bgr]
 
 
@@ -401,3 +408,70 @@ def test_preprocessing_stacks_three_normalised_rgb_frames_oldest_first() -> None
     assert centre[0:3] == pytest.approx([on[0], off[1], off[2]], abs=1e-5)
     assert centre[3:6] == pytest.approx(off, abs=1e-5)
     assert centre[6:9] == pytest.approx([off[0], off[1], on[2]], abs=1e-5)
+
+
+# --- Running it: the app and the CLI -----------------------------------------------------------
+
+LOCAL = "http://127.0.0.1"
+MAIN_SEGMENT = PlaySegment(0, 16, CameraView.MAIN)
+SIDELINE_SEGMENT = PlaySegment(20, 36, CameraView.SIDELINE)
+
+
+def _ball_match(tmp_path: Path) -> tuple[Path, MatchId, Path]:
+    """A Match with one Main View and one Sideline Play Segment and no Calibration."""
+    db, match_id, _roster, conv = _setup_api_match(tmp_path)
+    with RallyLog.open(db) as log:
+        log.replace_calibrations(match_id, CameraView.MAIN, ())
+        log.replace_play_segments(match_id, (MAIN_SEGMENT, SIDELINE_SEGMENT))
+    return db, match_id, conv
+
+
+def test_http_tracks_the_ball_on_main_view_play_segments_without_a_calibration(
+    tmp_path: Path,
+) -> None:
+    db, match_id, _conv = _ball_match(tmp_path)
+    fake = _FrameNumberBall()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _NoVisionBackend(),
+        ball_backend_factory=lambda _pref: fake,
+    )
+    url = f"/api/matches/{match_id}/player-tracking"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        sideline = {"start_frame": 20, "end_frame": 36, "camera_view": "sideline"}
+        refused = client.post(f"{url}/track", json={"task_kind": "ball", "segment": sideline})
+        assert refused.status_code == 422
+        assert "Main View" in refused.json()["detail"]
+
+        status = client.post(f"{url}/track", json={"task_kind": "ball", "wait": True}).json()
+
+    assert (status["ball_tracked_segments"], status["ball_segments"]) == (1, 1)
+    assert status["tracked_segments"] == 0
+    assert len(fake.windows) == 6  # 17 frames: 5 windows from frame 0, then frames 14-16.
+
+
+def test_cli_track_ball_tracks_main_view_play_segments_and_skips_camera_motion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db, match_id, conv = _ball_match(tmp_path)
+    fake = _FrameNumberBall()
+
+    assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 0
+
+    assert "Tracked the ball on 1 Play Segment (17 frames) on CPU" in capsys.readouterr().out
+    cache = BallTrackingCache(default_ball_cache_dir(db))
+    assert cache.has(video_sha256(conv), MAIN_SEGMENT)
+    assert not cache.has(video_sha256(conv), SIDELINE_SEGMENT)
+    assert not default_cache_dir(db).exists()  # No Camera Motion ran.
+    windows = len(fake.windows)
+    assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 0
+    assert len(fake.windows) == windows  # Cached: nothing ran again.
+
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(match_id, (SIDELINE_SEGMENT,))
+    assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 1
+    assert "no Main View Play Segments" in capsys.readouterr().err

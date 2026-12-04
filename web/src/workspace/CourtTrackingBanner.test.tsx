@@ -17,6 +17,8 @@ function renderBanner(span: PlayerTrackingSpanOut, queue: PlayerTrackingOut["que
     total_segments: 1,
     tracked_segments: 0,
     opposite_end_flip_y_ft: 2,
+    ball_tracked_segments: 0,
+    ball_segments: 0,
     spans: [span],
     queue,
   };
@@ -56,6 +58,7 @@ const waitingItem = (id: string, backend: "local" | "cloud") => ({
   ...segment,
   id,
   match_id: "match",
+  task_kind: "player_layer1" as const,
   status: "queued" as const,
   backend,
   phase: null,

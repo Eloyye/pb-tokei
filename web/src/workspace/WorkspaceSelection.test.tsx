@@ -338,6 +338,8 @@ beforeEach(() => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2.0,
+    ball_tracked_segments: 0,
+    ball_segments: 0,
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue(liveTrackingFrames());
 });
@@ -405,6 +407,7 @@ describe("Court Player Tracking banner", () => {
     ...segment,
     id: "own-item",
     match_id: MATCH.id,
+    task_kind: "player_layer1",
     status: "queued",
     backend: "local",
     phase: null,
@@ -413,6 +416,7 @@ describe("Court Player Tracking banner", () => {
     ...waiting,
     id: "running",
     match_id: "another-match",
+    task_kind: "player_layer1",
     status: "running",
   } as const;
   const otherWaiting = { ...waiting, id: "second-other", match_id: "another-match" } as const;
@@ -438,6 +442,8 @@ describe("Court Player Tracking banner", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    ball_tracked_segments: 0,
+    ball_segments: 0,
   };
   const span = pending.spans[0]!;
   const nextUp: PlayerTrackingOut = {
@@ -2771,6 +2777,8 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    ball_tracked_segments: 0,
+    ball_segments: 0,
   };
   const queuedCloud: PlayerTrackingOut = {
     ...pending,
@@ -2781,6 +2789,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
         ...segment,
         id: "cloud-1",
         match_id: MATCH.id,
+        task_kind: "player_layer1",
         status: "queued",
         backend: "cloud",
         phase: null,

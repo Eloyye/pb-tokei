@@ -308,11 +308,12 @@ it("estimates cloud Player Tracking batches via POST /api/matches/{id}/player-tr
   await client.estimateCloudPlayerTracking("match-1", { priority_frame: 42 });
   await client.estimateCloudPlayerTracking("match-1", { segment }, controller.signal);
   await client.estimateCloudPlayerTracking("match-1");
+  await client.estimateCloudPlayerTracking("match-1", { task_kind: "ball", priority_frame: 7 });
 
   const estimateRequests = requests.filter((request) =>
     new URL(request.url).pathname.endsWith("/player-tracking/cloud-estimate"),
   );
-  expect(estimateRequests).toHaveLength(3);
+  expect(estimateRequests).toHaveLength(4);
   for (const request of estimateRequests) {
     expect(new URL(request.url).pathname).toBe(
       "/api/matches/match-1/player-tracking/cloud-estimate",
@@ -323,8 +324,9 @@ it("estimates cloud Player Tracking batches via POST /api/matches/{id}/player-tr
   expect(estimateRequests[1]!.signal).toBeDefined();
   const bodies = await Promise.all(estimateRequests.map((request) => request.json()));
   expect(bodies).toEqual([
-    { segment: null, priority_frame: 42 },
-    { segment, priority_frame: null },
-    { segment: null, priority_frame: null },
+    { task_kind: "player_layer1", segment: null, priority_frame: 42 },
+    { task_kind: "player_layer1", segment, priority_frame: null },
+    { task_kind: "player_layer1", segment: null, priority_frame: null },
+    { task_kind: "ball", segment: null, priority_frame: 7 },
   ]);
 });

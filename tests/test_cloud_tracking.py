@@ -41,8 +41,10 @@ from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cloud.clips import FootageClip, UploadCancelledError, clip_key
 from pb_tokei.cloud.cost import (
     DEFAULT_GPU,
+    FIXED_GPU_SECONDS_PER_FRAME,
     GUARDRAILS_FILE,
     MIN_RUNS_FOR_MEDIAN,
+    CloudBatchRefusedError,
     CloudGuardrails,
     CloudRunLog,
     CloudRunRecord,
@@ -52,9 +54,11 @@ from pb_tokei.cloud.cost import (
 from pb_tokei.cloud.r2 import R2Config
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import METHOD_VERSION, PlayerTrackingCache
-from pb_tokei.player_vision import PlayerTrackingError, RawDetection
+from pb_tokei.player_vision import DeviceKind, PlayerTrackingError, RawDetection
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, new_id
 from pb_tokei.state import state_dir
+from pb_tokei.vision_tasks import ball
+from pb_tokei.vision_tasks.ball import BallPoint
 from pb_tokei.vision_tasks.platform import ComputeBackend, JobState, JobStatus, ObjectStore
 from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
 from pb_tokei.vision_tasks.request import (
@@ -89,12 +93,30 @@ def wait_for(condition: Callable[[], bool], timeout: float = 10.0) -> None:
         time.sleep(0.005)
 
 
+class _FakeBall:
+    """Finds the ball in the middle of every frame."""
+
+    device = DeviceKind.CPU
+
+    def __init__(self) -> None:
+        self.windows = 0
+
+    def load(self) -> None:
+        pass
+
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        self.windows += len(windows)
+        return [[BallPoint(0.5, 0.5, 0.9) for _ in window] for window in windows]
+
+
 class GatedPlatform(FakeComputePlatform):
     """The fake platform with failures and pauses a test can switch on: failed polls, held
     fetches and cancels, and failing cancels."""
 
     def __init__(self, store: FakeObjectStore, backend: _FakeVisionBackend) -> None:
-        super().__init__(store, backend)
+        super().__init__(store, backend, ball_backend=_FakeBall())
         self.gate_fetch = False
         self.fetching = threading.Event()
         self.release_fetch = threading.Event()
@@ -209,6 +231,7 @@ class Harness:
         self.deployed = deployed
         self.version_checks = 0
         self.local_backend = local_backend or _FakeVisionBackend()
+        self.local_ball = _FakeBall()
         self.services = CloudServices(
             self.store, self.platform, self._deployed_version, self.uploads
         )
@@ -223,6 +246,7 @@ class Harness:
             self.cache_dir,
             self.motion,
             backend_factory=lambda _pref: self.local_backend,
+            ball_backend_factory=lambda _pref: self.local_ball,
             cloud_factory=lambda: self.services,
             poll_seconds=0.005,
             detector_model=DETECTOR_MODEL,
@@ -235,9 +259,17 @@ class Harness:
         backend: ComputeBackend = CLOUD,
         *,
         front: bool = False,
+        task_kind: TaskKind = TaskKind.PLAYER_LAYER1,
     ) -> list[threading.Event]:
         return self.service.enqueue(
-            self.match, self.video, self.sha, segments, device="cpu", front=front, backend=backend
+            self.match,
+            self.video,
+            self.sha,
+            segments,
+            device="cpu",
+            front=front,
+            backend=backend,
+            task_kind=task_kind,
         )
 
     def status(self) -> PlayerTrackingOut:
@@ -807,6 +839,99 @@ def test_a_job_saved_before_task_kinds_still_resumes(tmp_path: Path) -> None:
     assert h.platform.submitted == 1
     wait_for(lambda: h.saved_jobs() == [])
     h.service.close()
+
+
+# --- Ball items --------------------------------------------------------------------------------
+
+BALL = TaskKind.BALL
+
+
+def test_ball_and_player_items_for_one_segment_queue_and_cancel_independently(
+    harness: Harness,
+) -> None:
+    h = harness
+    segment = h.segments[0]
+    h.uploads.hold = True
+    player = h.track([segment])
+    ball_done = h.track([segment], task_kind=BALL)
+    assert h.track([segment], task_kind=BALL) == ball_done  # A duplicate reuses its ticket.
+
+    queue = h.status().queue
+    assert sorted(item.task_kind.value for item in queue) == ["ball", "player_layer1"]
+    assert sorted(job.label for job in h.service.active_jobs()) == [
+        "Ball tracking on cloud (0-9)",
+        "Player tracking on cloud (0-9)",
+    ]
+    ball_item = next(item for item in queue if item.task_kind is BALL)
+    h.service.cancel(h.match, ball_item.id)
+    assert ball_done[0].wait(timeout=10)
+    assert [item.task_kind for item in h.status().queue] == [TaskKind.PLAYER_LAYER1]
+
+    h.uploads.release.set()
+    h.finish_jobs(player)
+    assert h.tracked(segment)
+    assert not h.service.ball_cache.has(h.sha, segment)
+
+    # Tracked again, the ball item runs on the fake cloud end to end.
+    h.finish_jobs(h.track([segment], task_kind=BALL))
+    assert h.service.ball_cache.has(h.sha, segment)
+    status = h.status()
+    assert (status.ball_tracked_segments, status.ball_segments) == (1, len(h.segments))
+    request = h.service.ball_cache.request(h.sha, segment)
+    stored = ball.decode_payload(request, h.store.get(result_key(request)))
+    assert len(stored.points) == segment.end_frame - segment.start_frame + 1
+    assert h.saved_jobs() == []
+
+
+def test_a_play_segment_edit_cancels_both_kinds_of_item(harness: Harness) -> None:
+    h = harness
+    h.uploads.hold = True
+    done = h.track(h.segments[:1]) + h.track(h.segments[:1], task_kind=BALL)
+
+    h.service.discard_changed_segments(h.match, h.segments[1:])
+
+    assert all(event.wait(timeout=10) for event in done)
+    assert h.status().queue == []
+    assert h.platform.submitted == 0
+
+
+def test_a_local_ball_item_runs_on_the_ball_backend_only(harness: Harness) -> None:
+    h = harness
+    done = h.track(h.segments[:1], ComputeBackend.LOCAL, task_kind=BALL)
+
+    assert all(event.wait(timeout=10) for event in done)
+    assert h.service.ball_cache.has(h.sha, h.segments[0])
+    assert not h.tracked(h.segments[0])
+    assert h.local_ball.windows == 4  # 10 frames: windows at 0, 3 and 6, then frames 7-9.
+    assert h.local_backend.calls == 0
+
+
+def test_cloud_estimate_and_refusal_cover_ball_items(harness: Harness) -> None:
+    h = harness
+    estimate = h.service.estimate_cloud_batch(h.match, h.video, h.sha, h.segments[:3], BALL)
+    assert estimate.task_kind is BALL
+    assert estimate.frames == 30  # Every frame of three 10-frame Play Segments.
+    assert estimate.gpu_seconds_per_frame == FIXED_GPU_SECONDS_PER_FRAME[BALL]
+
+    log = CloudRunLog()
+    for _ in range(MIN_RUNS_FOR_MEDIAN):
+        log.record(
+            CloudRunRecord(
+                task_kind=BALL,
+                device=DEFAULT_GPU,
+                frames=1,
+                gpu_seconds=100.0,
+                models=dict(h.service.ball_cache.models),
+                method_version=h.service.ball_cache.method_version,
+            )
+        )
+    save_cloud_guardrails(CloudGuardrails(max_batch_cost_usd=0.5))
+    player = h.service.estimate_cloud_batch(h.match, h.video, h.sha, h.segments[:3])
+    assert not player.refused  # Ball runs never feed the Player Tracking estimate.
+
+    with pytest.raises(CloudBatchRefusedError):
+        h.track(h.segments[:3], task_kind=BALL)
+    assert h.status().queue == []
 
 
 # --- Failure paths found in review ---------------------------------------------------------
