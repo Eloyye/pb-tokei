@@ -117,17 +117,16 @@ describe("AppShell", () => {
         fireEvent.click(settings);
         const dialog = screen.getByRole("dialog", { name: "Settings" });
         expect(dialog.hasAttribute("open")).toBe(true);
-        for (const name of [
+        expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
           "Appearance",
           "Accessibility",
-          "Keyboard",
-          "Playback & Timeline",
           "Cloud storage",
+          "Cloud GPU",
           "Data",
-        ]) {
-          expect(screen.getByRole("heading", { name })).toBeTruthy();
-        }
+        ]);
+        expect(screen.getByRole("tabpanel", { name: "Appearance" })).toBeTruthy();
 
+        fireEvent.click(screen.getByRole("tab", { name: "Data" }));
         fireEvent.keyDown(dialog, { key: "?" });
         fireEvent.keyDown(dialog, { key: "ArrowRight" });
         fireEvent.keyDown(window, { key: "ArrowRight" });
@@ -184,6 +183,7 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     expect(screen.getByRole("status").textContent).toContain('"swapped":true');
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
     const { panelSizes, courtLayout } = DEFAULT_SETTINGS;
@@ -208,11 +208,13 @@ describe("AppShell", () => {
     fireEvent.change(palette, { target: { value: "colour-blind-safe" } });
     fireEvent.change(theme, { target: { value: "light" } });
     fireEvent.input(accent, { target: { value: "#123456" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(theme.value).toBe("light");
     expect(palette.value).toBe("colour-blind-safe");
     fireEvent.click(screen.getByRole("button", { name: "Close Esc" }));
     fireEvent.click(settings);
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Theme" }).value).toBe("light");
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Palette" }).value).toBe(
       "colour-blind-safe",
@@ -226,6 +228,7 @@ describe("AppShell", () => {
 
     const settings = await screen.findByRole("button", { name: "Settings" });
     fireEvent.click(settings);
+    fireEvent.click(screen.getByRole("tab", { name: "Accessibility" }));
     const uiScale = screen.getByRole<HTMLSelectElement>("combobox", { name: "UI scale" });
     expect(uiScale.value).toBe("100");
     for (const label of ["90%", "100%", "110%", "125%", "150%"]) {
@@ -234,11 +237,13 @@ describe("AppShell", () => {
 
     fireEvent.change(uiScale, { target: { value: "125" } });
     expect(uiScale.value).toBe("125");
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(uiScale.value).toBe("125");
 
     fireEvent.click(screen.getByRole("button", { name: "Close Esc" }));
     fireEvent.click(settings);
+    fireEvent.click(screen.getByRole("tab", { name: "Accessibility" }));
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "UI scale" }).value).toBe("125");
   });
 
@@ -295,6 +300,7 @@ describe("AppShell", () => {
     const settings = await screen.findByRole("button", { name: "Settings" });
     fireEvent.click(settings);
     const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Cloud storage" }));
     await dialog.findByText("No bucket configured.");
     const account = dialog.getByRole("textbox", { name: "Cloudflare account ID" });
     const bucket = dialog.getByRole("textbox", { name: "Bucket name" });
@@ -345,6 +351,7 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Cloud storage" }));
     await dialog.findByText(/Environment credentials are invalid/);
     expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Check and save" }).disabled).toBe(
       false,
@@ -363,6 +370,7 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Cloud storage" }));
     await dialog.findByText(/Saved R2 credentials could not be loaded/);
     fireEvent.click(dialog.getByRole("button", { name: "Remove saved credentials" }));
     await dialog.findByText("Using environment credentials for env-footage.");
@@ -374,7 +382,7 @@ describe("AppShell", () => {
     renderShell(function PageWithOpenSettings() {
       const openSettings = useOpenSettings();
       return (
-        <button type="button" onClick={openSettings}>
+        <button type="button" onClick={() => openSettings()}>
           Open Settings from page
         </button>
       );
@@ -382,5 +390,70 @@ describe("AppShell", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Open Settings from page" }));
     expect(screen.getByRole("dialog", { name: "Settings" }).hasAttribute("open")).toBe(true);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Appearance");
+  });
+
+  it("opens Settings on a requested section, then reopens on the section last viewed", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell(function PageWithOpenSettings() {
+      const openSettings = useOpenSettings();
+      return (
+        <>
+          <button type="button" onClick={() => openSettings("cloud-gpu")}>
+            Raise the limit
+          </button>
+          <button type="button" onClick={() => openSettings()}>
+            Open Settings from page
+          </button>
+        </>
+      );
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Raise the limit" }));
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Cloud GPU");
+    expect(
+      within(screen.getByRole("tabpanel")).getByRole("heading", { name: "Cloud GPU" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Settings" }), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Open Settings from page" }));
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Data");
+    expect(screen.getByRole("button", { name: "Reset layout" })).toBeTruthy();
+  });
+
+  it("moves through the Settings menu with the arrow keys, wrapping at the ends", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+    const shortcut = vi.fn<(event: KeyboardEvent) => void>();
+    window.addEventListener("keydown", shortcut);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+      const appearance = screen.getByRole("tab", { name: "Appearance" });
+      appearance.focus();
+
+      fireEvent.keyDown(appearance, { key: "ArrowUp" });
+      const data = screen.getByRole("tab", { name: "Data" });
+      expect(data.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(data);
+      expect(screen.getByRole("tabpanel", { name: "Data" })).toBeTruthy();
+
+      fireEvent.keyDown(data, { key: "ArrowDown" });
+      fireEvent.keyDown(appearance, { key: "ArrowDown" });
+      const accessibility = screen.getByRole("tab", { name: "Accessibility" });
+      expect(document.activeElement).toBe(accessibility);
+      expect(screen.getAllByRole("tab").map((tab) => tab.tabIndex)).toEqual([-1, 0, -1, -1, -1]);
+      expect(
+        within(screen.getByRole("tabpanel")).getByRole("heading", { name: "Accessibility" }),
+      ).toBeTruthy();
+
+      fireEvent.keyDown(accessibility, { key: "End" });
+      expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Data");
+      fireEvent.keyDown(data, { key: "Home" });
+      expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Appearance");
+      expect(shortcut).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", shortcut);
+    }
   });
 });

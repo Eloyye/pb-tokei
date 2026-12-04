@@ -3455,22 +3455,64 @@ fieldset.transport-group {
 }
 
 .settings-card {
-  width: min(26.25rem, calc(100% - 2rem));
+  width: min(47.5rem, calc(100% - 2rem));
+  height: min(35rem, calc(100% - 2rem));
+  overflow: hidden;
 }
 
-.settings-sections {
-  padding: 0 0.875rem;
+.settings-card[open] {
+  display: flex;
+  flex-direction: column;
 }
 
-.settings-sections section {
-  padding: 0.625rem 0;
+.settings-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
 
-.settings-sections section + section {
-  border-top: 1px solid var(--line);
+.settings-menu {
+  display: flex;
+  flex: 0 0 11.25rem;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.5rem;
+  border-right: 1px solid var(--line);
 }
 
-.settings-sections h3 {
+.settings-menu [role="tab"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border: 0;
+  border-radius: 0.1875rem;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-menu [role="tab"]:hover {
+  color: var(--text);
+}
+
+.settings-menu [role="tab"][aria-selected="true"] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: inset 2px 0 var(--accent);
+}
+
+.settings-pane {
+  flex: 1;
+  min-width: 0;
+  padding: 0.625rem 0.875rem 1rem;
+  overflow: auto;
+}
+
+.settings-pane h3 {
   margin: 0;
   font-size: 0.75rem;
 }

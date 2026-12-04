@@ -34,7 +34,7 @@ import {
 import { setComputeBackend, setUiScale, SETTINGS_KEY } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
-import { OpenSettingsContext } from "../shell/settings";
+import { type OpenSettings, OpenSettingsContext } from "../shell/settings";
 import { ShortcutSheet } from "../shell/ShortcutSheet";
 import { Workspace } from "./Workspace";
 
@@ -262,7 +262,7 @@ function renderWorkspace(
     resume?: boolean;
     match?: MatchDetail;
     onOpenCalibrate?: () => void;
-    onOpenSettings?: () => void;
+    onOpenSettings?: OpenSettings;
   },
 ) {
   apiMocks.getGames.mockResolvedValue(games);
@@ -2985,7 +2985,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
       refusal_reason:
         "Estimated cloud cost ($3.50) exceeds the per-batch spending limit ($2.00). Raise the per-batch limit in Settings > Cloud GPU to run this batch.",
     });
-    const onOpenSettings = vi.fn<() => void>();
+    const onOpenSettings = vi.fn<OpenSettings>();
 
     renderWorkspace("calibrate", [], { onOpenSettings });
     fireEvent.click(screen.getByRole("tab", { name: "Players" }));
@@ -3007,7 +3007,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Open Settings" }));
-    expect(onOpenSettings).toHaveBeenCalledOnce();
+    expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith("cloud-gpu");
     expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull();
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
   });

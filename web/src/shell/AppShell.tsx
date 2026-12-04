@@ -14,7 +14,7 @@ import { teamsLabel } from "../routes/teams";
 import { OpenHelpContext } from "./help";
 import { listenForRallyLogSwitch, OpenRallyLogPickerContext, rallyLogFileName } from "./rallyLog";
 import { RallyLogPicker } from "./RallyLogPicker";
-import { OpenSettingsContext } from "./settings";
+import { type OpenSettings, OpenSettingsContext, type SettingsSectionId } from "./settings";
 import { SettingsDialog } from "./SettingsDialog";
 import { ShortcutSheet } from "./ShortcutSheet";
 
@@ -23,7 +23,12 @@ export function AppShell() {
   const [helpOpen, setHelpOpen] = useState(false);
   const openHelp = () => setHelpOpen(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const openSettings = () => setSettingsOpen(true);
+  // In memory only, so a fresh page load starts on the first section.
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("appearance");
+  const openSettings: OpenSettings = (section) => {
+    if (section) setSettingsSection(section);
+    setSettingsOpen(true);
+  };
   const settingsDialog = useRef<HTMLDialogElement>(null);
   // Null until the operator opens or closes the picker: it starts open when no Rally Log is.
   const [pickerChoice, setPickerChoice] = useState<boolean | null>(null);
@@ -103,7 +108,12 @@ export function AppShell() {
           </div>
           {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} />}
           {settingsOpen && (
-            <SettingsDialog dialogRef={settingsDialog} onClose={() => setSettingsOpen(false)} />
+            <SettingsDialog
+              dialogRef={settingsDialog}
+              section={settingsSection}
+              onSectionChange={setSettingsSection}
+              onClose={() => setSettingsOpen(false)}
+            />
           )}
           {pickerOpen && (
             <RallyLogPicker rallyLog={rallyLog.data} onClose={() => setPickerChoice(false)} />
