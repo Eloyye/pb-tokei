@@ -3,6 +3,7 @@ for the Player Tracking (`player_layer1`) and ball (`ball`) Task Kinds."""
 
 from __future__ import annotations
 
+import itertools
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -28,7 +29,7 @@ from pb_tokei.annotate.cloud_tracking import (
     default_cloud_services,
 )
 from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
-from pb_tokei.ball_tracking import BallTrackingCache
+from pb_tokei.ball_tracking import BALL_CACHE_DIR_NAME, BallTrackingCache
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cloud.cost import (
@@ -233,6 +234,12 @@ class PlayerTrackingOut(BaseModel):
     total_segments: int
     ball_tracked_segments: int = Field(description="Main View Play Segments with ball points.")
     ball_segments: int = Field(description="Main View Play Segments, which ball tracking runs on.")
+    ball_error: str | None = Field(
+        description=(
+            "Why the latest failed ball item for this video failed, while its Play Segment has "
+            "no ball points."
+        )
+    )
     spans: list[PlayerTrackingSpanOut]
     queue: list[TrackingItemOut]
     opposite_end_flip_y_ft: float = OPPOSITE_END_FLIP_Y_FT
@@ -297,6 +304,8 @@ class _TrackingItem:
     backend: ComputeBackend = ComputeBackend.LOCAL
     task_kind: TaskKind = TaskKind.PLAYER_LAYER1
     id: UUID = field(default_factory=uuid4)
+    created: int = field(default_factory=itertools.count().__next__)
+    """Creation order across all items, so the latest of several can be picked."""
     status: TrackingItemState = TrackingItemState.QUEUED
     error: str | None = None
     device: DeviceKind | None = None
@@ -359,9 +368,9 @@ class PlayerTrackingService:
         pose_model: str | None = None,
         ball_cache_dir: Path | None = None,
     ) -> None:
-        """`ball_cache_dir` defaults to `ball_tracking` beside `cache_dir`."""
+        """`ball_cache_dir` defaults to `BALL_CACHE_DIR_NAME` beside `cache_dir`."""
         self._ball_cache = BallTrackingCache(
-            cache_dir.parent / "ball_tracking" if ball_cache_dir is None else ball_cache_dir
+            cache_dir.parent / BALL_CACHE_DIR_NAME if ball_cache_dir is None else ball_cache_dir
         )
         self._cache = PlayerTrackingCache(
             cache_dir,
@@ -386,6 +395,8 @@ class PlayerTrackingService:
         self._cloud = CloudDispatcher(
             self._caches,
             self._lock,
+            # The job log and clips folder stay in the player cache dir on purpose, so jobs
+            # saved before the ball Task Kind existed still resume.
             jobs_dir=self._cache.cache_dir,
             factory=cloud_factory,
             poll_seconds=poll_seconds,
@@ -512,13 +523,24 @@ class PlayerTrackingService:
             items = self._items.get(match_id, {})
             queue = self._queue_snapshot()
             local_running = None
-            # Ball items keep the Match tracking, so its status is polled until they finish.
-            any_running = any(
-                kind is TaskKind.BALL
-                and item.video_path == video_path
-                and item.status in _ACTIVE_STATES
-                for (kind, _segment), item in items.items()
-            )
+            any_running = False
+            ball_failed: _TrackingItem | None = None
+            for (kind, segment), item in items.items():
+                if kind is not TaskKind.BALL or item.video_path != video_path:
+                    continue
+                # Ball items keep the Match tracking, so its status is polled until they finish.
+                any_running = any_running or item.status in _ACTIVE_STATES
+                if (
+                    item.status is TrackingItemState.RUNNING
+                    and item.backend is ComputeBackend.LOCAL
+                ):
+                    local_running = item
+                if (
+                    item.status is TrackingItemState.ERROR
+                    and (ball_failed is None or item.created > ball_failed.created)
+                    and (video_sha256 is None or not self._ball_cache.has(video_sha256, segment))
+                ):
+                    ball_failed = item
             spans = []
             for segment in sorted(segments, key=lambda seg: seg.start_frame):
                 item = items.get((TaskKind.PLAYER_LAYER1, segment))
@@ -591,6 +613,7 @@ class PlayerTrackingService:
             total_segments=total,
             ball_tracked_segments=ball_tracked,
             ball_segments=len(main_view),
+            ball_error=None if ball_failed is None else ball_failed.error,
             spans=spans,
             queue=queue,
         )

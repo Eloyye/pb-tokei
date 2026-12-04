@@ -2297,6 +2297,11 @@ export interface components {
      */
     PlayerTrackingOut: {
       /**
+       * Ball Error
+       * @description Why the latest failed ball item for this video failed, while its Play Segment has no ball points.
+       */
+      ball_error: string | null;
+      /**
        * Ball Segments
        * @description Main View Play Segments, which ball tracking runs on.
        */

@@ -186,6 +186,7 @@ beforeEach(() => {
     opposite_end_flip_y_ft: 2.0,
     ball_tracked_segments: 0,
     ball_segments: 0,
+    ball_error: null,
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue({
     start_frame: 0,

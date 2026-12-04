@@ -165,6 +165,9 @@ export function PlayerTrackingQueue({
             Ball {tracking.ball_tracked_segments}/{tracking.ball_segments} tracked
           </span>
         )}
+        {tracking?.ball_error && (
+          <span className="fit-summary flagged">Ball tracking failed: {tracking.ball_error}</span>
+        )}
       </div>
       {ballItems.length > 0 && (
         <ul className="players-spans" aria-label="Ball tracking items">

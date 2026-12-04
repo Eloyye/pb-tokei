@@ -22,10 +22,12 @@ from pb_tokei.vision_tasks.ball import (
 )
 from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
 
+BALL_CACHE_DIR_NAME = "ball_tracking"
+
 
 def default_ball_cache_dir(db_path: Path) -> Path:
     """Ball tracking cache beside the Rally Log."""
-    return db_path.parent / DEFAULT_CACHE_DIR_NAME / "ball_tracking"
+    return db_path.parent / DEFAULT_CACHE_DIR_NAME / BALL_CACHE_DIR_NAME
 
 
 class BallTrackingCache:

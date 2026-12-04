@@ -43,6 +43,7 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
     opposite_end_flip_y_ft: 2,
     ball_tracked_segments: 0,
     ball_segments: 0,
+    ball_error: null,
     spans: [first, second, span(30, "done", null), span(40, "pending", null), running],
     queue: [
       {
@@ -172,6 +173,7 @@ it("shows other Matches ahead of the first item for this Match", () => {
         opposite_end_flip_y_ft: 2,
         ball_tracked_segments: 0,
         ball_segments: 0,
+        ball_error: null,
         spans: [],
         queue: [
           {
@@ -234,6 +236,7 @@ const idle = (spans: PlayerTrackingSpanOut[]): PlayerTrackingOut => ({
   opposite_end_flip_y_ft: 2,
   ball_tracked_segments: 0,
   ball_segments: 0,
+  ball_error: null,
   spans,
   queue: [],
 });
@@ -394,4 +397,16 @@ it("tracks the ball on the chosen Compute Backend and lists this Match's ball it
   expect(props.onTrackBall.mock.calls).toEqual([["local"], ["cloud"]]);
   act(() => setComputeBackend("local"));
   localStorage.clear();
+});
+
+it("shows why ball tracking failed beside the ball count", () => {
+  const tracking: PlayerTrackingOut = {
+    ...idle([span(10, "pending", null)]),
+    ball_segments: 1,
+    ball_error: "Ball weights sha256 mismatch",
+  };
+  render(<PlayerTrackingQueue {...queueProps(tracking)} />);
+
+  expect(screen.getByText("Ball 0/1 tracked")).toBeTruthy();
+  expect(screen.getByText("Ball tracking failed: Ball weights sha256 mismatch")).toBeTruthy();
 });

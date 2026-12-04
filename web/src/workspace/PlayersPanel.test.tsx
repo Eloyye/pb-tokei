@@ -225,6 +225,7 @@ describe("PlayersPanel", () => {
       opposite_end_flip_y_ft: 2.0,
       ball_tracked_segments: 0,
       ball_segments: 0,
+      ball_error: null,
       queue: [],
       spans: [
         {

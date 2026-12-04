@@ -906,6 +906,67 @@ def test_a_local_ball_item_runs_on_the_ball_backend_only(harness: Harness) -> No
     assert h.local_backend.calls == 0
 
 
+class _FailingBall(_FakeBall):
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        raise RuntimeError("Ball weights sha256 mismatch")
+
+
+class _BlockingBall(_FakeBall):
+    """Holds its second batch of windows until released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocked = threading.Event()
+        self.release = threading.Event()
+
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        if self.windows:
+            self.blocked.set()
+            assert self.release.wait(timeout=10)
+        return super().detect_windows(windows)
+
+
+def test_a_failed_ball_item_reports_its_error_apart_from_player_errors(harness: Harness) -> None:
+    h = harness
+    h.local_ball = _FailingBall()
+    done = h.track(h.segments[:1], ComputeBackend.LOCAL, task_kind=BALL)
+
+    assert all(event.wait(timeout=10) for event in done)
+    status = h.status()
+    assert status.ball_error == "Ball weights sha256 mismatch"
+    assert status.error is None
+    assert status.queue == []
+
+    # Once the segment has ball points, the old failure is no longer reported.
+    h.local_ball = _FakeBall()
+    assert all(
+        e.wait(timeout=10) for e in h.track(h.segments[:1], ComputeBackend.LOCAL, task_kind=BALL)
+    )
+    assert h.status().ball_error is None
+
+
+def test_a_running_local_ball_item_drives_progress_and_device(harness: Harness) -> None:
+    h = harness
+    ball_backend = _BlockingBall()
+    ball_backend.device = DeviceKind.MPS
+    h.local_ball = ball_backend
+    # 30 frames: a batch of 8 windows, then one of 2, which blocks.
+    segment = PlaySegment(0, 29, CameraView.MAIN)
+    done = h.track([segment], ComputeBackend.LOCAL, task_kind=BALL)
+    try:
+        assert ball_backend.blocked.wait(timeout=10)
+        status = h.status()
+        assert status.status == "tracking"
+        assert (status.progress, status.device) == (80.0, DeviceKind.MPS)
+    finally:
+        ball_backend.release.set()
+    assert all(event.wait(timeout=10) for event in done)
+
+
 def test_cloud_estimate_and_refusal_cover_ball_items(harness: Harness) -> None:
     h = harness
     estimate = h.service.estimate_cloud_batch(h.match, h.video, h.sha, h.segments[:3], BALL)
@@ -1097,20 +1158,45 @@ def test_a_job_cancelled_on_the_platform_errors_and_is_forgotten(harness: Harnes
 
 
 @pytest.mark.parametrize("where", ["fetched", "stored"])
-def test_an_invalid_payload_errors_and_is_not_cached(harness: Harness, where: str) -> None:
+@pytest.mark.parametrize(
+    ("task_kind", "contents", "message"),
+    [
+        (TaskKind.PLAYER_LAYER1, "garbage", "Not a player_layer1 payload"),
+        (BALL, "garbage", "Not a ball payload"),
+        (BALL, "player payload", "Not a ball payload"),
+    ],
+)
+def test_an_invalid_payload_errors_and_is_not_cached(
+    harness: Harness, where: str, task_kind: TaskKind, contents: str, message: str
+) -> None:
     h = harness
     segment = h.segments[0]
+    cache = h.service.ball_cache if task_kind is BALL else h.service.cache
+    request = cache.request(h.sha, segment)
+    payload = (
+        b"not a payload"
+        if contents == "garbage"
+        else run_vision_task(
+            h.service.cache.request(h.sha, segment), h.video, backend=_FakeVisionBackend()
+        )
+    )
     if where == "fetched":
-        h.platform.fetched_payload = b"not a payload"
+        h.platform.fetched_payload = payload
     else:
         # A result already in the store is read without a GPU call.
-        request = h.service.cache.request(h.sha, segment)
-        h.store.put(result_key(request), b"not a payload")
-    h.finish_jobs(h.track([segment]))
-    span = h.status().spans[0]
-    assert span.status == "error"
-    assert "Not a player_layer1 payload" in (span.error or "")
-    assert not span.tracked
+        h.store.put(result_key(request), payload)
+    h.finish_jobs(h.track([segment], task_kind=task_kind))
+    status = h.status()
+    span = status.spans[0]
+    if task_kind is BALL:
+        assert span.status == "pending"
+        error = status.ball_error
+    else:
+        assert span.status == "error"
+        error = span.error
+    assert message in (error or "")
+    assert not cache.has(h.sha, segment)
+    assert list(cache.cache_dir.glob("*.npz")) == []
     assert h.saved_jobs() == []
     assert h.platform.submitted == (1 if where == "fetched" else 0)
 

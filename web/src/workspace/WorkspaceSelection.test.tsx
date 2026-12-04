@@ -340,6 +340,7 @@ beforeEach(() => {
     opposite_end_flip_y_ft: 2.0,
     ball_tracked_segments: 0,
     ball_segments: 0,
+    ball_error: null,
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue(liveTrackingFrames());
 });
@@ -444,6 +445,7 @@ describe("Court Player Tracking banner", () => {
     opposite_end_flip_y_ft: 2,
     ball_tracked_segments: 0,
     ball_segments: 0,
+    ball_error: null,
   };
   const span = pending.spans[0]!;
   const nextUp: PlayerTrackingOut = {
@@ -2779,6 +2781,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     opposite_end_flip_y_ft: 2,
     ball_tracked_segments: 0,
     ball_segments: 0,
+    ball_error: null,
   };
   const queuedCloud: PlayerTrackingOut = {
     ...pending,
