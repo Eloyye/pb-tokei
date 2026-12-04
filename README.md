@@ -10,14 +10,14 @@ Statistics on professional side-out-scored doubles pickleball (PPA, APP, MLP), d
 
 Create a Match in the local annotation app, fetch its broadcast, and annotate it Rally by Rally. Every Rally ends up in a Rally Log (a DuckDB file), and stats are derived from the Rally Log by rule. The words used throughout (Match, Rally, Play Segment, Calibration…) are defined in the [Glossary](GLOSSARY.md).
 
-## What's new in v0.3.0
+## What's new in v0.4.0
 
-- **Games on the Timeline.** Set and resize Game spans to group framed Rallies by the Game that contains them. Game, Rally, and Play Segment edges snap to nearby edges and the playhead.
-- **Faster annotation.** Edit Rally and Shot fields with inline chips. Use the Score picker to choose a suggested score or type the Score called. The Rallies panel shows score certainty, and `A` confirms the focused Inferred value as Observed. The app can infer a Rally's winner from the next Rally's Observed score.
-- **Tournament Rulebooks.** Record in-rally faults, Net Cord, Lets, and between-Rally Adjustments such as score corrections and technical fouls. The app uses the selected Rulebook for score pre-fill and flags inconsistencies on the Issues track. [Rulebook and Rally Log design](docs/adr/0018-faults-lets-adjustments-and-rulebooks.md)
-- **Player Tracking queue.** Queue individual Play Segments for tracking from the calibration workspace and follow their progress in the app.
+- **Desktop app and macOS DMG.** Run the annotation app in an Electron desktop shell (`uv run pb-tokei desktop`), build a Dock-launchable macOS app, or install the standalone signed and notarised macOS DMG with no source checkout, `uv`, or Bun required. Includes native file dialogs for the Rally Log picker, window state, menu bar logs, and safe quit handling. [Desktop app](#desktop-app)
+- **Cloud GPU Player Tracking.** Queue Play Segments for Player Tracking on a serverless Modal GPU worker backed by private Cloudflare R2 storage, configured from **Settings**, with batch cost estimates and spending guardrails. [Cloud GPU worker](docs/cloud-gpu.md)
+- **Settings, themes, and accessibility.** Customise workspace layout, Light / Dark / Follow system themes, accessible colour palettes and overrides, and UI scaling from the Settings dialog.
+- **Ball labeling and Vision Tasks.** Label the ball frame by frame in the **Label ball** workspace, flag Gold Set Matches, and export finished Label Clips with `pb-tokei ball-labels export`, alongside the `ball` Vision Task kind.
 
-After updating the checkout, run `uv run pb-tokei dev update` to rebuild the app. When you open a Rally Log from `v0.2.0`, the app migrates it automatically and assigns a default Rulebook to each Tournament based on its Tour.
+After updating the checkout, run `uv run pb-tokei dev update` to rebuild the app. If you use the standalone macOS DMG, replace `pb-tokei.app` in `/Applications`; your Rally Logs and settings persist across upgrades.
 
 ## Status
 
