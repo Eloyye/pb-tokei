@@ -1,4 +1,4 @@
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type PointerEvent,
   type RefObject,
@@ -11,14 +11,19 @@ import {
   addLabelClip,
   type BallLabelSegment,
   type BallProposal,
+  type ComputeBackend,
   deleteLabelClip,
   getBallLabels,
   getBallProposals,
+  getPlayerTracking,
   isRetryable,
   type LabelPoint,
   type MatchDetail,
   matchVideoUrl,
+  type PlaySegment,
   putBallLabels,
+  trackPlayers,
+  type TrackingSpanOut,
 } from "../api/client";
 import {
   accept,
@@ -40,11 +45,16 @@ import {
 } from "../lib/ballLabels";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
+import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { createSaveQueue, type SaveQueue, type SaveStatus } from "../lib/saveQueue";
+import { useSettings } from "../lib/settings";
 import { reportSaveStatus } from "../lib/unsavedChanges";
 import { usePlayer } from "../player/usePlayer";
+import { useOpenSettings } from "../shell/settings";
+import { CloudTrackConfirmDialog, type CloudTrackTarget } from "./CloudTrackConfirmDialog";
 import { Monitor } from "./Monitor";
 import { Panel, PanelTitle } from "./Panel";
+import { ON_BACKEND, untracked } from "./TrackingSpanList";
 import { usePictureRect } from "./usePictureRect";
 
 const SAVE_LABELS: Record<SaveStatus["state"], string> = {
@@ -73,6 +83,60 @@ const KEYS: [string, string][] = [
 ];
 
 const START_HINT = "Mark a Label Clip on a Main View Play Segment: ⇧I at its start, ⇧O at its end";
+const UNTRACKED_HINT =
+  "Track the ball on this Play Segment first: Track ball on its row in Main View Play Segments";
+const POLL_MS = 1000;
+
+function playSegment(segment: BallLabelSegment): PlaySegment {
+  return { start_frame: segment.start_frame, end_frame: segment.end_frame, camera_view: "main" };
+}
+
+/** An untracked Play Segment's ball tracking state. */
+function untrackedStatus(span: TrackingSpanOut | undefined): string {
+  if (span?.cancelling) return "Cancelling";
+  switch (span?.status) {
+    case "running":
+      return span.phase ? CLOUD_PHASE_LABELS[span.phase] : "Running";
+    case "queued":
+      return "Queued";
+    case "error":
+      return "Error";
+    default:
+      return "Untracked";
+  }
+}
+
+/**
+ * Ball tracking for this Match's Main View Play Segments, polled while any of it is queued or
+ * running, so a finished run shows up without a reload.
+ */
+function useBallTracking(matchId: string) {
+  const queryClient = useQueryClient();
+  const queryKey = ["ball-tracking", matchId];
+  const status = useQuery({
+    queryKey,
+    queryFn: () => getPlayerTracking(matchId),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchInterval: (query) =>
+      query.state.data?.ball_spans.some((s) => s.status === "queued" || s.status === "running")
+        ? POLL_MS
+        : false,
+  });
+  const track = async (
+    segments: PlaySegment[] | null,
+    backend: ComputeBackend,
+  ): Promise<string | null> => {
+    try {
+      const next = await trackPlayers(matchId, { task_kind: "ball", segments, backend });
+      queryClient.setQueryData(queryKey, next);
+      return null;
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : "Could not track the ball";
+    }
+  };
+  return { spans: status.data?.ball_spans, track };
+}
 
 /**
  * The Label ball workspace: the ball labelled frame by frame in Label Clips, pre-filled with the
@@ -183,7 +247,31 @@ function BallLabeller({
   const [pendingStart, setPendingStart] = useState<number | null>(null);
   const [message, setMessage] = useState(START_HINT);
   const [gotoOpen, setGotoOpen] = useState(false);
+  const [cloudTarget, setCloudTarget] = useState<CloudTrackTarget | null>(null);
+  const [trackBusy, setTrackBusy] = useState(false);
+  const { computeBackend } = useSettings();
+  const openSettings = useOpenSettings();
+  const ballTracking = useBallTracking(match.id);
   const labelling = history.present;
+
+  const ballSpan = (s: BallLabelSegment) =>
+    ballTracking.spans?.find(
+      (span) => span.start_frame === s.start_frame && span.end_frame === s.end_frame,
+    );
+  /** The live ball tracking status once it loads, before that the overview's. */
+  const ballTracked = (s: BallLabelSegment) => ballSpan(s)?.tracked ?? s.ball_tracked;
+  const trackBall = (s: BallLabelSegment) => {
+    const segment = playSegment(s);
+    if (computeBackend === "cloud") {
+      setCloudTarget({ taskKind: "ball", segments: [segment], priorityFrame: null });
+      return;
+    }
+    setTrackBusy(true);
+    void ballTracking.track([segment], "local").then((error) => {
+      setTrackBusy(false);
+      if (error !== null) setMessage(error);
+    });
+  };
 
   const clip = clipAt(labelling, frame);
   const proposals = useQuery({
@@ -233,6 +321,7 @@ function BallLabeller({
 
   const markStart = () => {
     if (!segment) return setMessage("The playhead is not on a Main View Play Segment");
+    if (!ballTracked(segment)) return setMessage(UNTRACKED_HINT);
     setPendingStart(frame);
     setMessage(`Label Clip starts at frame ${frame}: ⇧O at its end`);
   };
@@ -246,9 +335,7 @@ function BallLabeller({
       (s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame,
     );
     if (!inside) return setMessage("A Label Clip must lie inside one Main View Play Segment");
-    if (!inside.ball_tracked) {
-      return setMessage("Track the ball on this Play Segment first (Calibrate → Players)");
-    }
+    if (!ballTracked(inside)) return setMessage(UNTRACKED_HINT);
     const added = addClip(labelling, range);
     if (typeof added === "string") return setMessage(added);
     record(commit(history, added));
@@ -265,7 +352,7 @@ function BallLabeller({
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || isTextEntry(event.target)) return;
+    if (event.defaultPrevented || cloudTarget !== null || isTextEntry(event.target)) return;
     const historyAction = historyKeyAction(event);
     if (historyAction) {
       event.preventDefault();
@@ -419,22 +506,41 @@ function BallLabeller({
                 <p className="ball-empty">None. Mark Play Segments in Calibrate.</p>
               ) : (
                 <ul className="ball-list">
-                  {segments.map((s) => (
-                    <li key={s.start_frame} className={s === segment ? "current" : undefined}>
-                      <button
-                        type="button"
-                        className="ball-seek"
-                        onClick={() => goTo(s.start_frame)}
-                      >
-                        <span className="mono">
-                          {s.start_frame}–{s.end_frame}
-                        </span>
-                        <span className={s.ball_tracked ? "ball-tracked" : "ball-untracked"}>
-                          {s.ball_tracked ? "Ball tracked" : "Track ball first"}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
+                  {segments.map((s) => {
+                    const span = ballSpan(s);
+                    const tracked = ballTracked(s);
+                    const trackLabel = `Track ball${ON_BACKEND[computeBackend]}`;
+                    return (
+                      <li key={s.start_frame} className={s === segment ? "current" : undefined}>
+                        <button
+                          type="button"
+                          className="ball-seek"
+                          onClick={() => goTo(s.start_frame)}
+                        >
+                          <span className="mono">
+                            {s.start_frame}–{s.end_frame}
+                          </span>
+                          <span
+                            className={tracked ? "ball-tracked" : "ball-untracked"}
+                            title={span?.error ?? undefined}
+                          >
+                            {tracked ? "Ball tracked" : untrackedStatus(span)}
+                          </span>
+                        </button>
+                        {!tracked && (!span || untracked(span)) && (
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={trackBusy || !span}
+                            aria-label={`${trackLabel} (${s.start_frame}–${s.end_frame})`}
+                            onClick={() => trackBall(s)}
+                          >
+                            {trackLabel}
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
@@ -464,6 +570,15 @@ function BallLabeller({
         </span>
         <span className="message">{message}</span>
       </footer>
+      {cloudTarget !== null && (
+        <CloudTrackConfirmDialog
+          matchId={match.id}
+          target={cloudTarget}
+          onConfirm={() => ballTracking.track(cloudTarget.segments, "cloud")}
+          onOpenSettings={() => openSettings("cloud-gpu")}
+          onClose={() => setCloudTarget(null)}
+        />
+      )}
     </div>
   );
 }
