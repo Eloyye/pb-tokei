@@ -16,7 +16,7 @@ from __future__ import annotations
 import csv
 import math
 import sqlite3
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -373,6 +373,44 @@ class ExportVideo:
     height: int
 
 
+@dataclass(frozen=True)
+class ExportPlan:
+    """Which finished Label Clips to export, and what was skipped and why. Skipped counts are
+    finished clips per video sha256."""
+
+    clips: tuple[tuple[str, ExportVideo, LabelledClip], ...]
+    unfinished: int
+    gold_set: Mapping[str, int]
+    no_video: Mapping[str, int]
+
+
+def plan_export(
+    clips_by_video: Mapping[str, Sequence[LabelledClip]],
+    gold_set_videos: frozenset[str],
+    video_for: Callable[[str], ExportVideo | None],
+) -> ExportPlan:
+    """Selects the finished Label Clips, skipping every video a Gold Set Match uses and every
+    video no Match has as readable converted footage."""
+    selected: list[tuple[str, ExportVideo, LabelledClip]] = []
+    unfinished = 0
+    gold_set: dict[str, int] = {}
+    no_video: dict[str, int] = {}
+    for sha256, labelled in clips_by_video.items():
+        finished = [c for c in labelled if c.finished]
+        unfinished += len(labelled) - len(finished)
+        if not finished:
+            continue
+        if sha256 in gold_set_videos:
+            gold_set[sha256] = len(finished)
+            continue
+        video = video_for(sha256)
+        if video is None:
+            no_video[sha256] = len(finished)
+            continue
+        selected.extend((sha256, video, clip) for clip in finished)
+    return ExportPlan(tuple(selected), unfinished, gold_set, no_video)
+
+
 def clip_id(video_sha256: str, clip: LabelClip) -> str:
     return f"{video_sha256[:12]}_{clip.start_frame}_{clip.end_frame}"
 
@@ -393,7 +431,12 @@ def export_clips(
     is `0012345.jpg`): frames are not extracted. Visibility is 1 visible, 3 occluded and 0 absent.
     Coordinates are pixels of the original frame with the top-left pixel's centre at (0, 0), as
     OpenCV has it, and are `0,0` when there is no point. Unfinished clips are skipped.
+
+    Refuses an `out_dir` that isn't empty: a clip folder left by an earlier export would
+    otherwise sit beside the new `clips.csv`, and a loader globbing `*/Label.csv` would read it.
     """
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise FileExistsError(f"Export into an empty or new directory, not {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     rows: list[Sequence[object]] = []
     for video_sha256, video, labelled in clips:

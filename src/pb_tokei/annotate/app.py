@@ -92,9 +92,8 @@ from pb_tokei.calibration import Matrix, assess
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
 from pb_tokei.cloud.cost import CloudBatchEstimate, CloudBatchRefusedError, CloudGuardrailsError
 from pb_tokei.convert import (
-    FootageConversionError,
     cached_video_sha256,
-    converted_path_for,
+    playable_path_for,
     video_sha256,
 )
 from pb_tokei.events.compare import (
@@ -646,11 +645,7 @@ class _VideoState:
             self.status = VideoStatus.NONE
             return
         self.source_path = resolve_video_path(source_video.path, db_file)
-        try:
-            self.converted_path = converted_path_for(self.source_path)
-        except FootageConversionError:
-            # The recorded file is itself the 60 fps copy.
-            self.converted_path = self.source_path
+        self.converted_path = playable_path_for(self.source_path)
         self.status = (
             VideoStatus.READY if self.converted_path.is_file() else VideoStatus.NOT_CONVERTED
         )
@@ -906,7 +901,10 @@ class _OpenRallyLog:
 
     def ball_label_target(self, match_id: UUID) -> BallLabelTarget:
         summary, video = self.lookup(match_id)
-        return ball_label_target(summary, video.status is VideoStatus.READY, video.sha256)
+        gold_set_videos = self.run(lambda log: log.gold_set_videos())
+        return ball_label_target(
+            summary, video.status is VideoStatus.READY, video.sha256, gold_set_videos
+        )
 
     def motion_inputs(self, match_id: UUID) -> _MatchVideoInputs:
         mid = MatchId(match_id)

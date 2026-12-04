@@ -36,6 +36,9 @@ MAX_LABEL_CLIP_FRAMES = 3_600
 GOLD_SET_REFUSAL = (
     "This Match is in the Gold Set: it only measures the system, so its ball is never labelled"
 )
+GOLD_SET_VIDEO_REFUSAL = (
+    "This Match's video belongs to a Match in the Gold Set, so its ball is never labelled"
+)
 
 
 class LabelPointIO(BaseModel):
@@ -160,9 +163,13 @@ class BallLabelTarget:
 
 
 def ball_label_target(
-    summary: MatchSummary, video_ready: bool, video_sha256: str | None
+    summary: MatchSummary,
+    video_ready: bool,
+    video_sha256: str | None,
+    gold_set_videos: frozenset[str],
 ) -> BallLabelTarget:
-    """Refuses a Gold Set Match (409) and a Match without converted video (422)."""
+    """Refuses a Gold Set Match or its video (409) and a Match without converted video (422).
+    Labels are keyed by video, so a Match sharing its video with a Gold Set Match is refused too."""
     if summary.gold_set:
         raise HTTPException(status_code=409, detail=GOLD_SET_REFUSAL)
     if not video_ready:
@@ -171,6 +178,8 @@ def ball_label_target(
         raise HTTPException(
             status_code=503, detail="The video is still being hashed; try again in a moment"
         )
+    if video_sha256 in gold_set_videos:
+        raise HTTPException(status_code=409, detail=GOLD_SET_VIDEO_REFUSAL)
     main_view = tuple(s for s in summary.play_segments if s.camera_view is CameraView.MAIN)
     return BallLabelTarget(video_sha256, main_view)
 
@@ -257,7 +266,11 @@ class BallLabelService:
         def proposal_at(frame: int) -> Proposal | None:
             segment = target.segment_of(frame, frame)
             if segment is None:
-                return None
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Frame {frame} is no longer in a Main View Play Segment, so it has no "
+                    "proposal to label against",
+                )
             if segment not in cached:
                 cached[segment] = self._tracked_proposals(target.video_sha256, segment)
             return cached[segment][frame - segment.start_frame]

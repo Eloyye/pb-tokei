@@ -75,6 +75,15 @@ def converted_path_for(source_path: Path) -> Path:
     return source_path.with_name(f"{source_path.stem}{CONVERTED_SUFFIX}")
 
 
+def playable_path_for(source_path: Path) -> Path:
+    """The 60 fps file the app plays for `source_path`: its derived copy, or `source_path` itself
+    when the recorded file is already the 60 fps copy."""
+    try:
+        return converted_path_for(source_path)
+    except FootageConversionError:
+        return source_path
+
+
 _SHA256_CACHE_LOCK = threading.Lock()
 _SHA256_CACHE: dict[tuple[str, int, int], str] = {}
 

@@ -15,7 +15,7 @@ from uuid import UUID
 import duckdb
 
 if TYPE_CHECKING:
-    from pb_tokei.ball_labels import ExportVideo, LabelledClip
+    from pb_tokei.ball_labels import ExportVideo
     from pb_tokei.player_vision import DeviceKind, VisionBackend
     from pb_tokei.rally_log import (
         Calibration,
@@ -30,7 +30,7 @@ from pb_tokei.convert import (
     ConvertProgress,
     FootageConversionError,
     convert_footage,
-    converted_path_for,
+    playable_path_for,
     video_sha256,
 )
 from pb_tokei.footage import (
@@ -567,10 +567,7 @@ def _match_add(args: argparse.Namespace) -> int:
                 f"(relative [video] paths are resolved against the Roster File)",
                 file=sys.stderr,
             )
-        try:
-            converted = converted_path_for(roster.video.path)
-        except FootageConversionError:
-            converted = roster.video.path
+        converted = playable_path_for(roster.video.path)
         frames = video_frame_count(converted)
         sha256 = video_sha256(converted) if converted.is_file() else None
         roster = replace(
@@ -756,6 +753,7 @@ def _ball_labels_export(args: argparse.Namespace) -> int:
         NewerBallLabelsError,
         default_ball_labels_path,
         export_clips,
+        plan_export,
     )
 
     db_path = _resolve_cli_db(args.db)
@@ -768,51 +766,42 @@ def _ball_labels_export(args: argparse.Namespace) -> int:
     try:
         with RallyLog.open(db_path) as log:
             summaries = log.list_matches()
+            gold_set_videos = log.gold_set_videos()
         with BallLabelStore.open(labels_path) as store:
             clips = {sha256: store.clips(sha256) for sha256 in store.videos()}
     except (duckdb.Error, sqlite3.Error, NewerBallLabelsError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    gold_set = {s.source_video_sha256 for s in summaries if s.gold_set}
-    recorded = {s.source_video_sha256: s for s in summaries if s.source_video is not None}
-    selected: list[tuple[str, ExportVideo, LabelledClip]] = []
-    unfinished = 0
-    for sha256, labelled in clips.items():
-        finished = [c for c in labelled if c.finished]
-        unfinished += len(labelled) - len(finished)
-        if not finished:
-            continue
-        what = f"{len(finished)} finished Label Clip{'s' if len(finished) != 1 else ''}"
-        if sha256 in gold_set:
+    footage = {s.source_video_sha256: s for s in summaries if s.source_video is not None}
+
+    def video_for(sha256: str) -> ExportVideo | None:
+        summary = footage.get(sha256)
+        return None if summary is None else _export_video(summary, db_path)
+
+    plan = plan_export(clips, gold_set_videos, video_for)
+    for skipped, why in (
+        (plan.gold_set, "it belongs to a Gold Set Match"),
+        (plan.no_video, "no Match has it as converted footage"),
+    ):
+        for sha256, count in skipped.items():
             print(
-                f"Skipped {what} of video {sha256[:12]}: it belongs to a Gold Set Match",
+                f"Skipped {_clips(count, 'finished ')} of video {sha256[:12]}: {why}",
                 file=sys.stderr,
             )
-            continue
-        summary = recorded.get(sha256)
-        video = None if summary is None else _export_video(summary, db_path)
-        if video is None:
-            print(
-                f"Skipped {what} of video {sha256[:12]}: no Match has it as converted footage",
-                file=sys.stderr,
-            )
-            continue
-        selected.extend((sha256, video, clip) for clip in finished)
-    if unfinished:
-        print(
-            f"Skipped {unfinished} unfinished Label Clip{'s' if unfinished != 1 else ''}",
-            file=sys.stderr,
-        )
+    if plan.unfinished:
+        print(f"Skipped {_clips(plan.unfinished, 'unfinished ')}", file=sys.stderr)
     try:
-        exported = export_clips(args.out_dir, selected)
+        exported = export_clips(args.out_dir, plan.clips)
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(
-        f"Exported {len(exported)} Label Clip{'s' if len(exported) != 1 else ''} to {args.out_dir}"
-    )
+    print(f"Exported {_clips(len(exported))} to {args.out_dir}")
     return 0
+
+
+def _clips(count: int, kind: str = "") -> str:
+    return f"{count} {kind}Label Clip{'s' if count != 1 else ''}"
 
 
 def _export_video(summary: MatchSummary, db_path: Path) -> ExportVideo | None:
@@ -823,17 +812,15 @@ def _export_video(summary: MatchSummary, db_path: Path) -> ExportVideo | None:
     from pb_tokei.rally_log import resolve_video_path
 
     assert summary.source_video is not None
-    source_path = resolve_video_path(summary.source_video.path, db_path)
-    try:
-        video_path = converted_path_for(source_path)
-    except FootageConversionError:
-        video_path = source_path
+    video_path = playable_path_for(resolve_video_path(summary.source_video.path, db_path))
     if not video_path.is_file():
         return None
     cap = cv2.VideoCapture(str(video_path))
     try:
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) if cap.isOpened() else 0
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) if cap.isOpened() else 0
+        if not cap.isOpened():
+            return None
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     finally:
         cap.release()
     if width <= 0 or height <= 0:
@@ -848,7 +835,6 @@ def _run_track(
     backend: VisionBackend | None = None,
     ball_backend: BallBackend | None = None,
 ) -> int:
-    from pb_tokei.convert import converted_path_for
     from pb_tokei.player_vision import PlayerTrackingError
     from pb_tokei.rally_log import CameraView, MatchNotFound, resolve_video_path
 
@@ -881,10 +867,7 @@ def _run_track(
         return 1
 
     source_path = resolve_video_path(summary.source_video.path, db_path)
-    try:
-        video_path = converted_path_for(source_path)
-    except FootageConversionError:
-        video_path = source_path
+    video_path = playable_path_for(source_path)
     if not video_path.is_file():
         print(
             f"error: Converted 60 fps video not found at {video_path}. "

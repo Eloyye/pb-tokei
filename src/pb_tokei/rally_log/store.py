@@ -488,6 +488,15 @@ class RallyLog:
         self._require_match(match_id)
         self._db.execute("UPDATE matches SET date = ? WHERE id = ?", [match_date, match_id])
 
+    def gold_set_videos(self) -> frozenset[str]:
+        """The sha256 of every converted video that a Gold Set Match uses. Ball labels are keyed
+        by video, so a video in the Gold Set is never labelled, whichever Match opens it."""
+        rows = self._db.execute(
+            "SELECT DISTINCT source_video_sha256 FROM matches "
+            "WHERE gold_set AND source_video_sha256 IS NOT NULL"
+        ).fetchall()
+        return frozenset(sha256 for (sha256,) in rows)
+
     def set_match_gold_set(self, match_id: MatchId, gold_set: bool) -> None:
         """Puts a Match in the Gold Set or takes it out. Review is unaffected."""
         self._require_match(match_id)

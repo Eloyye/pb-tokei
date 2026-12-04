@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 from fastapi.testclient import TestClient
 from test_player_tracking import _make_roster, _setup_api_match, _write_dummy_video
@@ -416,3 +417,100 @@ def test_export_writes_finished_clips_and_skips_unfinished_and_gold_set_ones(
         "0000003.jpg,3,39.50,44.50\n"
         "0000004.jpg,0,0,0\n"
     )
+
+    assert main(["ball-labels", "export", str(out), "--db", str(db)]) == 1
+    assert "empty or new directory" in capsys.readouterr().err
+
+
+def test_a_label_on_a_frame_no_longer_in_a_main_view_segment_is_refused(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    absent = {"state": "absent"}
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        client.put(f"{url}/frames", json=[{"frame": 3, "label": absent}])
+        with RallyLog.open(db) as log:
+            log.replace_play_segments(match_id, (PlaySegment(0, 2, CameraView.MAIN),))
+
+        relabel = client.put(f"{url}/frames", json=[{"frame": 3, "label": absent}])
+        cleared = client.put(f"{url}/frames", json=[{"frame": 3, "label": None}])
+
+    assert relabel.status_code == 409
+    assert "no longer in a Main View Play Segment" in relabel.json()["detail"]
+    assert cleared.status_code == 204
+
+
+def test_a_match_sharing_its_video_with_a_gold_set_match_is_refused(tmp_path: Path) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    tournament, team_a, team_b, roster = _make_roster()
+    with RallyLog.open(db) as log:
+        source = log.get_match_summary(match_id).source_video
+        log.save_tournament(tournament)
+        for player in roster.players:
+            log.save_player(player)
+        log.save_team(team_a)
+        log.save_team(team_b)
+        log.save_match(
+            Match(
+                id=roster.match_id,
+                tournament_id=tournament.id,
+                team_a_id=team_a.id,
+                team_b_id=team_b.id,
+                source_video=source,
+            )
+        )
+        log.set_match_video_sha256(roster.match_id, sha256, expected_source=source)
+        log.set_match_gold_set(roster.match_id, True)
+
+    with _client(db, tmp_path) as client:
+        refused = client.get(f"/api/matches/{match_id}/ball-labels")
+
+    assert refused.status_code == 409
+    assert "belongs to a Match in the Gold Set" in refused.json()["detail"]
+
+
+def test_a_batch_with_one_bad_label_saves_nothing(tmp_path: Path) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        refused = client.put(
+            f"{url}/frames",
+            json=[
+                {"frame": 3, "label": {"state": "absent"}},
+                {"frame": 9, "label": {"state": "absent"}},
+            ],
+        )
+        [clip] = client.get(url).json()["clips"]
+
+    assert refused.status_code == 422
+    assert clip["labels"] == []
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        with pytest.raises(LabelOutsideClipError):
+            store.put_labels(
+                sha256,
+                {
+                    3: BallLabel(3, LabelState.ABSENT, None, None),
+                    9: BallLabel(9, LabelState.ABSENT, None, None),
+                },
+            )
+        assert store.clips(sha256)[0].labels == ()
+
+
+def test_the_gold_set_flag_over_http_keeps_review_and_can_be_cleared(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    with duckdb.connect(db) as raw:
+        raw.execute("UPDATE matches SET reviewed = TRUE WHERE id = ?", [match_id])
+
+    with _client(db, tmp_path) as client:
+        flagged = client.patch(f"/api/matches/{match_id}", json={"gold_set": True})
+        null = client.patch(f"/api/matches/{match_id}", json={"gold_set": None})
+        refused = client.get(f"/api/matches/{match_id}/ball-labels")
+        cleared = client.patch(f"/api/matches/{match_id}", json={"gold_set": False})
+        allowed = client.get(f"/api/matches/{match_id}/ball-labels")
+
+    assert (flagged.json()["gold_set"], flagged.json()["reviewed"]) == (True, True)
+    assert null.status_code == 422
+    assert refused.status_code == 409
+    assert (cleared.json()["gold_set"], cleared.json()["reviewed"]) == (False, True)
+    assert allowed.status_code == 200

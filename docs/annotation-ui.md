@@ -83,7 +83,7 @@ Annotate and Review share the saved panel swap. In the small slot, the Monitor s
 
 ## Label ball
 
-Label ball makes training and test data for the ball model. It is not part of annotating a Match, so it records no operator time and doesn't count toward the Operator Time Ratio. A Match in the Gold Set shows a refusal instead, because the Gold Set only measures the system.
+Label ball makes training and test data for the ball model. It is not part of annotating a Match, so it records no operator time and doesn't count toward the Operator Time Ratio. A Match in the Gold Set, or one sharing its video with a Gold Set Match, shows a refusal instead, because the Gold Set only measures the system. Labels are stored per video ([ADR 0023](adr/0023-ball-labels-live-in-their-own-sqlite-file.md)).
 
 - **Label Clips.** `Shift+I` marks a Label Clip's start at the playhead and `Shift+O` its end, which adds the clip. A clip lies inside one Main View Play Segment, never overlaps another, and is at most 3,600 frames (a minute). It is finished once every frame in it has a label, and only finished clips are exported (`pb-tokei ball-labels export`).
 - **Proposals.** The ball model's cached point shows as a hollow ring. A Play Segment must be ball-tracked (**Track ball** in Calibrate's Players tab) before it takes a Label Clip or a new label. Otherwise a label would record no proposal, and an `absent` label would wrongly count as `confirmed`. Clearing a label still works.
