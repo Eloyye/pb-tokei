@@ -1,4 +1,4 @@
-"""Player Tracking's cloud dispatcher: what one cloud queue item does (ADR 0019).
+"""The tracking queue's cloud dispatcher: what one cloud queue item does (ADR 0019).
 
 Upload, submit, poll and fetch, the saved job ids that survive a restart, and the version
 check. The shared queue, its order, its threads and the items' final states live in
@@ -12,7 +12,7 @@ import math
 import os
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -24,20 +24,17 @@ from pydantic import BaseModel
 from pb_tokei import convert
 from pb_tokei.cloud.clips import FootageClip, clip_frame_offset, clip_key, upload_play_segment
 from pb_tokei.cloud.cost import DEFAULT_GPU, CloudRunLog, CloudRunRecord
-from pb_tokei.player_tracking import PlayerTrackingCache
 from pb_tokei.player_vision import PlayerTrackingCancelledError
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment
 from pb_tokei.vision_tasks.platform import ComputePlatform, JobState, JobStatus, ObjectStore
-from pb_tokei.vision_tasks.player_layer1 import (
-    DETECTOR,
-    PAYLOAD_VERSION,
-    POSE,
+from pb_tokei.vision_tasks.request import (
     InvalidPayloadError,
-    decode_payload,
-    sample_frames_for_segment,
+    KindVersion,
+    TaskKind,
+    VisionTaskRequest,
 )
-from pb_tokei.vision_tasks.request import VisionTaskRequest
 from pb_tokei.vision_tasks.stored import WorkerVersion, result_key
+from pb_tokei.vision_tasks.worker import TASK_KINDS
 
 MAX_CLOUD_ITEMS = 4
 """Cloud items the dispatcher runs at once, matching the GPU platform's container limit."""
@@ -70,6 +67,37 @@ class CloudCancelError(RuntimeError):
 
 class CloudStoppedError(Exception):
     """The Rally Log is closing. A submitted job keeps running and stays saved."""
+
+
+class TaskCache(Protocol):
+    """One Task Kind's payload cache beside the Rally Log, as the queue and dispatcher use it."""
+
+    @property
+    def task_kind(self) -> TaskKind: ...
+
+    @property
+    def cache_dir(self) -> Path: ...
+
+    @property
+    def stride(self) -> int: ...
+
+    @property
+    def models(self) -> Mapping[str, str]: ...
+
+    @property
+    def method_version(self) -> int: ...
+
+    def request(self, video_sha256: str, segment: PlaySegment) -> VisionTaskRequest:
+        """The Vision Task for `segment` of the whole converted video."""
+        ...
+
+    def has(self, video_sha256: str, segment: PlaySegment) -> bool:
+        """Whether `segment`'s payload is cached. Only checks the file exists."""
+        ...
+
+    def put(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
+        """Atomically stores `segment`'s payload."""
+        ...
 
 
 class ClipUploader(Protocol):
@@ -123,10 +151,13 @@ def worker_mismatch(deployed: WorkerVersion | None, expected: WorkerVersion) -> 
     if deployed is None:
         return f"The cloud worker is not deployed. {DEPLOY_HINT}"
     if deployed != expected:
-        return (
-            f"The cloud worker is out of date (method {deployed.method_version}, "
-            f"models {', '.join(sorted(deployed.models.values()))}). {DEPLOY_HINT}"
+        stale = sorted(
+            kind.value
+            for kind, version in expected.kinds.items()
+            if deployed.kinds.get(kind) != version
         )
+        detail = f" for {', '.join(stale)}" if stale else ""
+        return f"The cloud worker is out of date{detail}. {DEPLOY_HINT}"
     return None
 
 
@@ -142,6 +173,8 @@ class SavedCloudJob(BaseModel):
     end_frame: int
     camera_view: CameraView
     request: dict[str, object]
+    task_kind: TaskKind = TaskKind.PLAYER_LAYER1
+    """Defaults to the only kind jobs saved before ball tracking could be."""
     cancelling: bool = False
     """The operator cancelled the item but the platform did not confirm it. The next server for
     this Rally Log cancels the job again instead of polling it."""
@@ -210,6 +243,7 @@ class CloudWork(Protocol):
 
     match_id: MatchId
     video_path: Path
+    task_kind: TaskKind
     segment: PlaySegment
     video_sha256: str | None
     job: SavedCloudJob | None
@@ -241,18 +275,20 @@ class CloudDispatcher:
 
     def __init__(
         self,
-        cache: PlayerTrackingCache,
+        caches: Mapping[TaskKind, TaskCache],
         queue_lock: threading.Lock,
         *,
+        jobs_dir: Path,
         factory: Callable[[], CloudServices],
         poll_seconds: float,
         run_log: CloudRunLog | None = None,
     ) -> None:
-        self._cache = cache
+        self._caches = caches
         self._queue_lock = queue_lock
         self._factory = factory
         self._poll_seconds = poll_seconds
-        self._jobs = CloudJobLog(cache.cache_dir)
+        self._jobs_dir = jobs_dir
+        self._jobs = CloudJobLog(jobs_dir)
         self._run_log = CloudRunLog() if run_log is None else run_log
         self._lock = threading.Lock()
         self._check_lock = threading.Lock()
@@ -319,7 +355,8 @@ class CloudDispatcher:
             return CloudItemResult(None)
         if item.video_sha256 is None:
             item.video_sha256 = convert.video_sha256(item.video_path)
-        request = self._cache.layer1_request(item.video_sha256, item.segment)
+        cache = self._caches[item.task_kind]
+        request = cache.request(item.video_sha256, item.segment)
         key = result_key(request)
         if item.job is not None and not item.cancel.is_set():
             if item.job.result_key != key:
@@ -330,10 +367,10 @@ class CloudDispatcher:
                     "This cloud job was submitted by an older version of pb-tokei. Track the "
                     "Play Segment again."
                 )
-            if self._cache.has_layer1(item.video_sha256, item.segment):
+            if cache.has(item.video_sha256, item.segment):
                 self.forget(item.job.job_id)
                 return CloudItemResult(None)
-        elif item.job is None and self._cache.has_layer1(item.video_sha256, item.segment):
+        elif item.job is None and cache.has(item.video_sha256, item.segment):
             return CloudItemResult(None)
         cloud = self._cloud_services()
 
@@ -370,11 +407,7 @@ class CloudDispatcher:
             and math.isfinite(status.metrics.gpu_seconds)
             and status.metrics.gpu_seconds > 0
         ):
-            frames = len(
-                sample_frames_for_segment(
-                    job_request.start_frame, job_request.end_frame, job_request.stride
-                )
-            )
+            frames = len(job_request.sample_frames())
             device = (
                 status.metrics.device.strip()
                 if status.metrics.device and status.metrics.device.strip()
@@ -416,7 +449,7 @@ class CloudDispatcher:
                 item.video_path,
                 segment.start_frame,
                 segment.end_frame,
-                self._cache.cache_dir / "clips",
+                self._jobs_dir / "clips",
                 cancel=item.interrupt,
             )
             # The clip is in the store now. Keep only the cache, not a copy of the footage.
@@ -438,6 +471,7 @@ class CloudDispatcher:
             end_frame=segment.end_frame,
             camera_view=segment.camera_view,
             request=request.to_json(),
+            task_kind=request.task_kind,
         )
         with self._lock:
             self._held.add(job_id)
@@ -521,9 +555,14 @@ class CloudDispatcher:
                 check = self._worker_check
             if check is None:
                 expected = WorkerVersion(
-                    method_version=self._cache.method_version,
-                    payload_version=PAYLOAD_VERSION,
-                    models={DETECTOR: self._cache.detector_model, POSE: self._cache.pose_model},
+                    kinds={
+                        kind: KindVersion(
+                            method_version=cache.method_version,
+                            payload_version=TASK_KINDS[kind].version.payload_version,
+                            models=dict(cache.models),
+                        )
+                        for kind, cache in self._caches.items()
+                    }
                 )
                 check = _WorkerCheck(worker_mismatch(cloud.deployed_version(), expected))
                 with self._lock:
@@ -533,8 +572,8 @@ class CloudDispatcher:
 
 
 def _checked(request: VisionTaskRequest, payload: bytes) -> bytes:
-    """`payload`, once it decodes as `request`'s Layer 1 detections."""
-    decode_payload(request, payload)
+    """`payload`, once it decodes as `request`'s payload."""
+    TASK_KINDS[request.task_kind].validate(request, payload)
     return payload
 
 

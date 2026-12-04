@@ -66,6 +66,9 @@ const IDLE_STATUS: PlayerTrackingOut = {
   tracked_segments: 0,
   total_segments: 1,
   opposite_end_flip_y_ft: 2.0,
+  ball_tracked_segments: 0,
+  ball_segments: 0,
+  ball_error: null,
   spans: [SPAN],
   queue: [],
 };
@@ -75,7 +78,16 @@ const TRACKING_STATUS: PlayerTrackingOut = {
   status: "tracking",
   progress: 40,
   spans: [{ ...SPAN, item_id: "item-1", status: "running", backend: "local" }],
-  queue: [{ ...SEGMENT, id: "item-1", match_id: "match-1", status: "running", ...LOCAL_ITEM }],
+  queue: [
+    {
+      ...SEGMENT,
+      id: "item-1",
+      match_id: "match-1",
+      task_kind: "player_layer1",
+      status: "running",
+      ...LOCAL_ITEM,
+    },
+  ],
 };
 
 const READY_STATUS: PlayerTrackingOut = {
@@ -432,7 +444,16 @@ describe("usePlayerTracking", () => {
     const oldPoll = deferred<PlayerTrackingOut>();
     const updated: PlayerTrackingOut = {
       ...IDLE_STATUS,
-      queue: [{ ...SEGMENT, id: "other", match_id: "match-2", status: "running", ...LOCAL_ITEM }],
+      queue: [
+        {
+          ...SEGMENT,
+          id: "other",
+          match_id: "match-2",
+          task_kind: "player_layer1",
+          status: "running",
+          ...LOCAL_ITEM,
+        },
+      ],
     };
     vi.mocked(getPlayerTracking)
       .mockResolvedValueOnce(IDLE_STATUS)

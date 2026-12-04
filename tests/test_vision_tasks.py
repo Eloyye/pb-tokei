@@ -24,16 +24,18 @@ from pb_tokei.vision_tasks.platform import (
     ObjectStore,
 )
 from pb_tokei.vision_tasks.player_layer1 import (
-    InvalidPayloadError,
     SegmentDetections,
     cache_key,
     decode_payload,
     encode_payload,
     player_layer1_request,
-    sample_frames_for_segment,
     shared_backend,
 )
-from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.request import (
+    InvalidPayloadError,
+    VisionTaskRequest,
+    sample_frames_for_segment,
+)
 from pb_tokei.vision_tasks.stored import StoredTaskResult, result_key, run_stored_task
 from pb_tokei.vision_tasks.worker import run_vision_task
 
@@ -262,10 +264,10 @@ def test_cache_rebuilds_layer1_after_a_payload_version_bump(
     )
     sha256 = "f" * 64
     cache.get_or_extract_layer1(video, sha256, segment, _FrameNumberBackend())
-    assert cache.has_layer1(sha256, segment)
+    assert cache.has(sha256, segment)
 
     monkeypatch.setattr(player_layer1, "PAYLOAD_VERSION", player_layer1.PAYLOAD_VERSION + 1)
-    assert not cache.has_layer1(sha256, segment)
+    assert not cache.has(sha256, segment)
     backend = _FrameNumberBackend()
     rebuilt = cache.get_or_extract_layer1(video, sha256, segment, backend)
     assert backend.seen == [0, 4, 8, 12]
@@ -278,7 +280,7 @@ def test_cache_treats_a_corrupt_layer1_file_as_missing(tmp_path: Path) -> None:
     cache = PlayerTrackingCache(
         tmp_path / "cache", detector_model="fake-detector", pose_model="fake-pose"
     )
-    cache.put_layer1("f" * 64, segment, b"PK\x03\x04 truncated")
+    cache.put("f" * 64, segment, b"PK\x03\x04 truncated")
     assert cache.get_layer1("f" * 64, segment) is None
 
 
@@ -358,7 +360,7 @@ def test_request_round_trips_through_json() -> None:
 
 
 def test_request_from_json_rejects_an_unknown_task_kind() -> None:
-    data = _request(37, 50, frame_offset=30).to_json() | {"task_kind": "ball"}
+    data = _request(37, 50, frame_offset=30).to_json() | {"task_kind": "landmarks"}
     with pytest.raises(ValueError):
         VisionTaskRequest.from_json(data)
 

@@ -15,7 +15,15 @@ from uuid import UUID
 import duckdb
 
 if TYPE_CHECKING:
-    from pb_tokei.player_vision import VisionBackend
+    from pb_tokei.player_vision import DeviceKind, VisionBackend
+    from pb_tokei.rally_log import (
+        Calibration,
+        MatchRoster,
+        PlayerAnchor,
+        PlaySegment,
+        TeamEnd,
+    )
+    from pb_tokei.vision_tasks.ball import BallBackend
 
 from pb_tokei.convert import (
     ConvertProgress,
@@ -198,7 +206,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     track = subparsers.add_parser(
         "track",
-        help="Track all four Players across calibrated Play Segments and cache results.",
+        help=(
+            "Track all four Players across calibrated Play Segments, or the ball across Main "
+            "View Play Segments with --ball, and cache results."
+        ),
     )
     track.add_argument("match_id", help="Match UUID in the Rally Log.")
     _db_argument(track)
@@ -207,6 +218,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "mps", "cuda", "cpu"),
         default="auto",
         help="Compute device for person detection and pose estimation (default: auto).",
+    )
+    track.add_argument(
+        "--ball",
+        action="store_true",
+        help="Find the ball on every frame of the Main View Play Segments instead (no "
+        "Calibration needed).",
     )
 
     cloud = subparsers.add_parser(
@@ -264,6 +281,7 @@ def main(
     *,
     run: CommandRunner | StreamRunner | None = None,
     player_backend: VisionBackend | None = None,
+    ball_backend: BallBackend | None = None,
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -283,7 +301,7 @@ def main(
     if args.command == "demo-match":
         return _run_demo_match(args)
     if args.command == "track":
-        return _run_track(args, parser=parser, backend=player_backend)
+        return _run_track(args, parser=parser, backend=player_backend, ball_backend=ball_backend)
     if args.command == "dev":
         return args.handler(run=run)
     if args.command == "cloud":
@@ -716,13 +734,11 @@ def _run_track(
     *,
     parser: argparse.ArgumentParser,
     backend: VisionBackend | None = None,
+    ball_backend: BallBackend | None = None,
 ) -> int:
-    from pb_tokei.calibration import CourtMapping
-    from pb_tokei.camera_motion import CameraMotionCache, default_cache_dir
     from pb_tokei.convert import converted_path_for
-    from pb_tokei.player_tracking import PlayerTrackingCache, default_player_cache_dir
-    from pb_tokei.player_vision import PlayerTrackingError, TorchVisionBackend
-    from pb_tokei.rally_log import MatchNotFound, resolve_video_path
+    from pb_tokei.player_vision import PlayerTrackingError
+    from pb_tokei.rally_log import CameraView, MatchNotFound, resolve_video_path
 
     try:
         match_id = MatchId(UUID(args.match_id))
@@ -772,6 +788,12 @@ def _run_track(
         )
         return 1
 
+    if args.ball:
+        segments = tuple(s for s in segments if s.camera_view is CameraView.MAIN)
+        if not segments:
+            print(f"error: Match {match_id} has no Main View Play Segments", file=sys.stderr)
+            return 1
+
     progress_line = _CliProgressLine()
     try:
         # The recorded sha256 goes stale when the video is re-converted, so key on the file.
@@ -779,43 +801,29 @@ def _run_track(
         if sha256 != summary.source_video_sha256:
             with RallyLog.open(db_path) as log:
                 log.set_match_video_sha256(match_id, sha256, expected_source=summary.source_video)
-        motion_cache = CameraMotionCache(default_cache_dir(db_path))
-        reg_map = motion_cache.landmark_frame_to_ref(video_path, segments, calibrations)
-        motion = motion_cache.track_match(
-            video_path, segments, calibrations, landmark_frame_to_ref=reg_map
-        )
-        mapping = CourtMapping(
-            segments, calibrations, camera_motion=motion, landmark_frame_to_ref=reg_map
-        )
+        if args.ball:
+            from pb_tokei.vision_tasks.ball import WasbBallBackend
 
-        active_backend: VisionBackend = (
-            backend if backend is not None else TorchVisionBackend(device=args.device)
-        )
-
-        print(f"Device: {active_backend.device.value.upper()}", file=sys.stderr)
-        player_cache = PlayerTrackingCache(
-            default_player_cache_dir(db_path),
-            detector_model=active_backend.detector_model,
-            pose_model=active_backend.pose_model,
-        )
-        player_cache.track_match(
-            video_path,
-            sha256,
-            roster,
-            segments,
-            calibrations,
-            mapping,
-            motion,
-            anchors,
-            team_ends,
-            backend=active_backend,
-            on_progress=lambda done, total, seg: progress_line.update(
-                "track",
-                100.0 * done / max(1, total),
-                f"Tracking Players {100.0 * done / max(1, total):.1f}% "
-                f"({seg.camera_view.value} {seg.start_frame}-{seg.end_frame})",
-            ),
-        )
+            active_ball = (
+                ball_backend if ball_backend is not None else WasbBallBackend(device=args.device)
+            )
+            print(f"Device: {active_ball.device.value.upper()}", file=sys.stderr)
+            _track_ball(db_path, video_path, sha256, segments, active_ball, progress_line)
+            device = active_ball.device
+        else:
+            device = _track_players(
+                args,
+                db_path,
+                video_path,
+                sha256,
+                roster,
+                segments,
+                calibrations,
+                anchors,
+                team_ends,
+                backend,
+                progress_line,
+            )
     except (PlayerTrackingError, OSError, ValueError, duckdb.Error) as exc:
         progress_line.finish()
         print(f"error: {exc}", file=sys.stderr)
@@ -824,11 +832,105 @@ def _run_track(
         progress_line.finish()
 
     total_frames = sum(s.end_frame - s.start_frame + 1 for s in segments)
+    what = "the ball on " if args.ball else ""
     print(
-        f"Tracked {len(segments)} Play Segment{'s' if len(segments) != 1 else ''} "
-        f"({total_frames} frames) on {active_backend.device.value.upper()}"
+        f"Tracked {what}{len(segments)} Play Segment{'s' if len(segments) != 1 else ''} "
+        f"({total_frames} frames) on {device.value.upper()}"
     )
     return 0
+
+
+def _track_ball(
+    db_path: Path,
+    video_path: Path,
+    sha256: str,
+    segments: Sequence[PlaySegment],
+    backend: BallBackend,
+    progress_line: _CliProgressLine,
+) -> None:
+    """Runs the `ball` Task Kind on each Play Segment not yet in the ball cache."""
+    from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
+    from pb_tokei.vision_tasks.worker import run_vision_task
+
+    cache = BallTrackingCache(default_ball_cache_dir(db_path))
+    total = sum(s.end_frame - s.start_frame + 1 for s in segments)
+    done_before = 0
+    for seg in segments:
+        if not cache.has(sha256, seg):
+
+            def report(done: int, _n: int, base: int = done_before, seg: PlaySegment = seg) -> None:
+                percent = 100.0 * (base + done) / max(1, total)
+                progress_line.update(
+                    "track",
+                    percent,
+                    f"Tracking the ball {percent:.1f}% "
+                    f"({seg.camera_view.value} {seg.start_frame}-{seg.end_frame})",
+                )
+
+            payload = run_vision_task(
+                cache.request(sha256, seg), video_path, backend=backend, on_progress=report
+            )
+            cache.put(sha256, seg, payload)
+        done_before += seg.end_frame - seg.start_frame + 1
+
+
+def _track_players(
+    args: argparse.Namespace,
+    db_path: Path,
+    video_path: Path,
+    sha256: str,
+    roster: MatchRoster,
+    segments: Sequence[PlaySegment],
+    calibrations: Sequence[Calibration],
+    anchors: Sequence[PlayerAnchor],
+    team_ends: Sequence[TeamEnd],
+    backend: VisionBackend | None,
+    progress_line: _CliProgressLine,
+) -> DeviceKind:
+    """Runs Camera Motion and Player Tracking Layer 1 and 2 over the Match's Play Segments."""
+    from pb_tokei.calibration import CourtMapping
+    from pb_tokei.camera_motion import CameraMotionCache, default_cache_dir
+    from pb_tokei.player_tracking import PlayerTrackingCache, default_player_cache_dir
+    from pb_tokei.player_vision import TorchVisionBackend
+
+    motion_cache = CameraMotionCache(default_cache_dir(db_path))
+    reg_map = motion_cache.landmark_frame_to_ref(video_path, segments, calibrations)
+    motion = motion_cache.track_match(
+        video_path, segments, calibrations, landmark_frame_to_ref=reg_map
+    )
+    mapping = CourtMapping(
+        segments, calibrations, camera_motion=motion, landmark_frame_to_ref=reg_map
+    )
+
+    active_backend: VisionBackend = (
+        backend if backend is not None else TorchVisionBackend(device=args.device)
+    )
+
+    print(f"Device: {active_backend.device.value.upper()}", file=sys.stderr)
+    player_cache = PlayerTrackingCache(
+        default_player_cache_dir(db_path),
+        detector_model=active_backend.detector_model,
+        pose_model=active_backend.pose_model,
+    )
+    player_cache.track_match(
+        video_path,
+        sha256,
+        roster,
+        segments,
+        calibrations,
+        mapping,
+        motion,
+        anchors,
+        team_ends,
+        backend=active_backend,
+        on_progress=lambda done, total, seg: progress_line.update(
+            "track",
+            100.0 * done / max(1, total),
+            f"Tracking Players {100.0 * done / max(1, total):.1f}% "
+            f"({seg.camera_view.value} {seg.start_frame}-{seg.end_frame})",
+        ),
+    )
+    return active_backend.device
 
 
 def _run_desktop(args: argparse.Namespace, *, run: CommandRunner | None) -> int:

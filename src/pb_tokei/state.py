@@ -49,6 +49,21 @@ def _read_state_dict(path: Path) -> dict[str, object]:
     return data if isinstance(data, dict) else {}
 
 
+def atomic_write_bytes(target: Path, data: bytes, *, prefix: str) -> None:
+    """Atomically writes `data` to `target` via a same-directory temp file and replace."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, raw_tmp = tempfile.mkstemp(dir=target.parent, prefix=prefix, suffix=".tmp")
+    tmp = Path(raw_tmp)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        tmp.replace(target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
 def atomic_write_text(target: Path, text: str, *, prefix: str) -> None:
     """Atomically writes UTF-8 `text` to `target` via a same-directory temp file and replace."""
     tmp_path: Path | None = None

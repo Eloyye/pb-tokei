@@ -1601,6 +1601,15 @@ export function Workspace({
                       ? setPendingCloudTrack({ kind: "all", priorityFrame: frame })
                       : void playerTracking.startTracking({ priority_frame: frame, backend })
                   }
+                  onTrackBall={(backend) =>
+                    backend === "cloud"
+                      ? setPendingCloudTrack({ kind: "ball", priorityFrame: frame })
+                      : void playerTracking.startTracking({
+                          task_kind: "ball",
+                          priority_frame: frame,
+                          backend,
+                        })
+                  }
                   onTrack={(playSegment, backend) =>
                     backend === "cloud"
                       ? setPendingCloudTrack({ kind: "segment", segment: playSegment })
@@ -1852,17 +1861,26 @@ export function Workspace({
         <CloudTrackConfirmDialog
           matchId={match.id}
           target={pendingCloudTrack}
-          onConfirm={() =>
-            pendingCloudTrack.kind === "all"
-              ? playerTracking.startTracking({
+          onConfirm={() => {
+            switch (pendingCloudTrack.kind) {
+              case "all":
+                return playerTracking.startTracking({
                   priority_frame: pendingCloudTrack.priorityFrame,
                   backend: "cloud",
-                })
-              : playerTracking.startTracking({
+                });
+              case "ball":
+                return playerTracking.startTracking({
+                  task_kind: "ball",
+                  priority_frame: pendingCloudTrack.priorityFrame,
+                  backend: "cloud",
+                });
+              case "segment":
+                return playerTracking.startTracking({
                   segment: pendingCloudTrack.segment,
                   backend: "cloud",
-                })
-          }
+                });
+            }
+          }}
           onOpenSettings={openSettings}
           onClose={() => setPendingCloudTrack(null)}
         />

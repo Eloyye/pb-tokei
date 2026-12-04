@@ -28,9 +28,12 @@ GPU_PRICE_PER_SECOND_USD: Mapping[str, float] = {"L4": 0.000222}
 
 FIXED_GPU_SECONDS_PER_FRAME: Mapping[TaskKind, float] = {
     TaskKind.PLAYER_LAYER1: 0.070,
+    TaskKind.BALL: 0.014,
 }
-"""Baseline GPU-seconds per sampled frame before enough real runs exist (10.55 s warm median
-for 151 sampled frames on an L4 in `docs/cloud-gpu.md`)."""
+"""Baseline GPU-seconds per sampled frame before enough real runs exist. `player_layer1`: 10.55 s
+warm median for 151 sampled frames on an L4 in `docs/cloud-gpu.md`. `ball`: 0.0141 s median
+(0.0137-0.0169) over 42 runs and 52,423 frames of the WASB-SBDT tennis stand-in on an
+L4 in `docs/cloud-gpu.md`; every frame is a sampled frame."""
 
 DEFAULT_COLD_START_SECONDS = 25.0
 """Midpoint of the 20-30 s cold start measured in `docs/cloud-gpu.md`."""

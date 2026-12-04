@@ -13,13 +13,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from pb_tokei.player_vision import VisionBackend
+from pb_tokei.vision_tasks.ball import BallBackend
 from pb_tokei.vision_tasks.platform import (
     JobNotSucceededError,
     JobRunMetrics,
     JobState,
     JobStatus,
 )
-from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
 from pb_tokei.vision_tasks.stored import result_key, run_stored_task
 
 
@@ -103,12 +104,14 @@ class FakeComputePlatform:
         store: FakeObjectStore,
         backend: VisionBackend,
         *,
+        ball_backend: BallBackend | None = None,
         device: str = "L4",
         clock: Callable[[], float] = time.monotonic,
         job_duration: float | None = None,
     ) -> None:
         self._store = store
         self._backend = backend
+        self._ball_backend = ball_backend
         self.device = device
         self._clock = clock
         self.job_duration = job_duration
@@ -161,12 +164,16 @@ class FakeComputePlatform:
                 return next(ticks)
 
             clock = _fixed_clock
+        backend = self._ball_backend if job.request.task_kind is TaskKind.BALL else self._backend
+        if backend is None:
+            # Never fall back to the real models: they would download weights.
+            return JobStatus(JobState.FAILED, "The fake platform has no ball backend")
         try:
             result = run_stored_task(
                 self._store,
                 job.request,
                 job.video_key,
-                backend=self._backend,
+                backend=backend,
                 device=self.device,
                 clock=clock,
             )

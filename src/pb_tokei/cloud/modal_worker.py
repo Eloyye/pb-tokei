@@ -8,6 +8,7 @@ top. Deploy it with `pb-tokei cloud deploy`.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,15 @@ _MODEL_DIR = "/models"
 _MODEL_IDS = ("ustc-community/dfine-small-coco", "usyd-community/vitpose-plus-small")
 """Must equal the defaults in `pb_tokei.player_vision`; tests/test_cloud_gpu.py checks."""
 
+_BALL_WEIGHTS_URL = (
+    "https://drive.usercontent.google.com/download"
+    "?id=14AeyIOCQ2UaQmbZLNQJa1H_eSwxUXk7z&export=download&confirm=t"
+)
+_BALL_WEIGHTS_PATH = f"{_MODEL_DIR}/ball/wasb_tennis_best.pth.tar"
+_BALL_WEIGHTS_SHA256 = "9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb"
+"""Must equal `BALL_WEIGHTS[DEFAULT_BALL_MODEL_ID]` in `pb_tokei.vision_tasks.ball` and its path
+under the model cache; tests/test_cloud_gpu.py checks. The build fails if the sha256 differs."""
+
 _REPO = Path(__file__).resolve().parents[3]
 
 image = (
@@ -39,6 +49,12 @@ image = (
         "HF_HUB_OFFLINE=0 python -c 'import sys; from huggingface_hub import snapshot_download; "
         f'[snapshot_download(m, cache_dir="{_MODEL_DIR}") for m in sys.argv[1:]]\' '
         + " ".join(_MODEL_IDS)
+    )
+    .run_commands(
+        f"mkdir -p {shlex.quote(str(Path(_BALL_WEIGHTS_PATH).parent))}",
+        "python -c 'import sys, urllib.request; urllib.request.urlretrieve(*sys.argv[1:])' "
+        f"{shlex.quote(_BALL_WEIGHTS_URL)} {shlex.quote(_BALL_WEIGHTS_PATH)}",
+        f"echo {shlex.quote(f'{_BALL_WEIGHTS_SHA256}  {_BALL_WEIGHTS_PATH}')} | sha256sum -c -",
     )
     .add_local_python_source("pb_tokei")
 )
@@ -57,13 +73,32 @@ app = modal.App(APP_NAME)
 def player_layer1(request: dict[str, Any], video_key: str) -> dict[str, Any]:
     """Runs one `player_layer1` request on the clip at `video_key`; returns the result key
     and measured GPU time."""
+    return _run(request, video_key, "player_layer1")
+
+
+@app.function(
+    image=image,
+    gpu=GPU,
+    secrets=[modal.Secret.from_name(WORKER_SECRET)],
+    max_containers=MAX_CONTAINERS,
+    scaledown_window=IDLE_SECONDS,
+    timeout=TASK_TIMEOUT_SECONDS,
+)
+def ball(request: dict[str, Any], video_key: str) -> dict[str, Any]:
+    """Runs one `ball` request on the clip at `video_key`; returns the result key and measured
+    GPU time."""
+    return _run(request, video_key, "ball")
+
+
+def _run(request: dict[str, Any], video_key: str, kind: str) -> dict[str, Any]:
+    """Runs `request` if it is of the function's Task Kind `kind`."""
     from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
     from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
     from pb_tokei.vision_tasks.stored import run_stored_task
 
     parsed = VisionTaskRequest.from_json(request)
-    if parsed.task_kind is not TaskKind.PLAYER_LAYER1:
-        raise ValueError(f"player_layer1 got a {parsed.task_kind.value} request")
+    if parsed.task_kind is not TaskKind(kind):
+        raise ValueError(f"{kind} got a {parsed.task_kind.value} request")
     store = R2ObjectStore.from_config(R2Config.from_env())
     return run_stored_task(store, parsed, video_key, device=GPU).to_json()
 

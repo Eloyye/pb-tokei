@@ -66,8 +66,8 @@ from pb_tokei.rally_log import (
     new_id,
     observed,
 )
-from pb_tokei.vision_tasks.player_layer1 import SegmentDetections, sample_frames_for_segment
-from pb_tokei.vision_tasks.request import VisionTaskRequest
+from pb_tokei.vision_tasks.player_layer1 import SegmentDetections
+from pb_tokei.vision_tasks.request import VisionTaskRequest, sample_frames_for_segment
 
 LOCAL = "http://127.0.0.1"
 
@@ -740,11 +740,11 @@ def test_layer1_cache_follows_video_content_not_path_or_mtime(tmp_path: Path) ->
     assert backend.calls == calls
     assert hit.device is DeviceKind.MPS
     os.utime(video, ns=(2, 2))
-    assert cache.has_layer1(video_sha256(video), seg)
+    assert cache.has(video_sha256(video), seg)
 
     other = tmp_path / "other.60fps.mp4"
     _write_dummy_video(other, n_frames=17)
-    assert not cache.has_layer1(video_sha256(other), seg)
+    assert not cache.has(video_sha256(other), seg)
 
 
 def test_select_device_picks_cuda_mps_cpu_and_validates_overrides(
@@ -1001,7 +1001,7 @@ def test_partial_layer1_decode_raises_and_is_not_cached(tmp_path: Path) -> None:
 
     with pytest.raises(PlayerTrackingError, match="failed to decode|ended early"):
         cache.get_or_extract_layer1(video, video_sha256(video), seg, backend)
-    assert not cache.has_layer1(video_sha256(video), seg)
+    assert not cache.has(video_sha256(video), seg)
 
 
 def test_player_tracking_queue_orders_and_cancels_across_matches(
@@ -1375,8 +1375,8 @@ def test_player_tracking_rally_log_switch_drains_old_worker(tmp_path: Path) -> N
 
         assert switch.result(timeout=5).json()["path"] == str(next_db)
         assert active.done.is_set()
-        assert not old_log.players.cache.has_layer1(video_sha256(video), segment)
-        assert not old_log.players.cache.has_layer1(video_sha256(video), waiting)
+        assert not old_log.players.cache.has(video_sha256(video), segment)
+        assert not old_log.players.cache.has(video_sha256(video), waiting)
         assert client.get(f"/api/matches/{next_match}/player-tracking").json()["queue"] == []
 
 

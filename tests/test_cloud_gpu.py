@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from fake_cloud import FakeComputePlatform, FakeObjectStore
 from fastapi.testclient import TestClient
+from modal import Function as ModalFunction
 from modal.exception import (
     FunctionTimeoutError,
     NotFoundError,
@@ -44,10 +45,17 @@ from pb_tokei.player_vision import (
     RawDetection,
 )
 from pb_tokei.state import state_dir
+from pb_tokei.vision_tasks.ball import (
+    BALL_WEIGHTS,
+    DEFAULT_BALL_MODEL_ID,
+    ball_request,
+    weights_path,
+)
 from pb_tokei.vision_tasks.platform import JobRunMetrics, JobState
-from pb_tokei.vision_tasks.player_layer1 import SegmentDetections
+from pb_tokei.vision_tasks.player_layer1 import SegmentDetections, player_layer1_request
 from pb_tokei.vision_tasks.request import TaskKind
 from pb_tokei.vision_tasks.stored import WorkerVersion, worker_version
+from pb_tokei.vision_tasks.worker import TASK_KINDS
 
 ORIGIN = "http://127.0.0.1"
 STORAGE = R2Config(
@@ -174,7 +182,7 @@ def test_settings_show_the_modal_profile_and_storage_without_calling_modal(
 
 
 def test_settings_count_only_matching_recorded_runs(modal: FakeModal) -> None:
-    expected = worker_version()
+    expected = worker_version().kinds[TaskKind.PLAYER_LAYER1]
     log = CloudRunLog()
     log.record(
         CloudRunRecord(
@@ -298,8 +306,12 @@ def test_worker_status_compares_the_deployed_version_with_this_app(modal: FakeMo
         "deployed_tag": None,
         "expected_tag": modal_client.version_tag(expected),
     }
-    modal.deployed = expected.model_copy(update={"method_version": expected.method_version - 1})
+    player = expected.kinds[TaskKind.PLAYER_LAYER1]
+    older = player.model_copy(update={"method_version": player.method_version - 1})
+    modal.deployed = WorkerVersion(kinds=expected.kinds | {TaskKind.PLAYER_LAYER1: older})
     assert client.get("/api/cloud-gpu/worker").json()["deployment"] == "outdated"
+    modal.deployed = WorkerVersion(kinds={})
+    assert client.get("/api/cloud-gpu/worker").json()["deployed_tag"] == "unknown"
     modal.deployed = expected
     assert client.get("/api/cloud-gpu/worker").json()["deployment"] == "current"
 
@@ -460,35 +472,89 @@ def test_deployed_version_is_none_when_the_app_is_missing(monkeypatch: pytest.Mo
     assert modal_client.deployed_version() is None
 
 
-@pytest.mark.parametrize(
-    ("models", "tag"),
-    [
-        (
-            {"detector": DEFAULT_DETECTOR_MODEL_ID, "pose": DEFAULT_POSE_MODEL_ID},
-            "m2-p1-dfine-small-coco.vitpose-plus-small",
-        ),
-        ({"detector": "org/a+b", "pose": "org/c"}, "m2-p1-a_b.c"),
-    ],
-)
-def test_version_tag_names_the_models(models: dict[str, str], tag: str) -> None:
-    version = WorkerVersion(method_version=2, payload_version=1, models=models)
-    assert modal_client.version_tag(version) == tag
+def test_deployed_version_from_an_older_worker_reads_as_out_of_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class OldWorker:
+        def remote(self) -> object:
+            return {"method_version": 2, "payload_version": 1, "models": {"detector": "d"}}
+
+    monkeypatch.setattr("modal.Function.from_name", lambda *_args, **_kwargs: OldWorker())
+
+    deployed = modal_client.deployed_version()
+    assert deployed is not None
+    assert deployed != worker_version()
+    assert modal_client.version_tag(deployed) == "unknown"
 
 
-def test_version_tag_hashes_model_names_too_long_for_modal() -> None:
-    long = WorkerVersion(
-        method_version=2, payload_version=1, models={"detector": "org/" + "x" * 60, "pose": "p"}
+def test_each_task_kind_is_submitted_to_its_own_worker_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked_up: list[tuple[str, str]] = []
+
+    class Call:
+        object_id = "fc-1"
+
+    class Deployed:
+        def spawn(self, request: object, video_key: str) -> Call:
+            return Call()
+
+    def from_name(app_name: str, name: str, **_kwargs: object) -> Deployed:
+        looked_up.append((app_name, name))
+        return Deployed()
+
+    monkeypatch.setattr("modal.Function.from_name", from_name)
+    platform = modal_client.ModalComputePlatform(FakeObjectStore())
+    sha = "a" * 64
+    ball = ball_request(sha, 0, 9, model=DEFAULT_BALL_MODEL_ID, method_version=1)
+    player = player_layer1_request(
+        sha,
+        0,
+        9,
+        stride=3,
+        detector_model=DEFAULT_DETECTOR_MODEL_ID,
+        pose_model=DEFAULT_POSE_MODEL_ID,
+        method_version=1,
     )
-    other = long.model_copy(update={"models": {"detector": "org/" + "y" * 60, "pose": "p"}})
-    tag = modal_client.version_tag(long)
+
+    assert platform.submit(ball, "clip") == platform.submit(player, "clip") == "fc-1"
+    assert looked_up == [
+        (modal_client.APP_NAME, "ball"),
+        (modal_client.APP_NAME, "player_layer1"),
+    ]
+    # The worker defines a function under each name the client looks up, plus `version`.
+    functions = {
+        name for name, value in vars(modal_worker).items() if isinstance(value, ModalFunction)
+    }
+    assert functions == {kind.value for kind in TASK_KINDS} | {"version"}
+
+
+def test_version_tag_names_each_kind_and_hashes_the_models() -> None:
+    version = worker_version()
+    tag = modal_client.version_tag(version)
+    player = version.kinds[TaskKind.PLAYER_LAYER1]
+    other_model = WorkerVersion(
+        kinds=version.kinds
+        | {TaskKind.PLAYER_LAYER1: player.model_copy(update={"models": {"detector": "x"}})}
+    )
 
     assert len(tag) == 50
-    assert re.fullmatch(r"m2-p1-[0-9a-f]+", tag)
-    assert tag != modal_client.version_tag(other)
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", tag)
+    for kind, kind_version in version.kinds.items():
+        assert f"{kind.value}.m{kind_version.method_version}.p{kind_version.payload_version}" in tag
+    assert modal_client.version_tag(other_model) != tag
 
 
 def test_worker_bakes_the_models_this_app_uses() -> None:
     assert modal_worker._MODEL_IDS == (DEFAULT_DETECTOR_MODEL_ID, DEFAULT_POSE_MODEL_ID)
+    weights = BALL_WEIGHTS[DEFAULT_BALL_MODEL_ID]
+    assert (
+        weights.url,
+        weights.sha256,
+    ) == (modal_worker._BALL_WEIGHTS_URL, modal_worker._BALL_WEIGHTS_SHA256)
+    assert Path(modal_worker._BALL_WEIGHTS_PATH) == weights_path(
+        weights, Path(modal_worker._MODEL_DIR)
+    )
     assert (modal_worker.APP_NAME, modal_worker.WORKER_SECRET) == (
         modal_client.APP_NAME,
         modal_client.WORKER_SECRET,
@@ -524,7 +590,7 @@ def test_cloud_deploy_needs_the_worker_key_first(
 def test_cloud_smoke_refuses_an_outdated_worker(
     modal: FakeModal, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    modal.deployed = worker_version().model_copy(update={"payload_version": 0})
+    modal.deployed = WorkerVersion(kinds={})
 
     assert main(["cloud", "smoke", str(tmp_path / "v.mp4"), "--start", "0", "--end", "9"]) == 1
     assert "out of date" in capsys.readouterr().err

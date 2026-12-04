@@ -1,0 +1,507 @@
+"""`ball` Task Kind: the ball's image point on every frame of one Play Segment (ADR 0019,
+ADR 0022).
+
+Runs WASB-SBDT's HRNet on non-overlapping windows of 3 consecutive frames and keeps each frame's
+heatmap peak above `SCORE_THRESHOLD`. Its pretrained tennis weights stand in until a pickleball
+model is chosen and fine-tuned. The payload is a single compressed `.npz` file holding one point
+or no detection per frame, with a `meta` that records the payload version, the request fields
+that key it, and the device that produced it. Calibration-free: the points are in normalised
+image coordinates of the original frame.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import os
+import shutil
+import tempfile
+import threading
+import urllib.request
+import zipfile
+import zlib
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+import cv2
+import numpy as np
+
+from pb_tokei.player_vision import (
+    DeviceKind,
+    DevicePreference,
+    PlayerTrackingError,
+    VisionBackend,
+    default_model_cache_dir,
+    raise_if_cancelled,
+    select_device,
+)
+from pb_tokei.vision_tasks.frames import read_frames
+from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
+
+if TYPE_CHECKING:
+    from torch import nn
+
+PAYLOAD_VERSION = 1
+"""Bump whenever the payload layout changes, so payloads in the old layout are rejected."""
+
+METHOD_VERSION = 1
+"""Bump whenever how points are computed changes, so cached ball points rebuild."""
+
+BALL = "ball"
+"""The `ball` Task Kind's one model role."""
+
+DEFAULT_BALL_MODEL_ID = "wasb-sbdt/tennis"
+
+SCORE_THRESHOLD = 0.5
+"""A frame's heatmap peak must exceed this to count as a detection (WASB-SBDT's own threshold)."""
+
+FRAMES_PER_WINDOW = 3
+INPUT_WIDTH = 512
+INPUT_HEIGHT = 288
+
+_BATCH_WINDOWS = 8
+_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+
+@dataclass(frozen=True)
+class BallWeights:
+    """Where a ball model's checkpoint downloads from, and its pinned sha256."""
+
+    url: str
+    filename: str
+    sha256: str
+
+
+BALL_WEIGHTS: Mapping[str, BallWeights] = {
+    DEFAULT_BALL_MODEL_ID: BallWeights(
+        url=(
+            "https://drive.usercontent.google.com/download"
+            "?id=14AeyIOCQ2UaQmbZLNQJa1H_eSwxUXk7z&export=download&confirm=t"
+        ),
+        filename="wasb_tennis_best.pth.tar",
+        sha256="9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb",
+    ),
+}
+"""Known ball models by ID. WASB-SBDT's tennis checkpoint from its MODEL_ZOO.md (6.1 MB)."""
+
+
+@dataclass(frozen=True)
+class BallPoint:
+    """The ball on one frame, in normalised image coordinates `[0, 1]^2` of the original frame,
+    where `(0, 0)` is the top-left corner of the top-left pixel."""
+
+    x: float
+    y: float
+    confidence: float
+
+
+@dataclass(frozen=True)
+class SegmentBall:
+    """The `ball` cache unit: `points[i]` is frame `start_frame + i`, or None with no detection."""
+
+    start_frame: int
+    end_frame: int
+    model: str
+    points: tuple[BallPoint | None, ...]
+    device: DeviceKind
+
+
+@runtime_checkable
+class BallBackend(Protocol):
+    """Finds the ball in windows of 3 consecutive BGR frames, oldest first."""
+
+    device: DeviceKind
+
+    def load(self) -> None: ...
+
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        """One point or None per frame of each window."""
+        ...
+
+
+def ball_request(
+    video_sha256: str,
+    start_frame: int,
+    end_frame: int,
+    *,
+    model: str,
+    method_version: int,
+    frame_offset: int = 0,
+) -> VisionTaskRequest:
+    return VisionTaskRequest(
+        task_kind=TaskKind.BALL,
+        video_sha256=video_sha256,
+        start_frame=start_frame,
+        end_frame=end_frame,
+        frame_offset=frame_offset,
+        stride=1,
+        models={BALL: model},
+        method_version=method_version,
+    )
+
+
+def cache_key(request: VisionTaskRequest) -> str:
+    """Stable hash keying ball points for one Play Segment. Leaves out the frame offset and
+    device, and includes `PAYLOAD_VERSION`, as `player_layer1.cache_key` does."""
+    payload = {
+        "task_kind": request.task_kind.value,
+        "payload_version": PAYLOAD_VERSION,
+        "method_version": request.method_version,
+        "video": {"sha256": request.video_sha256},
+        "start_frame": request.start_frame,
+        "end_frame": request.end_frame,
+        "stride": request.stride,
+        "model": request.models[BALL],
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
+_shared_backends: dict[tuple[DeviceKind, str], WasbBallBackend] = {}
+_shared_backends_lock = threading.Lock()
+
+
+def shared_backend(device: DevicePreference, model: str) -> WasbBallBackend:
+    """One backend per device and model per process, so the weights load only once."""
+    kind = select_device(device)
+    with _shared_backends_lock:
+        backend = _shared_backends.get((kind, model))
+        if backend is None:
+            backend = WasbBallBackend(device=kind.value, model=model)
+            _shared_backends[(kind, model)] = backend
+        return backend
+
+
+def prepare(request: VisionTaskRequest) -> None:
+    shared_backend("auto", request.models[BALL]).load()
+
+
+def run(
+    request: VisionTaskRequest,
+    video_path: Path,
+    *,
+    backend: VisionBackend | BallBackend | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel: threading.Event | None = None,
+) -> bytes:
+    """Finds the ball on every frame of the request's range of `video_path` and returns the
+    encoded payload."""
+    if backend is not None and not isinstance(backend, BallBackend):
+        raise TypeError(f"A ball Vision Task needs a BallBackend, not {type(backend).__name__}")
+    active = backend if backend is not None else shared_backend("auto", request.models[BALL])
+    points = extract(request, video_path, active, on_progress=on_progress, cancel=cancel)
+    return encode_payload(request, points)
+
+
+def extract(
+    request: VisionTaskRequest,
+    video_path: Path,
+    backend: BallBackend,
+    *,
+    batch_windows: int = _BATCH_WINDOWS,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel: threading.Event | None = None,
+) -> SegmentBall:
+    """Runs `backend` over windows of 3 frames starting at `start_frame`, every 3 frames, so each
+    frame of the range gets exactly one point or None.
+
+    When 1 or 2 frames are left over, the last window is the range's last 3 frames and only its
+    new frames are kept. A range shorter than 3 frames repeats its last frame to fill the window.
+    Holds at most one batch of windows in memory.
+    """
+    n = request.end_frame - request.start_frame + 1
+    points: list[BallPoint | None] = []
+    windows: list[list[np.ndarray]] = []
+    kept: list[slice] = []
+
+    def flush() -> None:
+        if not windows:
+            return
+        raise_if_cancelled(cancel)
+        found = backend.detect_windows(windows)
+        for window_points, keep in zip(found, kept, strict=True):
+            points.extend(window_points[keep])
+        windows.clear()
+        kept.clear()
+        if on_progress is not None:
+            on_progress(len(points), n)
+
+    pending: list[np.ndarray] = []
+    recent: deque[np.ndarray] = deque(maxlen=FRAMES_PER_WINDOW)
+    # `read_frames` raises on a short read before the loop ends, so the last batch never runs.
+    for _frame_num, frame_bgr in read_frames(request, video_path, None, cancel):
+        pending.append(frame_bgr)
+        recent.append(frame_bgr)
+        if len(pending) == FRAMES_PER_WINDOW:
+            windows.append(pending)
+            kept.append(slice(0, FRAMES_PER_WINDOW))
+            pending = []
+            if len(windows) >= batch_windows:
+                flush()
+    if pending:
+        left = len(pending)
+        if n >= FRAMES_PER_WINDOW:
+            windows.append(list(recent))
+            kept.append(slice(FRAMES_PER_WINDOW - left, FRAMES_PER_WINDOW))
+        else:
+            windows.append(pending + [pending[-1]] * (FRAMES_PER_WINDOW - left))
+            kept.append(slice(0, left))
+    flush()
+    return SegmentBall(
+        start_frame=request.start_frame,
+        end_frame=request.end_frame,
+        model=request.models[BALL],
+        points=tuple(points),
+        device=backend.device,
+    )
+
+
+def _meta(request: VisionTaskRequest) -> dict[str, object]:
+    return {
+        "task_kind": request.task_kind.value,
+        "payload_version": PAYLOAD_VERSION,
+        "method_version": request.method_version,
+        "start_frame": request.start_frame,
+        "end_frame": request.end_frame,
+        "stride": request.stride,
+        "model": request.models[BALL],
+    }
+
+
+def encode_payload(request: VisionTaskRequest, ball: SegmentBall) -> bytes:
+    """Serialises `ball` for `request` to one compressed `.npz` file."""
+    found = np.array([p is not None for p in ball.points], dtype=bool)
+    points = np.array(
+        [(math.nan, math.nan) if p is None else (p.x, p.y) for p in ball.points], dtype=np.float32
+    ).reshape(-1, 2)
+    confidence = np.array([0.0 if p is None else p.confidence for p in ball.points], np.float32)
+    meta = _meta(request) | {"device": ball.device.value}
+    out = io.BytesIO()
+    np.savez_compressed(
+        out,
+        allow_pickle=False,
+        meta=np.frombuffer(json.dumps(meta, sort_keys=True).encode("utf-8"), dtype=np.uint8),
+        found=found,
+        points=points,
+        confidence=confidence,
+    )
+    return out.getvalue()
+
+
+def decode_payload(request: VisionTaskRequest, data: bytes) -> SegmentBall:
+    """Parses a payload, raising `InvalidPayloadError` unless it is one `request` produced."""
+    try:
+        with np.load(io.BytesIO(data), allow_pickle=False) as npz:
+            meta = json.loads(bytes(npz["meta"].tolist()).decode("utf-8"))
+            device = DeviceKind(meta.pop("device"))
+            found = npz["found"]
+            points = npz["points"]
+            confidence = npz["confidence"]
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        AttributeError,
+        EOFError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ) as exc:
+        raise InvalidPayloadError(f"Not a ball payload: {exc}") from exc
+
+    if meta != _meta(request):
+        raise InvalidPayloadError(f"Payload is for {meta}, not {_meta(request)}")
+    n = request.end_frame - request.start_frame + 1
+    if (
+        found.dtype != np.bool_
+        or found.shape != (n,)
+        or points.shape != (n, 2)
+        or confidence.shape != (n,)
+    ):
+        raise InvalidPayloadError("Payload arrays do not hold one entry per frame")
+    hits_xy = points[found]
+    hits_conf = confidence[found]
+    if not (
+        np.all(np.isfinite(hits_xy))
+        and np.all((hits_xy >= 0) & (hits_xy <= 1))
+        and np.all(np.isfinite(hits_conf))
+        and np.all((hits_conf >= 0) & (hits_conf <= 1))
+    ):
+        raise InvalidPayloadError("Payload has a ball point outside the frame")
+    return SegmentBall(
+        start_frame=request.start_frame,
+        end_frame=request.end_frame,
+        model=request.models[BALL],
+        points=tuple(
+            BallPoint(float(xy[0]), float(xy[1]), float(c)) if hit else None
+            for hit, xy, c in zip(found.tolist(), points, confidence, strict=True)
+        ),
+        device=device,
+    )
+
+
+# --- The WASB-SBDT model -----------------------------------------------------------------------
+
+
+def _scale(width: int, height: int) -> float:
+    """WASB-SBDT's affine scale from a frame to the model's 512x288 input."""
+    return INPUT_WIDTH / max(width, height)
+
+
+def preprocess_window(frames_bgr: Sequence[np.ndarray]) -> np.ndarray:
+    """Stacks 3 BGR frames, oldest first, into WASB-SBDT's (9, 288, 512) normalised RGB input.
+
+    Each frame is scaled about its centre by the first frame's size into 512x288, as upstream
+    does: a 16:9 frame fills it exactly.
+    """
+    height, width = frames_bgr[0].shape[:2]
+    k = _scale(width, height)
+    affine = np.array(
+        [[k, 0.0, INPUT_WIDTH / 2 - k * width / 2], [0.0, k, INPUT_HEIGHT / 2 - k * height / 2]]
+    )
+    channels = []
+    for frame in frames_bgr:
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        warped = cv2.warpAffine(
+            rgb,
+            affine,
+            (INPUT_WIDTH, INPUT_HEIGHT),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0),
+        )
+        normalised = (warped.astype(np.float32) / 255.0 - _MEAN) / _STD
+        channels.append(normalised.transpose(2, 0, 1))
+    return np.ascontiguousarray(np.concatenate(channels, axis=0), dtype=np.float32)
+
+
+def heatmap_peak(heatmap: np.ndarray, width: int, height: int) -> BallPoint | None:
+    """The ball on a frame of `width` x `height` from its (288, 512) sigmoid heatmap: the peak,
+    if it exceeds `SCORE_THRESHOLD`, mapped back through the inverse of the input affine.
+
+    Heatmap pixel `(col, row)` maps to frame pixel `(x, y)`, and its centre to `(x + 0.5) /
+    width, (y + 0.5) / height` in normalised coordinates.
+    """
+    row, col = np.unravel_index(int(np.argmax(heatmap)), heatmap.shape)
+    score = float(heatmap[row, col])
+    if not score > SCORE_THRESHOLD:
+        return None
+    k = _scale(width, height)
+    x = (float(col) - INPUT_WIDTH / 2) / k + width / 2
+    y = (float(row) - INPUT_HEIGHT / 2) / k + height / 2
+    return BallPoint(
+        x=min(1.0, max(0.0, (x + 0.5) / width)),
+        y=min(1.0, max(0.0, (y + 0.5) / height)),
+        confidence=score,
+    )
+
+
+def weights_path(weights: BallWeights, cache_dir: Path) -> Path:
+    return cache_dir / "ball" / weights.filename
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download(url: str, dest: Path) -> None:
+    with urllib.request.urlopen(url, timeout=60) as response, dest.open("wb") as out:
+        shutil.copyfileobj(response, out)
+
+
+def ensure_weights(
+    weights: BallWeights,
+    cache_dir: Path,
+    *,
+    download: Callable[[str, Path], None] = _download,
+) -> Path:
+    """The checkpoint's path in `cache_dir`, downloaded first unless a file with its sha256 is
+    there already. A download lands under a temporary name and is renamed only once its sha256
+    matches, so a failed or tampered download never reaches the cache."""
+    target = weights_path(weights, cache_dir)
+    if target.is_file() and _file_sha256(target) == weights.sha256:
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, raw_tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{weights.filename}.")
+    os.close(fd)
+    tmp = Path(raw_tmp)
+    try:
+        download(weights.url, tmp)
+        digest = _file_sha256(tmp)
+        if digest != weights.sha256:
+            raise PlayerTrackingError(
+                f"Downloaded ball weights {weights.filename} have sha256 {digest}, "
+                f"expected {weights.sha256}"
+            )
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return target
+
+
+def load_checkpoint(net: nn.Module, path: Path, device: str) -> None:
+    """Loads a WASB-SBDT checkpoint's `model_state_dict` into `net`, strictly."""
+    import torch
+
+    checkpoint = torch.load(path, map_location=device, weights_only=True)
+    state = {
+        key.removeprefix("module."): value for key, value in checkpoint["model_state_dict"].items()
+    }
+    net.load_state_dict(state, strict=True)
+
+
+class WasbBallBackend:
+    """WASB-SBDT's HRNet on CUDA, Apple MPS or CPU, loaded on first use."""
+
+    def __init__(
+        self,
+        *,
+        device: DevicePreference = "auto",
+        model: str = DEFAULT_BALL_MODEL_ID,
+        model_cache_dir: Path | None = None,
+    ) -> None:
+        if model not in BALL_WEIGHTS:
+            raise PlayerTrackingError(f"Unknown ball model: {model}")
+        self.device = select_device(device)
+        self.model = model
+        self._cache_dir = default_model_cache_dir() if model_cache_dir is None else model_cache_dir
+        self._net: Any = None
+
+    def load(self) -> None:
+        if self._net is not None:
+            return
+        import torch
+
+        from pb_tokei.vision_tasks.hrnet import WasbHRNet
+
+        path = ensure_weights(BALL_WEIGHTS[self.model], self._cache_dir)
+        net = WasbHRNet()
+        load_checkpoint(net, path, self.device.value)
+        self._net = net.to(torch.device(self.device.value)).eval()
+
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        import torch
+
+        self.load()
+        sizes = [window[0].shape[:2] for window in windows]
+        batch = torch.from_numpy(np.stack([preprocess_window(window) for window in windows]))
+        with torch.inference_mode():
+            logits = self._net(batch.to(torch.device(self.device.value)))
+            heatmaps = torch.sigmoid(logits).float().cpu().numpy()
+        return [
+            [heatmap_peak(heatmaps[b, j], width, height) for j in range(FRAMES_PER_WINDOW)]
+            for b, (height, width) in enumerate(sizes)
+        ]

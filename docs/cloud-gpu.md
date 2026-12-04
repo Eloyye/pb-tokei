@@ -75,6 +75,7 @@ Until enough real runs exist, `estimate_batch` uses fixed Modal L4 baseline figu
 | Input | L4 default | Constant in `src/pb_tokei/cloud/cost.py` |
 | --- | --- | --- |
 | GPU-seconds per sampled frame for `player_layer1` | 0.070 s | `FIXED_GPU_SECONDS_PER_FRAME` |
+| GPU-seconds per frame for `ball` | 0.014 s | `FIXED_GPU_SECONDS_PER_FRAME` |
 | Cold start per batch | 25 s | `DEFAULT_COLD_START_SECONDS` |
 | Modal L4 price | $0.000222 per second, or $0.80 per hour | `GPU_PRICE_PER_SECOND_USD` |
 
@@ -94,9 +95,11 @@ The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch n
 | Timeout per job | 300 s. A warm worker tracks about 1 s of video per second. A 60-second Play Segment on a cold worker takes about 90 s, so 300 s is about 3 times that. |
 | Model weights | downloaded into the image at build time, so a cold start downloads nothing |
 
-The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/player_layer1/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
+The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/<Task Kind>/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
 
-The deploy is tagged with the method version, payload version and model IDs, for example `m2-p1-dfine-small-coco+vitpose-plus-small`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
+The deploy is tagged with each Task Kind's method version and payload version, then a hash of the model IDs, for example `ball.m1.p1-player_layer1.m2.p1-27f88fe3121f0d56a89`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
+
+The `ball` function runs the `ball` Task Kind on every frame of a Main View Play Segment. Its WASB-SBDT tennis weights are a stand-in under [ADR 0022](adr/0022-the-ball-model-may-be-mit.md). The build downloads them into `/models/ball` and fails if their sha256 differs from the pin in `src/pb_tokei/vision_tasks/ball.py`.
 
 ## Smoke test
 
@@ -121,3 +124,15 @@ Measured on 3 December 2026 with Modal 1.7 on an L4: a 10-second range (601 fram
 A cold start (container start, imports and model load) adds about 20 to 30 s. That is well under the 2-minute budget in ADR 0019, so the worker doesn't use Modal's memory snapshots. A batch pays one cold start per container, up to 4.
 
 The same range took about 7.5 minutes on an Apple-silicon laptop with MPS. The smoke run's detections matched: 1800 local, 1815 cloud, 1773 paired (97.7%), largest box difference 0.0068 of the frame.
+
+## Ball cost
+
+Measured on 3 December 2026 with Modal 1.7 on an L4: **Track ball** on cloud for all 42 Main View Play Segments of one Match (52,423 frames, 376 to 3,866 per segment), 4 containers at once.
+
+| Measure | Value |
+| --- | --- |
+| GPU-seconds per frame, median of 42 runs | 0.0141 s (0.0137 to 0.0169) |
+| GPU-seconds in all | 748 s, about $0.17 |
+| Wall-clock time for the batch | 283 s |
+
+GPU-seconds time the Vision Task itself, decode included, from after the model loads until the payload is ready, as for `player_layer1`. Cold starts are not in them. The time per frame barely varies with segment length, so `FIXED_GPU_SECONDS_PER_FRAME` uses 0.014 s for `ball`. What bounds it (video decode, preprocessing on the CPU, or the model) was not profiled.

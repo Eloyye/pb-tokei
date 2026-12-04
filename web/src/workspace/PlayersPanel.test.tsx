@@ -223,6 +223,9 @@ describe("PlayersPanel", () => {
       tracked_segments: 0,
       total_segments: 1,
       opposite_end_flip_y_ft: 2.0,
+      ball_tracked_segments: 0,
+      ball_segments: 0,
+      ball_error: null,
       queue: [],
       spans: [
         {
@@ -258,6 +261,7 @@ describe("PlayersPanel", () => {
         queueBusy={false}
         queueError={null}
         onTrackAll={onTrackAll}
+        onTrackBall={vi.fn<() => void>()}
         onTrack={onTrack}
         onCancelTrack={vi.fn<(id: string) => void>()}
         onReorderTrack={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}

@@ -246,7 +246,7 @@ def get_cloud_gpu(deployer: Annotated[Deployer, Depends(_deployer)]) -> CloudGpu
         guardrails = load_cloud_guardrails()
     except CloudGuardrailsError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from None
-    expected = worker_version()
+    expected = worker_version().kinds[TaskKind.PLAYER_LAYER1]
     recorded = matching_runs(
         CloudRunLog().load(),
         task_kind=TaskKind.PLAYER_LAYER1,

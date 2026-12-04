@@ -10,7 +10,8 @@ import { VIEW_LABELS } from "../lib/segments";
 
 export type CloudTrackTarget =
   | { kind: "all"; priorityFrame: number }
-  | { kind: "segment"; segment: PlaySegment };
+  | { kind: "segment"; segment: PlaySegment }
+  | { kind: "ball"; priorityFrame: number };
 
 type EstimateLoad =
   | { kind: "loading" }
@@ -25,6 +26,8 @@ function estimateRequest(target: CloudTrackTarget): Partial<CloudTrackEstimateIn
       return { priority_frame: target.priorityFrame };
     case "segment":
       return { segment: target.segment };
+    case "ball":
+      return { task_kind: "ball", priority_frame: target.priorityFrame };
     default: {
       const exhaustive: never = target;
       return exhaustive;
@@ -38,6 +41,8 @@ function targetKey(matchId: string, target: CloudTrackTarget): string {
       return `${matchId}:all:${target.priorityFrame}`;
     case "segment":
       return `${matchId}:segment:${target.segment.camera_view}:${target.segment.start_frame}-${target.segment.end_frame}`;
+    case "ball":
+      return `${matchId}:ball:${target.priorityFrame}`;
     default: {
       const exhaustive: never = target;
       return exhaustive;
@@ -51,6 +56,8 @@ function targetDescription(target: CloudTrackTarget): string {
       return "All untracked mapped Play Segments";
     case "segment":
       return `${VIEW_LABELS[target.segment.camera_view]} · ${target.segment.start_frame}–${target.segment.end_frame}`;
+    case "ball":
+      return "Ball on all untracked Main View Play Segments";
     default: {
       const exhaustive: never = target;
       return exhaustive;
@@ -241,7 +248,9 @@ export function CloudTrackConfirmDialog({
       onKeyUp={(event) => event.stopPropagation()}
     >
       <header>
-        <h2 id="cloud-track-confirm-title">Track Players on cloud</h2>
+        <h2 id="cloud-track-confirm-title">
+          {target.kind === "ball" ? "Track ball on cloud" : "Track Players on cloud"}
+        </h2>
         {gpuLabel && <span className="cloud-confirm-gpu mono">{gpuLabel}</span>}
       </header>
       <div className="edit-dialog-body">

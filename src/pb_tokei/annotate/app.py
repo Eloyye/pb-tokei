@@ -76,6 +76,7 @@ from pb_tokei.annotate.players import (
     TrackingSegment,
     TrackPlayersIn,
 )
+from pb_tokei.ball_tracking import default_ball_cache_dir
 from pb_tokei.calibration import Matrix, assess
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
 from pb_tokei.cloud.cost import CloudBatchEstimate, CloudBatchRefusedError, CloudGuardrailsError
@@ -185,6 +186,8 @@ from pb_tokei.state import (
     write_cookies_from_browser,
     write_last_rally_log,
 )
+from pb_tokei.vision_tasks.ball import BallBackend
+from pb_tokei.vision_tasks.request import TaskKind
 
 # The server binds 127.0.0.1 only. Checking the Host header as well stops DNS rebinding: a page
 # whose domain re-resolves to 127.0.0.1 would otherwise be same-origin with the app.
@@ -743,6 +746,7 @@ class _OpenRallyLog:
         *,
         footage_runner: CommandRunner | StreamRunner | None = None,
         player_backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
+        ball_backend_factory: Callable[[DevicePreference], BallBackend] | None = None,
         cloud_factory: Callable[[], CloudServices] = default_cloud_services,
     ) -> None:
         self.db_file = db_file
@@ -751,7 +755,9 @@ class _OpenRallyLog:
             default_player_cache_dir(db_file),
             self.motion.cache,
             backend_factory=player_backend_factory,
+            ball_backend_factory=ball_backend_factory,
             cloud_factory=cloud_factory,
+            ball_cache_dir=default_ball_cache_dir(db_file),
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
         self._hasher = _VideoHasher(self._record_video_sha256)
@@ -995,11 +1001,13 @@ class _RallyLogs:
         *,
         footage_runner: CommandRunner | StreamRunner | None = None,
         player_backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
+        ball_backend_factory: Callable[[DevicePreference], BallBackend] | None = None,
         cloud_factory: Callable[[], CloudServices] = default_cloud_services,
     ) -> None:
         self._lock = threading.Lock()
         self._footage_runner = footage_runner
         self._player_backend_factory = player_backend_factory
+        self._ball_backend_factory = ball_backend_factory
         self._cloud_factory = cloud_factory
         self._current = (
             None
@@ -1008,6 +1016,7 @@ class _RallyLogs:
                 db_file,
                 footage_runner=footage_runner,
                 player_backend_factory=player_backend_factory,
+                ball_backend_factory=ball_backend_factory,
                 cloud_factory=cloud_factory,
             )
         )
@@ -1026,6 +1035,7 @@ class _RallyLogs:
                 db_file,
                 footage_runner=self._footage_runner,
                 player_backend_factory=self._player_backend_factory,
+                ball_backend_factory=self._ball_backend_factory,
                 cloud_factory=self._cloud_factory,
             )
             if old is not None:
@@ -1087,14 +1097,22 @@ def _resolve_tracking_segments(
     match_id: UUID,
     segment: TrackingSegment | None,
     priority_frame: int | None,
+    task_kind: TaskKind,
 ) -> tuple[_MatchVideoInputs, Path, list[PlaySegment]]:
+    """The Play Segments a Task Kind can run on: mapped ones for Player Tracking, and Main View
+    ones for ball tracking, which works in image space and needs no Calibration."""
     i = rally_log.motion_inputs(match_id)
     segments, video_path = i.segments, i.video_path
-    mapped = rally_log.motion.mapped_play_segments(video_path, segments, i.calibrations)
+    if task_kind is TaskKind.BALL:
+        runnable = {s for s in segments if s.camera_view is CameraView.MAIN}
+        not_runnable = "Ball tracking runs on Main View Play Segments only"
+    else:
+        runnable = rally_log.motion.mapped_play_segments(video_path, segments, i.calibrations)
+        not_runnable = "This Play Segment needs a working Calibration"
     if video_path is None:
         raise HTTPException(status_code=422, detail="Download and convert footage first")
     if segment is None:
-        requested = [s for s in prioritise_segments(segments, priority_frame) if s in mapped]
+        requested = [s for s in prioritise_segments(segments, priority_frame) if s in runnable]
     else:
         matched = next(
             (
@@ -1108,10 +1126,8 @@ def _resolve_tracking_segments(
         )
         if matched is None:
             raise HTTPException(status_code=422, detail="This Play Segment has changed")
-        if matched not in mapped:
-            raise HTTPException(
-                status_code=422, detail="This Play Segment needs a working Calibration"
-            )
+        if matched not in runnable:
+            raise HTTPException(status_code=422, detail=not_runnable)
         requested = [matched]
     return i, video_path, requested
 
@@ -1122,6 +1138,7 @@ def create_app(
     static_dir: Path = STATIC_DIR,
     footage_runner: CommandRunner | StreamRunner | None = None,
     player_backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
+    ball_backend_factory: Callable[[DevicePreference], BallBackend] | None = None,
     cloud_factory: Callable[[], CloudServices] = default_cloud_services,
 ) -> FastAPI:
     """Builds the app, serving the Rally Log at `db_path`, or none until one is chosen in the app.
@@ -1132,6 +1149,7 @@ def create_app(
         None if db_path is None else db_path.resolve(),
         footage_runner=footage_runner,
         player_backend_factory=player_backend_factory,
+        ball_backend_factory=ball_backend_factory,
         cloud_factory=cloud_factory,
     )
 
@@ -1901,16 +1919,16 @@ def create_app(
         response: Response,
         body: Annotated[CloudTrackEstimateIn | None, Body()] = None,
     ) -> CloudBatchEstimate:
-        """Estimates cloud GPU cost and time for one Play Segment or all untracked, mapped
-        Play Segments."""
+        """Estimates cloud GPU cost and time for one Play Segment or all of the Task Kind's
+        untracked Play Segments."""
         response.headers["Cache-Control"] = "no-store"
         opts = CloudTrackEstimateIn() if body is None else body
         i, video_path, requested = _resolve_tracking_segments(
-            rally_log, match_id, opts.segment, opts.priority_frame
+            rally_log, match_id, opts.segment, opts.priority_frame, opts.task_kind
         )
         try:
             return rally_log.players.estimate_cloud_batch(
-                i.match_id, video_path, i.video_sha256, requested
+                i.match_id, video_path, i.video_sha256, requested, opts.task_kind
             )
         except CloudGuardrailsError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from None
@@ -1921,11 +1939,11 @@ def create_app(
         rally_log: OpenLog,
         body: Annotated[TrackPlayersIn | None, Body()] = None,
     ) -> PlayerTrackingOut:
-        """Queues a single Play Segment or all untracked, mapped Play Segments."""
+        """Queues a single Play Segment or all of the Task Kind's untracked Play Segments."""
         opts = TrackPlayersIn() if body is None else body
         with match_write_lock:
             i, video_path, requested = _resolve_tracking_segments(
-                rally_log, match_id, opts.segment, opts.priority_frame
+                rally_log, match_id, opts.segment, opts.priority_frame, opts.task_kind
             )
             try:
                 events = rally_log.players.enqueue(
@@ -1936,6 +1954,7 @@ def create_app(
                     device=opts.device,
                     front=opts.front,
                     backend=opts.backend,
+                    task_kind=opts.task_kind,
                 )
             except CloudGuardrailsError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from None

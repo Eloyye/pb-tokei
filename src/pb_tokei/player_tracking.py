@@ -23,13 +23,10 @@ pros stack. Cross-gap narrowing uses only near/far Team ends (`y < 0` vs `y > 0`
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import io
 import json
 import math
-import os
-import tempfile
 import threading
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
@@ -75,17 +72,23 @@ from pb_tokei.rally_log import (
     team_end_at,
     zone_for_point,
 )
+from pb_tokei.state import atomic_write_bytes
 from pb_tokei.vision_tasks.player_layer1 import (
-    InvalidPayloadError,
+    DETECTOR,
+    POSE,
     SegmentDetections,
     decode_payload,
     player_layer1_request,
-    sample_frames_for_segment,
     shared_backend,
 )
-from pb_tokei.vision_tasks.request import VisionTaskRequest
-from pb_tokei.vision_tasks.worker import cache_key as layer1_cache_key
-from pb_tokei.vision_tasks.worker import run_vision_task
+from pb_tokei.vision_tasks.player_layer1 import cache_key as layer1_cache_key
+from pb_tokei.vision_tasks.player_layer1 import run as run_layer1
+from pb_tokei.vision_tasks.request import (
+    InvalidPayloadError,
+    TaskKind,
+    VisionTaskRequest,
+    sample_frames_for_segment,
+)
 
 METHOD_VERSION = 2
 """Bump whenever Layer 1 or Layer 2 algorithms change so cached Player Tracking rebuilds."""
@@ -574,12 +577,20 @@ class PlayerTrackingCache:
         self._pose_model = pose_model
 
     @property
+    def task_kind(self) -> TaskKind:
+        return TaskKind.PLAYER_LAYER1
+
+    @property
     def cache_dir(self) -> Path:
         return self._dir
 
     @property
     def method_version(self) -> int:
         return self._method_version
+
+    @property
+    def models(self) -> Mapping[str, str]:
+        return {DETECTOR: self._detector_model, POSE: self._pose_model}
 
     @property
     def stride(self) -> int:
@@ -593,7 +604,7 @@ class PlayerTrackingCache:
     def pose_model(self) -> str:
         return self._pose_model
 
-    def layer1_request(self, video_sha256: str, segment: PlaySegment) -> VisionTaskRequest:
+    def request(self, video_sha256: str, segment: PlaySegment) -> VisionTaskRequest:
         """The `player_layer1` Vision Task for `segment` of the whole converted video."""
         return player_layer1_request(
             video_sha256,
@@ -606,7 +617,7 @@ class PlayerTrackingCache:
         )
 
     def layer1_key(self, video_sha256: str, segment: PlaySegment) -> str:
-        return layer1_cache_key(self.layer1_request(video_sha256, segment))
+        return layer1_cache_key(self.request(video_sha256, segment))
 
     def _layer1_path(self, key: str) -> Path:
         return self._dir / f"l1_{key}.npz"
@@ -614,23 +625,22 @@ class PlayerTrackingCache:
     def _layer2_path(self, key: str) -> Path:
         return self._dir / f"l2_{key}.npz"
 
-    def has_layer1(self, video_sha256: str, segment: PlaySegment) -> bool:
+    def has(self, video_sha256: str, segment: PlaySegment) -> bool:
         return self._layer1_path(self.layer1_key(video_sha256, segment)).is_file()
 
     def get_layer1(self, video_sha256: str, segment: PlaySegment) -> SegmentDetections | None:
         """Loads cached Layer 1 detections for `segment`, or None if missing/invalid."""
-        request = self.layer1_request(video_sha256, segment)
+        request = self.request(video_sha256, segment)
         try:
             data = self._layer1_path(layer1_cache_key(request)).read_bytes()
             return decode_payload(request, data)
         except OSError, InvalidPayloadError:
             return None
 
-    def put_layer1(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
+    def put(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
         """Atomically stores a `player_layer1` payload for `segment`."""
-        self._dir.mkdir(parents=True, exist_ok=True)
         target = self._layer1_path(self.layer1_key(video_sha256, segment))
-        _atomic_write_bytes(self._dir, target, payload, prefix=".l1-")
+        atomic_write_bytes(target, payload, prefix=".l1-")
 
     def get_or_extract_layer1(
         self,
@@ -650,12 +660,12 @@ class PlayerTrackingCache:
                 n = len(cached.sample_frames)
                 on_progress(n, max(1, n))
             return cached
-        request = self.layer1_request(video_sha256, segment)
-        payload = run_vision_task(
+        request = self.request(video_sha256, segment)
+        payload = run_layer1(
             request, video_path, backend=backend, on_progress=on_progress, cancel=cancel
         )
         raise_if_cancelled(cancel)
-        self.put_layer1(video_sha256, segment, payload)
+        self.put(video_sha256, segment, payload)
         return decode_payload(request, payload)
 
     def get_layer2(
@@ -762,7 +772,7 @@ class PlayerTrackingCache:
             sort_keys=True,
         ).encode("utf-8")
         arrays["meta"] = np.frombuffer(meta_bytes, dtype=np.uint8)
-        _atomic_savez(self._dir, target, prefix=".l2-", **arrays)
+        _atomic_savez(target, prefix=".l2-", **arrays)
 
     def load_or_solve(
         self,
@@ -833,7 +843,7 @@ class PlayerTrackingCache:
         """Ensures Layer 1 is cached for all Play Segments (prioritising `priority_frame`),
         then runs Layer 2 court solve and caches it."""
         ordered = prioritise_segments(segments, priority_frame)
-        missing = [seg for seg in ordered if not self.has_layer1(video_sha256, seg)]
+        missing = [seg for seg in ordered if not self.has(video_sha256, seg)]
         if missing:
             active_backend = (
                 backend
@@ -902,23 +912,10 @@ def prioritise_segments(
     return [*first, *rest]
 
 
-def _atomic_savez(cache_dir: Path, target: Path, *, prefix: str, **arrays: Any) -> None:
+def _atomic_savez(target: Path, *, prefix: str, **arrays: Any) -> None:
     out = io.BytesIO()
     np.savez_compressed(out, allow_pickle=False, **arrays)
-    _atomic_write_bytes(cache_dir, target, out.getvalue(), prefix=prefix)
-
-
-def _atomic_write_bytes(cache_dir: Path, target: Path, data: bytes, *, prefix: str) -> None:
-    fd, raw_tmp = tempfile.mkstemp(dir=cache_dir, prefix=prefix, suffix=".tmp.npz")
-    tmp = Path(raw_tmp)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        tmp.replace(target)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
-        raise
+    atomic_write_bytes(target, out.getvalue(), prefix=prefix)
 
 
 # --- Layer 2 court solve ------------------------------------------------------------------

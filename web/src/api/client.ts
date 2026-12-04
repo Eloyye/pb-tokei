@@ -711,6 +711,7 @@ export async function trackPlayers(
   body?: Partial<TrackPlayersIn>,
 ): Promise<PlayerTrackingOut> {
   const payload: TrackPlayersIn = {
+    task_kind: body?.task_kind ?? "player_layer1",
     segment: body?.segment ?? null,
     priority_frame: body?.priority_frame ?? null,
     front: body?.front ?? false,
@@ -735,6 +736,7 @@ export async function estimateCloudPlayerTracking(
   signal?: AbortSignal,
 ): Promise<CloudBatchEstimate> {
   const payload: CloudTrackEstimateIn = {
+    task_kind: body?.task_kind ?? "player_layer1",
     segment: body?.segment ?? null,
     priority_frame: body?.priority_frame ?? null,
   };

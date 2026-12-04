@@ -17,12 +17,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from pb_tokei.player_tracking import METHOD_VERSION
-from pb_tokei.player_vision import DEFAULT_DETECTOR_MODEL_ID, DEFAULT_POSE_MODEL_ID, VisionBackend
+from pb_tokei.player_vision import VisionBackend
+from pb_tokei.vision_tasks.ball import BallBackend
 from pb_tokei.vision_tasks.platform import ObjectStore
-from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
-from pb_tokei.vision_tasks.request import VisionTaskRequest
-from pb_tokei.vision_tasks.worker import cache_key, prepare_vision_task, run_vision_task
+from pb_tokei.vision_tasks.request import KindVersion, TaskKind, VisionTaskRequest
+from pb_tokei.vision_tasks.worker import TASK_KINDS, cache_key, prepare_vision_task, run_vision_task
 
 
 @dataclass(frozen=True)
@@ -59,22 +58,17 @@ class StoredTaskResult:
 
 
 class WorkerVersion(BaseModel):
-    """What a worker computes. A deployed worker is usable only if it equals `worker_version()`
-    of the local code, because otherwise its payloads would not match a local run's."""
+    """What a worker computes, per Task Kind. A deployed worker is usable only if it equals
+    `worker_version()` of the local code, because otherwise its payloads would not match a local
+    run's. No kinds stands for a deployed worker too old to say what it computes."""
 
     model_config = ConfigDict(frozen=True)
 
-    method_version: int
-    payload_version: int
-    models: dict[str, str]
+    kinds: dict[TaskKind, KindVersion]
 
 
 def worker_version() -> WorkerVersion:
-    return WorkerVersion(
-        method_version=METHOD_VERSION,
-        payload_version=PAYLOAD_VERSION,
-        models={DETECTOR: DEFAULT_DETECTOR_MODEL_ID, POSE: DEFAULT_POSE_MODEL_ID},
-    )
+    return WorkerVersion(kinds={kind: spec.version for kind, spec in TASK_KINDS.items()})
 
 
 def result_key(request: VisionTaskRequest) -> str:
@@ -86,7 +80,7 @@ def run_stored_task(
     request: VisionTaskRequest,
     video_key: str,
     *,
-    backend: VisionBackend | None = None,
+    backend: VisionBackend | BallBackend | None = None,
     device: str | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> StoredTaskResult:

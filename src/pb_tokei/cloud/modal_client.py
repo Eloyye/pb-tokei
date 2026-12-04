@@ -12,6 +12,8 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from pydantic import ValidationError
+
 from pb_tokei.cloud.r2 import R2Config
 from pb_tokei.vision_tasks.platform import (
     JobNotSucceededError,
@@ -118,22 +120,27 @@ _TAG_LENGTH = 50
 """Modal's limit. Tags may hold only letters, digits, `-`, `.` and `_`."""
 
 
+UNKNOWN_TAG = "unknown"
+"""The tag of a deployed worker too old to say what it computes."""
+
+
 def version_tag(version: WorkerVersion) -> str:
-    """A Modal deployment tag naming the version, such as `m2-p1-dfine-small-coco.vitpose-plus-
-    small`. Model names that would make it too long are replaced by a hash of the model IDs."""
-    prefix = f"m{version.method_version}-p{version.payload_version}-"
-    names = [
-        re.sub(r"[^A-Za-z0-9._-]", "_", model.rsplit("/", 1)[-1]) for model in _models(version)
-    ]
-    tag = prefix + ".".join(names)
-    if len(tag) <= _TAG_LENGTH:
-        return tag
-    digest = hashlib.sha256("\n".join(_models(version)).encode()).hexdigest()
+    """A Modal deployment tag naming each Task Kind's method and payload versions, such as
+    `ball.m1.p1-player_layer1.m2.p1-` followed by a hash of every model ID."""
+    if not version.kinds:
+        return UNKNOWN_TAG
+    kinds = sorted(version.kinds.items())
+    names = "-".join(f"{kind.value}.m{v.method_version}.p{v.payload_version}" for kind, v in kinds)
+    models = "\n".join(
+        f"{kind.value}/{role}={model}"
+        for kind, v in kinds
+        for role, model in sorted(v.models.items())
+    )
+    digest = hashlib.sha256(f"{names}\n{models}".encode()).hexdigest()
+    prefix = re.sub(r"[^A-Za-z0-9._-]", "_", names) + "-"
+    if len(prefix) > _TAG_LENGTH - 8:
+        return digest[:_TAG_LENGTH]
     return prefix + digest[: _TAG_LENGTH - len(prefix)]
-
-
-def _models(version: WorkerVersion) -> list[str]:
-    return [model for _, model in sorted(version.models.items())]
 
 
 def deployed_version() -> WorkerVersion | None:
@@ -148,7 +155,11 @@ def deployed_version() -> WorkerVersion | None:
         return None
     except Exception as exc:
         raise ModalError(_describe(exc)) from None
-    return WorkerVersion.model_validate(raw)
+    try:
+        return WorkerVersion.model_validate(raw)
+    except ValidationError:
+        # Deployed before its version had this shape: out of date, never a crash.
+        return WorkerVersion(kinds={})
 
 
 class ModalComputePlatform:
