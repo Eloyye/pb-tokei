@@ -400,11 +400,12 @@ export function CloudGpuSettings() {
         </form>
         {gpu.data && <p className="settings-cloud-help">{telemetryStatus(gpu.data)}</p>}
         <p className="settings-cloud-help">
-          Also set a monthly spend limit (for example, $20/month) in your{" "}
+          Checked per cloud submission, not across active queue items. Set a monthly spend limit
+          (for example, $20/month) in your{" "}
           <a href="https://modal.com/settings" target="_blank" rel="noreferrer">
             Modal workspace settings
           </a>{" "}
-          as a backstop; pb-tokei does not manage Modal's workspace budget.
+          as a cumulative backstop; pb-tokei does not manage Modal's workspace budget.
         </p>
       </div>
     </section>

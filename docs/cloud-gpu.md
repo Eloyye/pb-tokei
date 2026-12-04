@@ -46,7 +46,9 @@ When your workspace reaches that limit, Modal stops further GPU runs that would 
 
 ### Per-batch spending limit
 
-Before pb-tokei queues a cloud batch, the local server checks the estimated cost against your per-batch spending limit. In `src/pb_tokei/cloud/cost.py`, `DEFAULT_MAX_BATCH_COST_USD` sets the default limit to $2.00.
+Before pb-tokei queues a cloud batch, the local server checks the estimated cost of that submission against your per-batch spending limit. In `src/pb_tokei/cloud/cost.py`, `DEFAULT_MAX_BATCH_COST_USD` sets the default limit to $2.00.
+
+The per-batch limit applies to each cloud submission separately, not across active queue items or the whole session. Your Modal monthly spend limit caps total spend across batches.
 
 If the estimated cost exceeds the limit, the server refuses the batch and leaves the queue unchanged. There is no one-click override. To run the work, split the Play Segments into smaller batches or raise the limit in **Settings > Cloud GPU**.
 

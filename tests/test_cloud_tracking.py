@@ -1039,16 +1039,46 @@ def test_http_cloud_estimate_and_server_side_refusal_without_override(tmp_path: 
             accepted = client.post(f"{url}/track", json={"segment": second, "backend": "cloud"})
             assert accepted.status_code == 200
             wait_for(lambda: uploads.started == [20])
-
-            (state_dir() / GUARDRAILS_FILE).write_text("not-json", encoding="utf-8")
-            assert client.post(f"{url}/cloud-estimate", json={}).status_code == 500
-            assert (
-                client.post(
-                    f"{url}/track", json={"segment": second, "backend": "cloud"}
-                ).status_code
-                == 500
-            )
-            assert client.post(f"{url}/track", json={"segment": first}).status_code == 200
     finally:
         blocking.release.set()
         uploads.release.set()
+
+
+def test_corrupt_guardrails_blocks_cloud_submission_while_local_still_works(
+    tmp_path: Path,
+) -> None:
+    db, match_id, _roster, _video = _setup_api_match(tmp_path)
+    store = FakeObjectStore()
+    platform = GatedPlatform(store, _FakeVisionBackend())
+    uploads = Uploads()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _FakeVisionBackend(),
+        cloud_factory=lambda: CloudServices(store, platform, worker_version, uploads),
+    )
+    first = {"start_frame": 0, "end_frame": 16, "camera_view": "main"}
+    url = f"/api/matches/{match_id}/player-tracking"
+    guardrails_path = state_dir() / GUARDRAILS_FILE
+    guardrails_path.parent.mkdir(parents=True, exist_ok=True)
+    guardrails_path.write_text("{corrupt", encoding="utf-8")
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        est = client.post(f"{url}/cloud-estimate", json={})
+        assert est.status_code == 500
+        assert "Settings > Cloud GPU" in est.json()["detail"]
+
+        track_cloud = client.post(f"{url}/track", json={"backend": "cloud"})
+        assert track_cloud.status_code == 500
+        assert "Settings > Cloud GPU" in track_cloud.json()["detail"]
+        assert client.get(url).json()["queue"] == []
+        assert uploads.started == []
+        assert platform.submitted == 0
+
+        track_local = client.post(
+            f"{url}/track", json={"segment": first, "backend": "local", "wait": True}
+        )
+        assert track_local.status_code == 200
+        assert track_local.json()["spans"][0]["tracked"] is True

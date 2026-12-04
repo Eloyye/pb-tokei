@@ -7,12 +7,9 @@ Rally Log. No FastAPI or network imports belong here.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
-import os
 import statistics
-import tempfile
 import threading
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
@@ -21,7 +18,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from pb_tokei.state import state_dir
+from pb_tokei.state import atomic_write_text, state_dir
 from pb_tokei.vision_tasks.request import TaskKind
 
 DEFAULT_GPU = "L4"
@@ -273,29 +270,16 @@ def load_cloud_guardrails() -> CloudGuardrails:
 def save_cloud_guardrails(guardrails: CloudGuardrails) -> CloudGuardrails:
     target = _guardrails_file()
     with _guardrails_lock:
-        tmp_path: Path | None = None
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=target.parent,
+            atomic_write_text(
+                target,
+                guardrails.model_dump_json(indent=2) + "\n",
                 prefix=f".{GUARDRAILS_FILE}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp_path = Path(tmp.name)
-                tmp.write(guardrails.model_dump_json(indent=2) + "\n")
-                tmp.flush()
-            os.replace(tmp_path, target)
+            )
         except OSError:
             raise CloudGuardrailsError(
                 "Could not save the cloud guardrails on this computer."
             ) from None
-        finally:
-            if tmp_path is not None:
-                with contextlib.suppress(OSError):
-                    tmp_path.unlink(missing_ok=True)
     return guardrails
 
 
@@ -343,22 +327,8 @@ class CloudRunLog:
 
     @staticmethod
     def _write(target: Path, runs: list[CloudRunRecord]) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=target.parent,
-                prefix=f".{RUNS_FILE}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp_path = Path(tmp.name)
-                tmp.write(_RecordedRuns(runs=runs).model_dump_json(indent=1) + "\n")
-                tmp.flush()
-            os.replace(tmp_path, target)
-        finally:
-            if tmp_path is not None:
-                with contextlib.suppress(OSError):
-                    tmp_path.unlink(missing_ok=True)
+        atomic_write_text(
+            target,
+            _RecordedRuns(runs=runs).model_dump_json(indent=1) + "\n",
+            prefix=f".{RUNS_FILE}.",
+        )

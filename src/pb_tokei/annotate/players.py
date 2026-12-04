@@ -566,15 +566,16 @@ class PlayerTrackingService:
             runnable.append(segment)
         return runnable
 
-    def _build_cloud_estimate(
+    def _cloud_estimate_locked(
         self,
-        runnable: Sequence[PlaySegment],
-        *,
-        total_segments: int,
-        gpu: str,
+        match_id: MatchId,
+        video_path: Path,
+        video_sha256: str | None,
+        segments: Sequence[PlaySegment],
+        guardrails: CloudGuardrails,
         runs: Sequence[CloudRunRecord],
-        max_batch_cost_usd: float,
     ) -> CloudBatchEstimate:
+        runnable = self._runnable_segments_locked(match_id, video_path, video_sha256, segments)
         segment_frames = [
             len(sample_frames_for_segment(s.start_frame, s.end_frame, self._cache.stride))
             for s in runnable
@@ -582,13 +583,13 @@ class PlayerTrackingService:
         return estimate_batch(
             segment_frames,
             task_kind=TaskKind.PLAYER_LAYER1,
-            gpu=gpu,
+            gpu=DEFAULT_GPU,
             runs=runs,
             models={DETECTOR: self._cache.detector_model, POSE: self._cache.pose_model},
             method_version=self._cache.method_version,
-            max_batch_cost_usd=max_batch_cost_usd,
+            max_batch_cost_usd=guardrails.max_batch_cost_usd,
             max_concurrency=MAX_CLOUD_ITEMS,
-            skipped_segments=max(0, total_segments - len(runnable)),
+            skipped_segments=max(0, len(segments) - len(runnable)),
         )
 
     def estimate_cloud_batch(
@@ -597,20 +598,13 @@ class PlayerTrackingService:
         video_path: Path,
         video_sha256: str | None,
         segments: Sequence[PlaySegment],
-        *,
-        gpu: str = DEFAULT_GPU,
     ) -> CloudBatchEstimate:
         guardrails = load_cloud_guardrails()
         runs = self._cloud.run_log.load()
         with self._lock:
-            runnable = self._runnable_segments_locked(match_id, video_path, video_sha256, segments)
-        return self._build_cloud_estimate(
-            runnable,
-            total_segments=len(segments),
-            gpu=gpu,
-            runs=runs,
-            max_batch_cost_usd=guardrails.max_batch_cost_usd,
-        )
+            return self._cloud_estimate_locked(
+                match_id, video_path, video_sha256, segments, guardrails, runs
+            )
 
     def enqueue(
         self,
@@ -631,26 +625,19 @@ class PlayerTrackingService:
         exceeding the saved per-batch spending limit raise `CloudBatchRefusedError` with no
         override and leave the queue untouched.
         """
-        cloud_guardrails: CloudGuardrails | None = None
-        cloud_runs: list[CloudRunRecord] = []
-        if backend is ComputeBackend.CLOUD:
-            cloud_guardrails = load_cloud_guardrails()
-            cloud_runs = self._cloud.run_log.load()
+        cloud_inputs = (
+            (load_cloud_guardrails(), self._cloud.run_log.load())
+            if backend is ComputeBackend.CLOUD
+            else None
+        )
 
         with self._lock:
             if self._closed:
                 raise RuntimeError("Player Tracking queue is closed")
-            if backend is ComputeBackend.CLOUD:
-                assert cloud_guardrails is not None
-                runnable = self._runnable_segments_locked(
-                    match_id, video_path, video_sha256, segments
-                )
-                estimate = self._build_cloud_estimate(
-                    runnable,
-                    total_segments=len(segments),
-                    gpu=DEFAULT_GPU,
-                    runs=cloud_runs,
-                    max_batch_cost_usd=cloud_guardrails.max_batch_cost_usd,
+            if cloud_inputs is not None:
+                guardrails, runs = cloud_inputs
+                estimate = self._cloud_estimate_locked(
+                    match_id, video_path, video_sha256, segments, guardrails, runs
                 )
                 if estimate.refused:
                     raise CloudBatchRefusedError(estimate)
