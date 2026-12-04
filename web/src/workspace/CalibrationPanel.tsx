@@ -22,12 +22,19 @@ import {
 import { VIEW_LABELS } from "../lib/segments";
 import { Panel, PanelTitle } from "./Panel";
 
-export type CalibrateTab = "landmarks" | "players";
+const CALIBRATE_TABS = ["landmarks", "players", "ball"] as const;
+export type CalibrateTab = (typeof CALIBRATE_TABS)[number];
+
+const TAB_LABELS = {
+  landmarks: "Landmarks",
+  players: "Players",
+  ball: "Ball",
+} satisfies Record<CalibrateTab, string>;
 
 /**
- * Calibrate's right column: `Landmarks | Players` tab switch. Under `Landmarks`, shows the
- * Calibration in effect at the playhead and all Calibrations of each Camera View; under
- * `Players`, renders the Player Tracking panel.
+ * Calibrate's right column: `Landmarks | Players | Ball` tab switch. Under `Landmarks`, shows
+ * the Calibration in effect at the playhead and all Calibrations of each Camera View; under
+ * `Players` and `Ball`, renders that tab's tracking panel.
  */
 export function CalibrationPanel({
   focused,
@@ -52,6 +59,7 @@ export function CalibrationPanel({
   activeTab = "landmarks",
   onTabChange,
   playersPanel,
+  ballPanel,
   trackingBanner,
 }: {
   focused: boolean;
@@ -83,11 +91,13 @@ export function CalibrationPanel({
   onConfirmAll: () => void;
   /** Retries Camera Motion tracking after an error. */
   onRetrack: () => void;
-  /** Active tab in the Calibrate right panel (`Landmarks` or `Players`). */
+  /** Active tab in the Calibrate right panel. */
   activeTab?: CalibrateTab;
   onTabChange?: (tab: CalibrateTab) => void;
   /** Content rendered when the `Players` tab is active. */
   playersPanel?: ReactNode;
+  /** Content rendered when the `Ball` tab is active. */
+  ballPanel?: ReactNode;
   trackingBanner?: ReactNode;
 }) {
   const fit = calibration && currentFit(fits, calibration);
@@ -124,7 +134,7 @@ export function CalibrationPanel({
 
   const tabs = onTabChange ? (
     <div role="tablist" aria-label="Calibrate" style={{ display: "flex" }}>
-      {(["landmarks", "players"] as const).map((t) => (
+      {CALIBRATE_TABS.map((t) => (
         <button
           key={t}
           type="button"
@@ -133,7 +143,7 @@ export function CalibrationPanel({
           className={`panel-tab ${activeTab === t ? "active" : ""}`}
           onClick={() => onTabChange(t)}
         >
-          {t === "landmarks" ? "Landmarks" : "Players"}
+          {TAB_LABELS[t]}
         </button>
       ))}
     </div>
@@ -141,11 +151,12 @@ export function CalibrationPanel({
     <PanelTitle>Calibration</PanelTitle>
   );
 
-  if (activeTab === "players" && playersPanel) {
+  const trackingPanel = { landmarks: undefined, players: playersPanel, ball: ballPanel }[activeTab];
+  if (trackingPanel) {
     return (
       <Panel id="calibration" focused={focused} tabs={tabs}>
         {trackingBanner}
-        {playersPanel}
+        {trackingPanel}
       </Panel>
     );
   }

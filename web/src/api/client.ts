@@ -483,6 +483,7 @@ export type ReorderTrackingIn = Schemas["ReorderTrackingIn"];
 export type PlayerTrackingStatus = Schemas["PlayerTrackingStatus"];
 export type PlayerTrackingSpanOut = Schemas["PlayerTrackingSpanOut"];
 export type TrackingSpanOut = Schemas["TrackingSpanOut"];
+export type TaskKind = Schemas["TaskKind"];
 export type PlayerTrackingOut = Schemas["PlayerTrackingOut"];
 export type TrackingItemOut = Schemas["TrackingItemOut"];
 export type TrackedPlayerOut = Schemas["TrackedPlayerOut"];

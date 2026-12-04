@@ -17,20 +17,12 @@ import {
   type TrackPlayersIn,
 } from "../api/client";
 import type { SaveStatus } from "../lib/saveQueue";
-import { segmentAt } from "../lib/segments";
+import { sameSegment, segmentAt } from "../lib/segments";
 
 const POLL_MS = 1000;
 export const PLAYER_WINDOW_SIZE = 300;
 
 type QueueActionTarget = { segments: PlaySegment[] } | { itemId: string } | null;
-
-function sameSegment(a: PlaySegment, b: PlaySegment): boolean {
-  return (
-    a.start_frame === b.start_frame &&
-    a.end_frame === b.end_frame &&
-    a.camera_view === b.camera_view
-  );
-}
 
 export interface PlayerTrackingState {
   status: PlayerTrackingOut | null;

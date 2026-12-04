@@ -1,0 +1,141 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type {
+  ComputeBackend,
+  PlayerTrackingOut,
+  PlaySegment,
+  ReorderTrackingIn,
+  TrackingSpanOut,
+} from "../api/client";
+import { BallPanel } from "./BallPanel";
+
+afterEach(cleanup);
+
+const ballSpan = (
+  start: number,
+  status: TrackingSpanOut["status"],
+  overrides: Partial<TrackingSpanOut> = {},
+): TrackingSpanOut => ({
+  start_frame: start,
+  end_frame: start + 9,
+  camera_view: "main",
+  tracked: status === "done",
+  status,
+  item_id: status === "queued" || status === "running" ? `item-${start}` : null,
+  backend: status === "queued" || status === "running" ? "local" : null,
+  phase: null,
+  cancelling: false,
+  error: status === "error" ? "Ball weights sha256 mismatch" : null,
+  ...overrides,
+});
+
+function tracking(ballSpans: TrackingSpanOut[]): PlayerTrackingOut {
+  return {
+    status: "idle",
+    error: null,
+    device: "cpu",
+    progress: 0,
+    tracked_segments: 0,
+    total_segments: 0,
+    opposite_end_flip_y_ft: 2,
+    spans: [],
+    ball_spans: ballSpans,
+    queue: ballSpans
+      .filter((span) => span.item_id !== null)
+      .map((span) => ({
+        start_frame: span.start_frame,
+        end_frame: span.end_frame,
+        camera_view: span.camera_view,
+        id: span.item_id!,
+        match_id: "match-1",
+        task_kind: "ball" as const,
+        status: span.status === "running" ? ("running" as const) : ("queued" as const),
+        backend: "local" as const,
+        phase: null,
+      })),
+  };
+}
+
+function renderPanel(ballSpans: TrackingSpanOut[]) {
+  const onTrack =
+    vi.fn<
+      (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void
+    >();
+  render(
+    <BallPanel
+      matchId="match-1"
+      tracking={tracking(ballSpans)}
+      busy={false}
+      error={null}
+      onTrack={onTrack}
+      onCancel={vi.fn<(id: string) => void>()}
+      onReorder={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
+      onSeek={vi.fn<(frame: number) => void>()}
+    />,
+  );
+  return onTrack;
+}
+
+const checkbox = (start: number) =>
+  screen.queryByRole<HTMLInputElement>("checkbox", {
+    name: `Select Main View · ${start}–${start + 9}`,
+  });
+
+const trackSelected = (count: number) =>
+  screen.getByRole<HTMLButtonElement>("button", { name: `Track selected (${count})` });
+
+it("offers a checkbox only on rows that can be tracked", () => {
+  renderPanel([
+    ballSpan(0, "pending"),
+    ballSpan(10, "error"),
+    ballSpan(20, "cancelled"),
+    ballSpan(30, "running", { cancelling: true }),
+    ballSpan(40, "done"),
+    ballSpan(50, "queued"),
+    ballSpan(60, "running"),
+  ]);
+
+  expect([0, 10, 20, 30, 40, 50, 60].map((start) => checkbox(start) !== null)).toEqual([
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+    false,
+  ]);
+  expect(screen.getByText("1/7 tracked")).toBeTruthy();
+});
+
+it("tracks the ticked rows in timeline order and clears the selection once queued", () => {
+  const onTrack = renderPanel([
+    ballSpan(0, "pending"),
+    ballSpan(10, "pending"),
+    ballSpan(20, "error"),
+  ]);
+  expect(trackSelected(0).disabled).toBe(true);
+
+  fireEvent.click(checkbox(20)!);
+  fireEvent.click(checkbox(0)!);
+  fireEvent.click(trackSelected(2));
+
+  expect(onTrack).toHaveBeenCalledOnce();
+  const [segments, backend, onQueued] = onTrack.mock.calls[0]!;
+  expect(segments).toEqual([
+    { start_frame: 0, end_frame: 9, camera_view: "main" },
+    { start_frame: 20, end_frame: 29, camera_view: "main" },
+  ]);
+  expect(backend).toBe("local");
+  expect(trackSelected(2)).toBeTruthy(); // Kept until the request succeeds.
+
+  act(onQueued);
+  expect(trackSelected(0).disabled).toBe(true);
+  expect(checkbox(0)!.checked).toBe(false);
+});
+
+it("tracks every untracked row with Track all untracked", () => {
+  const onTrack = renderPanel([ballSpan(0, "pending"), ballSpan(10, "done")]);
+  fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
+  expect(onTrack.mock.calls[0]?.slice(0, 2)).toEqual([null, "local"]);
+});

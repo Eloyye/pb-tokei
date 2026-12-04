@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 function renderDialog(
-  target: CloudTrackTarget = { kind: "all", priorityFrame: 25 },
+  target: CloudTrackTarget = { taskKind: "player_layer1", segments: null, priorityFrame: 25 },
   overrides?: {
     onConfirm?: () => Promise<string | null>;
     onOpenSettings?: () => void;
@@ -90,14 +90,17 @@ describe("CloudTrackConfirmDialog", () => {
           resolveConfirm = resolve;
         }),
     );
-    const { onClose } = renderDialog({ kind: "all", priorityFrame: 42 }, { onConfirm });
+    const { onClose } = renderDialog(
+      { taskKind: "player_layer1", segments: null, priorityFrame: 42 },
+      { onConfirm },
+    );
 
     expect(screen.getByText("Estimating cloud cost…")).toBeTruthy();
     await screen.findByText("$0.01");
 
     expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
       "match-1",
-      { priority_frame: 42 },
+      { task_kind: "player_layer1", segments: null, priority_frame: 42 },
       expect.any(AbortSignal),
     );
     expect(screen.getByText("3 Play Segments · 450 sampled frames")).toBeTruthy();
@@ -121,13 +124,13 @@ describe("CloudTrackConfirmDialog", () => {
 
   it("estimates a ball batch with its own title", async () => {
     vi.mocked(estimateCloudPlayerTracking).mockResolvedValueOnce(ALLOWED_ESTIMATE);
-    renderDialog({ kind: "ball", priorityFrame: 7 });
+    renderDialog({ taskKind: "ball", segments: null, priorityFrame: 7 });
 
     expect(await screen.findByRole("dialog", { name: "Track ball on cloud" })).toBeTruthy();
     expect(screen.getByText("Ball on all untracked Main View Play Segments")).toBeTruthy();
     expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
       "match-1",
-      { task_kind: "ball", priority_frame: 7 },
+      { task_kind: "ball", segments: null, priority_frame: 7 },
       expect.any(AbortSignal),
     );
   });
@@ -161,7 +164,10 @@ describe("CloudTrackConfirmDialog", () => {
     const refusalMessage =
       "Estimated cloud cost ($0.01) exceeds the per-batch spending limit ($0.01). Raise the per-batch limit in Settings > Cloud GPU to run this batch.";
     const onConfirm = vi.fn<() => Promise<string | null>>(async () => refusalMessage);
-    const { onClose } = renderDialog({ kind: "all", priorityFrame: 0 }, { onConfirm });
+    const { onClose } = renderDialog(
+      { taskKind: "player_layer1", segments: null, priorityFrame: 0 },
+      { onConfirm },
+    );
 
     fireEvent.click(await screen.findByRole("button", { name: "Track on cloud" }));
 
@@ -177,16 +183,31 @@ describe("CloudTrackConfirmDialog", () => {
       frames: 140,
       estimated_cost_usd: 0.006,
     });
-    renderDialog({ kind: "segment", segment: SEGMENT });
+    renderDialog({ taskKind: "player_layer1", segments: [SEGMENT], priorityFrame: null });
 
     await screen.findByText("$0.006");
     expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
       "match-1",
-      { segments: [SEGMENT] },
+      { task_kind: "player_layer1", segments: [SEGMENT], priority_frame: null },
       expect.any(AbortSignal),
     );
     expect(screen.getByText("Main View · 120–959")).toBeTruthy();
     expect(screen.getByText("1 Play Segment · 140 sampled frames")).toBeTruthy();
+  });
+
+  it("estimates a selection of ball Play Segments as one batch", async () => {
+    vi.mocked(estimateCloudPlayerTracking).mockResolvedValueOnce(ALLOWED_ESTIMATE);
+    const later = { start_frame: 2000, end_frame: 2400, camera_view: "main" as const };
+    renderDialog({ taskKind: "ball", segments: [SEGMENT, later], priorityFrame: 2100 });
+
+    expect(await screen.findByRole("dialog", { name: "Track ball on cloud" })).toBeTruthy();
+    expect(screen.getByText("Ball on 2 selected Main View Play Segments")).toBeTruthy();
+    expect(estimateCloudPlayerTracking).toHaveBeenCalledOnce();
+    expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
+      "match-1",
+      { task_kind: "ball", segments: [SEGMENT, later], priority_frame: 2100 },
+      expect.any(AbortSignal),
+    );
   });
 
   it("handles zero runnable Play Segments and estimate fetch failures without a submit button", async () => {

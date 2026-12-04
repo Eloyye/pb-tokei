@@ -2960,7 +2960,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
     expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
       MATCH.id,
-      { segments: [segment] },
+      { task_kind: "player_layer1", segments: [segment], priority_frame: null },
       expect.any(AbortSignal),
     );
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
@@ -2968,7 +2968,9 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     fireEvent.click(await within(dialog).findByRole("button", { name: "Track on cloud" }));
     await waitFor(() =>
       expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
+        task_kind: "player_layer1",
         segments: [segment],
+        priority_frame: null,
         backend: "cloud",
       }),
     );
@@ -3000,7 +3002,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
     expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
       MATCH.id,
-      { priority_frame: 0 },
+      { task_kind: "player_layer1", segments: null, priority_frame: 0 },
       expect.any(AbortSignal),
     );
     expect(await within(dialog).findByRole("alert")).toBeTruthy();
@@ -3011,5 +3013,161 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith("cloud-gpu");
     expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull();
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
+  });
+});
+
+async function openBallTab() {
+  const view = renderWorkspace("calibrate", []);
+  fireEvent.click(screen.getByRole("tab", { name: "Ball" }));
+  const panel = within(screen.getByRole("region", { name: "Ball Tracking" }));
+  await panel.findByText("1/3 tracked");
+  return { ...view, panel };
+}
+
+describe("Calibrate Ball tab", () => {
+  const first: PlaySegment = { start_frame: 0, end_frame: 300, camera_view: "main" };
+  const sideline: PlaySegment = { start_frame: 301, end_frame: 600, camera_view: "sideline" };
+  const third: PlaySegment = { start_frame: 601, end_frame: 900, camera_view: "main" };
+  const done: PlaySegment = { start_frame: 901, end_frame: 1100, camera_view: "main" };
+  const idleSpan = {
+    status: "pending",
+    tracked: false,
+    item_id: null,
+    backend: null,
+    phase: null,
+    cancelling: false,
+    error: null,
+  } as const;
+  const status: PlayerTrackingOut = {
+    status: "idle",
+    device: "cpu",
+    total_segments: 4,
+    tracked_segments: 0,
+    progress: 0,
+    spans: [first, sideline, third, done].map((segment) => ({
+      ...segment,
+      ...idleSpan,
+      mapped: true,
+    })),
+    ball_spans: [
+      { ...first, ...idleSpan },
+      { ...third, ...idleSpan },
+      { ...done, ...idleSpan, status: "done", tracked: true },
+    ],
+    queue: [],
+    error: null,
+    opposite_end_flip_y_ft: 2,
+  };
+
+  beforeEach(() => {
+    apiMocks.getPlaySegments.mockResolvedValue([first, sideline, third, done]);
+    apiMocks.getPlayerTracking.mockResolvedValue(status);
+    apiMocks.trackPlayers.mockResolvedValue(status);
+  });
+
+  afterEach(() => {
+    act(() => setComputeBackend("local"));
+    localStorage.clear();
+  });
+
+  it("lists Main View Play Segments only and shows nothing about Players", async () => {
+    const { panel } = await openBallTab();
+
+    const rows = within(panel.getByRole("list", { name: "Main View Play Segments" }))
+      .getAllByRole("listitem")
+      .map((row) => row.querySelector("button")?.firstElementChild?.textContent);
+    expect(rows).toEqual(["Main View · 0–300", "Main View · 601–900", "Main View · 901–1100"]);
+    expect(panel.getByText("Sideline View Play Segments are not ball-tracked.")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Player Tracking" })).toBeNull();
+    expect(screen.queryByText("Players not tracked for this Play Segment")).toBeNull();
+  });
+
+  it("tracks the ticked Play Segments in one request and clears the selection", async () => {
+    const { panel } = await openBallTab();
+    const trackSelected = (count: number) =>
+      panel.getByRole<HTMLButtonElement>("button", { name: `Track selected (${count})` });
+    expect(trackSelected(0).disabled).toBe(true);
+    expect(panel.queryByRole("checkbox", { name: "Select Main View · 901–1100" })).toBeNull();
+
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 601–900" }));
+    fireEvent.click(trackSelected(2));
+
+    await waitFor(() => expect(trackSelected(0)).toBeTruthy());
+    expect(apiMocks.trackPlayers).toHaveBeenCalledExactlyOnceWith(MATCH.id, {
+      task_kind: "ball",
+      segments: [first, third],
+      priority_frame: 0,
+      backend: "local",
+    });
+    expect(
+      panel.getByRole<HTMLInputElement>("checkbox", { name: "Select Main View · 0–300" }).checked,
+    ).toBe(false);
+  });
+
+  it("asks for one cloud confirmation for the whole selection", async () => {
+    apiMocks.estimateCloudPlayerTracking.mockResolvedValue({
+      task_kind: "ball",
+      gpu: "L4",
+      segment_count: 2,
+      skipped_segments: 0,
+      frames: 600,
+      gpu_seconds_per_frame: 0.01,
+      basis: "fixed",
+      sample_count: 0,
+      min_samples_for_median: 5,
+      cold_start_seconds: 25,
+      compute_gpu_seconds: 6,
+      estimated_gpu_seconds: 31,
+      price_per_second_usd: 0.000222,
+      estimated_cost_usd: 0.0069,
+      estimated_wall_seconds: 31,
+      max_batch_cost_usd: 2,
+      refused: false,
+      refusal_reason: null,
+    });
+    const { panel } = await openBallTab();
+    fireEvent.change(panel.getByRole("combobox", { name: "Compute Backend" }), {
+      target: { value: "cloud" },
+    });
+    expect(panel.getByRole("button", { name: "Track all untracked on cloud" })).toBeTruthy();
+
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 601–900" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Track ball on cloud" }));
+    expect(dialog.getByText("Ball on 2 selected Main View Play Segments")).toBeTruthy();
+    expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledExactlyOnceWith(
+      MATCH.id,
+      { task_kind: "ball", segments: [first, third], priority_frame: 0 },
+      expect.any(AbortSignal),
+    );
+    expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
+
+    fireEvent.click(await dialog.findByRole("button", { name: "Track on cloud" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Track ball on cloud" })).toBeNull(),
+    );
+    expect(apiMocks.trackPlayers).toHaveBeenCalledExactlyOnceWith(MATCH.id, {
+      task_kind: "ball",
+      segments: [first, third],
+      priority_frame: 0,
+      backend: "cloud",
+    });
+    expect(panel.getByRole("button", { name: "Track selected (0)" })).toBeTruthy();
+  });
+
+  it("offers Track now for the playhead's untracked Main View Play Segment", async () => {
+    const { container } = await openBallTab();
+    const calibration = within(container.querySelector<HTMLElement>('[data-panel="calibration"]')!);
+
+    expect(calibration.getByText("Ball not tracked for this Play Segment")).toBeTruthy();
+    fireEvent.click(calibration.getByRole("button", { name: "Track now" }));
+    expect(apiMocks.trackPlayers).toHaveBeenCalledExactlyOnceWith(MATCH.id, {
+      task_kind: "ball",
+      segments: [first],
+      front: true,
+    });
   });
 });

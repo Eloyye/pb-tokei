@@ -7,9 +7,9 @@ import type {
 } from "../api/client";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { VIEW_LABELS } from "../lib/segments";
-import { COMPUTE_BACKEND_OPTIONS } from "../lib/settings";
+import { COMPUTE_BACKEND_OPTIONS, setComputeBackend, useSettings } from "../lib/settings";
 
-export const STATUS_LABELS = {
+const STATUS_LABELS = {
   pending: "Untracked",
   queued: "Queued",
   running: "Running",
@@ -43,6 +43,27 @@ export function spanSegment(span: TrackingSpanOut) {
 
 export function spanLabel(span: TrackingSpanOut): string {
   return `${VIEW_LABELS[span.camera_view]} · ${span.start_frame}–${span.end_frame}`;
+}
+
+/** The Compute Backend setting that Players and Ball tracking share. */
+export function RunOnSelect() {
+  const { computeBackend } = useSettings();
+  return (
+    <label className="compute-backend-select">
+      Run on
+      <select
+        aria-label="Compute Backend"
+        value={computeBackend}
+        onChange={(event) => setComputeBackend(event.currentTarget.value)}
+      >
+        {Object.entries(COMPUTE_BACKEND_OPTIONS).map(([value, name]) => (
+          <option key={value} value={value}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
 }
 
 /** Items from other Matches ahead of this Match's first item on each Compute Backend. */
