@@ -20,6 +20,14 @@
           if (settings.palette === "high-contrast" || settings.palette === "colour-blind-safe") {
             root.dataset.palette = settings.palette;
           }
+          if (
+            settings.uiScale === 90 ||
+            settings.uiScale === 110 ||
+            settings.uiScale === 125 ||
+            settings.uiScale === 150
+          ) {
+            root.style.fontSize = `${settings.uiScale}%`;
+          }
         } catch {
           return;
         }

@@ -20,6 +20,7 @@ function initialAppearance(getItem: Storage["getItem"], systemLight: boolean) {
     page.documentElement.dataset.theme,
     page.querySelector('meta[name="color-scheme"]')?.getAttribute("content"),
     page.documentElement.dataset.palette,
+    page.documentElement.style.fontSize,
   ];
 }
 
@@ -34,7 +35,7 @@ it.each([
   (theme, systemLight, expected) => {
     const stored = JSON.stringify({ ...DEFAULT_SETTINGS, theme });
     const getItem = (key: string) => (key === SETTINGS_KEY ? stored : null);
-    expect(initialAppearance(getItem, systemLight)).toEqual([expected, expected, "default"]);
+    expect(initialAppearance(getItem, systemLight)).toEqual([expected, expected, "default", ""]);
   },
 );
 
@@ -44,15 +45,38 @@ it("applies a stored palette before mounting", () => {
     theme: "system",
     palette: "colour-blind-safe",
   });
-  expect(initialAppearance(() => stored, true)).toEqual(["light", "light", "colour-blind-safe"]);
+  expect(initialAppearance(() => stored, true)).toEqual([
+    "light",
+    "light",
+    "colour-blind-safe",
+    "",
+  ]);
 });
+
+it.each([90, 110, 125, 150] as const)("applies stored uiScale %s before mounting", (uiScale) => {
+  const stored = JSON.stringify({ ...DEFAULT_SETTINGS, uiScale });
+  expect(initialAppearance(() => stored, false)).toEqual([
+    "dark",
+    "dark",
+    "default",
+    `${uiScale}%`,
+  ]);
+});
+
+it.each([100, 80, 120, 200, "125", null, undefined, true])(
+  "leaves root font-size empty before mounting for uiScale %j",
+  (uiScale) => {
+    const stored = JSON.stringify({ version: 1, uiScale });
+    expect(initialAppearance(() => stored, false)).toEqual(["dark", "dark", "default", ""]);
+  },
+);
 
 it.each([
   null,
   "not JSON",
-  JSON.stringify({ version: DEFAULT_SETTINGS.version + 1, theme: "light" }),
+  JSON.stringify({ version: DEFAULT_SETTINGS.version + 1, theme: "light", uiScale: 150 }),
 ])("defaults to Dark before mounting for stored value %j", (stored) => {
-  expect(initialAppearance(() => stored, true)).toEqual(["dark", "dark", "default"]);
+  expect(initialAppearance(() => stored, true)).toEqual(["dark", "dark", "default", ""]);
 });
 
 it("defaults to Dark before mounting when browser storage is blocked", () => {
@@ -60,5 +84,5 @@ it("defaults to Dark before mounting when browser storage is blocked", () => {
     initialAppearance(() => {
       throw new DOMException("Storage blocked", "SecurityError");
     }, true),
-  ).toEqual(["dark", "dark", "default"]);
+  ).toEqual(["dark", "dark", "default", ""]);
 });

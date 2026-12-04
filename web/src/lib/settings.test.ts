@@ -29,6 +29,7 @@ describe("Settings parsing", () => {
         theme: "dark",
         palette: "default",
         colourOverrides: {},
+        uiScale: 100,
         panelSizes: { side: 380, bottom: 250, rallies: 220 },
         courtLayout: { swapped: false, orientation: { main: "horizontal", side: "vertical" } },
         computeBackend: "local",
@@ -55,6 +56,7 @@ describe("Settings parsing", () => {
       theme: "system",
       palette: "default",
       colourOverrides: {},
+      uiScale: 100,
       panelSizes: { side: 420, bottom: 440, rallies: 220 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "vertical" } },
       computeBackend: "cloud",
@@ -104,6 +106,39 @@ describe("Settings parsing", () => {
     expect(settings.palette).toBe("default");
     expect(settings.colourOverrides).toEqual({ "team-a": "#c0ffee" });
   });
+
+  it.each([90, 100, 110, 125, 150] as const)("keeps valid uiScale %s", async (uiScale) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, uiScale }));
+    const { useSettings } = await import("./settings");
+
+    expect(renderHook(useSettings).result.current.uiScale).toBe(uiScale);
+  });
+
+  it.each([undefined, null, "125", 0, 80, 120, 200, Number.NaN, true])(
+    "defaults to 100 for invalid uiScale %j",
+    async (uiScale) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, uiScale }));
+      const { useSettings } = await import("./settings");
+
+      expect(renderHook(useSettings).result.current.uiScale).toBe(100);
+    },
+  );
+
+  it("saves valid uiScale values and ignores invalid ones", async () => {
+    const { setUiScale, useSettings } = await import("./settings");
+
+    const { result } = renderHook(useSettings);
+    act(() => setUiScale(125));
+    expect(result.current.uiScale).toBe(125);
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").uiScale).toBe(125);
+
+    const saved = localStorage.getItem(SETTINGS_KEY);
+    act(() => setUiScale(125));
+    act(() => setUiScale(130));
+    act(() => setUiScale(Number.NaN));
+    expect(result.current.uiScale).toBe(125);
+    expect(localStorage.getItem(SETTINGS_KEY)).toBe(saved);
+  });
 });
 
 describe("Layout migration", () => {
@@ -120,6 +155,7 @@ describe("Layout migration", () => {
       theme: "dark",
       palette: "default",
       colourOverrides: {},
+      uiScale: 100,
       panelSizes: { side: 430, bottom: 250, rallies: 275 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
       computeBackend: "local",
@@ -180,6 +216,7 @@ describe("useSettings", () => {
     const modified = {
       ...DEFAULT_SETTINGS,
       theme: "light",
+      uiScale: 125,
       panelSizes: { ...DEFAULT_SETTINGS.panelSizes, side: 450 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
     } as const;
@@ -190,7 +227,7 @@ describe("useSettings", () => {
     expect(localStorage.getItem(SETTINGS_KEY)).toBe(JSON.stringify(modified));
 
     act(resetLayout);
-    const restored = { ...DEFAULT_SETTINGS, theme: "light" };
+    const restored = { ...DEFAULT_SETTINGS, theme: "light", uiScale: 125 };
     expect(first.result.current).toEqual(restored);
     expect(second.result.current).toBe(first.result.current);
     expect(localStorage.getItem(SETTINGS_KEY)).toBe(JSON.stringify(restored));
@@ -280,9 +317,11 @@ describe("Appearance", () => {
         theme: "light",
         palette: "high-contrast",
         colourOverrides: { "team-a": "#ffffff" },
+        uiScale: 125,
       }),
     );
-    const { setColourOverride, setPalette, setTheme, syncAppearance } = await import("./settings");
+    const { setColourOverride, setPalette, setTheme, setUiScale, syncAppearance } =
+      await import("./settings");
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const matches = vi.spyOn(media, "matches", "get").mockReturnValue(false);
     vi.spyOn(window, "matchMedia").mockReturnValue(media);
@@ -292,6 +331,7 @@ describe("Appearance", () => {
     try {
       expect(root.dataset.theme).toBe("light");
       expect(root.dataset.palette).toBe("high-contrast");
+      expect(root.style.fontSize).toBe("125%");
       expect(root.style.getPropertyValue("--team-a-override")).toBe("#ffffff");
       expect(root.style.getPropertyValue("--team-a-override-ink")).toBe("#000000");
       const incoming = JSON.stringify({
@@ -299,11 +339,13 @@ describe("Appearance", () => {
         theme: "system",
         palette: "colour-blind-safe",
         colourOverrides: { "team-b": "#121212" },
+        uiScale: 150,
       });
       localStorage.setItem(SETTINGS_KEY, incoming);
       signalStorageChange(SETTINGS_KEY, incoming);
       expect(root.dataset.theme).toBe("dark");
       expect(root.dataset.palette).toBe("colour-blind-safe");
+      expect(root.style.fontSize).toBe("150%");
       expect(root.style.getPropertyValue("--team-a-override")).toBe("");
       expect(root.style.getPropertyValue("--team-a-override-ink")).toBe("");
       expect(root.style.getPropertyValue("--team-b-override")).toBe("#121212");
@@ -313,6 +355,7 @@ describe("Appearance", () => {
       media.dispatchEvent(new Event("change"));
       expect(root.dataset.theme).toBe("light");
       expect(root.dataset.palette).toBe("colour-blind-safe");
+      expect(root.style.fontSize).toBe("150%");
       expect(root.style.getPropertyValue("--team-b-override")).toBe("#121212");
       expect(localStorage.getItem(SETTINGS_KEY)).toBe(incoming);
 
@@ -322,9 +365,16 @@ describe("Appearance", () => {
       const savedOverride = localStorage.getItem(SETTINGS_KEY);
       setColourOverride("team-b", "#fff");
       setPalette("sepia");
+      setUiScale(130);
       expect(root.dataset.palette).toBe("colour-blind-safe");
+      expect(root.style.fontSize).toBe("150%");
       expect(root.style.getPropertyValue("--team-b-override")).toBe("#ffff00");
       expect(localStorage.getItem(SETTINGS_KEY)).toBe(savedOverride);
+
+      setUiScale(100);
+      expect(root.style.fontSize).toBe("");
+      setUiScale(90);
+      expect(root.style.fontSize).toBe("90%");
 
       setTheme("dark");
       expect(root.dataset.theme).toBe("dark");
@@ -334,6 +384,7 @@ describe("Appearance", () => {
       stop();
       delete root.dataset.theme;
       delete root.dataset.palette;
+      root.style.removeProperty("font-size");
       root.style.removeProperty("--team-b-override");
       root.style.removeProperty("--team-b-override-ink");
     }

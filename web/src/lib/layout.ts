@@ -1,6 +1,6 @@
 import type { CourtOrientation } from "./courtView";
 
-/** The workspace's resizable panel sizes, in CSS pixels. */
+export const ROOT_FONT_SIZE_PX = 16;
 
 export interface PanelSizes {
   /** Width of the right column. */
@@ -19,10 +19,26 @@ const LIMITS: Record<keyof PanelSizes, [number, number]> = {
   rallies: [170, 360],
 };
 
-/** `value` for panel `key`, rounded and kept within that panel's limits. */
-export function clampSize(key: keyof PanelSizes, value: number): number {
+export function panelLimits(key: keyof PanelSizes, scale = 1): [number, number] {
   const [min, max] = LIMITS[key];
-  return Math.round(Math.min(max, Math.max(min, value)));
+  return [Math.round(min * scale), Math.round(max * scale)];
+}
+
+export function clampSize(key: keyof PanelSizes, px: number, scale = 1): number {
+  const [min, max] = panelLimits(key, scale);
+  return Math.round(Math.min(max, Math.max(min, px)));
+}
+
+export function baseSizeToScreenPx(basePx: number, scale: number): number {
+  return Math.round(basePx * scale);
+}
+
+export function screenPxToBaseSize(key: keyof PanelSizes, screenPx: number, scale: number): number {
+  return clampSize(key, screenPx / scale);
+}
+
+export function baseSizeToRem(basePx: number): string {
+  return `${basePx / ROOT_FONT_SIZE_PX}rem`;
 }
 
 export type CourtSlot = "main" | "side";

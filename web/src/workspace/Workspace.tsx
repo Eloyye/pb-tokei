@@ -105,7 +105,14 @@ import {
   segmentKeyAction,
   zoomKeyAction,
 } from "../lib/keymap";
-import { clampSize, type CourtSlot, type PanelSizes } from "../lib/layout";
+import {
+  baseSizeToRem,
+  baseSizeToScreenPx,
+  clampSize,
+  type CourtSlot,
+  type PanelSizes,
+  screenPxToBaseSize,
+} from "../lib/layout";
 import {
   courtPointToImage,
   deletePlayerAnchor,
@@ -279,7 +286,8 @@ export function Workspace({
   const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
   const [panningTimeline, setPanningTimeline] = useState(false);
   const [previousPosition, setPreviousPosition] = useState({ frame, totalFrames });
-  const { panelSizes: sizes, courtLayout } = useSettings();
+  const { panelSizes: sizes, courtLayout, uiScale } = useSettings();
+  const scale = uiScale / 100;
   const [focused, setFocused] = useState<PanelId>("monitor");
   const gridRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
@@ -1414,9 +1422,9 @@ export function Workspace({
         className="workspace"
         style={
           {
-            "--w-side": `${sizes.side}px`,
-            "--h-bottom": `${sizes.bottom}px`,
-            "--w-rallies": `${sizes.rallies}px`,
+            "--w-side": baseSizeToRem(sizes.side),
+            "--h-bottom": baseSizeToRem(sizes.bottom),
+            "--w-rallies": baseSizeToRem(sizes.rallies),
           } as React.CSSProperties
         }
       >
@@ -1538,10 +1546,10 @@ export function Workspace({
             className="splitter-side"
             orientation="vertical"
             label="Resize the right column"
-            value={sizes.side}
+            value={baseSizeToScreenPx(sizes.side, scale)}
             onDrag={(x) => {
               const rect = gridRect();
-              if (rect) resize("side", rect.right - x);
+              if (rect) resize("side", screenPxToBaseSize("side", rect.right - x, scale));
             }}
             onNudge={(delta) => resize("side", sizes.side - delta)}
           />
@@ -1697,10 +1705,10 @@ export function Workspace({
           className="splitter-bottom"
           orientation="horizontal"
           label="Resize the bottom row"
-          value={sizes.bottom}
+          value={baseSizeToScreenPx(sizes.bottom, scale)}
           onDrag={(_x, y) => {
             const rect = gridRect();
-            if (rect) resize("bottom", rect.bottom - y);
+            if (rect) resize("bottom", screenPxToBaseSize("bottom", rect.bottom - y, scale));
           }}
           onNudge={(delta) => resize("bottom", sizes.bottom - delta)}
         />
@@ -1724,10 +1732,10 @@ export function Workspace({
           className="splitter-rallies"
           orientation="vertical"
           label="Resize the Rallies panel"
-          value={sizes.rallies}
+          value={baseSizeToScreenPx(sizes.rallies, scale)}
           onDrag={(x) => {
             const rect = gridRect();
-            if (rect) resize("rallies", x - rect.left);
+            if (rect) resize("rallies", screenPxToBaseSize("rallies", x - rect.left, scale));
           }}
           onNudge={(delta) => resize("rallies", sizes.rallies + delta)}
         />
