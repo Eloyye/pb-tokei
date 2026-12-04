@@ -31,7 +31,7 @@ type CourtTrackingBannerProps = {
 export function CourtTrackingBanner(props: CourtTrackingBannerProps) {
   const { segment, tracking, span, busy, error, onTrackNow, onCancel, onCalibrate } = props;
   const ball = props.taskKind === "ball";
-  const mapped = ball || props.span?.mapped === true;
+  const needsCalibration = !ball && props.span?.mapped === false;
   const itemId = span?.item_id ?? null;
   const queued = span?.status === "queued";
   const running = span?.status === "running";
@@ -53,12 +53,12 @@ export function CourtTrackingBanner(props: CourtTrackingBannerProps) {
   else if (queued) {
     message =
       position === 1 ? "Next up" : position > 1 ? `Queued (${ordinal(position)})` : "Queued";
-  } else if (!mapped) message = "Calibrate this Play Segment first";
+  } else if (needsCalibration) message = "Calibrate this Play Segment first";
   else message = `${ball ? "Ball" : "Players"} not tracked for this Play Segment`;
 
   const canTrack =
-    segment && span && mapped && !span.tracked && !running && (!queued || position > 1);
-  const canCalibrate = onCalibrate && span && !mapped && !running && !queued;
+    segment && span && !needsCalibration && !span.tracked && !running && (!queued || position > 1);
+  const canCalibrate = onCalibrate && needsCalibration && !running && !queued;
 
   return (
     <div className="court-tracking-banner">
