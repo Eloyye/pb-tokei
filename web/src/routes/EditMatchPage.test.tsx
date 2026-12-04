@@ -128,6 +128,7 @@ function makeDetail(overrides: Partial<MatchDetail> = {}): MatchDetail {
     in_progress_rallies: 0,
     last_worked_at: null,
     reviewed: false,
+    gold_set: false,
     fix_command: null,
     source_url: "https://example.com/watch?v=abc",
     original_present: true,
@@ -278,6 +279,21 @@ describe("EditMatchPage", () => {
         { rallyLog: PATH },
       ),
     );
+  });
+
+  it("puts the Match in the Gold Set as soon as the box is ticked", async () => {
+    vi.mocked(updateMatch).mockResolvedValue(makeDetail({ gold_set: true }));
+
+    renderEditPage();
+    const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: "In the Gold Set" });
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+
+    await waitFor(() =>
+      expect(updateMatch).toHaveBeenCalledWith(MATCH_ID, { gold_set: true }, { rallyLog: PATH }),
+    );
+    await screen.findByText("Added this Match to the Gold Set.");
+    expect(box.checked).toBe(true);
   });
 
   it("replaces a Player in this Match with an existing or new Player and blocks duplicates", async () => {

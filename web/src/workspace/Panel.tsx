@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
 
-export type PanelId = "monitor" | "court" | "inspector" | "calibration" | "rallies" | "timeline";
+export type PanelId =
+  | "monitor"
+  | "court"
+  | "inspector"
+  | "calibration"
+  | "rallies"
+  | "timeline"
+  | "labels";
 
 /**
  * One workspace panel: a 28 px header (tabs on the left, tools on the right) over its body.

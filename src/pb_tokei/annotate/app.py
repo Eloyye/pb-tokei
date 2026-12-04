@@ -27,6 +27,16 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from pb_tokei.annotate.ball_labels import (
+    BallLabelService,
+    BallLabelsOut,
+    BallLabelTarget,
+    BallProposalsOut,
+    FrameLabelIn,
+    LabelClipIn,
+    LabelClipOut,
+    ball_label_target,
+)
 from pb_tokei.annotate.cloud_gpu_settings import Deployer
 from pb_tokei.annotate.cloud_gpu_settings import router as cloud_gpu_router
 from pb_tokei.annotate.cloud_settings import router as cloud_settings_router
@@ -76,14 +86,14 @@ from pb_tokei.annotate.players import (
     TrackingSegment,
     TrackPlayersIn,
 )
+from pb_tokei.ball_labels import default_ball_labels_path
 from pb_tokei.ball_tracking import default_ball_cache_dir
 from pb_tokei.calibration import Matrix, assess
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
 from pb_tokei.cloud.cost import CloudBatchEstimate, CloudBatchRefusedError, CloudGuardrailsError
 from pb_tokei.convert import (
-    FootageConversionError,
     cached_video_sha256,
-    converted_path_for,
+    playable_path_for,
     video_sha256,
 )
 from pb_tokei.events.compare import (
@@ -397,6 +407,7 @@ class MatchDetailOut(MatchOut):
     team_b_id: UUID
     players: list[MatchPlayerOut]
     games: tuple[GameProgress, ...]
+    gold_set: bool
 
     @classmethod
     def from_match(
@@ -412,6 +423,7 @@ class MatchDetailOut(MatchOut):
         source_video_path: Path | None,
         video_frames: int | None,
         games: tuple[GameProgress, ...],
+        gold_set: bool,
     ) -> MatchDetailOut:
         players = [
             *(
@@ -456,6 +468,7 @@ class MatchDetailOut(MatchOut):
             team_b_id=roster.team_b_id,
             players=players,
             games=games,
+            gold_set=gold_set,
         )
 
 
@@ -632,11 +645,7 @@ class _VideoState:
             self.status = VideoStatus.NONE
             return
         self.source_path = resolve_video_path(source_video.path, db_file)
-        try:
-            self.converted_path = converted_path_for(self.source_path)
-        except FootageConversionError:
-            # The recorded file is itself the 60 fps copy.
-            self.converted_path = self.source_path
+        self.converted_path = playable_path_for(self.source_path)
         self.status = (
             VideoStatus.READY if self.converted_path.is_file() else VideoStatus.NOT_CONVERTED
         )
@@ -760,6 +769,9 @@ class _OpenRallyLog:
             ball_cache_dir=default_ball_cache_dir(db_file),
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
+        self.ball_labels = BallLabelService(
+            default_ball_labels_path(db_file), self.players.ball_cache
+        )
         self._hasher = _VideoHasher(self._record_video_sha256)
 
     def close(self) -> None:
@@ -884,6 +896,14 @@ class _OpenRallyLog:
             source_video_path=video.source_path,
             video_frames=video_frames,
             games=games,
+            gold_set=summary.gold_set,
+        )
+
+    def ball_label_target(self, match_id: UUID) -> BallLabelTarget:
+        summary, video = self.lookup(match_id)
+        gold_set_videos = self.run(lambda log: log.gold_set_videos())
+        return ball_label_target(
+            summary, video.status is VideoStatus.READY, video.sha256, gold_set_videos
         )
 
     def motion_inputs(self, match_id: UUID) -> _MatchVideoInputs:
@@ -1497,7 +1517,7 @@ def create_app(
 
     @app.patch("/api/matches/{match_id}", operation_id="updateMatch")
     def update_match(match_id: UUID, body: UpdateMatchIn, rally_log: OpenLog) -> MatchDetailOut:
-        """Updates a Match's date, Tournament, and/or Franchise Match."""
+        """Updates a Match's date, Tournament, Franchise Match, and/or Gold Set flag."""
         mid = MatchId(match_id)
         date_arg: datetime.date | Unset = (
             body.date if "date" in body.model_fields_set and body.date is not None else UNSET
@@ -1521,16 +1541,21 @@ def create_app(
             fm_arg = body.franchise_match.to_edit_roster()
             create_new_fm = body.franchise_match.create_new
 
-        rally_log.run(
-            lambda log: edit_match_setup(
-                log,
-                mid,
-                date=date_arg,
-                tournament=tournament_arg,
-                franchise_match=fm_arg,
-                create_new_franchise_match=create_new_fm,
-            )
-        )
+        def apply(log: RallyLog) -> None:
+            with log.transaction():
+                if body.edits_setup:
+                    edit_match_setup(
+                        log,
+                        mid,
+                        date=date_arg,
+                        tournament=tournament_arg,
+                        franchise_match=fm_arg,
+                        create_new_franchise_match=create_new_fm,
+                    )
+                if body.gold_set is not None:
+                    log.set_match_gold_set(mid, body.gold_set)
+
+        rally_log.run(apply)
         return rally_log.match_detail(match_id)
 
     @app.delete("/api/matches/{match_id}", operation_id="deleteMatch")
@@ -2022,6 +2047,47 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    # --- Ball labels ---------------------------------------------------------------------
+
+    @app.get("/api/matches/{match_id}/ball-labels", operation_id="getBallLabels")
+    def get_ball_labels(match_id: UUID, rally_log: OpenLog) -> BallLabelsOut:
+        """The Main View Play Segments and Label Clips with their labels. 409 in the Gold Set."""
+        return rally_log.ball_labels.overview(rally_log.ball_label_target(match_id))
+
+    @app.get("/api/matches/{match_id}/ball-labels/proposals", operation_id="getBallProposals")
+    def get_ball_proposals(
+        match_id: UUID,
+        rally_log: OpenLog,
+        start_frame: int = Query(ge=0),
+        end_frame: int = Query(ge=0),
+    ) -> BallProposalsOut:
+        """The ball model's cached point on each frame, inside one Main View Play Segment."""
+        target = rally_log.ball_label_target(match_id)
+        return rally_log.ball_labels.proposals(target, start_frame, end_frame)
+
+    @app.post("/api/matches/{match_id}/ball-labels/clips", operation_id="addLabelClip")
+    def add_label_clip(match_id: UUID, body: LabelClipIn, rally_log: OpenLog) -> LabelClipOut:
+        """Adds a Label Clip inside one Main View Play Segment. 409 if it overlaps another."""
+        return rally_log.ball_labels.add_clip(rally_log.ball_label_target(match_id), body)
+
+    @app.delete(
+        "/api/matches/{match_id}/ball-labels/clips/{start_frame}",
+        operation_id="deleteLabelClip",
+        status_code=204,
+    )
+    def delete_label_clip(match_id: UUID, start_frame: int, rally_log: OpenLog) -> None:
+        """Deletes the Label Clip starting at `start_frame` and its labels."""
+        rally_log.ball_labels.delete_clip(rally_log.ball_label_target(match_id), start_frame)
+
+    @app.put(
+        "/api/matches/{match_id}/ball-labels/frames",
+        operation_id="putBallLabels",
+        status_code=204,
+    )
+    def put_ball_labels(match_id: UUID, body: list[FrameLabelIn], rally_log: OpenLog) -> None:
+        """Sets or clears frame labels in one write. 422 for a frame outside every Label Clip."""
+        rally_log.ball_labels.put_frames(rally_log.ball_label_target(match_id), body)
 
     @app.get("/api/{rest:path}", include_in_schema=False)
     def unknown_api(rest: str) -> None:

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { getMatch } from "../api/client";
 import { isWorkspace, type OperatorWorkspace } from "../lib/workspaces";
+import { BallLabelPage } from "../workspace/BallLabelPage";
 import { Workspace } from "../workspace/Workspace";
 import { ReportPage } from "./ReportPage";
 
@@ -12,6 +13,7 @@ export function MatchPage() {
   const { resume } = route.useSearch();
   if (!isWorkspace(workspace)) return <p className="notice">Page not found.</p>;
   if (workspace === "report") return <ReportPage matchId={matchId} />;
+  if (workspace === "label") return <LabelPage matchId={matchId} />;
   return <AnnotationPage matchId={matchId} workspace={workspace} resume={resume === true} />;
 }
 
@@ -48,4 +50,13 @@ function AnnotationPage({
       }
     />
   );
+}
+
+function LabelPage({ matchId }: { matchId: string }) {
+  const match = useQuery({ queryKey: ["matches", matchId], queryFn: () => getMatch(matchId) });
+  if (match.isPending) return <p className="notice">Loading Match…</p>;
+  if (match.isError) return <p className="notice error">{match.error.message}</p>;
+  // Keyed like the annotation workspaces: a fresh player when the video becomes ready.
+  const playable = match.data.video_status === "ready";
+  return <BallLabelPage key={`${matchId}:${playable}:${match.data.gold_set}`} match={match.data} />;
 }

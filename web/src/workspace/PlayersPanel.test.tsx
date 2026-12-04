@@ -49,6 +49,7 @@ const MATCH: MatchDetail = {
   in_progress_rallies: 0,
   last_worked_at: null,
   reviewed: false,
+  gold_set: false,
   fix_command: null,
   source_url: "https://example.com/v",
   original_present: true,

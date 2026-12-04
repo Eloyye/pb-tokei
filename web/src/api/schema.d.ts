@@ -257,9 +257,109 @@ export interface paths {
     head?: never;
     /**
      * Update Match
-     * @description Updates a Match's date, Tournament, and/or Franchise Match.
+     * @description Updates a Match's date, Tournament, Franchise Match, and/or Gold Set flag.
      */
     patch: operations["updateMatch"];
+    trace?: never;
+  };
+  "/api/matches/{match_id}/ball-labels": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Ball Labels
+     * @description The Main View Play Segments and Label Clips with their labels. 409 in the Gold Set.
+     */
+    get: operations["getBallLabels"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/ball-labels/clips": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Add Label Clip
+     * @description Adds a Label Clip inside one Main View Play Segment. 409 if it overlaps another.
+     */
+    post: operations["addLabelClip"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/ball-labels/clips/{start_frame}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Delete Label Clip
+     * @description Deletes the Label Clip starting at `start_frame` and its labels.
+     */
+    delete: operations["deleteLabelClip"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/ball-labels/frames": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Put Ball Labels
+     * @description Sets or clears frame labels in one write. 422 for a frame outside every Label Clip.
+     */
+    put: operations["putBallLabels"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/ball-labels/proposals": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Ball Proposals
+     * @description The ball model's cached point on each frame, inside one Main View Play Segment.
+     */
+    get: operations["getBallProposals"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   "/api/matches/{match_id}/calibrations": {
@@ -957,6 +1057,68 @@ export interface components {
      */
     BackgroundJobState: "running" | "queued";
     /**
+     * BallLabelIn
+     * @description `visible` needs a point, `occluded` may have an estimated one, `absent` has none.
+     */
+    BallLabelIn: {
+      point?: components["schemas"]["LabelPointIO"] | null;
+      state: components["schemas"]["LabelState"];
+    };
+    /** BallLabelOut */
+    BallLabelOut: {
+      /** Frame */
+      frame: number;
+      point: components["schemas"]["LabelPointIO"] | null;
+      /** @description The proposal when it was labelled. */
+      proposal: components["schemas"]["BallProposalOut"] | null;
+      /** @description `confirmed` if the label is the proposal unchanged, else `changed`. */
+      source: components["schemas"]["LabelSource"];
+      state: components["schemas"]["LabelState"];
+    };
+    /**
+     * BallLabelSegmentOut
+     * @description A Main View Play Segment, which Label Clips lie in.
+     */
+    BallLabelSegmentOut: {
+      /**
+       * Ball Tracked
+       * @description Whether its ball points are cached as proposals.
+       */
+      ball_tracked: boolean;
+      /** End Frame */
+      end_frame: number;
+      /** Start Frame */
+      start_frame: number;
+    };
+    /** BallLabelsOut */
+    BallLabelsOut: {
+      /** Clips */
+      clips: components["schemas"]["LabelClipOut"][];
+      /** Segments */
+      segments: components["schemas"]["BallLabelSegmentOut"][];
+    };
+    /**
+     * BallProposalOut
+     * @description The ball model's detection on a frame.
+     */
+    BallProposalOut: {
+      /** Confidence */
+      confidence: number;
+      point: components["schemas"]["LabelPointIO"];
+    };
+    /** BallProposalsOut */
+    BallProposalsOut: {
+      /** End Frame */
+      end_frame: number;
+      /**
+       * Proposals
+       * @description One per frame from `start_frame`; null where the model found no ball or the Play Segment has no cached ball points.
+       */
+      proposals: (components["schemas"]["BallProposalOut"] | null)[];
+      /** Start Frame */
+      start_frame: number;
+    };
+    /**
      * CalibrationIn
      * @description One Calibration's clicked Landmarks; its Camera View is given by the URL.
      */
@@ -1566,6 +1728,15 @@ export interface components {
       /** Y2 */
       y2: number;
     };
+    /**
+     * FrameLabelIn
+     * @description Sets a frame's label, or clears it with a null `label`.
+     */
+    FrameLabelIn: {
+      /** Frame */
+      frame: number;
+      label: components["schemas"]["BallLabelIn"] | null;
+    };
     /** Franchise */
     Franchise: {
       /**
@@ -1685,6 +1856,54 @@ export interface components {
       /** Y */
       y: number;
     };
+    /**
+     * LabelClipIn
+     * @description A Label Clip's frames, inclusive.
+     */
+    LabelClipIn: {
+      /** End Frame */
+      end_frame: number;
+      /** Start Frame */
+      start_frame: number;
+    };
+    /** LabelClipOut */
+    LabelClipOut: {
+      /** End Frame */
+      end_frame: number;
+      /**
+       * Finished
+       * @description Whether every frame in the clip has a label.
+       */
+      finished: boolean;
+      /** Labels */
+      labels: components["schemas"]["BallLabelOut"][];
+      /** Start Frame */
+      start_frame: number;
+    };
+    /**
+     * LabelPointIO
+     * @description A point in normalised image coordinates of the original frame, `(0, 0)` top-left.
+     */
+    LabelPointIO: {
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
+    };
+    /**
+     * LabelSource
+     * @description `confirmed` when the label is the model's proposal unchanged: visible at the proposed
+     *     point, or absent where the model found nothing. Anything else is `changed`.
+     * @enum {string}
+     */
+    LabelSource: "confirmed" | "changed";
+    /**
+     * LabelState
+     * @description `visible` has a point; `occluded` (in play but hidden) may have an estimated point;
+     *     `absent` (no ball in the frame) has none.
+     * @enum {string}
+     */
+    LabelState: "visible" | "occluded" | "absent";
     /**
      * Landmark
      * @description A court-line intersection clicked to calibrate a Camera View.
@@ -1854,6 +2073,8 @@ export interface components {
       franchise_match_id: string | null;
       /** Games */
       games: components["schemas"]["GameProgress"][];
+      /** Gold Set */
+      gold_set: boolean;
       /**
        * Id
        * Format: uuid
@@ -3029,6 +3250,8 @@ export interface components {
       /** Date */
       date?: string | null;
       franchise_match?: components["schemas"]["FranchiseMatchIn"] | null;
+      /** Gold Set */
+      gold_set?: boolean | null;
       /** Tournament */
       tournament?: string | components["schemas"]["NewTournamentIn"] | null;
     };
@@ -3806,6 +4029,169 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["MatchDetailOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  getBallLabels: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallLabelsOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  addLabelClip: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LabelClipIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LabelClipOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  deleteLabelClip: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        start_frame: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  putBallLabels: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["FrameLabelIn"][];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  getBallProposals: {
+    parameters: {
+      query: {
+        start_frame: number;
+        end_frame: number;
+      };
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallProposalsOut"];
         };
       };
       /** @description Validation Error */

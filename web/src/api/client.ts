@@ -512,6 +512,16 @@ export type RefereeCall = Schemas["RefereeCall"];
 export type Ruling = Schemas["Ruling"];
 export type WinnerSource = Schemas["WinnerSource"];
 export type ShotClass = Schemas["ShotClass"];
+export type BallLabels = Schemas["BallLabelsOut"];
+export type BallLabelSegment = Schemas["BallLabelSegmentOut"];
+export type BallLabelState = Schemas["LabelState"];
+export type BallProposal = Schemas["BallProposalOut"];
+export type BallProposals = Schemas["BallProposalsOut"];
+export type FrameLabelIn = Schemas["FrameLabelIn"];
+export type LabelClipIn = Schemas["LabelClipIn"];
+export type LabelClipOut = Schemas["LabelClipOut"];
+export type LabelPoint = Schemas["LabelPointIO"];
+export type LabelSource = Schemas["LabelSource"];
 export type ContactKind = Schemas["ContactKind"];
 export type ErrorKind = Schemas["ErrorKind"];
 export type Parity = Schemas["Parity"];
@@ -780,6 +790,59 @@ export async function reorderPlayerTracking(
   );
   if (data === undefined) throw apiError(response, error);
   return data;
+}
+
+/** Main View Play Segments and Label Clips with their labels; 409 for a Gold Set Match. */
+export async function getBallLabels(matchId: string, signal?: AbortSignal): Promise<BallLabels> {
+  const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-labels", {
+    params: { path: { match_id: matchId } },
+    signal,
+  });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function getBallProposals(
+  matchId: string,
+  startFrame: number,
+  endFrame: number,
+  signal?: AbortSignal,
+): Promise<BallProposals> {
+  const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-labels/proposals", {
+    params: {
+      path: { match_id: matchId },
+      query: { start_frame: startFrame, end_frame: endFrame },
+    },
+    signal,
+  });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function addLabelClip(matchId: string, clip: LabelClipIn): Promise<LabelClipOut> {
+  const { data, error, response } = await api.POST("/api/matches/{match_id}/ball-labels/clips", {
+    params: { path: { match_id: matchId } },
+    body: clip,
+  });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function deleteLabelClip(matchId: string, startFrame: number): Promise<void> {
+  const { error, response } = await api.DELETE(
+    "/api/matches/{match_id}/ball-labels/clips/{start_frame}",
+    { params: { path: { match_id: matchId, start_frame: startFrame } } },
+  );
+  if (!response.ok) throw apiError(response, error);
+}
+
+/** Sets or (with a null label) clears frame labels in one write. */
+export async function putBallLabels(matchId: string, frames: FrameLabelIn[]): Promise<void> {
+  const { error, response } = await api.PUT("/api/matches/{match_id}/ball-labels/frames", {
+    params: { path: { match_id: matchId } },
+    body: frames,
+  });
+  if (!response.ok) throw apiError(response, error);
 }
 
 export async function getPlayerTrackingFrames(

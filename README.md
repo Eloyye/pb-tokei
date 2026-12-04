@@ -80,7 +80,7 @@ On macOS, you can run `uv run pb-tokei desktop` instead to open the [Desktop app
 
 ## Usage
 
-Commands that read or write the Rally Log (`annotate`, `match add`, `match list`, `match set-date`, `player set-gender`, `track`, `download --match`) take `--db <path>`. When `--db` is omitted, they use the last Rally Log opened in `annotate`, falling back to `./rally_log.duckdb`, and print `Rally Log: <path>` to stderr so writes never go somewhere unexpected. Pass `--db <path>` to `match add` when creating a new Rally Log.
+Commands that read or write the Rally Log (`annotate`, `match add`, `match list`, `match set-date`, `player set-gender`, `track`, `ball-labels export`, `download --match`) take `--db <path>`. When `--db` is omitted, they use the last Rally Log opened in `annotate`, falling back to `./rally_log.duckdb`, and print `Rally Log: <path>` to stderr so writes never go somewhere unexpected. Pass `--db <path>` to `match add` when creating a new Rally Log.
 
 ### Footage
 
@@ -123,6 +123,16 @@ uv run pb-tokei track <match-id> [--db <path>] [--device auto|mps|cuda|cpu]
 ```
 
 To run Player Tracking on a serverless GPU, set it up in **Settings > Cloud GPU**, or deploy the worker with `uv run pb-tokei cloud deploy`. See [Cloud GPU worker](docs/cloud-gpu.md).
+
+### Ball labels
+
+The annotation app's **Label ball** workspace labels the ball frame by frame in Label Clips, to train and test the ball model. Labels live in `ball_labels.sqlite` beside the Rally Log. To export every finished Label Clip, run:
+
+```bash
+uv run pb-tokei ball-labels export <out-dir> [--db <path>]
+```
+
+The export follows TrackNet's CSV layout. `<out-dir>/clips.csv` lists each clip with its video's sha256, path and frame size. `<out-dir>/<clip>/Label.csv` has one row per frame: the frame's file name (frame 12345 is `0012345.jpg`; frames are referenced, not extracted), the visibility (1 visible, 3 occluded, 0 absent) and the ball's pixel coordinates. Unfinished clips and every video of a Gold Set Match are skipped, and stderr says so. Export into a new or empty directory.
 
 ### Annotation app
 

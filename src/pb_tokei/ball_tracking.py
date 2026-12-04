@@ -17,10 +17,12 @@ from pb_tokei.vision_tasks.ball import (
     BALL,
     DEFAULT_BALL_MODEL_ID,
     METHOD_VERSION,
+    SegmentBall,
     ball_request,
     cache_key,
+    decode_payload,
 )
-from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
+from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
 BALL_CACHE_DIR_NAME = "ball_tracking"
 
@@ -79,6 +81,14 @@ class BallTrackingCache:
 
     def has(self, video_sha256: str, segment: PlaySegment) -> bool:
         return self._path(video_sha256, segment).is_file()
+
+    def get(self, video_sha256: str, segment: PlaySegment) -> SegmentBall | None:
+        """The cached ball points for `segment`, or None if missing or invalid."""
+        request = self.request(video_sha256, segment)
+        try:
+            return decode_payload(request, self._path(video_sha256, segment).read_bytes())
+        except OSError, InvalidPayloadError:
+            return None
 
     def put(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
         atomic_write_bytes(self._path(video_sha256, segment), payload, prefix=".ball-")

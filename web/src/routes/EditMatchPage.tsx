@@ -202,6 +202,17 @@ function EditMatchContent({
           }
         />
 
+        <GoldSetSection
+          match={match}
+          path={path}
+          onSaved={(updated) => {
+            invalidateAll(updated);
+            setStatusMessage(
+              updated.gold_set ? "Added this Match to the Gold Set." : "Removed from the Gold Set.",
+            );
+          }}
+        />
+
         <section className="edit-match-section" aria-labelledby="edit-players-heading">
           <div className="edit-section-head">
             <h2 id="edit-players-heading">Players</h2>
@@ -287,6 +298,48 @@ function EditMatchContent({
         )}
       </div>
     </main>
+  );
+}
+
+/** The Gold Set flag, saved as soon as it changes (ADR 0016). */
+function GoldSetSection({
+  match,
+  path,
+  onSaved,
+}: {
+  match: MatchDetail;
+  path: string;
+  onSaved: (updated: MatchDetail) => void;
+}) {
+  const save = useMutation({
+    mutationFn: (goldSet: boolean) =>
+      updateMatch(match.id, { gold_set: goldSet }, { rallyLog: path }),
+    onSuccess: onSaved,
+  });
+  return (
+    <section className="edit-match-section" aria-labelledby="edit-gold-set-heading">
+      <div className="edit-section-head">
+        <h2 id="edit-gold-set-heading">Gold Set</h2>
+        <p className="edit-section-hint">
+          Gold Set Matches are used only to measure the system, never to train it, so their ball
+          can't be labelled.
+        </p>
+      </div>
+      {save.error && (
+        <p className="new-match-error" role="alert">
+          {save.error.message}
+        </p>
+      )}
+      <label className="edit-gold-set">
+        <input
+          type="checkbox"
+          checked={save.isPending ? save.variables : match.gold_set}
+          disabled={save.isPending}
+          onChange={(event) => save.mutate(event.target.checked)}
+        />
+        In the Gold Set
+      </label>
+    </section>
   );
 }
 
