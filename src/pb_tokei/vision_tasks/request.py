@@ -7,9 +7,21 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict
+
 
 class TaskKind(StrEnum):
     PLAYER_LAYER1 = "player_layer1"
+
+
+class KindVersion(BaseModel):
+    """What one Task Kind computes: payloads match only between runs of the same version."""
+
+    model_config = ConfigDict(frozen=True)
+
+    method_version: int
+    payload_version: int
+    models: dict[str, str]
 
 
 class InvalidPayloadError(ValueError):

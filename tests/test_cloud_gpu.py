@@ -174,7 +174,7 @@ def test_settings_show_the_modal_profile_and_storage_without_calling_modal(
 
 
 def test_settings_count_only_matching_recorded_runs(modal: FakeModal) -> None:
-    expected = worker_version()
+    expected = worker_version().kinds[TaskKind.PLAYER_LAYER1]
     log = CloudRunLog()
     log.record(
         CloudRunRecord(
@@ -298,8 +298,12 @@ def test_worker_status_compares_the_deployed_version_with_this_app(modal: FakeMo
         "deployed_tag": None,
         "expected_tag": modal_client.version_tag(expected),
     }
-    modal.deployed = expected.model_copy(update={"method_version": expected.method_version - 1})
+    player = expected.kinds[TaskKind.PLAYER_LAYER1]
+    older = player.model_copy(update={"method_version": player.method_version - 1})
+    modal.deployed = WorkerVersion(kinds=expected.kinds | {TaskKind.PLAYER_LAYER1: older})
     assert client.get("/api/cloud-gpu/worker").json()["deployment"] == "outdated"
+    modal.deployed = WorkerVersion(kinds={})
+    assert client.get("/api/cloud-gpu/worker").json()["deployed_tag"] == "unknown"
     modal.deployed = expected
     assert client.get("/api/cloud-gpu/worker").json()["deployment"] == "current"
 
@@ -460,31 +464,35 @@ def test_deployed_version_is_none_when_the_app_is_missing(monkeypatch: pytest.Mo
     assert modal_client.deployed_version() is None
 
 
-@pytest.mark.parametrize(
-    ("models", "tag"),
-    [
-        (
-            {"detector": DEFAULT_DETECTOR_MODEL_ID, "pose": DEFAULT_POSE_MODEL_ID},
-            "m2-p1-dfine-small-coco.vitpose-plus-small",
-        ),
-        ({"detector": "org/a+b", "pose": "org/c"}, "m2-p1-a_b.c"),
-    ],
-)
-def test_version_tag_names_the_models(models: dict[str, str], tag: str) -> None:
-    version = WorkerVersion(method_version=2, payload_version=1, models=models)
-    assert modal_client.version_tag(version) == tag
+def test_deployed_version_from_an_older_worker_reads_as_out_of_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class OldWorker:
+        def remote(self) -> object:
+            return {"method_version": 2, "payload_version": 1, "models": {"detector": "d"}}
+
+    monkeypatch.setattr("modal.Function.from_name", lambda *_args, **_kwargs: OldWorker())
+
+    deployed = modal_client.deployed_version()
+    assert deployed is not None
+    assert deployed != worker_version()
+    assert modal_client.version_tag(deployed) == "unknown"
 
 
-def test_version_tag_hashes_model_names_too_long_for_modal() -> None:
-    long = WorkerVersion(
-        method_version=2, payload_version=1, models={"detector": "org/" + "x" * 60, "pose": "p"}
+def test_version_tag_names_each_kind_and_hashes_the_models() -> None:
+    version = worker_version()
+    tag = modal_client.version_tag(version)
+    player = version.kinds[TaskKind.PLAYER_LAYER1]
+    other_model = WorkerVersion(
+        kinds=version.kinds
+        | {TaskKind.PLAYER_LAYER1: player.model_copy(update={"models": {"detector": "x"}})}
     )
-    other = long.model_copy(update={"models": {"detector": "org/" + "y" * 60, "pose": "p"}})
-    tag = modal_client.version_tag(long)
 
     assert len(tag) == 50
-    assert re.fullmatch(r"m2-p1-[0-9a-f]+", tag)
-    assert tag != modal_client.version_tag(other)
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", tag)
+    for kind, kind_version in version.kinds.items():
+        assert f"{kind.value}.m{kind_version.method_version}.p{kind_version.payload_version}" in tag
+    assert modal_client.version_tag(other_model) != tag
 
 
 def test_worker_bakes_the_models_this_app_uses() -> None:
@@ -524,7 +532,7 @@ def test_cloud_deploy_needs_the_worker_key_first(
 def test_cloud_smoke_refuses_an_outdated_worker(
     modal: FakeModal, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    modal.deployed = worker_version().model_copy(update={"payload_version": 0})
+    modal.deployed = WorkerVersion(kinds={})
 
     assert main(["cloud", "smoke", str(tmp_path / "v.mp4"), "--start", "0", "--end", "9"]) == 1
     assert "out of date" in capsys.readouterr().err

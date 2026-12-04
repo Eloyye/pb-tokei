@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from pb_tokei.player_vision import VisionBackend
+from pb_tokei.player_tracking import METHOD_VERSION as PLAYER_METHOD_VERSION
+from pb_tokei.player_vision import DEFAULT_DETECTOR_MODEL_ID, DEFAULT_POSE_MODEL_ID, VisionBackend
 from pb_tokei.vision_tasks import player_layer1
-from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
+from pb_tokei.vision_tasks.request import KindVersion, TaskKind, VisionTaskRequest
 
 
 class _Run(Protocol):
@@ -27,9 +28,16 @@ class _Run(Protocol):
 
 @dataclass(frozen=True)
 class TaskKindSpec:
+    """Everything code outside a Task Kind's module needs to know about it."""
+
     run: _Run
     cache_key: Callable[[VisionTaskRequest], str]
-    prepare: Callable[[VisionTaskRequest], None] | None = None
+    prepare: Callable[[VisionTaskRequest], None]
+    """Loads only this kind's models, before a `cloud` worker starts timing the run."""
+    validate: Callable[[VisionTaskRequest, bytes], object]
+    """Decodes a payload, raising `InvalidPayloadError` unless `request` produced it."""
+    version: KindVersion
+    """What this code computes by default, and what a deployed worker must match."""
 
 
 TASK_KINDS: Mapping[TaskKind, TaskKindSpec] = {
@@ -37,14 +45,21 @@ TASK_KINDS: Mapping[TaskKind, TaskKindSpec] = {
         run=player_layer1.run,
         cache_key=player_layer1.cache_key,
         prepare=player_layer1.prepare,
+        validate=player_layer1.decode_payload,
+        version=KindVersion(
+            method_version=PLAYER_METHOD_VERSION,
+            payload_version=player_layer1.PAYLOAD_VERSION,
+            models={
+                player_layer1.DETECTOR: DEFAULT_DETECTOR_MODEL_ID,
+                player_layer1.POSE: DEFAULT_POSE_MODEL_ID,
+            },
+        ),
     ),
 }
 
 
 def prepare_vision_task(request: VisionTaskRequest) -> None:
-    prepare = TASK_KINDS[request.task_kind].prepare
-    if prepare is not None:
-        prepare(request)
+    TASK_KINDS[request.task_kind].prepare(request)
 
 
 def run_vision_task(

@@ -28,9 +28,15 @@ from pb_tokei.player_tracking import PlayerTrackingCache
 from pb_tokei.player_vision import PlayerTrackingCancelledError
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment
 from pb_tokei.vision_tasks.platform import ComputePlatform, JobState, JobStatus, ObjectStore
-from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE, decode_payload
-from pb_tokei.vision_tasks.request import InvalidPayloadError, VisionTaskRequest
+from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
+from pb_tokei.vision_tasks.request import (
+    InvalidPayloadError,
+    KindVersion,
+    TaskKind,
+    VisionTaskRequest,
+)
 from pb_tokei.vision_tasks.stored import WorkerVersion, result_key
+from pb_tokei.vision_tasks.worker import TASK_KINDS
 
 MAX_CLOUD_ITEMS = 4
 """Cloud items the dispatcher runs at once, matching the GPU platform's container limit."""
@@ -116,10 +122,13 @@ def worker_mismatch(deployed: WorkerVersion | None, expected: WorkerVersion) -> 
     if deployed is None:
         return f"The cloud worker is not deployed. {DEPLOY_HINT}"
     if deployed != expected:
-        return (
-            f"The cloud worker is out of date (method {deployed.method_version}, "
-            f"models {', '.join(sorted(deployed.models.values()))}). {DEPLOY_HINT}"
+        stale = sorted(
+            kind.value
+            for kind, version in expected.kinds.items()
+            if deployed.kinds.get(kind) != version
         )
+        detail = f" for {', '.join(stale)}" if stale else ""
+        return f"The cloud worker is out of date{detail}. {DEPLOY_HINT}"
     return None
 
 
@@ -510,9 +519,16 @@ class CloudDispatcher:
                 check = self._worker_check
             if check is None:
                 expected = WorkerVersion(
-                    method_version=self._cache.method_version,
-                    payload_version=PAYLOAD_VERSION,
-                    models={DETECTOR: self._cache.detector_model, POSE: self._cache.pose_model},
+                    kinds={
+                        TaskKind.PLAYER_LAYER1: KindVersion(
+                            method_version=self._cache.method_version,
+                            payload_version=PAYLOAD_VERSION,
+                            models={
+                                DETECTOR: self._cache.detector_model,
+                                POSE: self._cache.pose_model,
+                            },
+                        )
+                    }
                 )
                 check = _WorkerCheck(worker_mismatch(cloud.deployed_version(), expected))
                 with self._lock:
@@ -522,8 +538,8 @@ class CloudDispatcher:
 
 
 def _checked(request: VisionTaskRequest, payload: bytes) -> bytes:
-    """`payload`, once it decodes as `request`'s Layer 1 detections."""
-    decode_payload(request, payload)
+    """`payload`, once it decodes as `request`'s payload."""
+    TASK_KINDS[request.task_kind].validate(request, payload)
     return payload
 
 

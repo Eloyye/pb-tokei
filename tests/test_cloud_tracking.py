@@ -56,17 +56,23 @@ from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, new_id
 from pb_tokei.state import state_dir
 from pb_tokei.vision_tasks.platform import ComputeBackend, JobState, JobStatus, ObjectStore
 from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
-from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest, sample_frames_for_segment
+from pb_tokei.vision_tasks.request import (
+    KindVersion,
+    TaskKind,
+    VisionTaskRequest,
+    sample_frames_for_segment,
+)
 from pb_tokei.vision_tasks.stored import WorkerVersion, result_key, worker_version
 from pb_tokei.vision_tasks.worker import run_vision_task
 
 DETECTOR_MODEL = "fake-detector"
 POSE_MODEL = "fake-pose"
-CURRENT = WorkerVersion(
+CURRENT_PLAYER = KindVersion(
     method_version=METHOD_VERSION,
     payload_version=PAYLOAD_VERSION,
     models={DETECTOR: DETECTOR_MODEL, POSE: POSE_MODEL},
 )
+CURRENT = WorkerVersion(kinds={TaskKind.PLAYER_LAYER1: CURRENT_PLAYER})
 CLOUD = ComputeBackend.CLOUD
 STORAGE = R2Config(
     account_id="a" * 32, access_key_id="key", secret_access_key="secret", bucket="footage"
@@ -589,8 +595,27 @@ def test_failed_job_errors_its_item_and_the_dispatcher_carries_on(tmp_path: Path
     ("deployed", "message"),
     [
         (None, "not deployed"),
-        (CURRENT.model_copy(update={"method_version": METHOD_VERSION - 1}), "out of date"),
-        (CURRENT.model_copy(update={"models": {DETECTOR: "other", POSE: POSE_MODEL}}), "out of"),
+        (
+            WorkerVersion(
+                kinds={
+                    TaskKind.PLAYER_LAYER1: CURRENT_PLAYER.model_copy(
+                        update={"method_version": METHOD_VERSION - 1}
+                    )
+                }
+            ),
+            "out of date for player_layer1",
+        ),
+        (
+            WorkerVersion(
+                kinds={
+                    TaskKind.PLAYER_LAYER1: CURRENT_PLAYER.model_copy(
+                        update={"models": {DETECTOR: "other", POSE: POSE_MODEL}}
+                    )
+                }
+            ),
+            "out of",
+        ),
+        (WorkerVersion(kinds={}), "out of date"),
     ],
 )
 def test_outdated_worker_blocks_submission(
@@ -1050,7 +1075,7 @@ def test_http_cloud_estimate_and_server_side_refusal_without_override(tmp_path: 
     first = {"start_frame": 0, "end_frame": 16, "camera_view": "main"}
     second = {"start_frame": 20, "end_frame": 36, "camera_view": "main"}
 
-    expected = worker_version()
+    expected = worker_version().kinds[TaskKind.PLAYER_LAYER1]
     log = CloudRunLog()
     for _ in range(MIN_RUNS_FOR_MEDIAN):
         log.record(

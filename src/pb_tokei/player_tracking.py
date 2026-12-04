@@ -81,13 +81,13 @@ from pb_tokei.vision_tasks.player_layer1 import (
     player_layer1_request,
     shared_backend,
 )
+from pb_tokei.vision_tasks.player_layer1 import cache_key as layer1_cache_key
+from pb_tokei.vision_tasks.player_layer1 import run as run_layer1
 from pb_tokei.vision_tasks.request import (
     InvalidPayloadError,
     VisionTaskRequest,
     sample_frames_for_segment,
 )
-from pb_tokei.vision_tasks.worker import cache_key as layer1_cache_key
-from pb_tokei.vision_tasks.worker import run_vision_task
 
 METHOD_VERSION = 2
 """Bump whenever Layer 1 or Layer 2 algorithms change so cached Player Tracking rebuilds."""
@@ -653,7 +653,7 @@ class PlayerTrackingCache:
                 on_progress(n, max(1, n))
             return cached
         request = self.layer1_request(video_sha256, segment)
-        payload = run_vision_task(
+        payload = run_layer1(
             request, video_path, backend=backend, on_progress=on_progress, cancel=cancel
         )
         raise_if_cancelled(cancel)
