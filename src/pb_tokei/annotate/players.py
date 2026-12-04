@@ -274,6 +274,7 @@ class _TrackingItem:
     segment: PlaySegment
     preference: DevicePreference
     backend: ComputeBackend = ComputeBackend.LOCAL
+    task_kind: TaskKind = TaskKind.PLAYER_LAYER1
     id: UUID = field(default_factory=uuid4)
     status: TrackingItemState = TrackingItemState.QUEUED
     error: str | None = None
@@ -342,7 +343,11 @@ class PlayerTrackingService:
         self._backend_factory = backend_factory
         self._lock = threading.Lock()
         self._cloud = CloudDispatcher(
-            self._cache, self._lock, factory=cloud_factory, poll_seconds=poll_seconds
+            {TaskKind.PLAYER_LAYER1: self._cache},
+            self._lock,
+            jobs_dir=self._cache.cache_dir,
+            factory=cloud_factory,
+            poll_seconds=poll_seconds,
         )
         self._items: dict[MatchId, dict[PlaySegment, _TrackingItem]] = {}
         self._waiting: dict[ComputeBackend, list[_TrackingItem]] = {b: [] for b in ComputeBackend}
@@ -362,7 +367,7 @@ class PlayerTrackingService:
         """How many Play Segments have Layer 1 detections cached. Only checks the files exist."""
         if video_sha256 is None:
             return 0
-        return sum(self._cache.has_layer1(video_sha256, segment) for segment in segments)
+        return sum(self._cache.has(video_sha256, segment) for segment in segments)
 
     def active_jobs(self) -> list[ActiveJob]:
         jobs: list[ActiveJob] = []
@@ -472,7 +477,7 @@ class PlayerTrackingService:
                     any_running = True
                     if item.backend is ComputeBackend.LOCAL:
                         local_running = item
-                tracked = video_sha256 is not None and self._cache.has_layer1(video_sha256, segment)
+                tracked = video_sha256 is not None and self._cache.has(video_sha256, segment)
                 if item is not None and item.status in _ACTIVE_STATES:
                     segment_status = item.status
                 elif tracked:
@@ -545,7 +550,7 @@ class PlayerTrackingService:
             if segment in seen:
                 continue
             seen.add(segment)
-            if video_sha256 is not None and self._cache.has_layer1(video_sha256, segment):
+            if video_sha256 is not None and self._cache.has(video_sha256, segment):
                 continue
             item = items.get(segment)
             if (
@@ -636,7 +641,7 @@ class PlayerTrackingService:
             items = self._items.setdefault(match_id, {})
             done = []
             for segment in reversed(segments) if front else segments:
-                if video_sha256 is not None and self._cache.has_layer1(video_sha256, segment):
+                if video_sha256 is not None and self._cache.has(video_sha256, segment):
                     continue
                 item = items.get(segment)
                 if (
@@ -695,6 +700,7 @@ class PlayerTrackingService:
                     segment,
                     "auto",
                     ComputeBackend.CLOUD,
+                    task_kind=job.task_kind,
                     status=TrackingItemState.RUNNING,
                     phase=CloudPhase.SUBMITTED,
                     video_sha256=job.video_sha256,
@@ -783,13 +789,13 @@ class PlayerTrackingService:
         try:
             if not item.cancel.is_set():
                 sha256 = convert.video_sha256(item.video_path)
-                if not self._cache.has_layer1(sha256, item.segment):
+                if not self._cache.has(sha256, item.segment):
                     backend = self._get_backend(item.preference)
                     with self._lock:
                         item.device = backend.device
                         self._default_device = backend.device
                     payload = run_vision_task(
-                        self._cache.layer1_request(sha256, item.segment),
+                        self._cache.request(sha256, item.segment),
                         item.video_path,
                         backend=backend,
                         on_progress=on_progress,
@@ -806,7 +812,7 @@ class PlayerTrackingService:
             else:
                 try:
                     if sha256 is not None and payload is not None:
-                        self._cache.put_layer1(sha256, item.segment, payload)
+                        self._cache.put(sha256, item.segment, payload)
                 except Exception as exc:
                     error = str(exc) or type(exc).__name__
                 item.status = TrackingItemState.DONE if error is None else TrackingItemState.ERROR
@@ -860,7 +866,7 @@ class PlayerTrackingService:
             item.error = _describe(failure)
         else:
             if result.payload is not None and item.video_sha256 is not None:
-                self._cache.put_layer1(item.video_sha256, item.segment, result.payload)
+                self._cache.put(item.video_sha256, item.segment, result.payload)
             if item.job is not None:
                 self._cloud.forget(item.job.job_id)
             if result.run is not None:

@@ -1750,7 +1750,7 @@ def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
     # Tracked once each Play Segment's Layer 1 cache exists; its contents are never read.
     cache = PlayerTrackingCache(default_player_cache_dir(db))
     for done, segment in enumerate([main_seg, side_seg], start=1):
-        request = cache.layer1_request(video_sha256(video), segment)
+        request = cache.request(video_sha256(video), segment)
         detections = SegmentDetections(
             start_frame=segment.start_frame,
             end_frame=segment.end_frame,
@@ -1763,7 +1763,7 @@ def test_calibrate_progress_counts_mapped_and_tracked_play_segments(
             detections={},
             device=DeviceKind.CPU,
         )
-        cache.put_layer1(video_sha256(video), segment, encode_payload(request, detections))
+        cache.put(video_sha256(video), segment, encode_payload(request, detections))
         assert progress() == (2, 2, done)
 
 
