@@ -11,13 +11,14 @@ import {
   type ManagedWindow,
 } from "./appLifecycle.js";
 import { APP_ORIGIN, DEFAULT_DESKTOP_PORT } from "./cli.js";
+import type { FootageToolName } from "./footageTools.js";
 import type { JobsCheckResult } from "./jobs.js";
 import { loadingWindowDataUrl } from "./loading.js";
 import type { LogSink } from "./log.js";
 import type { PortCheckResult } from "./port.js";
 import type { ConfirmDialogContent, QuitDialogChoice } from "./quitDialogs.js";
 import type { SecondInstanceAction, SecondInstanceDbOptions } from "./singleInstance.js";
-import type { FrontEndCheckResult, StartupDialogContent } from "./startup.js";
+import type { BackendKind, FrontEndCheckResult, StartupDialogContent } from "./startup.js";
 import { BackendSupervisorError } from "./supervisor.js";
 
 interface Deferred<T> {
@@ -244,6 +245,9 @@ interface HarnessOptions {
   ) => Promise<SecondInstanceAction>;
   readonly checkPortFree?: (port: number) => Promise<PortCheckResult>;
   readonly checkBackendPrerequisites?: () => Promise<StartupDialogContent | null>;
+  readonly backendKind?: BackendKind;
+  readonly missingFootageTools?: readonly FootageToolName[];
+  readonly onMissingFootageTools?: (missing: readonly FootageToolName[]) => void;
   readonly checkFrontEndFresh?: () => Promise<FrontEndCheckResult>;
   readonly onLoadingLoadUrl?: (url: string, win: FakeWindow) => Promise<void>;
   readonly onMainLoadUrl?: (url: string, win: FakeWindow) => Promise<void>;
@@ -304,6 +308,7 @@ function createHarness(options: HarnessOptions = {}) {
   };
 
   const backend: ManagedBackend = {
+    backendKind: options.backendKind,
     checkFrontEndFresh: async () => {
       frontEndCheckCalls += 1;
       events.push("checkFrontEndFresh");
@@ -367,8 +372,17 @@ function createHarness(options: HarnessOptions = {}) {
     prepareBackend: async () => {
       events.push("prepareBackend");
       const dialog = (await options.checkBackendPrerequisites?.()) ?? null;
-      return dialog === null ? { kind: "ready", backend } : { kind: "error", dialog };
+      return dialog === null
+        ? {
+            kind: "ready",
+            backend,
+            ...(options.missingFootageTools !== undefined
+              ? { missingFootageTools: options.missingFootageTools }
+              : {}),
+          }
+        : { kind: "error", dialog };
     },
+    onMissingFootageTools: options.onMissingFootageTools,
     createLoadingWindow: (): ManagedWindow => {
       events.push("createLoadingWindow");
       const win = new FakeWindow({
@@ -1302,5 +1316,50 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.getFetchJobsCalls()).toBe(0);
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.getLogCloseCalls()).toBe(1);
+  });
+
+  it("notifies about missing footage tools once on main window reveal and stays quiet when none are missing", async () => {
+    const reported: Array<readonly FootageToolName[]> = [];
+    const harnessWithMissing = createHarness({
+      missingFootageTools: ["ffmpeg", "yt-dlp"],
+      onMissingFootageTools: (missing) => {
+        reported.push(missing);
+      },
+    });
+
+    await harnessWithMissing.getController().onReady();
+    expect(reported).toEqual([["ffmpeg", "yt-dlp"]]);
+
+    const onEmptyMissing = vi.fn<(missing: readonly FootageToolName[]) => void>();
+    const harnessWithoutMissing = createHarness({
+      missingFootageTools: [],
+      onMissingFootageTools: onEmptyMissing,
+    });
+
+    await harnessWithoutMissing.getController().onReady();
+    expect(onEmptyMissing).not.toHaveBeenCalled();
+  });
+
+  it("reports a server start error instead of missing uv when a bundled backend fails with ENOENT", async () => {
+    const harness = createHarness({
+      backendKind: "bundled",
+      startSupervisor: () =>
+        Promise.reject(
+          new BackendSupervisorError({
+            kind: "spawn_failed",
+            code: "ENOENT",
+            message:
+              "spawn /Applications/pb-tokei.app/Contents/Resources/backend/python/bin/python3 ENOENT",
+            stderrTail: [],
+          }),
+        ),
+    });
+
+    await harness.getController().onReady();
+    expect(harness.exitCodes).toEqual([1]);
+    expect(harness.errorDialogs).toHaveLength(1);
+    expect(harness.errorDialogs[0]?.title).toBe("pb-tokei server failed to start");
+    expect(harness.errorDialogs[0]?.message).not.toContain("uv");
+    expect(harness.errorDialogs[0]?.detail).toContain("Log file: /tmp/pb-tokei/backend.log");
   });
 });

@@ -81,6 +81,29 @@ describe.each(["darwin", "linux", "win32"] as const)("buildMenuTemplate on %s", 
     expect(onShowLogs).toHaveBeenCalledTimes(1);
   });
 
+  it("includes View > Check Footage Tools... without accelerator only when handler is provided", () => {
+    expect(
+      submenuOf(build(), "View").find((entry) => entry.label === "Check Footage Tools..."),
+    ).toBeUndefined();
+
+    const onCheckFootageTools = vi.fn<() => void>();
+    const template = buildMenuTemplate({
+      platform,
+      appName: "pb-tokei",
+      onShowLogs: () => {},
+      onCheckFootageTools,
+    });
+    const item = submenuOf(template, "View").find(
+      (entry) => entry.label === "Check Footage Tools...",
+    );
+    expect(item).toBeDefined();
+    expect(item?.accelerator).toBeUndefined();
+    item?.click?.(
+      ...([] as unknown as Parameters<NonNullable<MenuItemConstructorOptions["click"]>>),
+    );
+    expect(onCheckFootageTools).toHaveBeenCalledTimes(1);
+  });
+
   it("puts Quit in the first menu", () => {
     const [first] = build();
     expect(first?.label).toBe(platform === "darwin" ? "pb-tokei" : "File");

@@ -5,6 +5,7 @@ import {
   APP_HOST,
   APP_ORIGIN,
   buildBackendArgs,
+  buildBundledBackendArgs,
   DEFAULT_DESKTOP_PORT,
   parseDesktopArgs,
 } from "./cli.js";
@@ -99,6 +100,38 @@ describe("buildBackendArgs", () => {
     expect(buildBackendArgs({ port: 9001, dbPath: "/tmp/test.duckdb" })).toEqual([
       "run",
       "pb-tokei",
+      "annotate",
+      "--no-browser",
+      "--exit-with-parent",
+      "--port",
+      "9001",
+      "--db",
+      "/tmp/test.duckdb",
+    ]);
+  });
+});
+
+describe("buildBundledBackendArgs", () => {
+  it("builds isolated Python module args without --db when dbPath is null", () => {
+    expect(buildBundledBackendArgs({ port: 8765, dbPath: null })).toEqual([
+      "-I",
+      "-B",
+      "-m",
+      "pb_tokei",
+      "annotate",
+      "--no-browser",
+      "--exit-with-parent",
+      "--port",
+      "8765",
+    ]);
+  });
+
+  it("appends --db when dbPath is provided", () => {
+    expect(buildBundledBackendArgs({ port: 9001, dbPath: "/tmp/test.duckdb" })).toEqual([
+      "-I",
+      "-B",
+      "-m",
+      "pb_tokei",
       "annotate",
       "--no-browser",
       "--exit-with-parent",

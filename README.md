@@ -169,6 +169,15 @@ bun run package:mac
 
 Open `desktop/out/pb-tokei-darwin-<arch>/pb-tokei.app` in Finder. You can move the unsigned app to `~/Applications` to find it in Spotlight or add it to the Dock. The app uses the checkout that built it and recovers `PATH` from your login shell. Build the app again if you move the checkout or change the Electron shell.
 
+To build a standalone macOS `.app` and `.dmg` that needs no source checkout, `uv`, or Bun ([ADR 0023](docs/adr/0023-standalone-signed-and-notarised-macos-dmg.md)), run:
+
+```bash
+cd desktop
+bun run package:dmg
+```
+
+This bundles CPython 3.15, the locked `pb-tokei` package, and the built front end into `desktop/out/pb-tokei-<version>-darwin-<arch>.dmg`. Opening Rally Logs, viewing reports, and annotating already-converted videos work out of the box. Downloading or converting broadcast footage uses `ffmpeg`, `ffprobe`, and `yt-dlp` from your `PATH` (install with `brew install ffmpeg yt-dlp`); if any are missing, the app offers a guided install prompt on launch and under **View > Check Footage Tools...**. For Apple Developer ID signing, notarisation, and GitHub Actions releases, see [docs/macos-release.md](docs/macos-release.md).
+
 The desktop app starts its own annotation server on `127.0.0.1:8765`, separate from `annotate` on port 8000, and reopens the last Rally Log unless you pass `--db <path>`.
 
 Closing the window quits the app, stops the annotation server, and releases the Rally Log's DuckDB lock. If footage, Camera Motion, or Player Tracking jobs are running or queued, the app asks you to confirm before cancelling them. It waits up to 5 seconds for pending saves to land, prompts if a save is failing, and then stops the backend.
@@ -205,6 +214,7 @@ docs/
   annotation-ui.md the annotation app's layout, keys and interaction model
   cloud-storage.md the private R2 bucket that Track on cloud uploads footage to
   cloud-gpu.md     setting up and deploying the Modal GPU worker for Track on cloud
+  macos-release.md building, signing, notarising, and releasing the standalone macOS DMG
   design/          clickable UI prototypes
 scripts/           developer check pages
 GLOSSARY.md        the project's vocabulary

@@ -4,6 +4,7 @@ export interface MenuTemplateOptions {
   readonly platform: NodeJS.Platform;
   readonly appName: string;
   readonly onShowLogs: () => void;
+  readonly onCheckFootageTools?: () => void;
 }
 
 export function buildMenuTemplate(options: MenuTemplateOptions): MenuItemConstructorOptions[] {
@@ -40,20 +41,28 @@ export function buildMenuTemplate(options: MenuTemplateOptions): MenuItemConstru
     ],
   };
 
+  const viewSubmenu: MenuItemConstructorOptions[] = [
+    { role: "reload" },
+    { type: "separator" },
+    { role: "resetZoom", label: "Actual Size" },
+    { role: "zoomIn" },
+    { role: "zoomOut" },
+    { type: "separator" },
+    { role: "togglefullscreen" },
+    { role: "toggleDevTools" },
+    { type: "separator" },
+    { label: "Show Logs", click: options.onShowLogs },
+  ];
+  if (options.onCheckFootageTools !== undefined) {
+    viewSubmenu.push({
+      label: "Check Footage Tools...",
+      click: options.onCheckFootageTools,
+    });
+  }
+
   const viewMenu: MenuItemConstructorOptions = {
     label: "View",
-    submenu: [
-      { role: "reload" },
-      { type: "separator" },
-      { role: "resetZoom", label: "Actual Size" },
-      { role: "zoomIn" },
-      { role: "zoomOut" },
-      { type: "separator" },
-      { role: "togglefullscreen" },
-      { role: "toggleDevTools" },
-      { type: "separator" },
-      { label: "Show Logs", click: options.onShowLogs },
-    ],
+    submenu: viewSubmenu,
   };
 
   const windowMenu: MenuItemConstructorOptions = {

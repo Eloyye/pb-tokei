@@ -55,18 +55,18 @@ export function parseDesktopArgs(argv: readonly string[], cwd: string): DesktopA
   return { kind: "ok", dbPath };
 }
 
-export function buildBackendArgs(options: BackendArgsOptions): string[] {
-  const args = [
-    "run",
-    "pb-tokei",
-    "annotate",
-    "--no-browser",
-    "--exit-with-parent",
-    "--port",
-    String(options.port),
-  ];
+function buildAnnotateSubcommandArgs(options: BackendArgsOptions): string[] {
+  const args = ["annotate", "--no-browser", "--exit-with-parent", "--port", String(options.port)];
   if (options.dbPath !== null) {
     args.push("--db", options.dbPath);
   }
   return args;
+}
+
+export function buildBackendArgs(options: BackendArgsOptions): string[] {
+  return ["run", "pb-tokei", ...buildAnnotateSubcommandArgs(options)];
+}
+
+export function buildBundledBackendArgs(options: BackendArgsOptions): string[] {
+  return ["-I", "-B", "-m", "pb_tokei", ...buildAnnotateSubcommandArgs(options)];
 }

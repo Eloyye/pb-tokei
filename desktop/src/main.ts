@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -16,9 +17,10 @@ import {
   type ManagedMainWindow,
   type ManagedWindow,
 } from "./appLifecycle.js";
-import { APP_ORIGIN, buildBackendArgs } from "./cli.js";
+import { APP_ORIGIN } from "./cli.js";
+import { FootageToolsDialogController, resolveDesktopBackend } from "./desktopRuntime.js";
 import { fetchActiveJobs } from "./jobs.js";
-import { BACKEND_COMMAND, prepareLocalLaunch } from "./localLaunch.js";
+import { isExecutableFile, preparePackagedLaunch } from "./localLaunch.js";
 import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
 import { buildMenuTemplate } from "./menu.js";
 import { PendingWriteTracker } from "./pendingWrites.js";
@@ -230,6 +232,35 @@ function runDesktopApp(): void {
 
   const iconPath = path.resolve(import.meta.dirname, "..", "assets", "icon.png");
   const pendingWrites = new PendingWriteTracker();
+  let activeSearchPath: readonly string[] = (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .filter((directory) => path.isAbsolute(directory));
+
+  const footageToolsDialog = new FootageToolsDialogController({
+    showMessageBox: (options) =>
+      showModalMessageBox(mainWindow, {
+        type: "info",
+        title: options.title,
+        message: options.message,
+        detail: options.detail,
+        buttons: [...options.buttons],
+        defaultId: options.defaultId,
+        cancelId: options.cancelId,
+        noLink: true,
+        signal: options.signal,
+      }),
+    copyText: (text) => {
+      clipboard.writeText(text);
+    },
+    openExternal: (url) => {
+      void shell.openExternal(url);
+    },
+    isExecutable: isExecutableFile,
+  });
+
+  const checkFootageTools = (): void => {
+    void footageToolsDialog.checkAndShow(activeSearchPath);
+  };
 
   const init = initializeDesktopApp({
     argv: process.argv,
@@ -243,36 +274,23 @@ function runDesktopApp(): void {
       session.defaultSession.setPermissionCheckHandler(() => false);
     },
     checkPortFree,
-    prepareBackend: async () => {
-      const launch =
-        process.platform === "darwin" && app.isPackaged
-          ? await prepareLocalLaunch(app.getAppPath())
-          : {
-              kind: "ready" as const,
-              repoRoot: path.resolve(import.meta.dirname, "..", ".."),
-              env: process.env,
-            };
-      if (launch.kind === "error") {
-        return launch;
-      }
-
-      const { repoRoot, env } = launch;
-      return {
-        kind: "ready",
-        backend: {
-          checkFrontEndFresh: () => checkFrontEndFresh({ command: BACKEND_COMMAND, repoRoot, env }),
-          createSupervisor: ({ port, dbPath, logSink, onUnexpectedExit }) =>
-            new BackendSupervisor({
-              command: BACKEND_COMMAND,
-              args: buildBackendArgs({ port, dbPath }),
-              cwd: repoRoot,
-              env,
-              port,
-              logSink,
-              onUnexpectedExit,
-            }),
+    prepareBackend: () =>
+      resolveDesktopBackend({
+        platform: process.platform,
+        isPackaged: app.isPackaged,
+        appPath: app.getAppPath(),
+        resourcesPath: process.resourcesPath,
+        devRepoRoot: path.resolve(import.meta.dirname, "..", ".."),
+        env: process.env,
+        preparePackagedLaunch,
+        checkFrontEndFresh,
+        createSupervisor: (options) => new BackendSupervisor(options),
+        onSearchPathResolved: (searchPath) => {
+          activeSearchPath = searchPath;
         },
-      };
+      }),
+    onMissingFootageTools: (missing) => {
+      void footageToolsDialog.showGuidedInstall(missing);
     },
     createLoadingWindow: () => {
       const splash = new BrowserWindow({
@@ -360,6 +378,7 @@ function runDesktopApp(): void {
   });
 
   app.on("before-quit", (event) => {
+    footageToolsDialog.dismiss();
     saveMainWindowState();
     if (controller.handleBeforeQuit()) {
       event.preventDefault();
@@ -367,11 +386,13 @@ function runDesktopApp(): void {
   });
 
   process.on("SIGINT", () => {
+    footageToolsDialog.dismiss();
     saveMainWindowState();
     controller.handleSignal();
   });
 
   process.on("SIGTERM", () => {
+    footageToolsDialog.dismiss();
     saveMainWindowState();
     controller.handleSignal();
   });
@@ -385,6 +406,7 @@ function runDesktopApp(): void {
             platform: process.platform,
             appName: app.name,
             onShowLogs: showLogs,
+            onCheckFootageTools: checkFootageTools,
           }),
         ),
       );
@@ -418,6 +440,7 @@ function runDesktopApp(): void {
 
       powerMonitor.on("shutdown", (event?: Electron.Event) => {
         event?.preventDefault();
+        footageToolsDialog.dismiss();
         saveMainWindowState();
         controller.handleSystemShutdown();
       });

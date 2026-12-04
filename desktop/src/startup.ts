@@ -6,6 +6,8 @@ import type { SupervisorError } from "./supervisor.js";
 
 const UV_INSTALL_URL = "https://docs.astral.sh/uv/getting-started/installation/";
 
+export type BackendKind = "uv" | "bundled";
+
 export type StartupFailure =
   | { readonly kind: "port_in_use"; readonly port: number }
   | { readonly kind: "uv_missing"; readonly detail: string }
@@ -132,8 +134,9 @@ export function checkFrontEndFresh(options: FrontEndCheckOptions): Promise<Front
 export function classifySupervisorError(
   error: SupervisorError,
   logFilePath?: string,
+  backendKind: BackendKind = "uv",
 ): StartupFailure {
-  if (error.kind === "spawn_failed" && error.code === "ENOENT") {
+  if (backendKind === "uv" && error.kind === "spawn_failed" && error.code === "ENOENT") {
     return { kind: "uv_missing", detail: error.message };
   }
   if (error.kind === "early_exit" && mentionsFrontEndStale(error.stderrTail)) {
