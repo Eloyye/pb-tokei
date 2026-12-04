@@ -11,10 +11,6 @@ Open **Settings > Cloud GPU** in the web or desktop app. It lists four steps and
 3. **Worker storage key.** The worker reads clips from and writes results to the same bucket with its own key. In the Cloudflare dashboard, open **R2 > Manage API tokens > Create API token**, choose **Object Read & Write**, and scope it to the bucket. Paste the Access Key ID and Secret Access Key, and select **Check and save to Modal**. The app checks the key against the bucket and stores it in the Modal Secret `pb-tokei-worker-r2`. It is not saved on your computer.
 4. **Worker.** Select **Deploy worker**. The first deploy builds the worker image, which takes a few minutes. Later deploys reuse the cached layers. The step shows whether the deployed worker matches this version of pb-tokei. After an update that changes Player Tracking, it says **Redeploy**.
 
-### Spend limit
-
-Set a monthly budget of about $20 in your Modal workspace settings. The app doesn't manage it. It is the backstop behind the per-job timeout and the 4-container cap.
-
 ### From a terminal
 
 The same steps without the app:
@@ -30,9 +26,63 @@ uv run pb-tokei cloud status    # Modal profile, worker Secret, deployed and loc
 
 Deploy from a development checkout. The worker image installs the dependencies pinned in `uv.lock`.
 
+## Spending guardrails
+
+Two spending guardrails cap cloud costs alongside the 300 s timeout and the 4-container cap. Modal enforces a monthly workspace limit, and pb-tokei enforces a per-batch limit.
+
+### Platform monthly spend limit
+
+Modal enforces the monthly backstop on your account. pb-tokei does not manage, change, or read this limit.
+
+Set a monthly limit of about $20 in Modal:
+
+1. Sign in to your Modal account.
+2. Open [Modal workspace settings](https://modal.com/settings).
+3. Select **Usage & Billing**.
+4. Set a monthly **Spend Limit** of about $20.
+5. Save the change.
+
+When your workspace reaches that limit, Modal stops further GPU runs that would incur out-of-pocket charges for the rest of the billing cycle.
+
+### Per-batch spending limit
+
+Before pb-tokei queues a cloud batch, the local server checks the estimated cost against your per-batch spending limit. In `src/pb_tokei/cloud/cost.py`, `DEFAULT_MAX_BATCH_COST_USD` sets the default limit to $2.00.
+
+If the estimated cost exceeds the limit, the server refuses the batch and leaves the queue unchanged. There is no one-click override. To run the work, split the Play Segments into smaller batches or raise the limit in **Settings > Cloud GPU**.
+
+Change the per-batch spending limit in the app:
+
+1. Open **Settings > Cloud GPU** in the web or desktop app.
+2. Enter a dollar limit from $0.01 to $1,000.00.
+3. Save the limit.
+
+The server saves this value in `cloud_guardrails.json` inside the per-user state folder that `state_dir()` in `src/pb_tokei/state.py` returns. pb-tokei never writes spending guardrails to `state.json` or the Rally Log. If `cloud_guardrails.json` is unreadable or invalid, the server refuses cloud batches until you save a valid limit again.
+
+## Cost and time estimates
+
+Before a cloud batch starts, pb-tokei shows the estimated GPU cost and wall-clock time for confirmation. The estimate excludes Play Segments that already have local results or are already active in the queue.
+
+`estimate_batch` in `src/pb_tokei/cloud/cost.py` calculates GPU time, cost, and wall-clock time from the batch's sampled frames:
+
+- **Estimated GPU time.** The server multiplies the total sampled frames by GPU-seconds per sampled frame, then adds one cold start for the batch.
+- **Estimated cost.** The server multiplies the estimated GPU time by the GPU price per second.
+- **Estimated wall-clock time.** The server schedules the Play Segments across up to 4 concurrent containers and adds one cold start to the longest container.
+
+Until enough real runs exist, `estimate_batch` uses fixed Modal L4 baseline figures:
+
+| Input | L4 default | Constant in `src/pb_tokei/cloud/cost.py` |
+| --- | --- | --- |
+| GPU-seconds per sampled frame for `player_layer1` | 0.070 s | `FIXED_GPU_SECONDS_PER_FRAME` |
+| Cold start per batch | 25 s | `DEFAULT_COLD_START_SECONDS` |
+| Modal L4 price | $0.000222 per second, or $0.80 per hour | `GPU_PRICE_PER_SECOND_USD` |
+
+After each finished cloud Vision Task that runs on a GPU, the local server appends one record to `cloud_runs.json`. That file lives inside the per-user state folder that `state_dir()` returns, never in the Rally Log. Each record stores the Task Kind, GPU, sampled frame count, measured GPU-seconds, models, and method version. `MAX_RECORDED_RUNS` caps the log at the last 100 runs.
+
+Once `cloud_runs.json` holds at least 5 matching runs, `estimate_batch` switches from the fixed L4 baseline to their median GPU-seconds per sampled frame. A recorded run matches when its Task Kind, GPU, models, and method version equal the current batch. `MIN_RUNS_FOR_MEDIAN` in `src/pb_tokei/cloud/cost.py` sets that 5-run threshold. Cached results in R2 do not run on a GPU and never add a record to `cloud_runs.json`.
+
 ## What gets deployed
 
-The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch never loads another Task Kind's models. `src/pb_tokei/cloud/modal_worker.py` sets every guardrail in code:
+The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch never loads another Task Kind's models. `src/pb_tokei/cloud/modal_worker.py` sets the worker guardrails in code:
 
 | Setting | Value |
 | --- | --- |
