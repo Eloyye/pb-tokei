@@ -66,16 +66,19 @@ from pb_tokei.annotate.motion import (
     CameraMotionService,
 )
 from pb_tokei.annotate.players import (
+    CloudTrackEstimateIn,
     PlayerAnchorIO,
     PlayerTrackingFramesOut,
     PlayerTrackingOut,
     PlayerTrackingService,
     ReorderTrackingIn,
     TeamEndIO,
+    TrackingSegment,
     TrackPlayersIn,
 )
 from pb_tokei.calibration import Matrix, assess
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
+from pb_tokei.cloud.cost import CloudBatchEstimate, CloudBatchRefusedError, CloudGuardrailsError
 from pb_tokei.convert import (
     FootageConversionError,
     cached_video_sha256,
@@ -1079,6 +1082,40 @@ def _check_is_rally_log(path: Path) -> None:
         raise HTTPException(status_code=422, detail=f"Not a Rally Log: {path}")
 
 
+def _resolve_tracking_segments(
+    rally_log: _OpenRallyLog,
+    match_id: UUID,
+    segment: TrackingSegment | None,
+    priority_frame: int | None,
+) -> tuple[_MatchVideoInputs, Path, list[PlaySegment]]:
+    i = rally_log.motion_inputs(match_id)
+    segments, video_path = i.segments, i.video_path
+    mapped = rally_log.motion.mapped_play_segments(video_path, segments, i.calibrations)
+    if video_path is None:
+        raise HTTPException(status_code=422, detail="Download and convert footage first")
+    if segment is None:
+        requested = [s for s in prioritise_segments(segments, priority_frame) if s in mapped]
+    else:
+        matched = next(
+            (
+                s
+                for s in segments
+                if s.start_frame == segment.start_frame
+                and s.end_frame == segment.end_frame
+                and s.camera_view == segment.camera_view
+            ),
+            None,
+        )
+        if matched is None:
+            raise HTTPException(status_code=422, detail="This Play Segment has changed")
+        if matched not in mapped:
+            raise HTTPException(
+                status_code=422, detail="This Play Segment needs a working Calibration"
+            )
+        requested = [matched]
+    return i, video_path, requested
+
+
 def create_app(
     db_path: Path | None,
     *,
@@ -1854,6 +1891,30 @@ def create_app(
             i.match_id, i.video_path, i.video_sha256, i.segments, mapped
         )
 
+    @app.post(
+        "/api/matches/{match_id}/player-tracking/cloud-estimate",
+        operation_id="estimateCloudPlayerTracking",
+    )
+    def estimate_cloud_player_tracking(
+        match_id: UUID,
+        rally_log: OpenLog,
+        response: Response,
+        body: Annotated[CloudTrackEstimateIn | None, Body()] = None,
+    ) -> CloudBatchEstimate:
+        """Estimates cloud GPU cost and time for one Play Segment or all untracked, mapped
+        Play Segments."""
+        response.headers["Cache-Control"] = "no-store"
+        opts = CloudTrackEstimateIn() if body is None else body
+        i, video_path, requested = _resolve_tracking_segments(
+            rally_log, match_id, opts.segment, opts.priority_frame
+        )
+        try:
+            return rally_log.players.estimate_cloud_batch(
+                i.match_id, video_path, i.video_sha256, requested
+            )
+        except CloudGuardrailsError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from None
+
     @app.post("/api/matches/{match_id}/player-tracking/track", operation_id="trackPlayers")
     def track_players(
         match_id: UUID,
@@ -1863,34 +1924,9 @@ def create_app(
         """Queues a single Play Segment or all untracked, mapped Play Segments."""
         opts = TrackPlayersIn() if body is None else body
         with match_write_lock:
-            i = rally_log.motion_inputs(match_id)
-            segments, video_path = i.segments, i.video_path
-            mapped = rally_log.motion.mapped_play_segments(video_path, segments, i.calibrations)
-            if video_path is None:
-                raise HTTPException(status_code=422, detail="Download and convert footage first")
-            if opts.segment is None:
-                requested = [
-                    s for s in prioritise_segments(segments, opts.priority_frame) if s in mapped
-                ]
-            else:
-                selection = opts.segment
-                segment = next(
-                    (
-                        s
-                        for s in segments
-                        if s.start_frame == selection.start_frame
-                        and s.end_frame == selection.end_frame
-                        and s.camera_view == selection.camera_view
-                    ),
-                    None,
-                )
-                if segment is None:
-                    raise HTTPException(status_code=422, detail="This Play Segment has changed")
-                if segment not in mapped:
-                    raise HTTPException(
-                        status_code=422, detail="This Play Segment needs a working Calibration"
-                    )
-                requested = [segment]
+            i, video_path, requested = _resolve_tracking_segments(
+                rally_log, match_id, opts.segment, opts.priority_frame
+            )
             try:
                 events = rally_log.players.enqueue(
                     i.match_id,
@@ -1901,6 +1937,10 @@ def create_app(
                     front=opts.front,
                     backend=opts.backend,
                 )
+            except CloudGuardrailsError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from None
+            except CloudBatchRefusedError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
             except RuntimeError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
         if opts.wait:

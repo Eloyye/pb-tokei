@@ -18,6 +18,7 @@ from pb_tokei.annotate.cloud_tracking import (
     POLL_SECONDS,
     CloudCancelError,
     CloudDispatcher,
+    CloudItemResult,
     CloudPhase,
     CloudServices,
     CloudStoppedError,
@@ -27,6 +28,15 @@ from pb_tokei.annotate.cloud_tracking import (
 from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
+from pb_tokei.cloud.cost import (
+    DEFAULT_GPU,
+    CloudBatchEstimate,
+    CloudBatchRefusedError,
+    CloudGuardrails,
+    CloudRunRecord,
+    estimate_batch,
+    load_cloud_guardrails,
+)
 from pb_tokei.player_tracking import (
     DEFAULT_DETECTION_STRIDE,
     OPPOSITE_END_FLIP_Y_FT,
@@ -55,7 +65,13 @@ from pb_tokei.rally_log import (
     Zone,
 )
 from pb_tokei.vision_tasks.platform import ComputeBackend
-from pb_tokei.vision_tasks.player_layer1 import shared_backend
+from pb_tokei.vision_tasks.player_layer1 import (
+    DETECTOR,
+    POSE,
+    sample_frames_for_segment,
+    shared_backend,
+)
+from pb_tokei.vision_tasks.request import TaskKind
 from pb_tokei.vision_tasks.worker import run_vision_task
 
 MAX_PLAYER_FRAME_WINDOW = 2_000
@@ -122,6 +138,13 @@ class TrackingSegment(BaseModel):
     start_frame: int = Field(ge=0)
     end_frame: int = Field(ge=0)
     camera_view: CameraView
+
+
+class CloudTrackEstimateIn(BaseModel):
+    """Estimates cloud cost for one Play Segment, or all mapped Play Segments when omitted."""
+
+    segment: TrackingSegment | None = None
+    priority_frame: int | None = Field(default=None, ge=0)
 
 
 class TrackPlayersIn(BaseModel):
@@ -516,6 +539,79 @@ class PlayerTrackingService:
             queue=queue,
         )
 
+    def _runnable_segments_locked(
+        self,
+        match_id: MatchId,
+        video_path: Path,
+        video_sha256: str | None,
+        segments: Sequence[PlaySegment],
+    ) -> list[PlaySegment]:
+        items = self._items.get(match_id, {})
+        runnable: list[PlaySegment] = []
+        seen: set[PlaySegment] = set()
+        for segment in segments:
+            if segment in seen:
+                continue
+            seen.add(segment)
+            if video_sha256 is not None and self._cache.has_layer1(video_sha256, segment):
+                continue
+            item = items.get(segment)
+            if (
+                item is not None
+                and item.video_path == video_path
+                and item.status in _ACTIVE_STATES
+                and not item.cancel.is_set()
+            ):
+                continue
+            runnable.append(segment)
+        return runnable
+
+    def _build_cloud_estimate(
+        self,
+        runnable: Sequence[PlaySegment],
+        *,
+        total_segments: int,
+        gpu: str,
+        runs: Sequence[CloudRunRecord],
+        max_batch_cost_usd: float,
+    ) -> CloudBatchEstimate:
+        segment_frames = [
+            len(sample_frames_for_segment(s.start_frame, s.end_frame, self._cache.stride))
+            for s in runnable
+        ]
+        return estimate_batch(
+            segment_frames,
+            task_kind=TaskKind.PLAYER_LAYER1,
+            gpu=gpu,
+            runs=runs,
+            models={DETECTOR: self._cache.detector_model, POSE: self._cache.pose_model},
+            method_version=self._cache.method_version,
+            max_batch_cost_usd=max_batch_cost_usd,
+            max_concurrency=MAX_CLOUD_ITEMS,
+            skipped_segments=max(0, total_segments - len(runnable)),
+        )
+
+    def estimate_cloud_batch(
+        self,
+        match_id: MatchId,
+        video_path: Path,
+        video_sha256: str | None,
+        segments: Sequence[PlaySegment],
+        *,
+        gpu: str = DEFAULT_GPU,
+    ) -> CloudBatchEstimate:
+        guardrails = load_cloud_guardrails()
+        runs = self._cloud.run_log.load()
+        with self._lock:
+            runnable = self._runnable_segments_locked(match_id, video_path, video_sha256, segments)
+        return self._build_cloud_estimate(
+            runnable,
+            total_segments=len(segments),
+            gpu=gpu,
+            runs=runs,
+            max_batch_cost_usd=guardrails.max_batch_cost_usd,
+        )
+
     def enqueue(
         self,
         match_id: MatchId,
@@ -531,11 +627,33 @@ class PlayerTrackingService:
         either backend.
 
         `video_sha256` only skips segments already tracked; with none, every segment is queued.
-        The worker keys its result on the hash of the file as it is when it runs.
+        The worker keys its result on the hash of the file as it is when it runs. Cloud batches
+        exceeding the saved per-batch spending limit raise `CloudBatchRefusedError` with no
+        override and leave the queue untouched.
         """
+        cloud_guardrails: CloudGuardrails | None = None
+        cloud_runs: list[CloudRunRecord] = []
+        if backend is ComputeBackend.CLOUD:
+            cloud_guardrails = load_cloud_guardrails()
+            cloud_runs = self._cloud.run_log.load()
+
         with self._lock:
             if self._closed:
                 raise RuntimeError("Player Tracking queue is closed")
+            if backend is ComputeBackend.CLOUD:
+                assert cloud_guardrails is not None
+                runnable = self._runnable_segments_locked(
+                    match_id, video_path, video_sha256, segments
+                )
+                estimate = self._build_cloud_estimate(
+                    runnable,
+                    total_segments=len(segments),
+                    gpu=DEFAULT_GPU,
+                    runs=cloud_runs,
+                    max_batch_cost_usd=cloud_guardrails.max_batch_cost_usd,
+                )
+                if estimate.refused:
+                    raise CloudBatchRefusedError(estimate)
             items = self._items.setdefault(match_id, {})
             done = []
             for segment in reversed(segments) if front else segments:
@@ -720,10 +838,10 @@ class PlayerTrackingService:
     # --- Cloud items -----------------------------------------------------------------------
 
     def _run_cloud_item(self, item: _TrackingItem) -> None:
-        payload: bytes | None = None
+        result = CloudItemResult(None)
         failure: Exception | None = None
         try:
-            payload = self._cloud.run(item)
+            result = self._cloud.run(item)
         except CloudStoppedError:
             pass
         except Exception as exc:
@@ -731,7 +849,7 @@ class PlayerTrackingService:
 
         with self._lock:
             try:
-                self._finish_cloud_item(item, payload, failure)
+                self._finish_cloud_item(item, result, failure)
             except Exception as exc:
                 item.status = TrackingItemState.ERROR
                 item.error = _describe(exc)
@@ -747,7 +865,7 @@ class PlayerTrackingService:
                 item.done.set()
 
     def _finish_cloud_item(
-        self, item: _TrackingItem, payload: bytes | None, failure: Exception | None
+        self, item: _TrackingItem, result: CloudItemResult, failure: Exception | None
     ) -> None:
         if isinstance(failure, CloudCancelError):
             item.status = TrackingItemState.ERROR
@@ -762,10 +880,12 @@ class PlayerTrackingService:
             item.status = TrackingItemState.ERROR
             item.error = _describe(failure)
         else:
-            if payload is not None and item.video_sha256 is not None:
-                self._cache.put_layer1(item.video_sha256, item.segment, payload)
+            if result.payload is not None and item.video_sha256 is not None:
+                self._cache.put_layer1(item.video_sha256, item.segment, result.payload)
             if item.job is not None:
                 self._cloud.forget(item.job.job_id)
+            if result.run is not None:
+                self._cloud.record_run(result.run)
             item.status = TrackingItemState.DONE
 
     def frames(

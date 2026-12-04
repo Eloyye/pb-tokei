@@ -469,6 +469,27 @@ describe("usePlayerTracking", () => {
     expect(result.current.queueError).toBe("Item is no longer waiting");
   });
 
+  it("returns null from startTracking on success and the error message on failure", async () => {
+    vi.mocked(trackPlayers)
+      .mockResolvedValueOnce(TRACKING_STATUS)
+      .mockRejectedValueOnce(new Error("Estimated cloud cost exceeds limit."));
+    const { result } = renderAt();
+    await waitFor(() => expect(result.current.status).toEqual(IDLE_STATUS));
+
+    let okResult: string | null = "unset";
+    await act(async () => {
+      okResult = await result.current.startTracking({ priority_frame: 10, backend: "cloud" });
+    });
+    expect(okResult).toBeNull();
+
+    let errResult: string | null = null;
+    await act(async () => {
+      errResult = await result.current.startTracking({ priority_frame: 10, backend: "cloud" });
+    });
+    expect(errResult).toBe("Estimated cloud cost exceeds limit.");
+    expect(result.current.queueError).toBe("Estimated cloud cost exceeds limit.");
+  });
+
   describe("Player Tracking for a new Shot (cachedAt / trackingAt)", () => {
     it("asks for a fetch until the status has loaded, then knows nothing is tracked", async () => {
       const status = deferred<PlayerTrackingOut>();

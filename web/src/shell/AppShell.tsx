@@ -14,6 +14,7 @@ import { teamsLabel } from "../routes/teams";
 import { OpenHelpContext } from "./help";
 import { listenForRallyLogSwitch, OpenRallyLogPickerContext, rallyLogFileName } from "./rallyLog";
 import { RallyLogPicker } from "./RallyLogPicker";
+import { OpenSettingsContext } from "./settings";
 import { SettingsDialog } from "./SettingsDialog";
 import { ShortcutSheet } from "./ShortcutSheet";
 
@@ -22,6 +23,7 @@ export function AppShell() {
   const [helpOpen, setHelpOpen] = useState(false);
   const openHelp = () => setHelpOpen(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const openSettings = () => setSettingsOpen(true);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   // Null until the operator opens or closes the picker: it starts open when no Rally Log is.
   const [pickerChoice, setPickerChoice] = useState<boolean | null>(null);
@@ -88,24 +90,26 @@ export function AppShell() {
 
   return (
     <OpenHelpContext.Provider value={openHelp}>
-      <OpenRallyLogPickerContext.Provider value={openPicker}>
-        <div className="app">
-          <TopBar
-            onHelp={openHelp}
-            onPicker={openPicker}
-            onSettings={() => setSettingsOpen(true)}
-            rallyLog={rallyLog}
-          />
-          <Outlet />
-        </div>
-        {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} />}
-        {settingsOpen && (
-          <SettingsDialog dialogRef={settingsDialog} onClose={() => setSettingsOpen(false)} />
-        )}
-        {pickerOpen && (
-          <RallyLogPicker rallyLog={rallyLog.data} onClose={() => setPickerChoice(false)} />
-        )}
-      </OpenRallyLogPickerContext.Provider>
+      <OpenSettingsContext.Provider value={openSettings}>
+        <OpenRallyLogPickerContext.Provider value={openPicker}>
+          <div className="app">
+            <TopBar
+              onHelp={openHelp}
+              onPicker={openPicker}
+              onSettings={openSettings}
+              rallyLog={rallyLog}
+            />
+            <Outlet />
+          </div>
+          {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} />}
+          {settingsOpen && (
+            <SettingsDialog dialogRef={settingsDialog} onClose={() => setSettingsOpen(false)} />
+          )}
+          {pickerOpen && (
+            <RallyLogPicker rallyLog={rallyLog.data} onClose={() => setPickerChoice(false)} />
+          )}
+        </OpenRallyLogPickerContext.Provider>
+      </OpenSettingsContext.Provider>
     </OpenHelpContext.Provider>
   );
 }

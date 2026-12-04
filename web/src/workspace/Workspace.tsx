@@ -141,11 +141,13 @@ import { fitRange, type FrameRange, fullView, reconcileView, zoomView } from "..
 import { ZOOM_STEP } from "../lib/wheel";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
 import { usePlayer } from "../player/usePlayer";
+import { useOpenSettings } from "../shell/settings";
 import { MatchReviewAction } from "./MatchReviewAction";
 import { Monitor } from "./Monitor";
 import type { PanelId } from "./Panel";
 import { CalibrationOverlay } from "./CalibrationOverlay";
 import { type CalibrateTab, CalibrationPanel } from "./CalibrationPanel";
+import { CloudTrackConfirmDialog, type CloudTrackTarget } from "./CloudTrackConfirmDialog";
 import { ContextMenu } from "./ContextMenu";
 import {
   CONTEXT_MENU_LABELS,
@@ -294,6 +296,8 @@ export function Workspace({
   const [edgeDragHint, setEdgeDragHint] = useState<string | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const closeMenu = () => setMenu(null);
+  const openSettings = useOpenSettings();
+  const [pendingCloudTrack, setPendingCloudTrack] = useState<CloudTrackTarget | null>(null);
   const calibrating = workspace === "calibrate";
   const annotating = workspace === "annotate";
   const reviewing = workspace === "review";
@@ -440,7 +444,7 @@ export function Workspace({
       busy={playerTracking.status === null || playerTracking.queueBusy}
       error={showingTrackingQueue ? null : (playheadTrackingError ?? playheadSpan?.error ?? null)}
       onTrackNow={(playSegment) =>
-        playerTracking.startTracking({ segment: playSegment, front: true })
+        void playerTracking.startTracking({ segment: playSegment, front: true })
       }
       onCancel={playerTracking.cancelTracking}
       onCalibrate={() => {
@@ -1223,7 +1227,7 @@ export function Workspace({
           return setGotoOpen(true);
       }
     };
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || pendingCloudTrack !== null) return;
     if (menu) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -1344,6 +1348,7 @@ export function Workspace({
   });
 
   const onKeyUp = useEffectEvent((event: KeyboardEvent) => {
+    if (pendingCloudTrack !== null) return;
     if (event.key !== " " && event.code !== "Space") return;
     const previous = spaceKey.current;
     spaceKey.current = "up";
@@ -1592,10 +1597,14 @@ export function Workspace({
                   queueBusy={playerTracking.queueBusy}
                   queueError={playerTracking.queueError}
                   onTrackAll={(backend) =>
-                    playerTracking.startTracking({ priority_frame: frame, backend })
+                    backend === "cloud"
+                      ? setPendingCloudTrack({ kind: "all", priorityFrame: frame })
+                      : void playerTracking.startTracking({ priority_frame: frame, backend })
                   }
                   onTrack={(playSegment, backend) =>
-                    playerTracking.startTracking({ segment: playSegment, backend })
+                    backend === "cloud"
+                      ? setPendingCloudTrack({ kind: "segment", segment: playSegment })
+                      : void playerTracking.startTracking({ segment: playSegment, backend })
                   }
                   onCancelTrack={playerTracking.cancelTracking}
                   onReorderTrack={playerTracking.reorderTracking}
@@ -1837,6 +1846,25 @@ export function Workspace({
           })}
           onRun={runMenuCommand}
           onClose={closeMenu}
+        />
+      )}
+      {pendingCloudTrack !== null && (
+        <CloudTrackConfirmDialog
+          matchId={match.id}
+          target={pendingCloudTrack}
+          onConfirm={() =>
+            pendingCloudTrack.kind === "all"
+              ? playerTracking.startTracking({
+                  priority_frame: pendingCloudTrack.priorityFrame,
+                  backend: "cloud",
+                })
+              : playerTracking.startTracking({
+                  segment: pendingCloudTrack.segment,
+                  backend: "cloud",
+                })
+          }
+          onOpenSettings={openSettings}
+          onClose={() => setPendingCloudTrack(null)}
         />
       )}
     </div>

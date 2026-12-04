@@ -61,6 +61,10 @@ export type OperatorSessionIn = Schemas["OperatorSessionIn"];
 export type CloudStorageSettings = Schemas["CloudStorageOut"];
 export type CloudStorageCredentials = Schemas["R2Config"];
 export type CloudGpu = Schemas["CloudGpuOut"];
+export type CloudGuardrails = Schemas["CloudGuardrails"];
+export type CloudBatchEstimate = Schemas["CloudBatchEstimate"];
+export type CloudTrackEstimateIn = Schemas["CloudTrackEstimateIn"];
+export type EstimateBasis = Schemas["EstimateBasis"];
 export type CloudWorker = Schemas["CloudWorkerOut"];
 export type CloudDeploy = Schemas["DeployOut"];
 export type ModalToken = Schemas["ModalTokenIn"];
@@ -129,6 +133,12 @@ export async function getCloudWorker(signal?: AbortSignal): Promise<CloudWorker>
 
 export async function saveModalToken(body: ModalToken): Promise<CloudGpu> {
   const { data, error, response } = await api.PUT("/api/cloud-gpu/modal-token", { body });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function saveCloudGuardrails(body: CloudGuardrails): Promise<CloudGpu> {
+  const { data, error, response } = await api.PUT("/api/cloud-gpu/guardrails", { body });
   if (data === undefined) throw apiError(response, error);
   return data;
 }
@@ -713,6 +723,27 @@ export async function trackPlayers(
     {
       params: { path: { match_id: matchId } },
       body: payload,
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function estimateCloudPlayerTracking(
+  matchId: string,
+  body?: Partial<CloudTrackEstimateIn>,
+  signal?: AbortSignal,
+): Promise<CloudBatchEstimate> {
+  const payload: CloudTrackEstimateIn = {
+    segment: body?.segment ?? null,
+    priority_frame: body?.priority_frame ?? null,
+  };
+  const { data, error, response } = await api.POST(
+    "/api/matches/{match_id}/player-tracking/cloud-estimate",
+    {
+      params: { path: { match_id: matchId } },
+      body: payload,
+      signal,
     },
   );
   if (data === undefined) throw apiError(response, error);

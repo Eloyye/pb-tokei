@@ -6,6 +6,8 @@ import type {
   CalibrationOut,
   CameraMotionFramesOut,
   CameraMotionOut,
+  CloudBatchEstimate,
+  CloudTrackEstimateIn,
   Game,
   MatchDetail,
   OperatorTime,
@@ -29,9 +31,10 @@ import {
   observed,
   UNKNOWN,
 } from "../lib/rallyLog";
-import { SETTINGS_KEY } from "../lib/settings";
+import { setComputeBackend, SETTINGS_KEY } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
+import { OpenSettingsContext } from "../shell/settings";
 import { ShortcutSheet } from "../shell/ShortcutSheet";
 import { Workspace } from "./Workspace";
 
@@ -51,6 +54,14 @@ const apiMocks = vi.hoisted(() => ({
   getCameraMotionFrames: vi.fn<() => Promise<CameraMotionFramesOut>>(),
   getPlayerTracking: vi.fn<() => Promise<PlayerTrackingOut>>(),
   getPlayerTrackingFrames: vi.fn<() => Promise<PlayerTrackingFramesOut>>(),
+  estimateCloudPlayerTracking:
+    vi.fn<
+      (
+        id: string,
+        body?: Partial<CloudTrackEstimateIn>,
+        signal?: AbortSignal,
+      ) => Promise<CloudBatchEstimate>
+    >(),
   trackPlayers:
     vi.fn<(id: string, options: Partial<TrackPlayersIn>) => Promise<PlayerTrackingOut>>(),
   cancelPlayerTracking: vi.fn<(id: string, itemId: string) => Promise<PlayerTrackingOut>>(),
@@ -75,6 +86,7 @@ vi.mock("../api/client", async (importOriginal) => {
     getCameraMotionFrames: apiMocks.getCameraMotionFrames,
     getPlayerTracking: apiMocks.getPlayerTracking,
     getPlayerTrackingFrames: apiMocks.getPlayerTrackingFrames,
+    estimateCloudPlayerTracking: apiMocks.estimateCloudPlayerTracking,
     trackPlayers: apiMocks.trackPlayers,
     cancelPlayerTracking: apiMocks.cancelPlayerTracking,
     upsertOperatorSession: vi.fn<() => Promise<OperatorTime>>(async () => ({
@@ -246,7 +258,12 @@ function liveTrackingFrames(): PlayerTrackingFramesOut {
 function renderWorkspace(
   workspace: WorkspaceName,
   games = sampleGames(),
-  options?: { resume?: boolean; match?: MatchDetail; onOpenCalibrate?: () => void },
+  options?: {
+    resume?: boolean;
+    match?: MatchDetail;
+    onOpenCalibrate?: () => void;
+    onOpenSettings?: () => void;
+  },
 ) {
   apiMocks.getGames.mockResolvedValue(games);
   apiMocks.replaceGames.mockImplementation(async (_id: string, next: Game[]) => next);
@@ -256,12 +273,14 @@ function renderWorkspace(
   apiMocks.replaceTeamEnds.mockImplementation(async (_id: string, next: TeamEnd[]) => next);
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
-      <Workspace
-        match={options?.match ?? MATCH}
-        workspace={workspace}
-        resume={options?.resume}
-        onOpenCalibrate={options?.onOpenCalibrate ?? (() => {})}
-      />
+      <OpenSettingsContext.Provider value={options?.onOpenSettings ?? (() => {})}>
+        <Workspace
+          match={options?.match ?? MATCH}
+          workspace={workspace}
+          resume={options?.resume}
+          onOpenCalibrate={options?.onOpenCalibrate ?? (() => {})}
+        />
+      </OpenSettingsContext.Provider>
     </QueryClientProvider>,
   );
   const video = view.container.querySelector<HTMLVideoElement>("video")!;
@@ -1495,7 +1514,6 @@ describe("Workspace Shot and Rally deselection", () => {
   });
 
   it("documents Esc deselection and Monitor landing clicks in the ShortcutSheet", () => {
-    HTMLDialogElement.prototype.showModal = vi.fn<() => void>();
     render(<ShortcutSheet onClose={vi.fn<() => void>()} />);
     expect(
       screen.getByText(
@@ -2726,5 +2744,159 @@ describe("Split Play Segment shortcut", () => {
       ),
     ).toBeTruthy();
     expect(apiMocks.replacePlaySegments).not.toHaveBeenCalled();
+  });
+});
+
+describe("Cloud Player Tracking confirmation in Workspace", () => {
+  const segment: PlaySegment = { start_frame: 0, end_frame: 600, camera_view: "main" };
+  const pending: PlayerTrackingOut = {
+    status: "idle",
+    device: "cpu",
+    total_segments: 1,
+    tracked_segments: 0,
+    progress: 0,
+    spans: [
+      {
+        ...segment,
+        status: "pending",
+        tracked: false,
+        mapped: true,
+        item_id: null,
+        backend: null,
+        phase: null,
+        cancelling: false,
+        error: null,
+      },
+    ],
+    queue: [],
+    error: null,
+    opposite_end_flip_y_ft: 2,
+  };
+  const queuedCloud: PlayerTrackingOut = {
+    ...pending,
+    status: "tracking",
+    spans: [{ ...pending.spans[0]!, status: "queued", item_id: "cloud-1", backend: "cloud" }],
+    queue: [
+      {
+        ...segment,
+        id: "cloud-1",
+        match_id: MATCH.id,
+        status: "queued",
+        backend: "cloud",
+        phase: null,
+      },
+    ],
+  };
+  const allowedEstimate: CloudBatchEstimate = {
+    task_kind: "player_layer1",
+    gpu: "L4",
+    segment_count: 1,
+    skipped_segments: 0,
+    frames: 151,
+    gpu_seconds_per_frame: 0.07,
+    basis: "fixed",
+    sample_count: 0,
+    min_samples_for_median: 5,
+    cold_start_seconds: 25,
+    compute_gpu_seconds: 10.57,
+    estimated_gpu_seconds: 35.57,
+    price_per_second_usd: 0.000222,
+    estimated_cost_usd: 0.0079,
+    estimated_wall_seconds: 36,
+    max_batch_cost_usd: 2,
+    refused: false,
+    refusal_reason: null,
+  };
+
+  afterEach(() => {
+    act(() => setComputeBackend("local"));
+    localStorage.clear();
+  });
+
+  it("keeps local tracking immediate without a confirmation dialog", async () => {
+    apiMocks.getPlayerTracking.mockResolvedValue(pending);
+    apiMocks.trackPlayers.mockResolvedValue(queuedCloud);
+
+    renderWorkspace("calibrate", []);
+    fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+    await screen.findByText("0/1 tracked");
+
+    fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
+    expect(apiMocks.estimateCloudPlayerTracking).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull();
+    expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
+      priority_frame: 0,
+      backend: "local",
+    });
+  });
+
+  it("opens the confirmation dialog before submitting cloud tracking and submits only on confirm", async () => {
+    apiMocks.getPlayerTracking.mockResolvedValue(pending);
+    apiMocks.estimateCloudPlayerTracking.mockResolvedValue(allowedEstimate);
+    apiMocks.trackPlayers.mockResolvedValue(queuedCloud);
+
+    renderWorkspace("calibrate", []);
+    fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+    await screen.findByText("0/1 tracked");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Compute Backend" }), {
+      target: { value: "cloud" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Track Main View · 0–600 on cloud" }));
+    const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
+    expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
+      MATCH.id,
+      { segment },
+      expect.any(AbortSignal),
+    );
+    expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
+
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Track on cloud" }));
+    await waitFor(() =>
+      expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
+        segment,
+        backend: "cloud",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull(),
+    );
+  });
+
+  it("refuses over-limit cloud batches without calling trackPlayers and opens Settings", async () => {
+    apiMocks.getPlayerTracking.mockResolvedValue(pending);
+    apiMocks.estimateCloudPlayerTracking.mockResolvedValue({
+      ...allowedEstimate,
+      estimated_cost_usd: 3.5,
+      refused: true,
+      refusal_reason:
+        "Estimated cloud cost ($3.50) exceeds the per-batch spending limit ($2.00). Raise the per-batch limit in Settings > Cloud GPU to run this batch.",
+    });
+    const onOpenSettings = vi.fn<() => void>();
+
+    renderWorkspace("calibrate", [], { onOpenSettings });
+    fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+    await screen.findByText("0/1 tracked");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Compute Backend" }), {
+      target: { value: "cloud" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Track all untracked on cloud" }));
+    const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
+    expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
+      MATCH.id,
+      { priority_frame: 0 },
+      expect.any(AbortSignal),
+    );
+    expect(await within(dialog).findByRole("alert")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Track on cloud" })).toBeNull();
+    expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull();
+    expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
   });
 });
