@@ -3105,8 +3105,8 @@ describe("Calibrate Ball tab", () => {
     expect(screen.queryByText("Players not tracked for this Play Segment")).toBeNull();
   });
 
-  it("tracks the ticked Play Segments in one request and clears the selection", async () => {
-    const { panel } = await openBallTab();
+  it("tracks the ticked Play Segments in one request from the playhead and clears the selection", async () => {
+    const { panel, video } = await openBallTab();
     const trackSelected = (count: number) =>
       panel.getByRole<HTMLButtonElement>("button", { name: `Track selected (${count})` });
     expect(trackSelected(0).disabled).toBe(true);
@@ -3114,13 +3114,16 @@ describe("Calibrate Ball tab", () => {
 
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 601–900" }));
+    fireEvent.click(panel.getByTitle("Seek to Main View · 601–900"));
+    await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(third.start_frame));
     fireEvent.click(trackSelected(2));
 
     await waitFor(() => expect(trackSelected(0)).toBeTruthy());
+    // The request lists the selection in timeline order; the server runs the playhead's first.
     expect(apiMocks.trackPlayers).toHaveBeenCalledExactlyOnceWith(MATCH.id, {
       task_kind: "ball",
       segments: [first, third],
-      priority_frame: 0,
+      priority_frame: third.start_frame,
       backend: "local",
     });
     expect(
