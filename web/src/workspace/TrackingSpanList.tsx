@@ -1,12 +1,13 @@
 import { type ReactNode, useState } from "react";
 import type {
   ComputeBackend,
+  PlayerTrackingOut,
   ReorderTrackingIn,
   TrackingItemOut,
   TrackingSpanOut,
 } from "../api/client";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
-import { VIEW_LABELS } from "../lib/segments";
+import { segmentKey, VIEW_LABELS } from "../lib/segments";
 import { COMPUTE_BACKEND_OPTIONS, setComputeBackend, useSettings } from "../lib/settings";
 
 const STATUS_LABELS = {
@@ -31,6 +32,37 @@ export function untracked(span: TrackingSpanOut): boolean {
     span.status === "cancelled" ||
     span.cancelling
   );
+}
+
+/**
+ * The rows the operator ticked, kept only in the calling panel. Each loaded status drops the rows
+ * `selectable` no longer allows, so a row that is queued and comes back untracked returns unticked.
+ * A null status is a reload in flight and leaves the selection alone.
+ */
+export function useSpanSelection<S extends TrackingSpanOut>(
+  status: PlayerTrackingOut | null,
+  spans: S[],
+  selectable: (span: S) => boolean,
+) {
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const [prunedFor, setPrunedFor] = useState(status);
+  if (status !== null && status !== prunedFor) {
+    setPrunedFor(status);
+    const keep = new Set(spans.filter(selectable).map(segmentKey));
+    setPicked((current) => new Set([...current].filter((key) => keep.has(key))));
+  }
+  return {
+    selected: spans.filter((span) => picked.has(segmentKey(span))),
+    isPicked: (span: S) => picked.has(segmentKey(span)),
+    toggle: (span: S) =>
+      setPicked((current) => {
+        const next = new Set(current);
+        const key = segmentKey(span);
+        if (!next.delete(key)) next.add(key);
+        return next;
+      }),
+    clear: () => setPicked(new Set()),
+  };
 }
 
 export function spanSegment(span: TrackingSpanOut) {
@@ -92,7 +124,6 @@ export function TrackingSpanList<S extends TrackingSpanOut>({
   onReorder,
   onSeek,
   renderLeading,
-  renderAction,
   note,
 }: {
   label: string;
@@ -105,8 +136,6 @@ export function TrackingSpanList<S extends TrackingSpanOut>({
   onSeek: (frame: number) => void;
   /** Before the row's seek button. */
   renderLeading?: (span: S, label: string) => ReactNode;
-  /** In place of Cancel while the row has no active item. */
-  renderAction?: (span: S, label: string) => ReactNode;
   note?: (span: S) => string | undefined;
 }) {
   const [dragging, setDragging] = useState<string | null>(null);
@@ -214,7 +243,7 @@ export function TrackingSpanList<S extends TrackingSpanOut>({
                   </button>
                 </div>
                 <div className="tracking-segment-actions">
-                  {id !== null && active ? (
+                  {id !== null && active && (
                     <button
                       type="button"
                       className="button"
@@ -224,8 +253,6 @@ export function TrackingSpanList<S extends TrackingSpanOut>({
                     >
                       × Cancel
                     </button>
-                  ) : (
-                    renderAction?.(span, rowLabel)
                   )}
                   {id !== null && position >= 0 && (
                     <>

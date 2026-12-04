@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type {
   ComputeBackend,
   PlayerTrackingOut,
@@ -6,7 +5,6 @@ import type {
   ReorderTrackingIn,
   TrackingSpanOut,
 } from "../api/client";
-import { segmentKey } from "../lib/segments";
 import { useSettings } from "../lib/settings";
 import {
   ON_BACKEND,
@@ -14,12 +12,12 @@ import {
   spanSegment,
   TrackingSpanList,
   untracked,
+  useSpanSelection,
 } from "./TrackingSpanList";
 
 /**
  * Calibrate's Ball tab: ball tracking for the Main View Play Segments the operator ticks, or all
- * untracked ones. The selection lives only here. Each loaded status drops the rows it can no longer
- * track, so a row that is queued and comes back untracked returns unticked.
+ * untracked ones.
  */
 export function BallPanel({
   matchId,
@@ -42,30 +40,14 @@ export function BallPanel({
   onSeek: (frame: number) => void;
 }) {
   const { computeBackend } = useSettings();
-  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
-  const [prunedFor, setPrunedFor] = useState(tracking);
   const spans = tracking?.ball_spans ?? [];
   const videoReady = tracking !== null && tracking.status !== "no_video";
   const selectable = (span: TrackingSpanOut) => videoReady && untracked(span);
-  // A null status is a reload in flight, so only a loaded one prunes the selection.
-  if (tracking !== null && tracking !== prunedFor) {
-    setPrunedFor(tracking);
-    const keep = new Set(spans.filter(selectable).map(segmentKey));
-    setPicked((current) => new Set([...current].filter((key) => keep.has(key))));
-  }
-  const selected = spans.filter((span) => picked.has(segmentKey(span)));
+  const selection = useSpanSelection(tracking, spans, selectable);
+  const selected = selection.selected;
   const tracked = spans.filter((span) => span.tracked).length;
   const runningHere = spans.some((span) => span.status === "running" && span.backend !== "cloud");
   const onBackend = ON_BACKEND[computeBackend];
-  const clearSelection = () => setPicked(new Set());
-
-  const toggle = (span: TrackingSpanOut) =>
-    setPicked((current) => {
-      const next = new Set(current);
-      const key = segmentKey(span);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
 
   return (
     <section className="cal-view players-status" aria-label="Ball Tracking">
@@ -94,7 +76,7 @@ export function BallPanel({
           type="button"
           className="button primary"
           disabled={busy || selected.length === 0}
-          onClick={() => onTrack(selected.map(spanSegment), computeBackend, clearSelection)}
+          onClick={() => onTrack(selected.map(spanSegment), computeBackend, selection.clear)}
         >
           Track selected ({selected.length})
         </button>
@@ -102,7 +84,7 @@ export function BallPanel({
           type="button"
           className="button"
           disabled={busy || !spans.some(selectable)}
-          onClick={() => onTrack(null, computeBackend, clearSelection)}
+          onClick={() => onTrack(null, computeBackend, selection.clear)}
         >
           Track all untracked{onBackend}
         </button>
@@ -123,8 +105,8 @@ export function BallPanel({
             <input
               type="checkbox"
               aria-label={`Select ${label}`}
-              checked={picked.has(segmentKey(span))}
-              onChange={() => toggle(span)}
+              checked={selection.isPicked(span)}
+              onChange={() => selection.toggle(span)}
             />
           )
         }

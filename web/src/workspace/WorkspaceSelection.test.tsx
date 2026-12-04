@@ -2958,27 +2958,31 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
       target: { value: "cloud" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Track Main View · 0–600 on cloud" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Main View · 0–600" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track selected (1)" }));
     const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
     expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
       MATCH.id,
-      { task_kind: "player_layer1", segments: [segment], priority_frame: null },
+      { task_kind: "player_layer1", segments: [segment], priority_frame: 0 },
       expect.any(AbortSignal),
     );
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
+    // The selection waits on the confirmation.
+    expect(screen.getByRole("button", { name: "Track selected (1)" })).toBeTruthy();
 
     fireEvent.click(await within(dialog).findByRole("button", { name: "Track on cloud" }));
     await waitFor(() =>
       expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
         task_kind: "player_layer1",
         segments: [segment],
-        priority_frame: null,
+        priority_frame: 0,
         backend: "cloud",
       }),
     );
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull(),
     );
+    expect(screen.getByRole("button", { name: "Track selected (0)" })).toBeTruthy();
   });
 
   it("refuses over-limit cloud batches without calling trackPlayers and opens Settings", async () => {

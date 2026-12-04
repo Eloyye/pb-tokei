@@ -30,7 +30,6 @@ export function PlayersPanel({
   onSelectPlayer,
   queueBusy,
   queueError,
-  onTrackAll,
   onTrack,
   onCancelTrack,
   onReorderTrack,
@@ -53,8 +52,7 @@ export function PlayersPanel({
   onSelectPlayer: (playerId: string) => void;
   queueBusy: boolean;
   queueError: string | null;
-  onTrackAll: (backend: ComputeBackend) => void;
-  onTrack: (segment: PlaySegment, backend: ComputeBackend) => void;
+  onTrack: (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void;
   onCancelTrack: (itemId: string) => void;
   onReorderTrack: (itemId: string, order: ReorderTrackingIn) => void;
   onSwapTeam: (team: "a" | "b") => void;
@@ -102,7 +100,6 @@ export function PlayersPanel({
         tracking={tracking}
         busy={queueBusy}
         error={queueError}
-        onTrackAll={onTrackAll}
         onTrack={onTrack}
         onCancel={onCancelTrack}
         onReorder={onReorderTrack}

@@ -85,8 +85,7 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
     tracking,
     busy: false,
     error: null,
-    onTrackAll: vi.fn<() => void>(),
-    onTrack: vi.fn<(segment: PlaySegment) => void>(),
+    onTrack: vi.fn<(segments: PlaySegment[] | null) => void>(),
     onCancel,
     onReorder,
     onSeek: vi.fn<(frame: number) => void>(),
@@ -94,9 +93,7 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
   const { rerender } = render(<PlayerTrackingQueue {...props} />);
 
   expect(screen.getByRole("progressbar").getAttribute("value")).toBe("30");
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: /Track Main View · 40/ }).disabled,
-  ).toBe(true);
+  expect(screen.queryByRole("checkbox", { name: /Main View · 40/ })).toBeNull();
   expect(screen.getByText("Needs a working Calibration")).toBeTruthy();
   expect(screen.getByText("Done")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Move Main View · 50–59 up" })).toBeNull();
@@ -197,8 +194,7 @@ it("shows other Matches ahead of the first item for this Match", () => {
       }}
       busy={false}
       error={null}
-      onTrackAll={vi.fn<() => void>()}
-      onTrack={vi.fn<(segment: PlaySegment) => void>()}
+      onTrack={vi.fn<(segments: PlaySegment[] | null) => void>()}
       onCancel={vi.fn<(id: string) => void>()}
       onReorder={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
       onSeek={vi.fn<(frame: number) => void>()}
@@ -212,8 +208,10 @@ const queueProps = (tracking: PlayerTrackingOut) => ({
   tracking,
   busy: false,
   error: null,
-  onTrackAll: vi.fn<(backend: ComputeBackend) => void>(),
-  onTrack: vi.fn<(segment: PlaySegment, backend: ComputeBackend) => void>(),
+  onTrack:
+    vi.fn<
+      (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void
+    >(),
   onCancel: vi.fn<(id: string) => void>(),
   onReorder: vi.fn<(id: string, order: ReorderTrackingIn) => void>(),
   onSeek: vi.fn<(frame: number) => void>(),
@@ -244,7 +242,8 @@ describe("Compute Backend choice", () => {
     const backend = screen.getByRole<HTMLSelectElement>("combobox", { name: "Compute Backend" });
     expect(backend.value).toBe("local");
     fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
-    fireEvent.click(screen.getByRole("button", { name: "Track Main View · 10–19" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Main View · 10–19" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track selected (1)" }));
 
     fireEvent.change(backend, { target: { value: "cloud" } });
     expect(JSON.parse(localStorage.getItem("pb-tokei:settings") ?? "{}").computeBackend).toBe(
@@ -252,15 +251,14 @@ describe("Compute Backend choice", () => {
     );
     expect(screen.queryByRole("button", { name: "Track all untracked" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Track all untracked on cloud" }));
-    const trackOne = screen.getByRole("button", { name: "Track Main View · 10–19 on cloud" });
-    expect(trackOne.textContent).toBe("+ Track on cloud");
-    fireEvent.click(trackOne);
+    fireEvent.click(screen.getByRole("button", { name: "Track selected (1)" }));
 
     const segment = { start_frame: 10, end_frame: 19, camera_view: "main" };
-    expect(props.onTrackAll.mock.calls).toEqual([["local"], ["cloud"]]);
-    expect(props.onTrack.mock.calls).toEqual([
-      [segment, "local"],
-      [segment, "cloud"],
+    expect(props.onTrack.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      [null, "local"],
+      [[segment], "local"],
+      [null, "cloud"],
+      [[segment], "cloud"],
     ]);
   });
 
@@ -373,4 +371,106 @@ it("shows nothing about the ball", () => {
   const panel = screen.getByRole("region", { name: "Player Tracking" });
   expect(panel.textContent).not.toMatch(/ball/i);
   expect(screen.queryByRole("button", { name: /ball/i })).toBeNull();
+});
+
+const checkbox = (start: number) =>
+  screen.queryByRole<HTMLInputElement>("checkbox", {
+    name: `Select Main View · ${start}–${start + 9}`,
+  });
+
+const trackSelected = (count: number) =>
+  screen.getByRole<HTMLButtonElement>("button", { name: `Track selected (${count})` });
+
+describe("selection", () => {
+  it("offers a checkbox only on mapped rows with nothing queued or running", () => {
+    render(
+      <PlayerTrackingQueue
+        {...queueProps(
+          idle([
+            span(0, "pending", null),
+            span(10, "error", null),
+            span(20, "cancelled", null),
+            { ...span(30, "running", "cancelling"), cancelling: true },
+            span(40, "pending", null), // Unmapped.
+            span(50, "done", null),
+            span(60, "queued", "queued"),
+            span(70, "running", "running"),
+          ]),
+        )}
+      />,
+    );
+    expect([0, 10, 20, 30, 40, 50, 60, 70].map((start) => checkbox(start) !== null)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(screen.queryByRole("button", { name: /^Track Main View/ })).toBeNull();
+    expect(screen.queryByText(/\+ Track/)).toBeNull();
+  });
+
+  it("offers no checkbox before the footage is ready", () => {
+    render(
+      <PlayerTrackingQueue
+        {...queueProps({ ...idle([span(0, "pending", null)]), status: "no_video" })}
+      />,
+    );
+    expect(checkbox(0)).toBeNull();
+    expect(screen.getByText("Download and convert footage first")).toBeTruthy();
+  });
+
+  it("tracks the ticked rows in timeline order and clears the selection once queued", () => {
+    const props = queueProps(
+      idle([span(0, "pending", null), span(10, "pending", null), span(20, "error", null)]),
+    );
+    render(<PlayerTrackingQueue {...props} />);
+    expect(trackSelected(0).disabled).toBe(true);
+
+    fireEvent.click(checkbox(20)!);
+    fireEvent.click(checkbox(0)!);
+    fireEvent.click(trackSelected(2));
+
+    expect(props.onTrack).toHaveBeenCalledOnce();
+    const [segments, backend, onQueued] = props.onTrack.mock.calls[0]!;
+    expect(segments).toEqual([
+      { start_frame: 0, end_frame: 9, camera_view: "main" },
+      { start_frame: 20, end_frame: 29, camera_view: "main" },
+    ]);
+    expect(backend).toBe("local");
+    expect(trackSelected(2)).toBeTruthy(); // Kept until the request succeeds.
+
+    act(onQueued);
+    expect(trackSelected(0).disabled).toBe(true);
+    expect(checkbox(0)!.checked).toBe(false);
+  });
+
+  it("drops a ticked row once it can no longer be tracked", () => {
+    const props = queueProps(idle([span(0, "pending", null), span(10, "pending", null)]));
+    const { rerender } = render(<PlayerTrackingQueue {...props} />);
+    fireEvent.click(checkbox(0)!);
+    fireEvent.click(checkbox(10)!);
+
+    rerender(
+      <PlayerTrackingQueue
+        {...props}
+        tracking={idle([span(0, "queued", "first"), span(10, "pending", null)])}
+      />,
+    );
+    expect(checkbox(0)).toBeNull();
+    expect(trackSelected(1)).toBeTruthy();
+
+    rerender(<PlayerTrackingQueue {...props} tracking={null} />);
+    rerender(
+      <PlayerTrackingQueue
+        {...props}
+        tracking={idle([span(0, "error", null), span(10, "pending", null)])}
+      />,
+    );
+    expect(checkbox(0)!.checked).toBe(false);
+    expect(checkbox(10)!.checked).toBe(true);
+  });
 });
