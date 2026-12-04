@@ -2958,27 +2958,31 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
       target: { value: "cloud" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Track Main View · 0–600 on cloud" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Main View · 0–600" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track selected (1)" }));
     const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
     expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
       MATCH.id,
-      { task_kind: "player_layer1", segments: [segment], priority_frame: null },
+      { task_kind: "player_layer1", segments: [segment], priority_frame: 0 },
       expect.any(AbortSignal),
     );
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
+    // The selection waits on the confirmation.
+    expect(screen.getByRole("button", { name: "Track selected (1)" })).toBeTruthy();
 
     fireEvent.click(await within(dialog).findByRole("button", { name: "Track on cloud" }));
     await waitFor(() =>
       expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
         task_kind: "player_layer1",
         segments: [segment],
-        priority_frame: null,
+        priority_frame: 0,
         backend: "cloud",
       }),
     );
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull(),
     );
+    expect(screen.getByRole("button", { name: "Track selected (0)" })).toBeTruthy();
   });
 
   it("refuses over-limit cloud batches without calling trackPlayers and opens Settings", async () => {
@@ -3222,5 +3226,139 @@ describe("Calibrate Ball tab", () => {
       segments: [first],
       front: true,
     });
+  });
+});
+
+async function openPlayersTab() {
+  const view = renderWorkspace("calibrate", []);
+  fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+  const panel = within(screen.getByRole("region", { name: "Player Tracking" }));
+  await panel.findByText("0/3 tracked");
+  return { ...view, panel };
+}
+
+/** Only the open Players tab's rows have these checkboxes. */
+const playerCheckbox = (name: string) =>
+  screen.getByRole<HTMLInputElement>("checkbox", { name: `Select ${name}` });
+
+describe("Calibrate Players tab selection", () => {
+  const first: PlaySegment = { start_frame: 0, end_frame: 300, camera_view: "main" };
+  const unmapped: PlaySegment = { start_frame: 301, end_frame: 600, camera_view: "sideline" };
+  const third: PlaySegment = { start_frame: 601, end_frame: 900, camera_view: "main" };
+  const status: PlayerTrackingOut = {
+    status: "idle",
+    device: "cpu",
+    total_segments: 3,
+    tracked_segments: 0,
+    progress: 0,
+    spans: [first, unmapped, third].map((segment) => ({
+      ...segment,
+      status: "pending",
+      tracked: false,
+      mapped: segment !== unmapped,
+      item_id: null,
+      backend: null,
+      phase: null,
+      cancelling: false,
+      error: null,
+    })),
+    ball_spans: [],
+    queue: [],
+    error: null,
+    opposite_end_flip_y_ft: 2,
+  };
+  const estimate: CloudBatchEstimate = {
+    task_kind: "player_layer1",
+    gpu: "L4",
+    segment_count: 2,
+    skipped_segments: 0,
+    frames: 600,
+    gpu_seconds_per_frame: 0.07,
+    basis: "fixed",
+    sample_count: 0,
+    min_samples_for_median: 5,
+    cold_start_seconds: 25,
+    compute_gpu_seconds: 42,
+    estimated_gpu_seconds: 67,
+    price_per_second_usd: 0.000222,
+    estimated_cost_usd: 0.0149,
+    estimated_wall_seconds: 67,
+    max_batch_cost_usd: 2,
+    refused: false,
+    refusal_reason: null,
+  };
+  beforeEach(() => {
+    apiMocks.getPlaySegments.mockResolvedValue([first, unmapped, third]);
+    apiMocks.getPlayerTracking.mockResolvedValue(status);
+    apiMocks.trackPlayers.mockResolvedValue(status);
+  });
+
+  afterEach(() => {
+    act(() => setComputeBackend("local"));
+    localStorage.clear();
+  });
+
+  it("tracks the ticked mapped Play Segments in one request from the playhead", async () => {
+    const { panel, video } = await openPlayersTab();
+    expect(panel.queryByRole("checkbox", { name: "Select Sideline View · 301–600" })).toBeNull();
+
+    fireEvent.click(playerCheckbox("Main View · 0–300"));
+    fireEvent.click(playerCheckbox("Main View · 601–900"));
+    fireEvent.click(panel.getByTitle("Seek to Main View · 601–900"));
+    await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(third.start_frame));
+    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+
+    await waitFor(() =>
+      expect(panel.getByRole("button", { name: "Track selected (0)" })).toBeTruthy(),
+    );
+    expect(apiMocks.trackPlayers).toHaveBeenCalledExactlyOnceWith(MATCH.id, {
+      task_kind: "player_layer1",
+      segments: [first, third],
+      priority_frame: third.start_frame,
+      backend: "local",
+    });
+    expect(playerCheckbox("Main View · 0–300").checked).toBe(false);
+  });
+
+  it("keeps the selection when tracking it fails", async () => {
+    apiMocks.trackPlayers.mockRejectedValue(new Error("Tracking queue is full"));
+    const { panel } = await openPlayersTab();
+
+    fireEvent.click(playerCheckbox("Main View · 0–300"));
+    fireEvent.click(panel.getByRole("button", { name: "Track selected (1)" }));
+
+    expect((await panel.findByRole("alert")).textContent).toBe("Tracking queue is full");
+    expect(
+      panel.getByRole<HTMLButtonElement>("button", { name: "Track selected (1)" }).disabled,
+    ).toBe(false);
+    expect(playerCheckbox("Main View · 0–300").checked).toBe(true);
+  });
+
+  it("asks for one cloud confirmation for the selection and keeps it when cancelled", async () => {
+    apiMocks.estimateCloudPlayerTracking.mockResolvedValue(estimate);
+    const { panel } = await openPlayersTab();
+    fireEvent.change(panel.getByRole("combobox", { name: "Compute Backend" }), {
+      target: { value: "cloud" },
+    });
+
+    fireEvent.click(playerCheckbox("Main View · 0–300"));
+    fireEvent.click(playerCheckbox("Main View · 601–900"));
+    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Track Players on cloud" }));
+    expect(dialog.getByText("2 selected Play Segments")).toBeTruthy();
+    expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledExactlyOnceWith(
+      MATCH.id,
+      { task_kind: "player_layer1", segments: [first, third], priority_frame: 0 },
+      expect.any(AbortSignal),
+    );
+
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull(),
+    );
+    expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
+    expect(panel.getByRole("button", { name: "Track selected (2)" })).toBeTruthy();
+    expect(playerCheckbox("Main View · 601–900").checked).toBe(true);
   });
 });

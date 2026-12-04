@@ -1673,16 +1673,11 @@ export function Workspace({
                   onSelectPlayer={setSelectedPlayerId}
                   queueBusy={playerTracking.queueBusy}
                   queueError={playerTracking.queueError}
-                  onTrackAll={(backend) =>
+                  onTrack={(playerSegments, backend, onQueued) =>
                     requestTrack(
-                      { taskKind: "player_layer1", segments: null, priorityFrame: frame },
+                      { taskKind: "player_layer1", segments: playerSegments, priorityFrame: frame },
                       backend,
-                    )
-                  }
-                  onTrack={(playSegment, backend) =>
-                    requestTrack(
-                      { taskKind: "player_layer1", segments: [playSegment], priorityFrame: null },
-                      backend,
+                      onQueued,
                     )
                   }
                   onCancelTrack={playerTracking.cancelTracking}

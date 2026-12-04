@@ -209,8 +209,10 @@ function setupLayerRect(layer: HTMLElement) {
 
 describe("PlayersPanel", () => {
   it("renders device badge, tracking controls, 4-Player checklist, swap buttons, and anchor/end lists", () => {
-    const onTrack = vi.fn<(segment: PlaySegment, backend: ComputeBackend) => void>();
-    const onTrackAll = vi.fn<() => void>();
+    const onTrack =
+      vi.fn<
+        (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void
+      >();
     const onSwapTeam = vi.fn<(team: "a" | "b") => void>();
     const onSwapEnds = vi.fn<() => void>();
     const onSeek = vi.fn<(frame: number) => void>();
@@ -259,7 +261,6 @@ describe("PlayersPanel", () => {
         onSelectPlayer={vi.fn<(playerId: string) => void>()}
         queueBusy={false}
         queueError={null}
-        onTrackAll={onTrackAll}
         onTrack={onTrack}
         onCancelTrack={vi.fn<(id: string) => void>()}
         onReorderTrack={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
@@ -279,12 +280,12 @@ describe("PlayersPanel", () => {
     expect(screen.getAllByText("Unknown").length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
-    expect(onTrackAll).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Track Main View · 26–2465" }));
-    expect(onTrack).toHaveBeenCalledWith(
-      { camera_view: "main", start_frame: 26, end_frame: 2465 },
-      "local",
-    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Main View · 26–2465" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track selected (1)" }));
+    expect(onTrack.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      [null, "local"],
+      [[{ camera_view: "main", start_frame: 26, end_frame: 2465 }], "local"],
+    ]);
 
     fireEvent.click(screen.getByRole("button", { name: /Swap A/i }));
     expect(onSwapTeam).toHaveBeenCalledWith("a");

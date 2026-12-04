@@ -12,14 +12,18 @@ import {
   spanSegment,
   TrackingSpanList,
   untracked,
+  useSpanSelection,
 } from "./TrackingSpanList";
 
+/**
+ * Calibrate's Players tab queue: Player Tracking for the Play Segments the operator ticks, or all
+ * untracked ones. Only mapped rows can be ticked, since Player Tracking needs a working Calibration.
+ */
 export function PlayerTrackingQueue({
   matchId,
   tracking,
   busy,
   error,
-  onTrackAll,
   onTrack,
   onCancel,
   onReorder,
@@ -29,8 +33,8 @@ export function PlayerTrackingQueue({
   tracking: PlayerTrackingOut | null;
   busy: boolean;
   error: string | null;
-  onTrackAll: (backend: ComputeBackend) => void;
-  onTrack: (segment: PlaySegment, backend: ComputeBackend) => void;
+  /** Tracks `segments`, or every untracked one when null; `onQueued` runs once they are queued. */
+  onTrack: (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void;
   onCancel: (id: string) => void;
   onReorder: (id: string, order: ReorderTrackingIn) => void;
   onSeek: (frame: number) => void;
@@ -42,7 +46,9 @@ export function PlayerTrackingQueue({
   const onBackend = ON_BACKEND[computeBackend];
   const videoReady = tracking !== null && tracking.status !== "no_video";
 
-  const canTrack = (span: PlayerTrackingSpanOut) => span.mapped && videoReady && untracked(span);
+  const selectable = (span: PlayerTrackingSpanOut) => span.mapped && videoReady && untracked(span);
+  const selection = useSpanSelection(tracking, spans, selectable);
+  const selected = selection.selected;
   const trackReason = (span: PlayerTrackingSpanOut) =>
     !videoReady
       ? "Download and convert footage first"
@@ -85,8 +91,16 @@ export function PlayerTrackingQueue({
         <button
           type="button"
           className="button primary"
-          disabled={busy || !spans.some(canTrack)}
-          onClick={() => onTrackAll(computeBackend)}
+          disabled={busy || selected.length === 0}
+          onClick={() => onTrack(selected.map(spanSegment), computeBackend, selection.clear)}
+        >
+          Track selected ({selected.length})
+        </button>
+        <button
+          type="button"
+          className="button"
+          disabled={busy || !spans.some(selectable)}
+          onClick={() => onTrack(null, computeBackend, selection.clear)}
         >
           Track all untracked{onBackend}
         </button>
@@ -101,18 +115,14 @@ export function PlayerTrackingQueue({
         onCancel={onCancel}
         onReorder={onReorder}
         onSeek={onSeek}
-        renderAction={(span, label) =>
-          span.status !== "done" && (
-            <button
-              type="button"
-              className="button"
-              disabled={busy || !canTrack(span)}
-              aria-label={`Track ${label}${onBackend}`}
-              title={trackReason(span)}
-              onClick={() => onTrack(spanSegment(span), computeBackend)}
-            >
-              + Track{onBackend}
-            </button>
+        renderLeading={(span, label) =>
+          selectable(span) && (
+            <input
+              type="checkbox"
+              aria-label={`Select ${label}`}
+              checked={selection.isPicked(span)}
+              onChange={() => selection.toggle(span)}
+            />
           )
         }
         note={(span) =>
