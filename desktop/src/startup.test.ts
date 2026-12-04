@@ -114,7 +114,7 @@ describe("checkFrontEndFresh", () => {
 });
 
 describe("classifySupervisorError", () => {
-  it("classifies ENOENT spawn errors as uv_missing", () => {
+  it("classifies ENOENT spawn errors as uv_missing for uv backends", () => {
     expect(
       classifySupervisorError({
         kind: "spawn_failed",
@@ -123,6 +123,40 @@ describe("classifySupervisorError", () => {
         stderrTail: [],
       }),
     ).toEqual({ kind: "uv_missing", detail: "spawn uv ENOENT" });
+  });
+
+  it("classifies ENOENT spawn errors as backend_failed for bundled backends", () => {
+    const error = {
+      kind: "spawn_failed" as const,
+      code: "ENOENT",
+      message:
+        "spawn /Applications/pb-tokei.app/Contents/Resources/backend/python/bin/python3 ENOENT",
+      stderrTail: [],
+    };
+    const failure = classifySupervisorError(error, "/tmp/logs/backend.log", "bundled");
+    expect(failure).toEqual({
+      kind: "backend_failed",
+      error,
+      logFilePath: "/tmp/logs/backend.log",
+    });
+
+    const dialog = formatStartupDialog(failure);
+    expect(dialog.title).toBe("pb-tokei server failed to start");
+    expect(dialog.message).not.toContain("uv");
+    expect(dialog.detail).toContain("Log file: /tmp/logs/backend.log");
+  });
+
+  it("omits logFilePath for bundled ENOENT spawn errors when none is provided", () => {
+    const error = {
+      kind: "spawn_failed" as const,
+      code: "ENOENT",
+      message: "spawn python3 ENOENT",
+      stderrTail: [],
+    };
+    expect(classifySupervisorError(error, undefined, "bundled")).toEqual({
+      kind: "backend_failed",
+      error,
+    });
   });
 
   it("classifies early exits mentioning stale or unbuilt front ends as frontend_stale", () => {

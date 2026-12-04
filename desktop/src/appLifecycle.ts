@@ -1,4 +1,5 @@
 import { APP_ORIGIN, DEFAULT_DESKTOP_PORT, parseDesktopArgs } from "./cli.js";
+import type { FootageToolName } from "./footageTools.js";
 import type { JobsCheckResult } from "./jobs.js";
 import { loadingWindowDataUrl } from "./loading.js";
 import type { LogSink } from "./log.js";
@@ -12,6 +13,7 @@ import {
   formatStartupDialog,
   formatUnexpectedExitDialog,
   frontEndCheckToStartupFailure,
+  type BackendKind,
   type FrontEndCheckResult,
   type StartupDialogContent,
 } from "./startup.js";
@@ -57,6 +59,7 @@ export interface CreateSupervisorOptions {
 }
 
 export interface ManagedBackend {
+  readonly backendKind?: BackendKind;
   readonly checkFrontEndFresh: () => Promise<FrontEndCheckResult>;
   readonly createSupervisor: (options: CreateSupervisorOptions) => ManagedSupervisor;
 }
@@ -75,9 +78,14 @@ export interface DesktopLifecycleDeps {
   readonly denyAllPermissions: () => void;
   readonly checkPortFree: (port: number) => Promise<PortCheckResult>;
   readonly prepareBackend: () => Promise<
-    | { readonly kind: "ready"; readonly backend: ManagedBackend }
+    | {
+        readonly kind: "ready";
+        readonly backend: ManagedBackend;
+        readonly missingFootageTools?: readonly FootageToolName[];
+      }
     | { readonly kind: "error"; readonly dialog: StartupDialogContent }
   >;
+  readonly onMissingFootageTools?: (missing: readonly FootageToolName[]) => void;
   readonly createLoadingWindow: () => ManagedWindow;
   readonly createMainWindow: () => ManagedMainWindow;
   readonly createLog: () => LogSink;
@@ -168,9 +176,13 @@ function attachMainWindowSecurity(
   });
 }
 
-function formatSupervisorStartError(error: unknown, logFilePath: string): StartupDialogContent {
+function formatSupervisorStartError(
+  error: unknown,
+  logFilePath: string,
+  backendKind?: BackendKind,
+): StartupDialogContent {
   if (error instanceof BackendSupervisorError) {
-    return formatStartupDialog(classifySupervisorError(error.detail, logFilePath));
+    return formatStartupDialog(classifySupervisorError(error.detail, logFilePath, backendKind));
   }
   const message = error instanceof Error ? error.message : String(error);
   return {
@@ -367,7 +379,11 @@ function createDesktopController(context: ControllerContext): DesktopController 
           if (failingStartup || phase === "stopping_backend" || phase === "exited") {
             return;
           }
-          const failureDialog = formatSupervisorStartError(error, activeLog.filePath);
+          const failureDialog = formatSupervisorStartError(
+            error,
+            activeLog.filePath,
+            backend.backendKind,
+          );
           if (quitFlow.isQuitting()) {
             pendingCrash = { dialog: failureDialog, backend };
             return;
@@ -434,7 +450,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
           await failStartup(prepared.dialog);
           return;
         }
-        const { backend } = prepared;
+        const { backend, missingFootageTools } = prepared;
 
         const backendLog = deps.createLog();
         log = backendLog;
@@ -461,7 +477,9 @@ function createDesktopController(context: ControllerContext): DesktopController 
             return;
           }
           backendState = "idle";
-          await failStartup(formatSupervisorStartError(error, backendLog.filePath));
+          await failStartup(
+            formatSupervisorStartError(error, backendLog.filePath, backend.backendKind),
+          );
           return;
         }
 
@@ -514,6 +532,9 @@ function createDesktopController(context: ControllerContext): DesktopController 
             window.show();
           }
           closeLoadingWindow();
+          if (missingFootageTools !== undefined && missingFootageTools.length > 0) {
+            deps.onMissingFootageTools?.(missingFootageTools);
+          }
         };
 
         window.onceReadyToShow(revealMainWindow);
