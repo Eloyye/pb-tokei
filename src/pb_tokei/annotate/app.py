@@ -27,6 +27,16 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from pb_tokei.annotate.ball_labels import (
+    BallLabelService,
+    BallLabelsOut,
+    BallLabelTarget,
+    BallProposalsOut,
+    FrameLabelIn,
+    LabelClipIn,
+    LabelClipOut,
+    ball_label_target,
+)
 from pb_tokei.annotate.cloud_gpu_settings import Deployer
 from pb_tokei.annotate.cloud_gpu_settings import router as cloud_gpu_router
 from pb_tokei.annotate.cloud_settings import router as cloud_settings_router
@@ -76,6 +86,7 @@ from pb_tokei.annotate.players import (
     TrackingSegment,
     TrackPlayersIn,
 )
+from pb_tokei.ball_labels import default_ball_labels_path
 from pb_tokei.ball_tracking import default_ball_cache_dir
 from pb_tokei.calibration import Matrix, assess
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
@@ -763,6 +774,9 @@ class _OpenRallyLog:
             ball_cache_dir=default_ball_cache_dir(db_file),
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
+        self.ball_labels = BallLabelService(
+            default_ball_labels_path(db_file), self.players.ball_cache
+        )
         self._hasher = _VideoHasher(self._record_video_sha256)
 
     def close(self) -> None:
@@ -889,6 +903,10 @@ class _OpenRallyLog:
             games=games,
             gold_set=summary.gold_set,
         )
+
+    def ball_label_target(self, match_id: UUID) -> BallLabelTarget:
+        summary, video = self.lookup(match_id)
+        return ball_label_target(summary, video.status is VideoStatus.READY, video.sha256)
 
     def motion_inputs(self, match_id: UUID) -> _MatchVideoInputs:
         mid = MatchId(match_id)
@@ -2031,6 +2049,47 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    # --- Ball labels ---------------------------------------------------------------------
+
+    @app.get("/api/matches/{match_id}/ball-labels", operation_id="getBallLabels")
+    def get_ball_labels(match_id: UUID, rally_log: OpenLog) -> BallLabelsOut:
+        """The Main View Play Segments and Label Clips with their labels. 409 in the Gold Set."""
+        return rally_log.ball_labels.overview(rally_log.ball_label_target(match_id))
+
+    @app.get("/api/matches/{match_id}/ball-labels/proposals", operation_id="getBallProposals")
+    def get_ball_proposals(
+        match_id: UUID,
+        rally_log: OpenLog,
+        start_frame: int = Query(ge=0),
+        end_frame: int = Query(ge=0),
+    ) -> BallProposalsOut:
+        """The ball model's cached point on each frame, inside one Main View Play Segment."""
+        target = rally_log.ball_label_target(match_id)
+        return rally_log.ball_labels.proposals(target, start_frame, end_frame)
+
+    @app.post("/api/matches/{match_id}/ball-labels/clips", operation_id="addLabelClip")
+    def add_label_clip(match_id: UUID, body: LabelClipIn, rally_log: OpenLog) -> LabelClipOut:
+        """Adds a Label Clip inside one Main View Play Segment. 409 if it overlaps another."""
+        return rally_log.ball_labels.add_clip(rally_log.ball_label_target(match_id), body)
+
+    @app.delete(
+        "/api/matches/{match_id}/ball-labels/clips/{start_frame}",
+        operation_id="deleteLabelClip",
+        status_code=204,
+    )
+    def delete_label_clip(match_id: UUID, start_frame: int, rally_log: OpenLog) -> None:
+        """Deletes the Label Clip starting at `start_frame` and its labels."""
+        rally_log.ball_labels.delete_clip(rally_log.ball_label_target(match_id), start_frame)
+
+    @app.put(
+        "/api/matches/{match_id}/ball-labels/frames",
+        operation_id="putBallLabels",
+        status_code=204,
+    )
+    def put_ball_labels(match_id: UUID, body: list[FrameLabelIn], rally_log: OpenLog) -> None:
+        """Sets or clears frame labels in one write. 422 for a frame outside every Label Clip."""
+        rally_log.ball_labels.put_frames(rally_log.ball_label_target(match_id), body)
 
     @app.get("/api/{rest:path}", include_in_schema=False)
     def unknown_api(rest: str) -> None:
