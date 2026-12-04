@@ -26,6 +26,12 @@ Set Team A, Team B, or Accent to a custom colour. Each picker has its own reset 
 
 To check the Colour-blind safe palette, open a synthetic Match and choose **Colour-blind safe**. In Chrome DevTools, open **Rendering** and select the deuteranopia, protanopia, and tritanopia options in turn under **Emulate vision deficiencies**. Compare the Team and status colours side by side in Light and Dark. The browser check rendered swatches from the running app's Team and status colours over the Match Report and captured each simulated view. [Chrome DevTools Protocol emulation](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/#method-setEmulatedVisionDeficiency)
 
+## Accessibility
+
+In **Settings → Accessibility → UI scale**, choose 90%, 100%, 110%, 125%, or 150%. The default is 100%, where the smallest text is 11 px.
+
+The setting updates the root font size live and applies on load before the app mounts. Resizable panel sizes and their minimum and maximum limits scale with the UI, and resetting the layout keeps the chosen scale.
+
 ## Frame
 
 ```
