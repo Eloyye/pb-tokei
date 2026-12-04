@@ -3489,9 +3489,14 @@ fieldset.transport-group {
 
 .ball-list li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
   border-radius: 0.125rem;
+}
+
+.ball-list li > .button {
+  white-space: nowrap;
 }
 
 .ball-list li.current {
@@ -3508,6 +3513,7 @@ fieldset.transport-group {
   background: none;
   color: var(--text);
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 
