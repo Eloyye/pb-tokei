@@ -127,7 +127,7 @@ The same range took about 7.5 minutes on an Apple-silicon laptop with MPS. The s
 
 ## Ball cost
 
-Measured on 3 December 2026 with Modal 1.7 on an L4: **Track ball** on cloud for all 42 Main View Play Segments of one Match (52,423 frames, 376 to 3,866 per segment), 4 containers at once.
+Measured on 3 December 2026 with Modal 1.7 on an L4: ball tracking on cloud for all 42 Main View Play Segments of one Match (52,423 frames, 376 to 3,866 per segment), 4 containers at once.
 
 | Measure | Value |
 | --- | --- |

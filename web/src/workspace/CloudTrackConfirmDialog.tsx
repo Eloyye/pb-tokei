@@ -4,14 +4,20 @@ import {
   type CloudTrackEstimateIn,
   estimateCloudPlayerTracking,
   type PlaySegment,
+  type TaskKind,
 } from "../api/client";
 import { formatDuration, formatEstimateBasis, formatUsd } from "../lib/cloudCost";
-import { VIEW_LABELS } from "../lib/segments";
+import { segmentKey, VIEW_LABELS } from "../lib/segments";
 
-export type CloudTrackTarget =
-  | { kind: "all"; priorityFrame: number }
-  | { kind: "segment"; segment: PlaySegment }
-  | { kind: "ball"; priorityFrame: number };
+/**
+ * What a cloud run would track: one Task Kind on the listed Play Segments, or on all its untracked
+ * ones when `segments` is null, with the playhead's Play Segment first.
+ */
+export type CloudTrackTarget = {
+  taskKind: TaskKind;
+  segments: PlaySegment[] | null;
+  priorityFrame: number | null;
+};
 
 type EstimateLoad =
   | { kind: "loading" }
@@ -20,49 +26,42 @@ type EstimateLoad =
 
 type SubmitState = { kind: "idle" } | { kind: "submitting" } | { kind: "error"; message: string };
 
-function estimateRequest(target: CloudTrackTarget): Partial<CloudTrackEstimateIn> {
-  switch (target.kind) {
-    case "all":
-      return { priority_frame: target.priorityFrame };
-    case "segment":
-      return { segment: target.segment };
-    case "ball":
-      return { task_kind: "ball", priority_frame: target.priorityFrame };
-    default: {
-      const exhaustive: never = target;
-      return exhaustive;
-    }
-  }
+const ALL_UNTRACKED = {
+  player_layer1: "All untracked mapped Play Segments",
+  ball: "Ball on all untracked Main View Play Segments",
+} satisfies Record<TaskKind, string>;
+
+const NONE_READY = {
+  player_layer1: "No untracked mapped Play Segments are ready to run on cloud.",
+  ball: "No untracked Main View Play Segments are ready to run on cloud.",
+} satisfies Record<TaskKind, string>;
+
+const TITLES = {
+  player_layer1: "Track Players on cloud",
+  ball: "Track ball on cloud",
+} satisfies Record<TaskKind, string>;
+
+function estimateRequest(target: CloudTrackTarget): CloudTrackEstimateIn {
+  return {
+    task_kind: target.taskKind,
+    segments: target.segments,
+    priority_frame: target.priorityFrame,
+  };
 }
 
 function targetKey(matchId: string, target: CloudTrackTarget): string {
-  switch (target.kind) {
-    case "all":
-      return `${matchId}:all:${target.priorityFrame}`;
-    case "segment":
-      return `${matchId}:segment:${target.segment.camera_view}:${target.segment.start_frame}-${target.segment.end_frame}`;
-    case "ball":
-      return `${matchId}:ball:${target.priorityFrame}`;
-    default: {
-      const exhaustive: never = target;
-      return exhaustive;
-    }
-  }
+  const segments = target.segments?.map(segmentKey).join(",") ?? "all";
+  return `${matchId}:${target.taskKind}:${target.priorityFrame}:${segments}`;
 }
 
-function targetDescription(target: CloudTrackTarget): string {
-  switch (target.kind) {
-    case "all":
-      return "All untracked mapped Play Segments";
-    case "segment":
-      return `${VIEW_LABELS[target.segment.camera_view]} · ${target.segment.start_frame}–${target.segment.end_frame}`;
-    case "ball":
-      return "Ball on all untracked Main View Play Segments";
-    default: {
-      const exhaustive: never = target;
-      return exhaustive;
-    }
-  }
+function targetDescription({ taskKind, segments }: CloudTrackTarget): string {
+  if (segments === null) return ALL_UNTRACKED[taskKind];
+  const [only] = segments;
+  const what =
+    segments.length === 1 && only
+      ? `${VIEW_LABELS[only.camera_view]} · ${only.start_frame}–${only.end_frame}`
+      : `${segments.length} selected ${taskKind === "ball" ? "Main View " : ""}Play Segments`;
+  return taskKind === "ball" ? `Ball on ${what}` : what;
 }
 
 function EstimateSummary({ estimate }: { estimate: CloudBatchEstimate }) {
@@ -248,9 +247,7 @@ export function CloudTrackConfirmDialog({
       onKeyUp={(event) => event.stopPropagation()}
     >
       <header>
-        <h2 id="cloud-track-confirm-title">
-          {target.kind === "ball" ? "Track ball on cloud" : "Track Players on cloud"}
-        </h2>
+        <h2 id="cloud-track-confirm-title">{TITLES[target.taskKind]}</h2>
         {gpuLabel && <span className="cloud-confirm-gpu mono">{gpuLabel}</span>}
       </header>
       <div className="edit-dialog-body">
@@ -287,7 +284,7 @@ export function CloudTrackConfirmDialog({
             <p className="cloud-confirm-status">
               {load.estimate.skipped_segments > 0
                 ? "All requested Play Segments are already tracked or active in the queue."
-                : "No untracked mapped Play Segments are ready to run on cloud."}
+                : NONE_READY[target.taskKind]}
             </p>
             <div className="edit-dialog-actions">
               <button type="button" className="button" onClick={close}>

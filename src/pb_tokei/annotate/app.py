@@ -1115,12 +1115,13 @@ def _check_is_rally_log(path: Path) -> None:
 def _resolve_tracking_segments(
     rally_log: _OpenRallyLog,
     match_id: UUID,
-    segment: TrackingSegment | None,
+    wanted: list[TrackingSegment] | None,
     priority_frame: int | None,
     task_kind: TaskKind,
 ) -> tuple[_MatchVideoInputs, Path, list[PlaySegment]]:
-    """The Play Segments a Task Kind can run on: mapped ones for Player Tracking, and Main View
-    ones for ball tracking, which works in image space and needs no Calibration."""
+    """The Play Segments to run, in timeline order with the playhead's first: the `wanted` ones,
+    or all a Task Kind can run on when None. Player Tracking runs on mapped Play Segments, and
+    ball tracking on Main View ones, as it works in image space and needs no Calibration."""
     i = rally_log.motion_inputs(match_id)
     segments, video_path = i.segments, i.video_path
     if task_kind is TaskKind.BALL:
@@ -1131,24 +1132,21 @@ def _resolve_tracking_segments(
         not_runnable = "This Play Segment needs a working Calibration"
     if video_path is None:
         raise HTTPException(status_code=422, detail="Download and convert footage first")
-    if segment is None:
-        requested = [s for s in prioritise_segments(segments, priority_frame) if s in runnable]
+    if wanted is None:
+        chosen = runnable
+    elif not wanted:
+        raise HTTPException(status_code=422, detail="Choose at least one Play Segment")
     else:
-        matched = next(
-            (
-                s
-                for s in segments
-                if s.start_frame == segment.start_frame
-                and s.end_frame == segment.end_frame
-                and s.camera_view == segment.camera_view
-            ),
-            None,
-        )
-        if matched is None:
-            raise HTTPException(status_code=422, detail="This Play Segment has changed")
-        if matched not in runnable:
-            raise HTTPException(status_code=422, detail=not_runnable)
-        requested = [matched]
+        by_bounds = {(s.start_frame, s.end_frame, s.camera_view): s for s in segments}
+        chosen = set()
+        for want in wanted:
+            matched = by_bounds.get((want.start_frame, want.end_frame, want.camera_view))
+            if matched is None:
+                raise HTTPException(status_code=422, detail="This Play Segment has changed")
+            if matched not in runnable:
+                raise HTTPException(status_code=422, detail=not_runnable)
+            chosen.add(matched)
+    requested = [s for s in prioritise_segments(segments, priority_frame) if s in chosen]
     return i, video_path, requested
 
 
@@ -1944,12 +1942,12 @@ def create_app(
         response: Response,
         body: Annotated[CloudTrackEstimateIn | None, Body()] = None,
     ) -> CloudBatchEstimate:
-        """Estimates cloud GPU cost and time for one Play Segment or all of the Task Kind's
-        untracked Play Segments."""
+        """Estimates cloud GPU cost and time for the listed Play Segments or all of the Task
+        Kind's untracked Play Segments."""
         response.headers["Cache-Control"] = "no-store"
         opts = CloudTrackEstimateIn() if body is None else body
         i, video_path, requested = _resolve_tracking_segments(
-            rally_log, match_id, opts.segment, opts.priority_frame, opts.task_kind
+            rally_log, match_id, opts.segments, opts.priority_frame, opts.task_kind
         )
         try:
             return rally_log.players.estimate_cloud_batch(
@@ -1964,11 +1962,11 @@ def create_app(
         rally_log: OpenLog,
         body: Annotated[TrackPlayersIn | None, Body()] = None,
     ) -> PlayerTrackingOut:
-        """Queues a single Play Segment or all of the Task Kind's untracked Play Segments."""
+        """Queues the listed Play Segments or all of the Task Kind's untracked Play Segments."""
         opts = TrackPlayersIn() if body is None else body
         with match_write_lock:
             i, video_path, requested = _resolve_tracking_segments(
-                rally_log, match_id, opts.segment, opts.priority_frame, opts.task_kind
+                rally_log, match_id, opts.segments, opts.priority_frame, opts.task_kind
             )
             try:
                 events = rally_log.players.enqueue(

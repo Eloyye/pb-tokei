@@ -1,16 +1,22 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   BallLabels,
   BallProposals,
+  CloudBatchEstimate,
+  CloudTrackEstimateIn,
   FrameLabelIn,
   LabelClipIn,
   LabelClipOut,
   MatchDetail,
+  PlayerTrackingOut,
+  TrackingSpanOut,
+  TrackPlayersIn,
 } from "../api/client";
 import { timeToFrame } from "../lib/frames";
+import { setComputeBackend } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import { BallLabelPage } from "./BallLabelPage";
 
@@ -20,6 +26,10 @@ const api = vi.hoisted(() => ({
   putBallLabels: vi.fn<(id: string, frames: FrameLabelIn[]) => Promise<void>>(),
   addLabelClip: vi.fn<(id: string, clip: LabelClipIn) => Promise<LabelClipOut>>(),
   deleteLabelClip: vi.fn<(id: string, startFrame: number) => Promise<void>>(),
+  getPlayerTracking: vi.fn<(id: string) => Promise<PlayerTrackingOut>>(),
+  trackPlayers: vi.fn<(id: string, body?: Partial<TrackPlayersIn>) => Promise<PlayerTrackingOut>>(),
+  estimateCloudPlayerTracking:
+    vi.fn<(id: string, body?: Partial<CloudTrackEstimateIn>) => Promise<CloudBatchEstimate>>(),
 }));
 
 vi.mock("../api/client", async (importOriginal) => ({
@@ -78,6 +88,37 @@ const MATCH: MatchDetail = {
 
 const PROPOSAL = { point: { x: 0.5, y: 0.25 }, confidence: 0.9 };
 
+const SEGMENT = { start_frame: 0, end_frame: 600, camera_view: "main" } as const;
+
+function ballTracking(span: Partial<TrackingSpanOut>): PlayerTrackingOut {
+  return {
+    status: "idle",
+    error: null,
+    device: "cpu",
+    progress: 0,
+    tracked_segments: 0,
+    total_segments: 1,
+    opposite_end_flip_y_ft: 2,
+    spans: [],
+    queue: [],
+    ball_spans: [
+      {
+        ...SEGMENT,
+        tracked: true,
+        status: "done",
+        item_id: null,
+        backend: null,
+        phase: null,
+        cancelling: false,
+        error: null,
+        ...span,
+      },
+    ],
+  };
+}
+
+const UNTRACKED = ballTracking({ tracked: false, status: "pending" });
+
 function renderPage(match: MatchDetail = MATCH) {
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
@@ -119,6 +160,7 @@ beforeEach(() => {
     proposals: Array.from({ length: end - start + 1 }, () => PROPOSAL),
   }));
   api.putBallLabels.mockResolvedValue();
+  api.getPlayerTracking.mockResolvedValue(ballTracking({}));
 });
 
 afterEach(() => {
@@ -195,20 +237,84 @@ it("refuses to label a Gold Set Match", () => {
   expect(api.getBallLabels).not.toHaveBeenCalled();
 });
 
-it("refuses a Label Clip on a Play Segment whose ball isn't tracked", async () => {
+it("refuses a Label Clip on an untracked Play Segment and points at Track ball", async () => {
   api.getBallLabels.mockResolvedValue({
     segments: [{ start_frame: 0, end_frame: 600, ball_tracked: false }],
     clips: [],
   });
+  api.getPlayerTracking.mockResolvedValue(UNTRACKED);
   renderPage();
-  const video = await openVideo();
-  await screen.findByText("Track ball first");
+  await openVideo();
+  await screen.findByRole("button", { name: "Track ball (0–600)" });
 
   fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
-  fireEvent.keyDown(window, { key: "ArrowRight" });
-  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(1));
-  fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
 
-  await screen.findByText(/Track the ball on this Play Segment first/);
+  expect(
+    await screen.findByText(
+      "Track the ball on this Play Segment first: Track ball on its row in Main View Play Segments",
+    ),
+  ).toBeTruthy();
+  fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
+  expect(await screen.findByText("Set the Label Clip's start first (⇧I)")).toBeTruthy();
   expect(api.addLabelClip).not.toHaveBeenCalled();
+  expect(api.trackPlayers).not.toHaveBeenCalled();
+});
+
+it("tracks one Play Segment's ball from its row and takes Label Clips once it is done", async () => {
+  api.getBallLabels.mockResolvedValue({
+    segments: [{ start_frame: 0, end_frame: 600, ball_tracked: false }],
+    clips: [],
+  });
+  api.getPlayerTracking.mockResolvedValue(UNTRACKED);
+  const queued = ballTracking({ tracked: false, status: "queued", item_id: "ball-1" });
+  api.trackPlayers.mockResolvedValue(queued);
+  api.addLabelClip.mockResolvedValue({ start_frame: 0, end_frame: 0, finished: false, labels: [] });
+  renderPage();
+  await openVideo();
+  const segments = within(screen.getByRole("region", { name: "Main View Play Segments" }));
+
+  fireEvent.click(await segments.findByRole("button", { name: "Track ball (0–600)" }));
+
+  expect(api.trackPlayers).toHaveBeenCalledExactlyOnceWith("match-ball", {
+    task_kind: "ball",
+    segments: [SEGMENT],
+    backend: "local",
+  });
+  expect(await segments.findByText("Queued")).toBeTruthy();
+  expect(segments.queryByRole("button", { name: /Track ball/ })).toBeNull();
+
+  api.getPlayerTracking.mockResolvedValue(ballTracking({}));
+  expect(await segments.findByText("Ball tracked", {}, { timeout: 3000 })).toBeTruthy();
+  fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+  fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
+  await waitFor(() =>
+    expect(api.addLabelClip).toHaveBeenCalledWith("match-ball", { start_frame: 0, end_frame: 0 }),
+  );
+});
+
+it("confirms the cost before tracking one Play Segment's ball on cloud", async () => {
+  api.getBallLabels.mockResolvedValue({
+    segments: [{ start_frame: 0, end_frame: 600, ball_tracked: false }],
+    clips: [],
+  });
+  api.getPlayerTracking.mockResolvedValue(UNTRACKED);
+  api.estimateCloudPlayerTracking.mockReturnValue(new Promise(() => {}));
+  act(() => setComputeBackend("cloud"));
+  try {
+    renderPage();
+    await openVideo();
+    fireEvent.click(await screen.findByRole("button", { name: "Track ball on cloud (0–600)" }));
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Track ball on cloud" }));
+    expect(dialog.getByText("Ball on Main View · 0–600")).toBeTruthy();
+    expect(api.estimateCloudPlayerTracking).toHaveBeenCalledWith(
+      "match-ball",
+      { task_kind: "ball", segments: [SEGMENT], priority_frame: null },
+      expect.any(AbortSignal),
+    );
+    expect(api.trackPlayers).not.toHaveBeenCalled();
+  } finally {
+    act(() => setComputeBackend("local"));
+    localStorage.clear();
+  }
 });

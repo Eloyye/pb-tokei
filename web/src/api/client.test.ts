@@ -268,7 +268,7 @@ it("tracks Players locally unless the request names the cloud Compute Backend", 
       .map((request) => request.json()),
   );
   expect(bodies.map((body) => body.backend)).toEqual(["local", "cloud"]);
-  expect(bodies[1]).toMatchObject({ priority_frame: 25, front: false, segment: null });
+  expect(bodies[1]).toMatchObject({ priority_frame: 25, front: false, segments: null });
 });
 
 it("saves cloud spending guardrails via PUT /api/cloud-gpu/guardrails", async () => {
@@ -306,7 +306,7 @@ it("estimates cloud Player Tracking batches via POST /api/matches/{id}/player-tr
   const controller = new AbortController();
 
   await client.estimateCloudPlayerTracking("match-1", { priority_frame: 42 });
-  await client.estimateCloudPlayerTracking("match-1", { segment }, controller.signal);
+  await client.estimateCloudPlayerTracking("match-1", { segments: [segment] }, controller.signal);
   await client.estimateCloudPlayerTracking("match-1");
   await client.estimateCloudPlayerTracking("match-1", { task_kind: "ball", priority_frame: 7 });
 
@@ -324,9 +324,9 @@ it("estimates cloud Player Tracking batches via POST /api/matches/{id}/player-tr
   expect(estimateRequests[1]!.signal).toBeDefined();
   const bodies = await Promise.all(estimateRequests.map((request) => request.json()));
   expect(bodies).toEqual([
-    { task_kind: "player_layer1", segment: null, priority_frame: 42 },
-    { task_kind: "player_layer1", segment, priority_frame: null },
-    { task_kind: "player_layer1", segment: null, priority_frame: null },
-    { task_kind: "ball", segment: null, priority_frame: 7 },
+    { task_kind: "player_layer1", segments: null, priority_frame: 42 },
+    { task_kind: "player_layer1", segments: [segment], priority_frame: null },
+    { task_kind: "player_layer1", segments: null, priority_frame: null },
+    { task_kind: "ball", segments: null, priority_frame: 7 },
   ]);
 });

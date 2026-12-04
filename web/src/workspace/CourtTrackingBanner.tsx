@@ -1,4 +1,9 @@
-import type { PlayerTrackingOut, PlayerTrackingSpanOut, PlaySegment } from "../api/client";
+import type {
+  PlayerTrackingOut,
+  PlayerTrackingSpanOut,
+  PlaySegment,
+  TrackingSpanOut,
+} from "../api/client";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 
 function ordinal(position: number): string {
@@ -9,25 +14,24 @@ function ordinal(position: number): string {
   return `${position}${suffix}`;
 }
 
-export function CourtTrackingBanner({
-  segment,
-  tracking,
-  span,
-  busy,
-  error,
-  onTrackNow,
-  onCancel,
-  onCalibrate,
-}: {
+type CourtTrackingBannerProps = {
   segment: PlaySegment | undefined;
   tracking: PlayerTrackingOut | null;
-  span: PlayerTrackingSpanOut | undefined;
   busy: boolean;
   error: string | null;
   onTrackNow: (segment: PlaySegment) => void;
   onCancel: (itemId: string) => void;
-  onCalibrate: () => void;
-}) {
+} & (
+  | { taskKind?: "player_layer1"; span: PlayerTrackingSpanOut | undefined; onCalibrate: () => void }
+  /** Ball tracking works in image space, so it needs no Calibration. */
+  | { taskKind: "ball"; span: TrackingSpanOut | undefined; onCalibrate?: undefined }
+);
+
+/** The playhead Play Segment's tracking for one Task Kind, with Track now and Cancel. */
+export function CourtTrackingBanner(props: CourtTrackingBannerProps) {
+  const { segment, tracking, span, busy, error, onTrackNow, onCancel, onCalibrate } = props;
+  const ball = props.taskKind === "ball";
+  const needsCalibration = !ball && props.span?.mapped === false;
   const itemId = span?.item_id ?? null;
   const queued = span?.status === "queued";
   const running = span?.status === "running";
@@ -40,7 +44,8 @@ export function CourtTrackingBanner({
 
   let message: string;
   if (!segment) message = "Not live play";
-  else if (!tracking || !span) message = "Checking Player Tracking…";
+  else if (!tracking || !span)
+    message = ball ? "Checking ball tracking…" : "Checking Player Tracking…";
   else if (span.cancelling) message = "Cancelling…";
   else if (running && span.backend === "cloud") {
     message = `Tracking on cloud: ${span.phase ? CLOUD_PHASE_LABELS[span.phase] : "Running"}`;
@@ -48,12 +53,12 @@ export function CourtTrackingBanner({
   else if (queued) {
     message =
       position === 1 ? "Next up" : position > 1 ? `Queued (${ordinal(position)})` : "Queued";
-  } else if (!span.mapped) message = "Calibrate this Play Segment first";
-  else message = "Players not tracked for this Play Segment";
+  } else if (needsCalibration) message = "Calibrate this Play Segment first";
+  else message = `${ball ? "Ball" : "Players"} not tracked for this Play Segment`;
 
   const canTrack =
-    segment && span?.mapped && !span.tracked && !running && (!queued || position > 1);
-  const canCalibrate = span && !span.mapped && !running && !queued;
+    segment && span && !needsCalibration && !span.tracked && !running && (!queued || position > 1);
+  const canCalibrate = onCalibrate && needsCalibration && !running && !queued;
 
   return (
     <div className="court-tracking-banner">

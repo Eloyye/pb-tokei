@@ -28,6 +28,20 @@ export const VIEW_LABELS: Record<CameraView, string> = {
   sideline: "Sideline View",
 };
 
+/** Whether two Play Segments cover the same frames in the same Camera View. */
+export function sameSegment(a: PlaySegment, b: PlaySegment): boolean {
+  return (
+    a.start_frame === b.start_frame &&
+    a.end_frame === b.end_frame &&
+    a.camera_view === b.camera_view
+  );
+}
+
+/** A Play Segment's identity as a string, for sets and keys: equal exactly when `sameSegment` is. */
+export function segmentKey(segment: PlaySegment): string {
+  return `${segment.camera_view}:${segment.start_frame}-${segment.end_frame}`;
+}
+
 export function segmentAt(segments: PlaySegment[], frame: number): PlaySegment | undefined {
   return segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
 }

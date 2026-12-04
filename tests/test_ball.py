@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import shutil
+import threading
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -443,15 +444,96 @@ def test_http_tracks_the_ball_on_main_view_play_segments_without_a_calibration(
 
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
         sideline = {"start_frame": 20, "end_frame": 36, "camera_view": "sideline"}
-        refused = client.post(f"{url}/track", json={"task_kind": "ball", "segment": sideline})
+        refused = client.post(f"{url}/track", json={"task_kind": "ball", "segments": [sideline]})
         assert refused.status_code == 422
         assert "Main View" in refused.json()["detail"]
 
         status = client.post(f"{url}/track", json={"task_kind": "ball", "wait": True}).json()
 
-    assert (status["ball_tracked_segments"], status["ball_segments"]) == (1, 1)
+    assert [(s["start_frame"], s["status"]) for s in status["ball_spans"]] == [(0, "done")]
     assert status["tracked_segments"] == 0
     assert len(fake.windows) == 6  # 17 frames: 5 windows from frame 0, then frames 14-16.
+
+
+class _GatedFrameNumberBall(_FrameNumberBall):
+    """Holds every batch of windows until released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        self.started.set()
+        assert self.release.wait(timeout=10)
+        return super().detect_windows(windows)
+
+
+def test_http_tracks_the_listed_play_segments_with_the_playhead_one_first(
+    tmp_path: Path,
+) -> None:
+    db, match_id, _conv = _ball_match(tmp_path)
+    first, middle, last = (PlaySegment(start, start + 9, CameraView.MAIN) for start in (0, 12, 24))
+    sideline = PlaySegment(35, 39, CameraView.SIDELINE)
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(match_id, (first, middle, last, sideline))
+    fake = _GatedFrameNumberBall()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _NoVisionBackend(),
+        ball_backend_factory=lambda _pref: fake,
+    )
+    url = f"/api/matches/{match_id}/player-tracking"
+
+    def body(segment: PlaySegment) -> dict[str, object]:
+        return {
+            "start_frame": segment.start_frame,
+            "end_frame": segment.end_frame,
+            "camera_view": segment.camera_view.value,
+        }
+
+    listed = {"task_kind": "ball", "segments": [body(first), body(last)]}
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        for segments, detail in (
+            ([], "at least one"),
+            ([body(first), {**body(last), "end_frame": 34}], "has changed"),
+            ([body(first), body(sideline)], "Main View"),
+        ):
+            refused = client.post(f"{url}/track", json={"task_kind": "ball", "segments": segments})
+            assert refused.status_code == 422
+            assert detail in refused.json()["detail"]
+        assert client.get(url).json()["queue"] == []
+
+        estimate = client.post(f"{url}/cloud-estimate", json=listed).json()
+        assert (estimate["segment_count"], estimate["frames"]) == (2, 20)
+
+        try:
+            client.post(f"{url}/track", json={**listed, "priority_frame": 30})
+            assert fake.started.wait(timeout=10)
+            status = client.get(url).json()
+            assert [(item["start_frame"], item["status"]) for item in status["queue"]] == [
+                (24, "running"),
+                (0, "queued"),
+            ]
+            assert [(span["start_frame"], span["status"]) for span in status["ball_spans"]] == [
+                (0, "queued"),
+                (12, "pending"),
+                (24, "running"),
+            ]
+        finally:
+            fake.release.set()
+        done = client.post(f"{url}/track", json={**listed, "wait": True}).json()
+
+    assert [(span["start_frame"], span["status"]) for span in done["ball_spans"]] == [
+        (0, "done"),
+        (12, "pending"),
+        (24, "done"),
+    ]
 
 
 def test_cli_track_ball_tracks_main_view_play_segments_and_skips_camera_motion(
