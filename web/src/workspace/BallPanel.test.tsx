@@ -62,19 +62,20 @@ function renderPanel(ballSpans: TrackingSpanOut[]) {
     vi.fn<
       (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void
     >();
-  render(
+  const panel = (status: PlayerTrackingOut | null) => (
     <BallPanel
       matchId="match-1"
-      tracking={tracking(ballSpans)}
+      tracking={status}
       busy={false}
       error={null}
       onTrack={onTrack}
       onCancel={vi.fn<(id: string) => void>()}
       onReorder={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
       onSeek={vi.fn<(frame: number) => void>()}
-    />,
+    />
   );
-  return onTrack;
+  const { rerender } = render(panel(tracking(ballSpans)));
+  return { onTrack, rerender: (status: PlayerTrackingOut | null) => rerender(panel(status)) };
 }
 
 const checkbox = (start: number) =>
@@ -109,7 +110,7 @@ it("offers a checkbox only on rows that can be tracked", () => {
 });
 
 it("tracks the ticked rows in timeline order and clears the selection once queued", () => {
-  const onTrack = renderPanel([
+  const { onTrack } = renderPanel([
     ballSpan(0, "pending"),
     ballSpan(10, "pending"),
     ballSpan(20, "error"),
@@ -135,7 +136,23 @@ it("tracks the ticked rows in timeline order and clears the selection once queue
 });
 
 it("tracks every untracked row with Track all untracked", () => {
-  const onTrack = renderPanel([ballSpan(0, "pending"), ballSpan(10, "done")]);
+  const { onTrack } = renderPanel([ballSpan(0, "pending"), ballSpan(10, "done")]);
   fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
   expect(onTrack.mock.calls[0]?.slice(0, 2)).toEqual([null, "local"]);
+});
+
+it("drops a ticked row from the selection once it leaves the selectable rows", () => {
+  const { rerender } = renderPanel([ballSpan(0, "pending"), ballSpan(10, "pending")]);
+  fireEvent.click(checkbox(0)!);
+  fireEvent.click(checkbox(10)!);
+
+  rerender(tracking([ballSpan(0, "queued"), ballSpan(10, "pending")]));
+  expect(checkbox(0)).toBeNull();
+  expect(trackSelected(1)).toBeTruthy();
+
+  rerender(null); // A save briefly clears the status; the selection survives it.
+  rerender(tracking([ballSpan(0, "error"), ballSpan(10, "pending")]));
+  expect(checkbox(0)!.checked).toBe(false);
+  expect(checkbox(10)!.checked).toBe(true);
+  expect(trackSelected(1)).toBeTruthy();
 });

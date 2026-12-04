@@ -18,7 +18,8 @@ import {
 
 /**
  * Calibrate's Ball tab: ball tracking for the Main View Play Segments the operator ticks, or all
- * untracked ones. The selection lives only here and only holds rows that can still be tracked.
+ * untracked ones. The selection lives only here. Each loaded status drops the rows it can no longer
+ * track, so a row that is queued and comes back untracked returns unticked.
  */
 export function BallPanel({
   matchId,
@@ -42,10 +43,17 @@ export function BallPanel({
 }) {
   const { computeBackend } = useSettings();
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const [prunedFor, setPrunedFor] = useState(tracking);
   const spans = tracking?.ball_spans ?? [];
   const videoReady = tracking !== null && tracking.status !== "no_video";
   const selectable = (span: TrackingSpanOut) => videoReady && untracked(span);
-  const selected = spans.filter((span) => selectable(span) && picked.has(segmentKey(span)));
+  // A null status is a reload in flight, so only a loaded one prunes the selection.
+  if (tracking !== null && tracking !== prunedFor) {
+    setPrunedFor(tracking);
+    const keep = new Set(spans.filter(selectable).map(segmentKey));
+    setPicked((current) => new Set([...current].filter((key) => keep.has(key))));
+  }
+  const selected = spans.filter((span) => picked.has(segmentKey(span)));
   const tracked = spans.filter((span) => span.tracked).length;
   const runningHere = spans.some((span) => span.status === "running" && span.backend !== "cloud");
   const onBackend = ON_BACKEND[computeBackend];
