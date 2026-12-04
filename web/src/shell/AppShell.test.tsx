@@ -7,7 +7,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, updateSettings, useSettings } from "../lib/settings";
 import { AppShell } from "./AppShell";
@@ -25,6 +25,7 @@ vi.mock("../api/client", async (importOriginal) => {
     getMatch: vi.fn<typeof actual.getMatch>(),
     saveCloudStorage: vi.fn<typeof actual.saveCloudStorage>(),
     removeCloudStorage: vi.fn<typeof actual.removeCloudStorage>(),
+    saveCloudGuardrails: vi.fn<typeof actual.saveCloudGuardrails>(),
     getCloudGpu: vi.fn<typeof actual.getCloudGpu>().mockResolvedValue({
       modal_profile: null,
       storage_ready: false,
@@ -38,7 +39,14 @@ vi.mock("../api/client", async (importOriginal) => {
   };
 });
 
-import { getCloudStorage, getRallyLog, removeCloudStorage, saveCloudStorage } from "../api/client";
+import {
+  getCloudGpu,
+  getCloudStorage,
+  getRallyLog,
+  removeCloudStorage,
+  saveCloudGuardrails,
+  saveCloudStorage,
+} from "../api/client";
 
 afterEach(() => {
   cleanup();
@@ -317,6 +325,7 @@ describe("AppShell", () => {
       "Could not verify access to the R2 bucket.",
     );
     expect(secret.value).toBe("secret-key");
+    expect(dialog.getByRole("tab", { name: "Cloud storage (unsaved changes)" })).toBeTruthy();
 
     fireEvent.click(dialog.getByRole("button", { name: "Check and save" }));
     await dialog.findByText("Bucket reached and credentials saved.");
@@ -328,6 +337,9 @@ describe("AppShell", () => {
     });
     expect(access.value).toBe("");
     expect(secret.value).toBe("");
+    await waitFor(() =>
+      expect(dialog.getByRole("tab", { name: "Cloud storage" }).textContent).toBe("Cloud storage"),
+    );
     expect(localStorage.getItem("pb-tokei:settings") ?? "").not.toContain("secret-key");
 
     vi.mocked(getCloudStorage).mockResolvedValueOnce({ source: "saved", bucket: "match-footage" });
@@ -403,6 +415,79 @@ describe("AppShell", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Data" }));
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
     expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Data");
+  });
+
+  it("keeps unsaved Cloud storage values from closing on a backdrop press, and shows where they are", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    renderShell();
+    const settings = await screen.findByRole("button", { name: "Settings" });
+
+    fireEvent.click(settings);
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud storage" }));
+    const account = screen.getByRole("textbox", { name: "Cloudflare account ID" });
+    fireEvent.input(account, { target: { value: "draft-account" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(screen.getByRole("tab", { name: "Cloud storage (unsaved changes)" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Appearance" })).toBeTruthy();
+
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.pointerDown(dialog);
+    fireEvent.click(dialog);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
+      "Cloud storage (unsaved changes)",
+    );
+    const form = account.closest("form");
+    expect(form?.hasAttribute("data-unsaved-flash")).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Cloudflare account ID" })).toBe(
+      account,
+    );
+    expect((account as HTMLInputElement).value).toBe("draft-account");
+    await waitFor(() => expect(form?.hasAttribute("data-unsaved-flash")).toBe(false), {
+      timeout: 2000,
+    });
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+
+    fireEvent.click(settings);
+    const reopened = screen.getByRole("textbox", { name: "Cloudflare account ID" });
+    fireEvent.input(reopened, { target: { value: "typo" } });
+    fireEvent.input(reopened, { target: { value: "" } });
+    expect(screen.getByRole("tab", { name: "Cloud storage" })).toBeTruthy();
+    const dialogAgain = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.pointerDown(dialogAgain);
+    fireEvent.click(dialogAgain);
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("counts an edited spend limit as unsaved until it is saved", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
+    const gpu = await vi.mocked(getCloudGpu)();
+    vi.mocked(saveCloudGuardrails).mockResolvedValueOnce({ ...gpu, max_batch_cost_usd: 5 });
+    renderShell();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud GPU" }));
+    const limit = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Per-batch spending limit (USD)",
+    });
+    await waitFor(() => expect(limit.value).toBe("2"));
+    fireEvent.change(limit, { target: { value: "5" } });
+    expect(screen.getByRole("tab", { name: "Cloud GPU (unsaved changes)" })).toBeTruthy();
+
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.pointerDown(dialog);
+    fireEvent.click(dialog);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(limit.closest("form")?.hasAttribute("data-unsaved-flash")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+    await screen.findByText("Per-batch limit saved ($5.00).");
+    expect(screen.getByRole("tab", { name: "Cloud GPU" })).toBeTruthy();
+    fireEvent.pointerDown(dialog);
+    fireEvent.click(dialog);
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
   });
 
   it("closes the shortcut sheet when a press starts and ends on the backdrop", async () => {

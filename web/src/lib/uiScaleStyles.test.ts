@@ -41,6 +41,8 @@ const ALLOWED_HAIRLINE_GEOMETRY = new Set([
   ".report-rate-tick|width",
   ".home-visually-hidden|width",
   ".home-visually-hidden|height",
+  ".visually-hidden|width",
+  ".visually-hidden|height",
   ".report-segment-label|width",
   ".report-segment-label|height",
 ]);

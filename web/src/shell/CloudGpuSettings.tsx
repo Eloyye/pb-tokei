@@ -17,6 +17,7 @@ import {
   MIN_MAX_BATCH_COST_USD,
   parseMaxBatchCostUsd,
 } from "../lib/cloudCost";
+import { useUnsavedForm } from "./settings";
 
 const CLOUD_GPU_QUERY = ["cloud-gpu"];
 const CLOUD_WORKER_QUERY = ["cloud-gpu", "worker"];
@@ -41,6 +42,7 @@ function SecretForm({
   working: string;
   save: (values: Record<string, string>) => Promise<string>;
 }) {
+  const unsavedFormRef = useUnsavedForm();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
 
@@ -67,7 +69,12 @@ function SecretForm({
   };
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)} method="post" autoComplete="off">
+    <form
+      ref={unsavedFormRef}
+      onSubmit={(event) => void onSubmit(event)}
+      method="post"
+      autoComplete="off"
+    >
       <fieldset className="settings-cloud-fields" aria-label={label} disabled={busy}>
         {fields.map((field) => (
           <label key={field.name}>
@@ -166,6 +173,9 @@ export function CloudGpuSettings() {
       : serverLimit !== undefined
         ? String(serverLimit)
         : "";
+  const limitFormRef = useUnsavedForm(
+    limitValue !== (serverLimit !== undefined ? String(serverLimit) : ""),
+  );
   const deploy = gpu.data?.deploy;
   const deploying = deploy?.state === "running";
 
@@ -361,6 +371,7 @@ export function CloudGpuSettings() {
       <div className="settings-gpu-guardrails">
         <h4>Spending guardrails</h4>
         <form
+          ref={limitFormRef}
           onSubmit={(event) => void saveLimit(event)}
           method="post"
           autoComplete="off"

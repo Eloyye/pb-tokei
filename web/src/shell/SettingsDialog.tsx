@@ -1,11 +1,23 @@
-import { type ComponentType, type KeyboardEvent, type RefObject, useEffect } from "react";
+import {
+  type ComponentType,
+  type KeyboardEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
 import { resetLayout } from "../lib/settings";
 import { AccessibilitySettings } from "./AccessibilitySettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { useBackdropClick } from "./backdropClick";
 import { CloudGpuSettings } from "./CloudGpuSettings";
 import { CloudStorageSettings } from "./CloudStorageSettings";
-import { SETTINGS_SECTIONS, type SettingsSectionId } from "./settings";
+import {
+  SETTINGS_SECTIONS,
+  SettingsPaneContext,
+  type SettingsSectionId,
+  type UnsavedForm,
+} from "./settings";
 
 function DataSettings() {
   return (
@@ -39,6 +51,11 @@ const MENU_KEYS: Partial<Record<string, (index: number) => number>> = {
   End: () => LAST,
 };
 
+const inDocumentOrder = (a: UnsavedForm, b: UnsavedForm) =>
+  a.form.compareDocumentPosition(b.form) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+
+const FLASH_MS = 1000;
+
 const tabId = (section: SettingsSectionId) => `settings-tab-${section}`;
 const paneId = (section: SettingsSectionId) => `settings-pane-${section}`;
 
@@ -58,11 +75,42 @@ export function SettingsDialog({
     if (dialog && !dialog.open) dialog.showModal();
   }, [dialogRef]);
 
+  const [unsavedForms, setUnsavedForms] = useState<ReadonlyMap<string, UnsavedForm>>(
+    () => new Map(),
+  );
+  const reportUnsaved = useCallback((key: string, unsaved: UnsavedForm | null) => {
+    setUnsavedForms((forms) => {
+      const next = new Map(forms);
+      if (unsaved) next.set(key, unsaved);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const unsavedSections = new Set(Array.from(unsavedForms.values(), (form) => form.section));
+
+  const [flashing, setFlashing] = useState<HTMLFormElement | null>(null);
+  useEffect(() => {
+    if (!flashing) return;
+    flashing.setAttribute("data-unsaved-flash", "");
+    flashing.scrollIntoView({ block: "nearest" });
+    const timer = setTimeout(() => setFlashing(null), FLASH_MS);
+    return () => {
+      clearTimeout(timer);
+      flashing.removeAttribute("data-unsaved-flash");
+    };
+  }, [flashing]);
+
   const close = () => {
     dialogRef.current?.close();
     onClose();
   };
-  const backdrop = useBackdropClick(close);
+  // Panes render in menu order, so the first unsaved form in the page is in the first section.
+  const backdrop = useBackdropClick(() => {
+    const [first] = Array.from(unsavedForms.values()).toSorted(inDocumentOrder);
+    if (!first) return close();
+    onSectionChange(first.section);
+    setFlashing(first.form);
+  });
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     const move = MENU_KEYS[event.key];
@@ -117,6 +165,11 @@ export function SettingsDialog({
               onKeyDown={onMenuKeyDown}
             >
               {label}
+              {unsavedSections.has(id) && (
+                <span className="settings-unsaved-dot">
+                  <span className="visually-hidden"> (unsaved changes)</span>
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -131,7 +184,9 @@ export function SettingsDialog({
               className="settings-pane"
               hidden={id !== section}
             >
-              <Content />
+              <SettingsPaneContext.Provider value={{ section: id, report: reportUnsaved }}>
+                <Content />
+              </SettingsPaneContext.Provider>
             </div>
           );
         })}
