@@ -44,6 +44,7 @@ from pb_tokei.player_vision import (
     RawDetection,
 )
 from pb_tokei.state import state_dir
+from pb_tokei.vision_tasks.ball import BALL_WEIGHTS, DEFAULT_BALL_MODEL_ID, weights_path
 from pb_tokei.vision_tasks.platform import JobRunMetrics, JobState
 from pb_tokei.vision_tasks.player_layer1 import SegmentDetections
 from pb_tokei.vision_tasks.request import TaskKind
@@ -497,6 +498,14 @@ def test_version_tag_names_each_kind_and_hashes_the_models() -> None:
 
 def test_worker_bakes_the_models_this_app_uses() -> None:
     assert modal_worker._MODEL_IDS == (DEFAULT_DETECTOR_MODEL_ID, DEFAULT_POSE_MODEL_ID)
+    weights = BALL_WEIGHTS[DEFAULT_BALL_MODEL_ID]
+    assert (
+        weights.url,
+        weights.sha256,
+    ) == (modal_worker._BALL_WEIGHTS_URL, modal_worker._BALL_WEIGHTS_SHA256)
+    assert Path(modal_worker._BALL_WEIGHTS_PATH) == weights_path(
+        weights, Path(modal_worker._MODEL_DIR)
+    )
     assert (modal_worker.APP_NAME, modal_worker.WORKER_SECRET) == (
         modal_client.APP_NAME,
         modal_client.WORKER_SECRET,
