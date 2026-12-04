@@ -2,7 +2,7 @@
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import html from "../../index.html?raw";
-import { DEFAULT_SETTINGS, SETTINGS_KEY } from "./settings";
+import { DEFAULT_SETTINGS, SETTINGS_KEY, UI_SCALE_OPTIONS } from "./settings";
 
 function initialAppearance(getItem: Storage["getItem"], systemLight: boolean) {
   const page = new DOMParser().parseFromString(html, "text/html");
@@ -53,15 +53,18 @@ it("applies a stored palette before mounting", () => {
   ]);
 });
 
-it.each([90, 110, 125, 150] as const)("applies stored uiScale %s before mounting", (uiScale) => {
-  const stored = JSON.stringify({ ...DEFAULT_SETTINGS, uiScale });
-  expect(initialAppearance(() => stored, false)).toEqual([
-    "dark",
-    "dark",
-    "default",
-    `${uiScale}%`,
-  ]);
-});
+it.each(UI_SCALE_OPTIONS.filter((scale) => scale !== 100))(
+  "applies stored uiScale %s before mounting",
+  (uiScale) => {
+    const stored = JSON.stringify({ ...DEFAULT_SETTINGS, uiScale });
+    expect(initialAppearance(() => stored, false)).toEqual([
+      "dark",
+      "dark",
+      "default",
+      `${uiScale}%`,
+    ]);
+  },
+);
 
 it.each([100, 80, 120, 200, "125", null, undefined, true])(
   "leaves root font-size empty before mounting for uiScale %j",
