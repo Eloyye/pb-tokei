@@ -450,11 +450,6 @@ def ensure_weights(
     return target
 
 
-def fetch_default_weights() -> Path:
-    """Downloads the default ball model's weights into the model cache, for the cloud image."""
-    return ensure_weights(BALL_WEIGHTS[DEFAULT_BALL_MODEL_ID], default_model_cache_dir())
-
-
 def load_checkpoint(net: nn.Module, path: Path, device: str) -> None:
     """Loads a WASB-SBDT checkpoint's `model_state_dict` into `net`, strictly."""
     import torch
