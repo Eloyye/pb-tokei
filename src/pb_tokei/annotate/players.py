@@ -289,7 +289,7 @@ class _TrackingItem:
     job: SavedCloudJob | None = None
     """The submitted cloud job, once there is one."""
     stopped: bool = False
-    """A Rally Log switch stopped polling this item's job without cancelling it."""
+    """The Rally Log is closing. Any submitted job stays saved for the next server."""
     cancel: threading.Event = field(default_factory=threading.Event)
     interrupt: threading.Event = field(default_factory=threading.Event)
     """Interrupts a cloud upload or wakes a waiting poll on cancel or stop."""

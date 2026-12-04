@@ -202,7 +202,11 @@ class CloudJobLog:
 
 class CloudWork(Protocol):
     """What the dispatcher reads and sets on one cloud queue item. `job` and `phase` change only
-    under the queue's lock, so its status reads see them consistently."""
+    under the queue's lock, so its status reads see them consistently.
+
+    `cancel` requests cancellation of the job. `interrupt` ends an upload or wakes a poll
+    during cancellation or shutdown.
+    """
 
     match_id: MatchId
     video_path: Path
@@ -305,10 +309,10 @@ class CloudDispatcher:
             self._worker_check = None
 
     def run(self, item: CloudWork) -> CloudItemResult:
-        """Takes one item through upload, submit, poll and fetch. Returns the payload to cache
-        (or None if already cached or cancelled before submitting) and any measured GPU run.
+        """Uploads, submits, polls, and fetches one item. Returns any measured GPU run and the
+        payload to cache. The payload can be absent if already cached or interrupted early.
 
-        Raises `CloudStoppedError` when polling stops for a Rally Log switch, and
+        Raises `CloudStoppedError` when shutdown stops submission or polling, and
         `CloudCancelError` when a cancel was not confirmed.
         """
         if item.job is None and item.interrupt.is_set():

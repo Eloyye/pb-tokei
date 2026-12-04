@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -399,48 +400,93 @@ def test_close_keeps_a_cloud_job_being_recorded_for_restart(
         paused.set()
         assert release.wait(timeout=10)
 
-    if stage == "submit":
-        submit = h.platform.submit
+    with monkeypatch.context() as gates:
+        if stage == "submit":
+            submit = h.platform.submit
 
-        def submit_then_pause(request: VisionTaskRequest, video_key: str) -> str:
-            job_id = submit(request, video_key)
-            pause()
-            return job_id
+            def submit_then_pause(request: VisionTaskRequest, video_key: str) -> str:
+                job_id = submit(request, video_key)
+                pause()
+                return job_id
 
-        monkeypatch.setattr(h.platform, "submit", submit_then_pause)
-    else:
-        add = CloudJobLog.add
-
-        def save_then_pause(log: CloudJobLog, job: SavedCloudJob) -> None:
-            add(log, job)
-            pause()
-
-        monkeypatch.setattr(CloudJobLog, "add", save_then_pause)
-
-    closer = threading.Thread(target=h.service.close)
-    try:
-        h.track(h.segments[:1])
-        assert paused.wait(timeout=5)
-        h.platform.advance()
-
-        h.uploads.hold = True
-        h.track(h.segments[1:2])
-        wait_for(lambda: len(h.uploads.started) == 2)
-
-        closer.start()
-        assert h.uploads.interrupted.wait(timeout=5)
-    finally:
-        release.set()
-        if closer.ident is None:
-            h.service.close()
+            gates.setattr(h.platform, "submit", submit_then_pause)
         else:
-            closer.join(timeout=5)
+            add = CloudJobLog.add
+
+            def save_then_pause(log: CloudJobLog, job: SavedCloudJob) -> None:
+                add(log, job)
+                pause()
+
+            gates.setattr(CloudJobLog, "add", save_then_pause)
+
+        closer = threading.Thread(target=h.service.close)
+        try:
+            h.track(h.segments[:1])
+            assert paused.wait(timeout=5)
+            h.platform.advance()
+
+            h.uploads.hold = True
+            h.track(h.segments[1:2])
+            wait_for(lambda: len(h.uploads.started) == 2)
+
+            closer.start()
+            assert h.uploads.interrupted.wait(timeout=5)
+        finally:
+            release.set()
+            if closer.ident is None:
+                h.service.close()
+            else:
+                closer.join(timeout=5)
 
     assert not closer.is_alive()
     assert h.platform.submitted == 1
     assert h.platform.cancelled == []
     assert h.platform.state("job-1") is JobState.RUNNING
     assert h.saved_jobs() == ["job-1"]
+
+    h.uploads.hold = False
+    h.service = h.new_service()
+    try:
+        h.finish_jobs(h.track(h.segments[:2]))
+        assert h.platform.submitted == 2
+        assert all(h.tracked(segment) for segment in h.segments[:2])
+        assert h.saved_jobs() == []
+    finally:
+        h.service.close()
+
+
+def test_close_prevents_submission_after_upload(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    uploaded = threading.Event()
+    interrupted = threading.Event()
+
+    def upload_until_close(
+        store: ObjectStore,
+        video: Path,
+        start_frame: int,
+        end_frame: int,
+        clips_dir: Path,
+        *,
+        cancel: threading.Event | None = None,
+    ) -> FootageClip:
+        clip = h.uploads(store, video, start_frame, end_frame, clips_dir, cancel=cancel)
+        uploaded.set()
+        if cancel is not None and cancel.wait(timeout=5):
+            interrupted.set()
+        return clip
+
+    h.services = replace(h.services, upload=upload_until_close)
+    (done,) = h.track(h.segments[:1])
+    try:
+        assert uploaded.wait(timeout=5)
+    finally:
+        h.service.close()
+
+    assert interrupted.is_set()
+    assert done.is_set()
+    assert h.platform.submitted == 0
+    assert h.saved_jobs() == []
+    assert h.spans()[0] == ("cancelled", None)
 
 
 def test_restart_after_a_lost_poll_resumes_from_the_saved_job(tmp_path: Path) -> None:
