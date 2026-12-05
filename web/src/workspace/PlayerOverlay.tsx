@@ -1,4 +1,11 @@
-import { type MouseEvent, type PointerEvent, type RefObject, useMemo, useState } from "react";
+import {
+  type MouseEvent,
+  type PointerEvent,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import type {
   FrameDetectionOut,
   MatchPlayer,
@@ -15,22 +22,32 @@ type BoxCommand =
   | { kind: "choosePlayer" | "back" }
   | { kind: "assign" | "unassign" | "move"; playerId: string };
 
-type BoxInteraction =
-  | {
-      kind: "menu";
-      source: PlayerTrackingFrameOut;
-      detection: FrameDetectionOut;
-      point: Point | null;
-      trigger: HTMLElement;
-      position: Point;
-      choosingPlayer: boolean;
-    }
+type BoxMenu = {
+  kind: "menu";
+  trackingSnapshot: PlayerTrackingFrameOut;
+  detection: FrameDetectionOut;
+  point: Point | null;
+  trigger: HTMLElement;
+  position: Point;
+  choosingPlayer: boolean;
+};
+
+type OverlayInteraction =
+  | BoxMenu
   | {
       kind: "move";
-      source: PlayerTrackingFrameOut;
+      trackingSnapshot: PlayerTrackingFrameOut;
       playerId: string;
       at: Point;
       pointerId: number | null;
+    }
+  | {
+      kind: "drag";
+      playerId: string;
+      at: Point;
+      pointerId: number;
+      from: Point;
+      alreadySelected: boolean;
     };
 
 export interface MonitorLanding {
@@ -98,31 +115,38 @@ export function PlayerOverlay({
   onBackgroundClick?: () => void;
 }) {
   const rect = usePictureRect(videoRef);
-  const [drag, setDrag] = useState<{
-    pointerId: number;
-    playerId: string;
-    from: Point;
-    at: Point;
-    moved: boolean;
-    alreadySelected: boolean;
-  } | null>(null);
-  const [interaction, setInteraction] = useState<BoxInteraction | null>(null);
+  const [interaction, setInteraction] = useState<OverlayInteraction | null>(null);
   // Kept: without it the compiler treats these Maps as mutable up to their last read and merges
   // the JSX below into one cache block, so every frame rebuilds all of it.
   const initials = useMemo(() => playerInitialsMap(players), [players]);
   const playerById = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
 
+  const trackingSnapshotChanged =
+    interaction && interaction.kind !== "drag" && interaction.trackingSnapshot !== frameData;
   const activeInteraction =
-    editable && showPlayers && interaction?.source === frameData ? interaction : null;
+    editable && showPlayers && !trackingSnapshotChanged ? interaction : null;
   if (interaction !== activeInteraction) setInteraction(activeInteraction);
+
+  const placingFeet = activeInteraction?.kind === "move";
+  useEffect(() => {
+    if (!placingFeet) return;
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setInteraction(null);
+    };
+    window.addEventListener("keydown", cancelOnEscape, true);
+    return () => window.removeEventListener("keydown", cancelOnEscape, true);
+  }, [placingFeet]);
 
   if (!rect) return null;
 
   const detections = showPlayers ? (frameData?.detections ?? []) : [];
   const trackedPlayers = showPlayers ? (frameData?.players ?? []) : [];
   const menu = activeInteraction?.kind === "menu" ? activeInteraction : null;
-  const move = activeInteraction?.kind === "move" ? activeInteraction : null;
-  const moving = move ?? drag;
+  const moving = activeInteraction?.kind === "menu" ? null : activeInteraction;
+  const move = moving?.kind === "move" ? moving : null;
   const assignedForMenu = menu?.detection.player_id
     ? playerById.get(menu.detection.player_id)
     : undefined;
@@ -138,7 +162,7 @@ export function PlayerOverlay({
     onOpenBoxMenu?.();
     setInteraction({
       kind: "menu",
-      source: frameData,
+      trackingSnapshot: frameData,
       detection,
       point,
       trigger,
@@ -147,41 +171,37 @@ export function PlayerOverlay({
     });
   };
 
-  const menuItems: MenuItem<BoxCommand>[] = menu?.choosingPlayer
-    ? [
-        ...players.map((player) => ({
-          label: player.name,
-          command: { kind: "assign" as const, playerId: player.id },
-        })),
-        { label: "Back", command: { kind: "back" } },
-      ]
-    : menu
-      ? [
-          {
-            label: "Assign to…",
-            command: { kind: "choosePlayer" },
-            disabledReason: menu.point ? undefined : "This box is covered by another detection",
-          },
-        ]
-      : [];
-  if (menu && !menu.choosingPlayer && assignedForMenu) {
-    const playerId = assignedForMenu.id;
-    menuItems.push(
-      {
-        label: "Unassign",
-        command: { kind: "unassign", playerId },
-        disabledReason:
-          onUnassignPlayer &&
-          anchors?.some((a) => a.frame === menu.source.frame && a.player_id === playerId)
-            ? undefined
-            : "No anchor on this frame",
-      },
-      {
-        label: "Move feet…",
-        command: { kind: "move", playerId },
-      },
-    );
-  }
+  const runBoxCommand = (command: BoxCommand) => {
+    if (!menu) return;
+    if (command.kind === "choosePlayer" || command.kind === "back") {
+      setInteraction({ ...menu, choosingPlayer: command.kind === "choosePlayer" });
+      return;
+    }
+    menu.trigger.focus({ preventScroll: true });
+    setInteraction(null);
+    switch (command.kind) {
+      case "assign":
+        if (menu.point) onAssignDetection(command.playerId, menu.point, menu.detection);
+        break;
+      case "unassign":
+        onUnassignPlayer?.(menu.trackingSnapshot.frame, command.playerId);
+        break;
+      case "move": {
+        const tracked = trackedPlayers.find((tp) => tp.player_id === command.playerId);
+        const at =
+          tracked?.image_x != null && tracked.image_y != null
+            ? { x: tracked.image_x, y: tracked.image_y }
+            : { x: menu.detection.foot_x, y: menu.detection.foot_y };
+        setInteraction({
+          kind: "move",
+          trackingSnapshot: menu.trackingSnapshot,
+          playerId: command.playerId,
+          at,
+          pointerId: null,
+        });
+      }
+    }
+  };
   const selectedTracked = trackedPlayers.find((p) => p.player_id === selectedPlayerId);
   // In Annotate (`clickEmptyPlaces === false`), only treat an empty-court click as placement when
   // tracking has loaded and the explicitly selected Player is Unknown on this frame; otherwise a
@@ -194,9 +214,7 @@ export function PlayerOverlay({
     (clickEmptyPlaces || selectedKnownUnknown);
 
   const cancelDrag = (event: PointerEvent) => {
-    if (moving?.pointerId !== event.pointerId) return;
-    if (move) setInteraction(null);
-    else setDrag(null);
+    if (moving?.pointerId === event.pointerId) setInteraction(null);
   };
 
   return (
@@ -204,14 +222,18 @@ export function PlayerOverlay({
       <div
         className={`player-layer ${move ? "moving-feet" : allowEmptyPlacement ? "placing" : onSetLanding && landingMapped ? "landing-click" : ""}`}
         style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
+        onBlur={(event) => {
+          if (move?.pointerId === null && !event.currentTarget.contains(event.relatedTarget)) {
+            setInteraction(null);
+          }
+        }}
         onPointerMove={(event) => {
           if (!moving || (moving.pointerId !== null && moving.pointerId !== event.pointerId))
             return;
+          if (moving.kind === "drag" && !event.currentTarget.hasPointerCapture?.(event.pointerId))
+            return;
           const at = fraction(event.currentTarget, event.clientX, event.clientY);
-          if (move) setInteraction({ ...move, at });
-          else if (drag && event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-            setDrag({ ...drag, at, moved: true });
-          }
+          setInteraction({ ...moving, at });
         }}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
@@ -254,25 +276,22 @@ export function PlayerOverlay({
           onBackgroundClick?.();
         }}
         onPointerUp={(event) => {
-          if (moving?.pointerId !== event.pointerId || (move && event.button !== 0)) return;
+          if (!moving || moving.pointerId !== event.pointerId || (move && event.button !== 0))
+            return;
           if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
             event.currentTarget.releasePointerCapture(event.pointerId);
           }
-          if (move) {
-            setInteraction(null);
+          setInteraction(null);
+          if (moving.kind === "move") {
             onMovePlayer(
-              move.playerId,
+              moving.playerId,
               fraction(event.currentTarget, event.clientX, event.clientY),
             );
-            return;
-          }
-          if (!drag) return;
-          if (drag.moved && (drag.at.x !== drag.from.x || drag.at.y !== drag.from.y)) {
-            onMovePlayer(drag.playerId, drag.at);
-          } else if (drag.alreadySelected) {
+          } else if (moving.at.x !== moving.from.x || moving.at.y !== moving.from.y) {
+            onMovePlayer(moving.playerId, moving.at);
+          } else if (moving.alreadySelected) {
             onDeselectPlayer?.();
           }
-          setDrag(null);
         }}
         onPointerCancel={cancelDrag}
         onLostPointerCapture={cancelDrag}
@@ -302,7 +321,6 @@ export function PlayerOverlay({
                 }}
                 aria-label={editable ? label : undefined}
                 aria-haspopup={editable ? "menu" : undefined}
-                onBlur={move ? () => setInteraction(null) : undefined}
                 onContextMenu={
                   editable
                     ? (event) => {
@@ -319,11 +337,6 @@ export function PlayerOverlay({
                 onKeyDown={
                   editable
                     ? (event) => {
-                        if (move && event.key === "Escape") {
-                          event.preventDefault();
-                          setInteraction(null);
-                          return;
-                        }
                         if (
                           event.key === "ContextMenu" ||
                           (event.shiftKey && event.key === "F10") ||
@@ -405,12 +418,12 @@ export function PlayerOverlay({
                 }
                 event.currentTarget.parentElement?.setPointerCapture?.(event.pointerId);
                 const from = { x: ix, y: iy };
-                setDrag({
+                setInteraction({
+                  kind: "drag",
                   pointerId: event.pointerId,
                   playerId: player.id,
                   from,
                   at: from,
-                  moved: false,
                   alreadySelected: isSelected,
                 });
               }}
@@ -426,7 +439,12 @@ export function PlayerOverlay({
           key={menu.choosingPlayer ? "choose-player" : "box-actions"}
           label={menu.choosingPlayer ? "Assign to" : "Player box actions"}
           position={menu.position}
-          items={menuItems}
+          items={boxMenuItems(
+            menu,
+            players,
+            assignedForMenu?.id,
+            onUnassignPlayer ? anchors : undefined,
+          )}
           onClose={() => setInteraction(null)}
           onKeyDown={(event) => {
             event.stopPropagation();
@@ -436,37 +454,47 @@ export function PlayerOverlay({
               setInteraction(null);
             }
           }}
-          onRun={(command) => {
-            if (command.kind === "choosePlayer" || command.kind === "back") {
-              setInteraction({ ...menu, choosingPlayer: command.kind === "choosePlayer" });
-              return;
-            }
-            menu.trigger.focus({ preventScroll: true });
-            setInteraction(null);
-            if (command.kind === "assign" && menu.point) {
-              onAssignDetection(command.playerId, menu.point, menu.detection);
-            }
-            if (command.kind === "unassign")
-              onUnassignPlayer?.(menu.source.frame, command.playerId);
-            if (command.kind === "move") {
-              const tracked = trackedPlayers.find((tp) => tp.player_id === command.playerId);
-              const at =
-                tracked?.image_x != null && tracked.image_y != null
-                  ? { x: tracked.image_x, y: tracked.image_y }
-                  : { x: menu.detection.foot_x, y: menu.detection.foot_y };
-              setInteraction({
-                kind: "move",
-                source: menu.source,
-                playerId: command.playerId,
-                at,
-                pointerId: null,
-              });
-            }
-          }}
+          onRun={runBoxCommand}
         />
       )}
     </>
   );
+}
+
+function boxMenuItems(
+  menu: BoxMenu,
+  players: readonly MatchPlayer[],
+  assignedPlayerId?: string,
+  anchors?: readonly PlayerAnchor[],
+): MenuItem<BoxCommand>[] {
+  if (menu.choosingPlayer) {
+    return [
+      ...players.map((player) => ({
+        label: player.name,
+        command: { kind: "assign" as const, playerId: player.id },
+      })),
+      { label: "Back", command: { kind: "back" } },
+    ];
+  }
+  const assign: MenuItem<BoxCommand> = {
+    label: "Assign to…",
+    command: { kind: "choosePlayer" },
+    disabledReason: menu.point ? undefined : "This box is covered by another detection",
+  };
+  if (!assignedPlayerId) return [assign];
+  const hasAnchor = anchors?.some(
+    (anchor) =>
+      anchor.frame === menu.trackingSnapshot.frame && anchor.player_id === assignedPlayerId,
+  );
+  return [
+    assign,
+    {
+      label: "Unassign",
+      command: { kind: "unassign", playerId: assignedPlayerId },
+      disabledReason: hasAnchor ? undefined : "No anchor on this frame",
+    },
+    { label: "Move feet…", command: { kind: "move", playerId: assignedPlayerId } },
+  ];
 }
 
 function detectionArea(det: FrameDetectionOut): number {

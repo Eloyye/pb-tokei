@@ -2121,15 +2121,16 @@ describe("Monitor Player box actions", () => {
   }
 
   it.each(["calibrate", "annotate"] as const)(
-    "shows box details and assigns the Player chosen in the menu in %s",
+    "assigns the Player chosen in the menu in %s",
     async (workspace) => {
       apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart(null));
       const { container } = renderWorkspace(workspace);
       if (workspace === "calibrate") fireEvent.click(screen.getByRole("tab", { name: "Players" }));
       const box = await screen.findByRole("button", { name: "Unassigned (Unknown)" });
       mockLayerRect(container.querySelector<HTMLElement>(".player-layer")!);
-      fireEvent.mouseOver(box);
-      expect(screen.getByText("Unassigned (Unknown)")).toBeTruthy();
+      expect(within(box).getByRole("tooltip", { hidden: true }).textContent).toBe(
+        "Unassigned (Unknown)",
+      );
 
       const click = { button: 2, clientX: 300, clientY: 250 };
       fireEvent.pointerDown(box, { ...click, pointerId: 1 });
@@ -2193,6 +2194,66 @@ describe("Monitor Player box actions", () => {
     expect(document.activeElement).toBe(box);
   });
 
+  it("uses an uncovered point when assigning an overlapping box from the keyboard", async () => {
+    const tracking = trackingAtStart("a1");
+    const smaller = { ...detection, x1: 0.29, x2: 0.31, player_id: null };
+    tracking.frames[0]!.detections.push(smaller);
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(tracking);
+    renderAnnotateWorkspace();
+    const box = await screen.findByRole("button", { name: "Anna Bright (Observed)" });
+    box.focus();
+    fireEvent.keyDown(box, { key: "ContextMenu" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Assign to…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Dan Kim" }));
+
+    await waitFor(() => expect(apiMocks.replacePlayerAnchors).toHaveBeenCalledOnce());
+    const [anchor] = apiMocks.replacePlayerAnchors.mock.calls[0]![1];
+    expect(anchor).toMatchObject({ frame: 0, player_id: "b2", kind: "identity" });
+    expect(anchor!.image_x).toBeGreaterThan(detection.x1);
+    expect(anchor!.image_x).toBeLessThan(detection.x2);
+    expect(anchor!.image_y).toBeGreaterThan(detection.y1);
+    expect(anchor!.image_y).toBeLessThan(detection.y2);
+    expect(anchor!.image_x < smaller.x1 || anchor!.image_x > smaller.x2).toBe(true);
+  });
+
+  it("disables assignment by keyboard when smaller boxes cover the entire target", async () => {
+    const tracking = trackingAtStart("a1");
+    tracking.frames[0]!.detections.push(
+      { ...detection, x2: 0.31, player_id: null },
+      { ...detection, x1: 0.29, player_id: null },
+    );
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(tracking);
+    renderAnnotateWorkspace();
+    const box = await screen.findByRole("button", { name: "Anna Bright (Observed)" });
+    box.focus();
+    fireEvent.keyDown(box, { key: "ContextMenu" });
+    const assign = screen.getByRole("menuitem", { name: "Assign to…" });
+    expect(assign.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(assign);
+    expect(screen.queryByRole("menu", { name: "Assign to" })).toBeNull();
+    expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
+  });
+
+  it.each(["Enter", " "])(
+    "opens by keyboard activation with %j and returns from Assign to",
+    async (key) => {
+      apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart(null));
+      renderAnnotateWorkspace();
+      const box = await screen.findByRole("button", { name: "Unassigned (Unknown)" });
+      fireEvent.click(box, { detail: 1 });
+      expect(screen.queryByRole("menu")).toBeNull();
+
+      box.focus();
+      fireEvent.keyDown(box, { key, repeat: true });
+      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.keyDown(box, { key });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Assign to…" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Back" }));
+      expect(screen.getByRole("menu", { name: "Player box actions" })).toBeTruthy();
+      expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
+    },
+  );
+
   it("saves the moved foot dot as a position anchor only after the drop", async () => {
     apiMocks.getPlayerAnchors.mockResolvedValue([identityAnchor]);
     apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart("a1"));
@@ -2201,10 +2262,16 @@ describe("Monitor Player box actions", () => {
     const layer = container.querySelector<HTMLElement>(".player-layer")!;
     mockLayerRect(layer);
     box.focus();
-    fireEvent.keyDown(box, { key: "F10", shiftKey: true });
-    const actions = within(screen.getByRole("menu", { name: "Player box actions" }));
-    fireEvent.click(actions.getByRole("menuitem", { name: "Move feet…" }));
+    const startMove = () => {
+      fireEvent.keyDown(box, { key: "F10", shiftKey: true });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Move feet…" }));
+    };
+    startMove();
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.queryByText("Click to place feet. Esc to cancel.")).toBeNull();
+    expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
 
+    startMove();
     fireEvent.pointerMove(layer, { pointerId: 2, clientX: 400, clientY: 375 });
     expect(screen.getByRole("button", { name: "Anna Bright foot position" }).style.left).toBe(
       "40%",
@@ -2213,6 +2280,7 @@ describe("Monitor Player box actions", () => {
 
     const drop = { button: 0, pointerId: 2, clientX: 400, clientY: 375 };
     fireEvent.pointerDown(layer, drop);
+    fireEvent.blur(box, { relatedTarget: document.body });
     fireEvent.pointerUp(layer, drop);
     await waitFor(() =>
       expect(apiMocks.replacePlayerAnchors).toHaveBeenCalledWith(MATCH.id, [
