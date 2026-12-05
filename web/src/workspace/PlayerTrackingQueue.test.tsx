@@ -345,8 +345,12 @@ it("shows each item's backend and cloud phase, numbering each backend's waiting 
     "Main View · 70–79Error",
   ]);
   expect(screen.getByText("The cloud job failed")).toBeTruthy();
-  // Only a local item reports sample progress.
-  expect(screen.queryByRole("progressbar")).toBeNull();
+  // Only a local item reports sample progress, so a cloud-only run's bar has no value.
+  expect(
+    screen
+      .getByRole("progressbar", { name: "Running Play Segment progress" })
+      .hasAttribute("value"),
+  ).toBe(false);
   expect(screen.getByRole("status").textContent).toBe("1 item from other Matches ahead");
   for (const start of [0, 10, 20, 30, 50]) {
     expect(
@@ -508,5 +512,62 @@ describe("selection", () => {
     );
     expect(checkbox(0)!.checked).toBe(false);
     expect(checkbox(10)!.checked).toBe(true);
+  });
+});
+
+const solving = (
+  state: PlayerTrackingOut["solve"]["state"],
+  solved: number,
+  error: string | null = null,
+): PlayerTrackingOut => ({
+  ...idle([{ ...span(10, "done", null), mapped: true }]),
+  status: "ready",
+  tracked_segments: 1,
+  solve: { state, solved_segments: solved, total_segments: 3, error },
+});
+
+describe("Solving positions", () => {
+  it("shows the solve's progress while it runs, then clears once it lands", () => {
+    const props = queueProps(solving("solving", 1));
+    const { rerender } = render(<PlayerTrackingQueue {...props} />);
+    expect(screen.getByText("Solving positions… 1/3")).toBeTruthy();
+    const bar = screen.getByRole("progressbar", { name: "Solving positions" });
+    expect([bar.getAttribute("value"), bar.getAttribute("max")]).toEqual(["1", "3"]);
+
+    rerender(<PlayerTrackingQueue {...props} tracking={solving("idle", 3)} />);
+    expect(screen.queryByText(/Solving positions/)).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
+  it("shows a running Play Segment's progress and the solve together", () => {
+    const tracking = solving("solving", 2);
+    const running = span(20, "running", "running");
+    render(
+      <PlayerTrackingQueue
+        {...queueProps({
+          ...tracking,
+          status: "tracking",
+          progress: 45,
+          spans: [...tracking.spans, running],
+          queue: [item(running)],
+        })}
+      />,
+    );
+    expect(
+      screen
+        .getByRole("progressbar", { name: "Running Play Segment progress" })
+        .getAttribute("value"),
+    ).toBe("45");
+    expect(
+      screen.getByRole("progressbar", { name: "Solving positions" }).getAttribute("value"),
+    ).toBe("2");
+  });
+
+  it("says why positions are missing when the solve failed", () => {
+    render(<PlayerTrackingQueue {...queueProps(solving("error", 1, "Layer 1 file unreadable"))} />);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Couldn't solve positions: Layer 1 file unreadable",
+    );
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 });

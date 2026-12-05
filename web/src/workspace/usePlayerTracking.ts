@@ -141,6 +141,7 @@ export function usePlayerTracking(
   const pollQueue =
     watchQueue ||
     status?.status === "tracking" ||
+    status?.solve.state === "solving" ||
     (enabled && activeSegment !== undefined && (status === null || activeSpan?.tracked === false));
   useEffect(() => {
     if (!pollQueue || statusRequest === null) return;
