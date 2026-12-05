@@ -17,6 +17,7 @@ import {
 } from "../lib/annotate";
 import { formatScore, type Roster, teamKey, teamOf } from "../lib/rallyLog";
 import { type RuleIssue, timelineIssueMarkers } from "../lib/ruleChecks";
+import { layoutShotLane, type ShotLaneItem } from "../lib/shotLayout";
 import { clampFrame, formatTimecode } from "../lib/frames";
 import { boundsOf, type GameEdge, gameEdgeBounds, moveGameEdge, withGameEdge } from "../lib/games";
 import {
@@ -29,6 +30,7 @@ import {
 import {
   centreOn,
   edgeSnapTargets,
+  fitRange,
   type FrameRange,
   frameAt,
   fullView,
@@ -291,6 +293,8 @@ export function Timeline({
   const activeDrag = useRef<TimelineDrag | null>(null);
   const [edgePreview, setEdgePreview] = useState<EdgeDrag>();
   const [pinPreview, setPinPreview] = useState<PinDrag>();
+  const [shotsLane, setShotsLane] = useState<HTMLDivElement | null>(null);
+  const shotsLaneRem = useWidthRem(shotsLane);
   const edgeTarget = edgePreview?.target;
   const shownSegments =
     segments && edgePreview && edgeTarget?.kind === "segment"
@@ -845,6 +849,7 @@ export function Timeline({
               {track.label}
             </div>
             <div
+              ref={track.id === "shots" ? setShotsLane : undefined}
               className={`lane ${track.id}`}
               style={{ gridRow: i + 3 }}
               title="Drag to scrub"
@@ -900,10 +905,12 @@ export function Timeline({
                 <ShotMarks
                   rallyLog={rallyLog}
                   view={view}
+                  laneRem={shotsLaneRem}
                   preview={pinPreview}
                   onPinDown={startPinDrag}
                   onMove={moveDrag}
                   onUp={finishDrag}
+                  onFit={(start, end) => onViewChange(fitRange(start, end, totalFrames))}
                   selectOnly={selectOnly}
                   onContextMenu={onContextMenu}
                 />
@@ -1110,110 +1117,197 @@ function rallyClips(
   );
 }
 
+interface ShotLaneEntry extends ShotLaneItem {
+  game: number;
+  rally: number;
+  entry: number;
+  team: string | null;
+  inferred: boolean;
+  /** The gap's unseen-Shot parity, for a Gap pill. */
+  missing?: string;
+}
+
 function ShotMarks({
   rallyLog,
   view,
+  laneRem,
   preview,
   onPinDown,
   onMove,
   onUp,
+  onFit,
   selectOnly,
   onContextMenu,
 }: {
   rallyLog: TimelineRallies;
   view: FrameRange;
+  /** The Shots lane's width in rem, or 0 before it is measured. */
+  laneRem: number;
   preview: PinDrag | undefined;
   onPinDown: (event: PointerEvent<HTMLElement>, pin: Omit<PinDrag, "startX" | "moved">) => void;
   onMove: (event: PointerEvent<HTMLElement>) => void;
   onUp: (event: PointerEvent<HTMLElement>, commit?: boolean) => void;
+  /** Fits the view to frames `start` to `end`. */
+  onFit: (start: number, end: number) => void;
   selectOnly: SelectOnly;
   onContextMenu?: OpenContextMenu;
 }) {
   const { games, selection, roster, onMoveContact } = rallyLog;
-  return (
-    <>
-      {games.flatMap((game, gi) =>
-        game.rallies.flatMap((rally, ri) => {
-          const frames = rally.entries.map((e, ei) => {
-            if (e.type !== "shot") return null;
-            const dragged =
-              preview && preview.game === gi && preview.rally === ri && preview.entry === ei;
-            return dragged ? preview.frame : e.contact_frame.value;
-          });
-          return rally.entries.map((entry, ei) => {
-            const on = gi === selection.game && ri === selection.rally && ei === selection.entry;
-            const select = () => rallyLog.onSelectEntry(gi, ri, ei);
-            if (entry.type === "gap") {
-              // Halfway between the Shots around it (or the Rally's start / end).
-              const before = frames.slice(0, ei).findLast((f) => f !== null) ?? rally.start_frame;
-              const after = frames.slice(ei + 1).find((f) => f !== null) ?? rally.end_frame;
-              const a = before ?? after;
-              const b = after ?? before;
-              if (a === null || a === undefined || b === null || b === undefined) return null;
-              return (
-                <button
-                  key={`gap-${gi}-${ri}-${ei}`}
-                  type="button"
-                  aria-pressed={on}
-                  className={`gap-pill ${on ? "on" : ""}`}
-                  style={{ left: `${toPercent(view, (a + b) / 2)}%` }}
-                  title={`An ${entry.missing} number of Shots unseen${onMoveContact ? ` (${on ? "click to deselect, " : "click, then "}⌫ deletes or G / ⇧G flips)` : ""}`}
-                  {...(onMoveContact
-                    ? {
-                        onPointerDown: (event: PointerEvent<HTMLElement>) =>
-                          event.stopPropagation(),
-                        onClick: select,
-                      }
-                    : selectOnly(select))}
-                  onContextMenu={(event) =>
-                    onContextMenu?.(event, { kind: "gap", game: gi, rally: ri, entry: ei })
-                  }
-                >
-                  {entry.missing} gap
-                </button>
-              );
-            }
-            const frame = frames[ei];
-            if (frame === null || frame === undefined) return null;
-            const hitter = entry.hitter_id.value;
-            const team = hitter === null ? null : teamKey(roster, teamOf(roster, hitter));
-            const number = entry.shot_number.value;
-            const label = `Shot ${number ?? "?"} at frame ${frame}`;
-            return (
-              <button
-                key={`pin-${gi}-${ri}-${ei}`}
-                type="button"
-                aria-pressed={on}
-                className={`pin ${team ? `team-${team}` : ""} ${entry.hitter_id.certainty === "inferred" ? "inferred" : ""} ${on ? "on" : ""} ${onMoveContact ? "draggable" : ""}`}
-                style={{ left: `${toPercent(view, frame)}%` }}
-                title={
-                  onMoveContact
-                    ? `${label} (${on ? "click to deselect, or " : ""}drag to move its contact)`
-                    : label
-                }
-                aria-label={label}
-                {...(onMoveContact
-                  ? {
-                      onPointerDown: (event: PointerEvent<HTMLElement>) =>
-                        onPinDown(event, { game: gi, rally: ri, entry: ei, from: frame, frame }),
-                      onPointerMove: onMove,
-                      onPointerUp: (event: PointerEvent<HTMLElement>) => onUp(event, true),
-                      onPointerCancel: onUp,
-                      onLostPointerCapture: onUp,
-                    }
-                  : selectOnly(select))}
-                onContextMenu={(event) =>
-                  onContextMenu?.(event, { kind: "shot", game: gi, rally: ri, entry: ei })
-                }
-              >
-                {number ?? "?"}
-              </button>
-            );
-          });
-        }),
-      )}
-    </>
+  const items: ShotLaneEntry[] = games.flatMap((game, gi) =>
+    game.rallies.flatMap((rally, ri) => {
+      const frames = rally.entries.map((e, ei) => {
+        if (e.type !== "shot") return null;
+        const dragged =
+          preview && preview.game === gi && preview.rally === ri && preview.entry === ei;
+        return dragged ? preview.frame : e.contact_frame.value;
+      });
+      return rally.entries.flatMap((entry, ei): ShotLaneEntry[] => {
+        const at = { game: gi, rally: ri, entry: ei };
+        if (entry.type === "gap") {
+          // Halfway between the Shots around it (or the Rally's start / end).
+          const before = frames.slice(0, ei).findLast((f) => f !== null) ?? rally.start_frame;
+          const after = frames.slice(ei + 1).find((f) => f !== null) ?? rally.end_frame;
+          const a = before ?? after;
+          const b = after ?? before;
+          if (a === null || a === undefined || b === null || b === undefined) return [];
+          const label = `${entry.missing} gap`;
+          return [
+            {
+              ...at,
+              kind: "gap",
+              frame: (a + b) / 2,
+              label,
+              team: null,
+              inferred: false,
+              missing: entry.missing,
+            },
+          ];
+        }
+        const frame = frames[ei];
+        if (frame === null || frame === undefined) return [];
+        const hitter = entry.hitter_id.value;
+        const dragged =
+          preview && preview.game === gi && preview.rally === ri && preview.entry === ei;
+        const on = gi === selection.game && ri === selection.rally && ei === selection.entry;
+        return [
+          {
+            ...at,
+            kind: "shot",
+            frame,
+            label: String(entry.shot_number.value ?? "?"),
+            pinned: Boolean(on || dragged),
+            team: hitter === null ? null : teamKey(roster, teamOf(roster, hitter)),
+            inferred: entry.hitter_id.certainty === "inferred",
+          },
+        ];
+      });
+    }),
   );
+  return layoutShotLane(items, view, laneRem).map((mark) => {
+    if (mark.kind === "badge") {
+      const teams = new Set(mark.items.filter((i) => i.kind === "shot").map((i) => i.team));
+      const [team] = teams.size === 1 ? teams : [null];
+      const counts = [
+        mark.shots > 0 && `${mark.shots} Shot${mark.shots === 1 ? "" : "s"}`,
+        mark.gaps > 0 && `${mark.gaps} gap${mark.gaps === 1 ? "" : "s"}`,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const label = `${counts}, frames ${Math.round(mark.start)}–${Math.round(mark.end)}`;
+      const first = mark.items[0];
+      return (
+        <button
+          key={`badge-${first?.game}-${first?.rally}-${first?.entry}`}
+          type="button"
+          className={`shot-badge ${team ? `team-${team}` : ""} ${mark.gaps > 0 ? "gaps" : ""}`}
+          style={{ left: `${mark.left}%` }}
+          title={`${label} (click to zoom)`}
+          aria-label={label}
+          {...selectOnly(() => onFit(Math.floor(mark.start), Math.ceil(mark.end)))}
+        >
+          {mark.label}
+        </button>
+      );
+    }
+    const { item, form, left } = mark;
+    const { game: gi, rally: ri, entry: ei } = item;
+    const on = gi === selection.game && ri === selection.rally && ei === selection.entry;
+    const select = () => rallyLog.onSelectEntry(gi, ri, ei);
+    const tick = form === "tick" ? "tick" : "";
+    if (item.kind === "gap") {
+      return (
+        <button
+          key={`gap-${gi}-${ri}-${ei}`}
+          type="button"
+          aria-pressed={on}
+          aria-label={item.label}
+          className={`gap-pill ${tick} ${on ? "on" : ""}`}
+          style={{ left: `${left}%` }}
+          title={`An ${item.missing} number of Shots unseen${onMoveContact ? ` (${on ? "click to deselect, " : "click, then "}⌫ deletes or G / ⇧G flips)` : ""}`}
+          {...(onMoveContact
+            ? {
+                onPointerDown: (event: PointerEvent<HTMLElement>) => event.stopPropagation(),
+                onClick: select,
+              }
+            : selectOnly(select))}
+          onContextMenu={(event) =>
+            onContextMenu?.(event, { kind: "gap", game: gi, rally: ri, entry: ei })
+          }
+        >
+          {!tick && item.label}
+        </button>
+      );
+    }
+    const frame = item.frame;
+    const label = `Shot ${item.label} at frame ${frame}`;
+    return (
+      <button
+        key={`pin-${gi}-${ri}-${ei}`}
+        type="button"
+        aria-pressed={on}
+        className={`pin ${tick} ${item.team ? `team-${item.team}` : ""} ${item.inferred ? "inferred" : ""} ${on ? "on" : ""} ${onMoveContact ? "draggable" : ""}`}
+        style={{ left: `${left}%` }}
+        title={
+          onMoveContact
+            ? `${label} (${on ? "click to deselect, or " : ""}drag to move its contact)`
+            : label
+        }
+        aria-label={label}
+        {...(onMoveContact
+          ? {
+              onPointerDown: (event: PointerEvent<HTMLElement>) =>
+                onPinDown(event, { game: gi, rally: ri, entry: ei, from: frame, frame }),
+              onPointerMove: onMove,
+              onPointerUp: (event: PointerEvent<HTMLElement>) => onUp(event, true),
+              onPointerCancel: onUp,
+              onLostPointerCapture: onUp,
+            }
+          : selectOnly(select))}
+        onContextMenu={(event) =>
+          onContextMenu?.(event, { kind: "shot", game: gi, rally: ri, entry: ei })
+        }
+      >
+        {!tick && item.label}
+      </button>
+    );
+  });
+}
+
+/** The element's width in rem, kept current as it (or the UI scale) resizes; 0 before then. */
+function useWidthRem(element: HTMLElement | null): number {
+  const [rem, setRem] = useState(0);
+  useLayoutEffect(() => {
+    if (!element) return;
+    const measure = () => {
+      const remPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setRem(element.getBoundingClientRect().width / remPx);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return rem;
 }
 
 function IssueMarks({ rallyLog, view }: { rallyLog: TimelineRallies; view: FrameRange }) {

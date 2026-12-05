@@ -6,6 +6,7 @@ import type { Game, PlaySegment } from "../api/client";
 import { NO_SELECTION, type Selection, toggleRally, toggleShot } from "../lib/annotate";
 import { newRally, newShot, numberShots, observed } from "../lib/rallyLog";
 import { ROSTER } from "../lib/testRoster";
+import { fitRange } from "../lib/timeline";
 import { wheelEvent } from "../test/wheelEvent";
 import { Timeline, type TimelineRallies } from "./Timeline";
 
@@ -898,5 +899,74 @@ describe("Timeline Shot pin selection and drag", () => {
     expect(onMoveContact).not.toHaveBeenCalled();
     expect(onSelectEntry).toHaveBeenCalledExactlyOnceWith(0, 0, 0);
     expect(pin.getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+/** One Rally: ten Shots a frame apart, a lone Shot, then two Shots half a rem apart. */
+function renderDenseShots(selection: Selection = NO_SELECTION) {
+  // A 600px (37.5rem) Shots lane over the harness's frames 400–1000: 16 frames per rem.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return DOMRect.fromRect({ width: this.classList.contains("shots") ? 600 : 0 });
+  });
+  const frames = [...Array.from({ length: 10 }, (_, i) => 500 + i), 700, 850, 858];
+  const log: TimelineRallies = {
+    roster: ROSTER,
+    selection,
+    games: [
+      {
+        number: 1,
+        start_frame: null,
+        end_frame: null,
+        rallies: [
+          numberShots({
+            ...newRally(1, 450),
+            end_frame: 900,
+            entries: frames.map((frame) => newShot(frame)),
+          }),
+        ],
+      },
+    ],
+    onSelectRally: vi.fn<TimelineRallies["onSelectRally"]>(),
+    onSelectEntry: vi.fn<TimelineRallies["onSelectEntry"]>(),
+    onMoveContact: vi.fn<NonNullable<TimelineRallies["onMoveContact"]>>(),
+  };
+  return renderTimeline(undefined, { rallyLog: log });
+}
+
+describe("Timeline Shots lane when zoomed out", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("merges crowded Shots into a count badge, ticks near ones, and numbers lone ones", () => {
+    const { container } = renderDenseShots();
+
+    const badge = screen.getByRole("button", { name: "10 Shots, frames 500–509" });
+    expect(badge.textContent).toBe("10");
+    expect(screen.queryByRole("button", { name: "Shot 1 at frame 500" })).toBeNull();
+
+    expect(screen.getByRole("button", { name: "Shot 11 at frame 700" }).textContent).toBe("11");
+    for (const name of ["Shot 12 at frame 850", "Shot 13 at frame 858"]) {
+      const tick = screen.getByRole("button", { name });
+      expect(tick.className).toContain("tick");
+      expect(tick.textContent).toBe("");
+    }
+    expect(container.querySelectorAll(".lane.shots button")).toHaveLength(4);
+  });
+
+  it("zooms to a badge's Shots when it is clicked", () => {
+    const { onViewChange } = renderDenseShots();
+    fireEvent.click(screen.getByRole("button", { name: "10 Shots, frames 500–509" }));
+    expect(onViewChange).toHaveBeenCalledExactlyOnceWith(fitRange(500, 509, 3000));
+  });
+
+  it("keeps the selected Shot numbered inside a crowd", () => {
+    renderDenseShots({ game: 0, rally: 0, entry: 4 });
+    const selected = screen.getByRole("button", { name: "Shot 5 at frame 504" });
+    expect(selected.textContent).toBe("5");
+    expect(selected.getAttribute("aria-pressed")).toBe("true");
+    // Its neighbours on either side merge instead of drawing under it.
+    expect(screen.getByRole("button", { name: /^4 Shots, frames 500–503/ }).textContent).toBe("4");
+    expect(screen.getByRole("button", { name: /^5 Shots, frames 505–509/ }).textContent).toBe("5");
   });
 });
