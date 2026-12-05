@@ -224,9 +224,6 @@ function Transport({
         </div>
         <div className="transport-group end">
           <PlaybackGroup state={state} controls={controls} disabled={disabled} />
-          <span className="hint">
-            <kbd>Enter</kbd> Rally Done, next
-          </span>
         </div>
       </div>
     );
