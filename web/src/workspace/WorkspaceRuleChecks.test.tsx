@@ -13,7 +13,9 @@ import type {
   PlayerTrackingFramesOut,
   PlayerTrackingOut,
   PlaySegment,
+  ReorderTrackingIn,
   TeamEnd,
+  TrackCameraMotionIn,
 } from "../api/client";
 import { frameToSeekTime } from "../lib/frames";
 import { newRally, newShot, numberShots, observed } from "../lib/rallyLog";
@@ -31,6 +33,11 @@ const apiMocks = vi.hoisted(() => ({
   getGames: vi.fn<() => Promise<Game[]>>(),
   replaceGames: vi.fn<(id: string, games: Game[]) => Promise<Game[]>>(),
   getCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
+  trackCameraMotion:
+    vi.fn<(id: string, body?: Partial<TrackCameraMotionIn>) => Promise<CameraMotionOut>>(),
+  cancelCameraMotion: vi.fn<(id: string, itemId: string) => Promise<CameraMotionOut>>(),
+  reorderCameraMotion:
+    vi.fn<(id: string, itemId: string, order: ReorderTrackingIn) => Promise<CameraMotionOut>>(),
   getCameraMotionFrames: vi.fn<() => Promise<CameraMotionFramesOut>>(),
   getPlayerTracking: vi.fn<() => Promise<PlayerTrackingOut>>(),
   getPlayerTrackingFrames: vi.fn<() => Promise<PlayerTrackingFramesOut>>(),
@@ -48,6 +55,9 @@ vi.mock("../api/client", async (importOriginal) => {
     getGames: apiMocks.getGames,
     replaceGames: apiMocks.replaceGames,
     getCameraMotion: apiMocks.getCameraMotion,
+    trackCameraMotion: apiMocks.trackCameraMotion,
+    cancelCameraMotion: apiMocks.cancelCameraMotion,
+    reorderCameraMotion: apiMocks.reorderCameraMotion,
     getCameraMotionFrames: apiMocks.getCameraMotionFrames,
     getPlayerTracking: apiMocks.getPlayerTracking,
     getPlayerTrackingFrames: apiMocks.getPlayerTrackingFrames,
@@ -160,14 +170,20 @@ beforeEach(() => {
   apiMocks.getCalibrations.mockResolvedValue([]);
   apiMocks.getPlayerAnchors.mockResolvedValue([]);
   apiMocks.getTeamEnds.mockResolvedValue([]);
-  apiMocks.getCameraMotion.mockResolvedValue({
-    status: "idle",
+  const motion: CameraMotionOut = {
+    status: "ready",
+    progress: 0,
     total_spans: 0,
     tracked_spans: 0,
     unmapped_ranges: [],
     spans: [],
+    queue: [],
     error: null,
-  });
+  };
+  apiMocks.getCameraMotion.mockResolvedValue(motion);
+  apiMocks.trackCameraMotion.mockResolvedValue(motion);
+  apiMocks.cancelCameraMotion.mockResolvedValue(motion);
+  apiMocks.reorderCameraMotion.mockResolvedValue(motion);
   apiMocks.getCameraMotionFrames.mockResolvedValue({
     start_frame: 0,
     end_frame: 0,

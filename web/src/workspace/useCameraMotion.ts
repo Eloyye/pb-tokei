@@ -3,10 +3,13 @@ import {
   type Calibration,
   type CameraMotionFramesOut,
   type CameraMotionOut,
+  cancelCameraMotion,
   getCameraMotion,
   getCameraMotionFrames,
   type Lens,
   type PlaySegment,
+  reorderCameraMotion,
+  type ReorderTrackingIn,
   trackCameraMotion,
 } from "../api/client";
 import { unmappedRangeAt } from "../lib/calibrations";
@@ -14,6 +17,24 @@ import type { SaveStatus } from "../lib/saveQueue";
 
 const POLL_MS = 1200;
 export const WINDOW_SIZE = 4000;
+
+interface ScopeRequest {
+  scope: string;
+  pendingWindows: Set<string>;
+}
+
+interface QueueAction {
+  request: ScopeRequest;
+  busy: boolean;
+  error: string | null;
+}
+
+function needsAutoTrack(motion: CameraMotionOut): boolean {
+  return (
+    motion.spans.some((span) => span.calibrated && span.status === "pending") ||
+    (motion.status === "idle" && motion.spans.length === 0)
+  );
+}
 
 export interface CameraMotionState {
   motion: CameraMotionOut | null;
@@ -33,14 +54,22 @@ export interface CameraMotionState {
   frameUnmapped: boolean;
   /** True while the playhead frame's tracked Camera Motion window is still loading. */
   frameLoading: boolean;
-  /** Retries Camera Motion tracking (e.g. after an error). */
-  retrack: () => void;
+  /** Cancels one waiting or running Camera Motion queue item. */
+  cancelMotion: (itemId: string) => void;
+  /** Moves one waiting Camera Motion item relative to the server-wide queue. */
+  reorderMotion: (itemId: string, order: ReorderTrackingIn) => void;
+  /** Explicitly enqueues Camera Motion for one Play Segment (e.g. Retry or Track). */
+  retryMotion: (segment: PlaySegment) => void;
+  /** True while a queue mutation is in flight for the current scope. */
+  queueBusy: boolean;
+  /** Error message from the most recent failed queue mutation for the current scope. */
+  queueError: string | null;
 }
 
 /**
- * Fetches Camera Motion status, triggers background tracking for any uncached Calibration spans,
- * and caches per-frame `court_to_image` matrices for the active tracked span so scrubbing stays
- * instant at 60 fps.
+ * Fetches Camera Motion status, auto-triggers background tracking for calibrated pending Play
+ * Segments, supports cancel/reorder/retry queue actions, and caches per-frame `court_to_image`
+ * matrices for the active tracked span so scrubbing stays instant at 60 fps.
  */
 export function useCameraMotion(
   matchId: string,
@@ -50,15 +79,20 @@ export function useCameraMotion(
   calibrations: Calibration[],
   frame: number,
   autoTrack = true,
+  watchQueue = false,
 ): CameraMotionState {
   const [motionState, setMotionState] = useState<{
-    scope: string;
+    request: ScopeRequest;
     data: CameraMotionOut;
   } | null>(null);
   const [windows, setWindows] = useState<Map<string, CameraMotionFramesOut>>(() => new Map());
   const [failedWindowKey, setFailedWindowKey] = useState<string | null>(null);
+  const [queueAction, setQueueAction] = useState<QueueAction | null>(null);
   const windowsRef = useRef<Map<string, CameraMotionFramesOut>>(new Map());
   const mountedRef = useRef(true);
+  const frameRef = useRef(frame);
+  const queueActionRef = useRef<QueueAction | null>(null);
+  const statusReadRef = useRef(0);
 
   const saved = saveStatus.state === "saved";
   const scope = useMemo(
@@ -68,12 +102,17 @@ export function useCameraMotion(
         : null,
     [matchId, enabled, saved, segments, calibrations],
   );
-  // An undo can restore the same cache key. Give each active set of inputs its own requests.
-  const pendingWindows = useMemo(() => (scope === null ? null : new Set<string>()), [scope]);
-  const pendingWindowsRef = useRef(pendingWindows);
+  const scopeRequest = useMemo<ScopeRequest | null>(
+    () => (scope === null ? null : { scope, pendingWindows: new Set<string>() }),
+    [scope],
+  );
+  const scopeRequestRef = useRef(scopeRequest);
   useLayoutEffect(() => {
-    pendingWindowsRef.current = pendingWindows;
-  }, [pendingWindows]);
+    scopeRequestRef.current = scopeRequest;
+  }, [scopeRequest]);
+  useLayoutEffect(() => {
+    frameRef.current = frame;
+  }, [frame]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -82,23 +121,39 @@ export function useCameraMotion(
     };
   }, []);
 
-  const motion = scope && motionState?.scope === scope ? motionState.data : null;
+  const motion =
+    scopeRequest !== null && motionState?.request === scopeRequest ? motionState.data : null;
+  const currentAction =
+    scopeRequest !== null && queueAction?.request === scopeRequest ? queueAction : null;
 
-  // Fetch status whenever the saved recording changes, auto-triggering tracking when idle.
+  const refreshStatus = useCallback(async () => {
+    const request = scopeRequest;
+    if (request === null) return;
+    const action = queueActionRef.current;
+    if (action?.request === request && action.busy) return;
+    const read = ++statusReadRef.current;
+    let next = await getCameraMotion(matchId);
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeRequestRef.current === request &&
+      statusReadRef.current === read &&
+      queueActionRef.current === action;
+    if (!isCurrent()) return;
+    if (autoTrack && needsAutoTrack(next)) {
+      next = await trackCameraMotion(matchId, { priority_frame: frameRef.current });
+      if (!isCurrent()) return;
+    }
+    setMotionState({ request, data: next });
+  }, [matchId, scopeRequest, autoTrack]);
+
   useEffect(() => {
-    if (scope === null) return;
+    if (scopeRequest === null) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const load = async () => {
       try {
-        let next = await getCameraMotion(matchId);
-        if (cancelled) return;
-        if (autoTrack && next.status === "idle") {
-          next = await trackCameraMotion(matchId);
-          if (cancelled) return;
-        }
-        setMotionState({ scope, data: next });
+        await refreshStatus();
       } catch {
         if (!cancelled) {
           timer = setTimeout(() => {
@@ -113,29 +168,19 @@ export function useCameraMotion(
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [matchId, scope, autoTrack]);
+  }, [scopeRequest, refreshStatus]);
 
-  // Poll while background tracking is in progress; re-trigger if tracking settles back to idle.
-  const tracking = motion?.status === "tracking";
+  const shouldPoll =
+    motion?.status === "tracking" || (watchQueue && (motion?.queue.length ?? 0) > 0);
   useEffect(() => {
-    if (!tracking || scope === null) return;
+    if (!shouldPoll || scopeRequest === null) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const poll = () => {
       timer = setTimeout(async () => {
-        try {
-          let next = await getCameraMotion(matchId);
-          if (cancelled) return;
-          if (autoTrack && next.status === "idle") {
-            next = await trackCameraMotion(matchId);
-            if (cancelled) return;
-          }
-          setMotionState({ scope, data: next });
-          if (next.status === "tracking") poll();
-        } catch {
-          if (!cancelled) poll();
-        }
+        await refreshStatus().catch(() => {});
+        if (!cancelled) poll();
       }, POLL_MS);
     };
 
@@ -144,7 +189,7 @@ export function useCameraMotion(
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [matchId, tracking, scope, autoTrack]);
+  }, [shouldPoll, scopeRequest, refreshStatus]);
 
   // Compute primitive window bounds so moving `frame` within the same window never re-triggers
   // or cancels an in-flight frame-window fetch.
@@ -165,21 +210,22 @@ export function useCameraMotion(
     }
   }
   const windowKey =
-    windowStart !== null && windowEnd !== null && scope
-      ? `${scope}:${windowStart}-${windowEnd}`
+    windowStart !== null && windowEnd !== null && scopeRequest
+      ? `${scopeRequest.scope}:${windowStart}-${windowEnd}`
       : null;
 
   useEffect(() => {
-    if (windowStart === null || windowEnd === null || !windowKey || !scope || !pendingWindows) {
+    if (windowStart === null || windowEnd === null || !windowKey || !scopeRequest) {
       return;
     }
+    const { scope: requestScope, pendingWindows } = scopeRequest;
     if (windowsRef.current.has(windowKey) || pendingWindows.has(windowKey)) return;
     pendingWindows.add(windowKey);
 
     getCameraMotionFrames(matchId, windowStart, windowEnd)
       .then((data) => {
-        if (!mountedRef.current || pendingWindowsRef.current !== pendingWindows) return;
-        const prefix = `${scope}:`;
+        if (!mountedRef.current || scopeRequestRef.current !== scopeRequest) return;
+        const prefix = `${requestScope}:`;
         setFailedWindowKey((prev) => (prev === windowKey ? null : prev));
         setWindows((prev) => {
           const next = new Map<string, CameraMotionFramesOut>();
@@ -193,25 +239,60 @@ export function useCameraMotion(
       })
       .catch(() => {
         // Leave uncached so a later seek or refresh can retry, without falling back to a static fit.
-        if (mountedRef.current && pendingWindowsRef.current === pendingWindows) {
+        if (mountedRef.current && scopeRequestRef.current === scopeRequest) {
           setFailedWindowKey(windowKey);
         }
       })
       .finally(() => {
         pendingWindows.delete(windowKey);
       });
-  }, [matchId, scope, windowStart, windowEnd, windowKey, pendingWindows]);
+  }, [matchId, scopeRequest, windowStart, windowEnd, windowKey]);
 
-  const retrack = useCallback(() => {
-    if (scope === null || pendingWindowsRef.current !== pendingWindows) return;
-    trackCameraMotion(matchId)
-      .then((next) => {
-        if (mountedRef.current && pendingWindowsRef.current === pendingWindows) {
-          setMotionState({ scope, data: next });
+  const mutateQueue = useCallback(
+    async (action: () => Promise<CameraMotionOut>): Promise<void> => {
+      const request = scopeRequest;
+      if (request === null || scopeRequestRef.current !== request) return;
+      if (queueActionRef.current?.request === request && queueActionRef.current.busy) return;
+      const pending: QueueAction = { request, busy: true, error: null };
+      queueActionRef.current = pending;
+      setQueueAction(pending);
+      let error: string | null = null;
+      try {
+        const next = await action();
+        if (mountedRef.current && scopeRequestRef.current === request) {
+          setMotionState({ request, data: next });
         }
-      })
-      .catch(() => {});
-  }, [matchId, scope, pendingWindows]);
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : "Could not update Camera Motion";
+      } finally {
+        if (scopeRequestRef.current === request && queueActionRef.current === pending) {
+          const settled: QueueAction = { ...pending, busy: false, error };
+          queueActionRef.current = settled;
+          if (mountedRef.current) setQueueAction(settled);
+        }
+      }
+    },
+    [scopeRequest],
+  );
+
+  const cancelMotion = useCallback(
+    (itemId: string) => {
+      void mutateQueue(() => cancelCameraMotion(matchId, itemId));
+    },
+    [matchId, mutateQueue],
+  );
+  const reorderMotion = useCallback(
+    (itemId: string, order: ReorderTrackingIn) => {
+      void mutateQueue(() => reorderCameraMotion(matchId, itemId, order));
+    },
+    [matchId, mutateQueue],
+  );
+  const retryMotion = useCallback(
+    (segment: PlaySegment) => {
+      void mutateQueue(() => trackCameraMotion(matchId, { segments: [segment] }));
+    },
+    [matchId, mutateQueue],
+  );
 
   const loadedWindow = windowKey ? windows.get(windowKey) : undefined;
   const unmappedFromSummary = Boolean(motion && unmappedRangeAt(motion.unmapped_ranges, frame));
@@ -236,5 +317,16 @@ export function useCameraMotion(
     frameMatrix = null;
   }
 
-  return { motion, frameMatrix, frameLens, frameUnmapped, frameLoading, retrack };
+  return {
+    motion,
+    frameMatrix,
+    frameLens,
+    frameUnmapped,
+    frameLoading,
+    cancelMotion,
+    reorderMotion,
+    retryMotion,
+    queueBusy: currentAction?.busy ?? false,
+    queueError: currentAction?.error ?? null,
+  };
 }
