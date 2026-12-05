@@ -47,6 +47,7 @@ from pb_tokei.player_vision import (
     DEFAULT_POSE_MODEL_ID,
     MIN_ANKLE_CONFIDENCE,
     DevicePreference,
+    PlayerTrackingError,
     RawDetection,
     VisionBackend,
     raise_if_cancelled,
@@ -560,12 +561,16 @@ def layer2_cache_key(
 
 @dataclass(frozen=True)
 class Layer2Inputs:
-    """Everything one Layer 2 court solve reads, and the cache key they hash to."""
+    """Everything one Layer 2 court solve reads, and the cache key they hash to.
+
+    `layer1_segments` holds the bounds of the Play Segments whose Layer 1 file the key counts.
+    """
 
     key: str
     video_sha256: str | None
     roster: MatchRoster
     segments: tuple[PlaySegment, ...]
+    layer1_segments: frozenset[tuple[int, int]]
     court_mapping: CourtMapping
     player_anchors: tuple[PlayerAnchor, ...]
     team_ends: tuple[TeamEnd, ...]
@@ -824,6 +829,7 @@ class PlayerTrackingCache:
             video_sha256=video_sha256,
             roster=roster,
             segments=tuple(segments),
+            layer1_segments=frozenset(layer1_keys),
             court_mapping=court_mapping,
             player_anchors=tuple(player_anchors),
             team_ends=tuple(team_ends),
@@ -836,14 +842,25 @@ class PlayerTrackingCache:
         on_progress: Callable[[int, int], None] | None = None,
         cancel: threading.Event | None = None,
     ) -> MatchPlayerTracking:
-        """Solves Layer 2 from cached Layer 1 detections. Writes nothing."""
+        """Solves Layer 2 from cached Layer 1 detections. Writes nothing.
+
+        Raises `PlayerTrackingError` when a Layer 1 file the key counts can't be read, because a
+        solve without it would be cached as if it had it.
+        """
         layer1_by_seg: dict[tuple[int, int], SegmentDetections] = {}
         if inputs.video_sha256 is not None:
             for seg in inputs.segments:
+                bounds = (seg.start_frame, seg.end_frame)
+                if bounds not in inputs.layer1_segments:
+                    continue
                 raise_if_cancelled(cancel)
                 hit = self.get_layer1(inputs.video_sha256, seg)
-                if hit is not None:
-                    layer1_by_seg[(seg.start_frame, seg.end_frame)] = hit
+                if hit is None:
+                    raise PlayerTrackingError(
+                        f"The Layer 1 detections for frames {seg.start_frame}-{seg.end_frame} "
+                        "can't be read"
+                    )
+                layer1_by_seg[bounds] = hit
         return solve_match_tracking(
             roster=inputs.roster,
             segments=inputs.segments,

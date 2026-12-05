@@ -1160,6 +1160,76 @@ def test_a_failed_solve_is_reported_and_only_an_edit_starts_another(
         assert calls == 2
 
 
+def test_an_unreadable_layer1_file_fails_the_solve_and_caches_nothing(tmp_path: Path) -> None:
+    with _layer1_tracked(tmp_path) as (client, match, _roster, db):
+        cache_dir = default_player_cache_dir(db)
+        corrupt = sorted(cache_dir.glob("l1_*.npz"))[0]
+        corrupt.write_bytes(b"not an npz")
+
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        solve = _settled_solve(client, match)
+
+    assert solve["state"] == "error"
+    assert "can't be read" in solve["error"]
+    assert not list(cache_dir.glob("l2_*.npz"))
+
+
+def test_deleting_a_match_cancels_its_solve_and_caches_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _layer1_tracked(tmp_path) as (client, match, _roster, db):
+        solves = _GatedSolves(monkeypatch)
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        solves.wait_started()
+
+        assert client.delete(match).status_code == 200
+        solves.release.set()
+        # Shutting the app down cancels every solve, so wait for this one to end first.
+        for thread in threading.enumerate():
+            if thread.name == "layer2-solve":
+                thread.join(timeout=10)
+
+        assert not list(default_player_cache_dir(db).glob("l2_*.npz"))
+
+
+def test_a_solve_that_cannot_be_cached_reports_why_and_keeps_the_last_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _solve_on_server_threads(monkeypatch)
+    write_layer2 = PlayerTrackingCache.write_layer2
+    writes: list[str] = []
+    disk_full = False
+
+    def write_unless_full(self: PlayerTrackingCache, key: str, payload: bytes) -> None:
+        writes.append(key)
+        if disk_full:
+            raise OSError("disk full")
+        write_layer2(self, key, payload)
+
+    monkeypatch.setattr(PlayerTrackingCache, "write_layer2", write_unless_full)
+    with _layer1_tracked(tmp_path) as (client, match, roster, _db):
+        solved = _solved_frames(client, match, WINDOW)
+        assert solved["solve"] == "idle"
+
+        disk_full = True
+        near_end = [{"effective_from_frame": 0, "near_team_id": str(roster.team_b_id)}]
+        assert client.put(f"{match}/team-ends", json=near_end).status_code == 200
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        solve = _settled_solve(client, match)
+        assert (solve["state"], solve["error"]) == ("error", "disk full")
+
+        failed = client.get(f"{match}/player-tracking/frames", params=WINDOW).json()
+        assert failed["solve"] == "error"
+        assert failed["frames"] == solved["frames"]
+        assert len(writes) == 2
+
+
 class _FailingCache(PlayerTrackingCache):
     def solve_layer2(self, inputs: Layer2Inputs, **_kwargs: Any) -> MatchPlayerTracking:
         raise RuntimeError("court solve failed in the child")
@@ -1187,6 +1257,22 @@ def test_a_cancelled_solve_stops_its_child_process(tmp_path: Path) -> None:
 def test_a_solve_that_fails_in_its_child_process_raises_its_message(tmp_path: Path) -> None:
     cache = _FailingCache(tmp_path / "cache")
     with pytest.raises(RuntimeError, match="court solve failed in the child"):
+        solve_in_child_process(
+            cache,
+            _small_layer2_inputs(cache),
+            on_progress=lambda *_: None,
+            cancel=threading.Event(),
+        )
+
+
+class _ExitingCache(PlayerTrackingCache):
+    def solve_layer2(self, inputs: Layer2Inputs, **_kwargs: Any) -> MatchPlayerTracking:
+        os._exit(3)
+
+
+def test_a_child_process_that_dies_without_a_result_raises_its_exit_code(tmp_path: Path) -> None:
+    cache = _ExitingCache(tmp_path / "cache")
+    with pytest.raises(RuntimeError, match="exited with code 3"):
         solve_in_child_process(
             cache,
             _small_layer2_inputs(cache),
