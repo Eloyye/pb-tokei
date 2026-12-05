@@ -1,6 +1,12 @@
 import type { Adjustment, Game, RallyStatus } from "../api/client";
 import type { Selection } from "../lib/annotate";
-import { adjustmentsOf, formatScore, type Roster, teamKey } from "../lib/rallyLog";
+import {
+  adjustmentsOf,
+  formatScore,
+  RALLY_STATUS_LABEL,
+  type Roster,
+  teamKey,
+} from "../lib/rallyLog";
 import {
   type AdjustmentIssue,
   countIssuesByRally,
@@ -13,11 +19,6 @@ import type { OpenContextMenu } from "./contextMenuItems";
 import { Panel, PanelTitle } from "./Panel";
 
 const STATUS_MARK: Record<RallyStatus, string> = { empty: "○", in_progress: "●", done: "✓" };
-const STATUS_LABEL: Record<RallyStatus, string> = {
-  empty: "Empty",
-  in_progress: "In progress",
-  done: "Done",
-};
 
 /**
  * The Match's Rallies grouped by Game: status, number, the Serving Team's colour and the score
@@ -156,7 +157,7 @@ export function RalliesPanel({
                     onContextMenu={(event) =>
                       onContextMenu?.(event, { kind: "rally", game: gi, rally: ri })
                     }
-                    title={`${STATUS_LABEL[rally.status]}${rally.start_frame === null ? " · Unseen" : ""}${on ? " · click to deselect" : ""}`}
+                    title={`${RALLY_STATUS_LABEL[rally.status]}${rally.start_frame === null ? " · Unseen" : ""}${on ? " · click to deselect" : ""}`}
                   >
                     <span className={`st ${rally.status}`}>{STATUS_MARK[rally.status]}</span>
                     <span className="num">R{rally.number}</span>

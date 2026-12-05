@@ -10,6 +10,7 @@ import type {
   PlayerTrackingFrameOut,
   Rally,
   RallyEntry,
+  RallyStatus,
   RulebookRules,
   Shot,
   ShotPosition,
@@ -279,6 +280,12 @@ export function withAllPositions(
   }
   return out;
 }
+
+export const RALLY_STATUS_LABEL: Record<RallyStatus, string> = {
+  empty: "Empty",
+  in_progress: "In progress",
+  done: "Done",
+};
 
 export function formatScore(
   score: Fact<{ serving: number; receiving: number; server_number: 1 | 2 }>,
