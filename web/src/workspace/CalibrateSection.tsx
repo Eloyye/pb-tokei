@@ -24,6 +24,7 @@ export function CalibrateSection({
         <h3>
           <button
             type="button"
+            data-calibrate-section-toggle
             className="cal-section-toggle"
             aria-expanded={expanded}
             aria-controls={bodyId}

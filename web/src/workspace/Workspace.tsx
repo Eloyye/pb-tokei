@@ -1306,7 +1306,7 @@ export function Workspace({
       (event.key === " " || event.key === "Enter") &&
       event.target instanceof Element &&
       event.target.closest(
-        "button[data-court-control], .players-status button, .cal-section-toggle",
+        "button[data-court-control], .players-status button, [data-calibrate-section-toggle]",
       )
     ) {
       if (!event.repeat && keyAction(event, speed)?.type === "togglePlay") {
