@@ -37,5 +37,6 @@ Existing Rally Logs migrate automatically: rows with a known position outside Fr
 
 - `Shot.positions` pairs `position: Fact[CourtPoint]` and `settled: Fact[bool]` in `PlayerPosition`.
 - Bumping `METHOD_VERSION` invalidates `.pb-tokei-cache/player_tracking/` cleanly while keeping every operator anchor and `team_ends` record intact in `rally_log.duckdb`.
+- The annotation server solves Layer 2 in the background, one solve per Match keyed by `layer2_cache_key`. A request with a new key cancels the running solve, and the cancelled solve caches nothing. The frames endpoint never waits for a solve. Until the solve lands it serves the last solved result marked outdated, or no positions before the first solve finishes.
 - Layer 1 uses strictly Apache-2.0 / BSD PyTorch models (`ustc-community/dfine-small-coco` + `usyd-community/vitpose-plus-small`, weights downloaded on first run into the `platformdirs` user cache), picking CUDA, Apple MPS, or CPU at runtime.
 - Event Processing remains 100% decoupled from Tracking and video files.

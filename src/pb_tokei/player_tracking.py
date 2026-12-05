@@ -558,6 +558,19 @@ def layer2_cache_key(
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
+@dataclass(frozen=True)
+class Layer2Inputs:
+    """Everything one Layer 2 court solve reads, and the cache key they hash to."""
+
+    key: str
+    video_sha256: str | None
+    roster: MatchRoster
+    segments: tuple[PlaySegment, ...]
+    court_mapping: CourtMapping
+    player_anchors: tuple[PlayerAnchor, ...]
+    team_ends: tuple[TeamEnd, ...]
+
+
 class PlayerTrackingCache:
     """Two-layer disk cache for Player Tracking beside the Rally Log (ADR 0012)."""
 
@@ -724,10 +737,8 @@ class PlayerTrackingCache:
             return None
         return MatchPlayerTracking(roster, solved, anchors=anchors, effective_team_ends=ends)
 
-    def put_layer2(self, key: str, tracking: MatchPlayerTracking) -> None:
-        """Atomically writes a Layer 2 `MatchPlayerTracking` to disk."""
-        self._dir.mkdir(parents=True, exist_ok=True)
-        target = self._layer2_path(key)
+    def encode_layer2(self, tracking: MatchPlayerTracking) -> bytes:
+        """Compresses a Layer 2 `MatchPlayerTracking` for `write_layer2`."""
         arrays: dict[str, np.ndarray] = {}
         seg_metas: list[dict[str, Any]] = []
         for idx, seg in enumerate(tracking._segments):
@@ -772,7 +783,78 @@ class PlayerTrackingCache:
             sort_keys=True,
         ).encode("utf-8")
         arrays["meta"] = np.frombuffer(meta_bytes, dtype=np.uint8)
-        _atomic_savez(target, prefix=".l2-", **arrays)
+        out = io.BytesIO()
+        np.savez_compressed(out, allow_pickle=False, **arrays)
+        return out.getvalue()
+
+    def write_layer2(self, key: str, payload: bytes) -> None:
+        """Atomically stores an `encode_layer2` payload as the Layer 2 cache entry for `key`."""
+        atomic_write_bytes(self._layer2_path(key), payload, prefix=".l2-")
+
+    def layer2_inputs(
+        self,
+        video_sha256: str | None,
+        roster: MatchRoster,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+        court_mapping: CourtMapping,
+        camera_motion: CameraMotion | None,
+        player_anchors: Sequence[PlayerAnchor],
+        team_ends: Sequence[TeamEnd],
+    ) -> Layer2Inputs:
+        """Keys the solve on the Layer 1 files present, without decoding them."""
+        layer1_keys: dict[tuple[int, int], str] = {}
+        if video_sha256 is not None:
+            for seg in segments:
+                layer1_key = self.layer1_key(video_sha256, seg)
+                if self._layer1_path(layer1_key).is_file():
+                    layer1_keys[(seg.start_frame, seg.end_frame)] = layer1_key
+        key = layer2_cache_key(
+            roster,
+            segments,
+            layer1_keys,
+            calibrations,
+            camera_motion,
+            player_anchors,
+            team_ends,
+            method_version=self._method_version,
+        )
+        return Layer2Inputs(
+            key=key,
+            video_sha256=video_sha256,
+            roster=roster,
+            segments=tuple(segments),
+            court_mapping=court_mapping,
+            player_anchors=tuple(player_anchors),
+            team_ends=tuple(team_ends),
+        )
+
+    def solve_layer2(
+        self,
+        inputs: Layer2Inputs,
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+        cancel: threading.Event | None = None,
+    ) -> MatchPlayerTracking:
+        """Solves Layer 2 from cached Layer 1 detections. Writes nothing."""
+        layer1_by_seg: dict[tuple[int, int], SegmentDetections] = {}
+        if inputs.video_sha256 is not None:
+            for seg in inputs.segments:
+                raise_if_cancelled(cancel)
+                hit = self.get_layer1(inputs.video_sha256, seg)
+                if hit is not None:
+                    layer1_by_seg[(seg.start_frame, seg.end_frame)] = hit
+        return solve_match_tracking(
+            roster=inputs.roster,
+            segments=inputs.segments,
+            layer1_by_segment=layer1_by_seg,
+            court_mapping=inputs.court_mapping,
+            player_anchors=inputs.player_anchors,
+            team_ends=inputs.team_ends,
+            default_stride=self._stride,
+            on_progress=on_progress,
+            cancel=cancel,
+        )
 
     def load_or_solve(
         self,
@@ -785,41 +867,23 @@ class PlayerTrackingCache:
         player_anchors: Sequence[PlayerAnchor],
         team_ends: Sequence[TeamEnd],
     ) -> MatchPlayerTracking:
-        """Loads cached Layer 2 tracking, or solves it fast from cached Layer 1 detections."""
-        layer1_by_seg: dict[tuple[int, int], SegmentDetections] = {}
-        layer1_keys: dict[tuple[int, int], str] = {}
-        if video_sha256 is not None:
-            for seg in segments:
-                hit = self.get_layer1(video_sha256, seg)
-                if hit is not None:
-                    bounds = (seg.start_frame, seg.end_frame)
-                    layer1_by_seg[bounds] = hit
-                    layer1_keys[bounds] = self.layer1_key(video_sha256, seg)
-
-        key = layer2_cache_key(
+        """Loads cached Layer 2 tracking, or solves it from cached Layer 1 detections and caches
+        it."""
+        inputs = self.layer2_inputs(
+            video_sha256,
             roster,
             segments,
-            layer1_keys,
             calibrations,
+            court_mapping,
             camera_motion,
             player_anchors,
             team_ends,
-            method_version=self._method_version,
         )
-        cached = self.get_layer2(key, roster, player_anchors)
+        cached = self.get_layer2(inputs.key, roster, player_anchors)
         if cached is not None:
             return cached
-
-        solved = solve_match_tracking(
-            roster=roster,
-            segments=segments,
-            layer1_by_segment=layer1_by_seg,
-            court_mapping=court_mapping,
-            player_anchors=player_anchors,
-            team_ends=team_ends,
-            default_stride=self._stride,
-        )
-        self.put_layer2(key, solved)
+        solved = self.solve_layer2(inputs)
+        self.write_layer2(inputs.key, self.encode_layer2(solved))
         return solved
 
     def track_match(
@@ -912,12 +976,6 @@ def prioritise_segments(
     return [*first, *rest]
 
 
-def _atomic_savez(target: Path, *, prefix: str, **arrays: Any) -> None:
-    out = io.BytesIO()
-    np.savez_compressed(out, allow_pickle=False, **arrays)
-    atomic_write_bytes(target, out.getvalue(), prefix=prefix)
-
-
 # --- Layer 2 court solve ------------------------------------------------------------------
 
 
@@ -1006,9 +1064,16 @@ def solve_match_tracking(
     player_anchors: Sequence[PlayerAnchor] = (),
     team_ends: Sequence[TeamEnd] = (),
     default_stride: int = DEFAULT_DETECTION_STRIDE,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> MatchPlayerTracking:
-    """Runs the Layer 2 court solve across all Play Segments of a Match."""
+    """Runs the Layer 2 court solve across all Play Segments of a Match.
+
+    `on_progress(solved, total)` counts Play Segments. Preparing and materializing a Play Segment
+    each count as half of it. Raises `PlayerTrackingCancelledError` once `cancel` is set.
+    """
     ordered_segments = sorted(segments, key=lambda s: s.start_frame)
+    total = len(ordered_segments)
     anchors_by_seg: dict[tuple[int, int], list[PlayerAnchor]] = defaultdict(list)
     for anchor in sorted(player_anchors, key=lambda a: (a.frame, str(a.player_id))):
         for seg in ordered_segments:
@@ -1018,12 +1083,15 @@ def solve_match_tracking(
 
     # Step 1 & 2: Project detections through CourtMapping.at(frame) and build filtered tracklets.
     works: list[_SegmentWork] = []
-    for seg in ordered_segments:
+    for idx, seg in enumerate(ordered_segments):
+        raise_if_cancelled(cancel)
         bounds = (seg.start_frame, seg.end_frame)
         raw_seg = layer1_by_segment.get(bounds)
         seg_anchors = anchors_by_seg.get(bounds, [])
         work = _prepare_segment(seg, raw_seg, seg_anchors, court_mapping, default_stride)
         works.append(work)
+        if on_progress is not None:
+            on_progress((idx + 1) // 2, total)
 
     # Step 3: Build effective TeamEnds (explicit + seeded from anchors + opposite-end flips).
     effective_ends = _resolve_effective_team_ends(roster, team_ends, works)
@@ -1072,9 +1140,12 @@ def solve_match_tracking(
             )
 
     # Step 6: Interpolate per-frame positions, enforce occlusion/cropped-feet certainty & Settled.
-    solved_segments = [
-        _materialize_segment(work, roster, court_mapping, effective_ends) for work in works
-    ]
+    solved_segments: list[_SolvedSegment] = []
+    for idx, work in enumerate(works):
+        raise_if_cancelled(cancel)
+        solved_segments.append(_materialize_segment(work, roster, court_mapping, effective_ends))
+        if on_progress is not None:
+            on_progress((total + idx + 1) // 2, total)
     return MatchPlayerTracking(
         roster=roster,
         segments=solved_segments,

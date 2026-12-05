@@ -2033,6 +2033,7 @@ def create_app(
         i = rally_log.player_tracking_inputs(match_id)
         try:
             return rally_log.players.frames(
+                i.match_id,
                 i.video_path,
                 i.video_sha256,
                 i.roster,
