@@ -1,3 +1,4 @@
+import { CalibrateSection } from "./CalibrateSection";
 import { useMemo } from "react";
 import type {
   ComputeBackend,
@@ -106,11 +107,12 @@ export function PlayersPanel({
         onSeek={onSeek}
       />
 
-      <section className="cal-view players-checklist">
-        <h3>
-          Players on frame {frame}
-          <span>click a box on video to anchor</span>
-        </h3>
+      <CalibrateSection
+        section="players-on-frame"
+        title={`Players on frame ${frame}`}
+        badge={<span>click a box on video to anchor</span>}
+        className="players-checklist"
+      >
         <div className="players-swap-bar">
           <button
             type="button"
@@ -173,13 +175,14 @@ export function PlayersPanel({
             );
           })}
         </ul>
-      </section>
+      </CalibrateSection>
 
-      <section className="cal-view players-court-preview">
-        <h3>
-          Court preview
-          {courtNavigation && <CourtViewControls navigation={courtNavigation} />}
-        </h3>
+      <CalibrateSection
+        section="court-preview"
+        title="Court preview"
+        controls={courtNavigation && <CourtViewControls navigation={courtNavigation} />}
+        className="players-court-preview"
+      >
         <div className="players-court-wrap">
           <CourtDiagram
             nearTeam={nearLabel}
@@ -194,12 +197,9 @@ export function PlayersPanel({
             navigation={courtNavigation}
           />
         </div>
-      </section>
+      </CalibrateSection>
 
-      <section className="cal-view">
-        <h3>
-          Anchors <span>{anchors.length}</span>
-        </h3>
+      <CalibrateSection section="anchors" title="Anchors" badge={<span>{anchors.length}</span>}>
         {anchors.length === 0 ? (
           <p className="empty">
             No anchors yet. Click a detected person box on the Monitor to bind the selected Player,
@@ -235,12 +235,13 @@ export function PlayersPanel({
             })}
           </ul>
         )}
-      </section>
+      </CalibrateSection>
 
-      <section className="cal-view">
-        <h3>
-          End changes <span>{teamEnds.length}</span>
-        </h3>
+      <CalibrateSection
+        section="end-changes"
+        title="End changes"
+        badge={<span>{teamEnds.length}</span>}
+      >
         {teamEnds.length === 0 ? (
           <p className="empty">
             Near end seeds automatically from your first anchor, or click Swap ends.
@@ -274,7 +275,7 @@ export function PlayersPanel({
             })}
           </ul>
         )}
-      </section>
+      </CalibrateSection>
     </div>
   );
 }

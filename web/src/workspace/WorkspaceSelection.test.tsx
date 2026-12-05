@@ -382,6 +382,7 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
       palette: "high-contrast",
       colourOverrides: { "team-a": "#123456" },
       uiScale: 100,
+      collapsedCalibrateSections: [],
       panelSizes: { side: 380, bottom: 250, rallies: 360 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
       computeBackend: "local",

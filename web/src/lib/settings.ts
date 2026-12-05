@@ -36,7 +36,21 @@ export const COMPUTE_BACKEND_OPTIONS = {
   cloud: "Cloud",
 } as const satisfies Record<ComputeBackend, string>;
 
+const CALIBRATE_SECTIONS = [
+  "main-calibrations",
+  "sideline-calibrations",
+  "camera-motion",
+  "player-tracking",
+  "players-on-frame",
+  "court-preview",
+  "anchors",
+  "end-changes",
+  "ball-tracking",
+] as const;
+export type CalibrateSectionId = (typeof CALIBRATE_SECTIONS)[number];
+
 export interface Settings {
+  readonly collapsedCalibrateSections: readonly CalibrateSectionId[];
   readonly version: typeof VERSION;
   readonly theme: Theme;
   readonly palette: Palette;
@@ -50,6 +64,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   version: VERSION,
+  collapsedCalibrateSections: [],
   theme: "dark",
   palette: "default",
   colourOverrides: {},
@@ -130,6 +145,11 @@ function parseSettings(stored: string | null): Settings {
   if (record?.version !== VERSION) return DEFAULT_SETTINGS;
   return {
     version: VERSION,
+    collapsedCalibrateSections: CALIBRATE_SECTIONS.filter(
+      (section) =>
+        Array.isArray(record.collapsedCalibrateSections) &&
+        record.collapsedCalibrateSections.includes(section),
+    ),
     theme: isTheme(record.theme) ? record.theme : DEFAULT_SETTINGS.theme,
     palette: isPalette(record.palette) ? record.palette : DEFAULT_SETTINGS.palette,
     colourOverrides: readColourOverrides(record.colourOverrides),
@@ -234,6 +254,18 @@ export function updateSettings(update: (current: Settings) => Settings): void {
     // Changes still apply within this tab when storage is unavailable.
   }
   publish(settings);
+}
+
+export function toggleCalibrateSection(section: CalibrateSectionId): void {
+  updateSettings((settings) => {
+    const collapsed = settings.collapsedCalibrateSections;
+    return {
+      ...settings,
+      collapsedCalibrateSections: collapsed.includes(section)
+        ? collapsed.filter((id) => id !== section)
+        : [...collapsed, section],
+    };
+  });
 }
 
 export function setTheme(theme: string): void {

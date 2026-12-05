@@ -1,3 +1,4 @@
+import { CalibrateSection } from "./CalibrateSection";
 import type {
   ComputeBackend,
   PlayerTrackingOut,
@@ -57,9 +58,10 @@ export function PlayerTrackingQueue({
         : "Needs a working Calibration";
 
   return (
-    <section className="cal-view players-status" aria-label="Player Tracking">
-      <h3>
-        Player Tracking
+    <CalibrateSection
+      section="player-tracking"
+      title="Player Tracking"
+      badge={
         <span className="players-badges">
           {tracking?.device && (
             <span className="device-badge" title="PyTorch compute device">
@@ -72,7 +74,9 @@ export function PlayerTrackingQueue({
               : "loading…"}
           </span>
         </span>
-      </h3>
+      }
+      className="players-status"
+    >
       {runningHere && tracking && (
         <progress
           aria-label="Running Play Segment progress"
@@ -131,6 +135,6 @@ export function PlayerTrackingQueue({
             : trackReason(span)
         }
       />
-    </section>
+    </CalibrateSection>
   );
 }

@@ -33,6 +33,7 @@ describe("Settings parsing", () => {
         panelSizes: { side: 380, bottom: 250, rallies: 220 },
         courtLayout: { swapped: false, orientation: { main: "horizontal", side: "vertical" } },
         computeBackend: "local",
+        collapsedCalibrateSections: [],
       });
     },
   );
@@ -46,6 +47,7 @@ describe("Settings parsing", () => {
         panelSizes: { side: 420, bottom: 9999, rallies: "wide", monitor: 100 },
         courtLayout: { swapped: true, orientation: { main: "vertical", side: "diagonal" } },
         computeBackend: "cloud",
+        collapsedCalibrateSections: ["ball-tracking", "anchors", "typo", "anchors", 17],
         extra: true,
       }),
     );
@@ -60,6 +62,7 @@ describe("Settings parsing", () => {
       panelSizes: { side: 420, bottom: 440, rallies: 220 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "vertical" } },
       computeBackend: "cloud",
+      collapsedCalibrateSections: ["anchors", "ball-tracking"],
     });
   });
 
@@ -72,6 +75,28 @@ describe("Settings parsing", () => {
       expect(renderHook(useSettings).result.current.computeBackend).toBe("local");
     },
   );
+
+  it("opens all Calibrate sections when the stored preference is not an array", async () => {
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ version: 1, collapsedCalibrateSections: "anchors" }),
+    );
+    const { useSettings } = await import("./settings");
+    expect(renderHook(useSettings).result.current.collapsedCalibrateSections).toEqual([]);
+  });
+
+  it("restores collapsed sections after reloading the browser settings", async () => {
+    const { toggleCalibrateSection } = await import("./settings");
+    toggleCalibrateSection("main-calibrations");
+    toggleCalibrateSection("ball-tracking");
+    toggleCalibrateSection("main-calibrations");
+
+    vi.resetModules();
+    const { useSettings } = await import("./settings");
+    expect(renderHook(useSettings).result.current.collapsedCalibrateSections).toEqual([
+      "ball-tracking",
+    ]);
+  });
 
   it("saves the Compute Backend and ignores unknown values", async () => {
     const { useSettings, setComputeBackend } = await import("./settings");
@@ -152,6 +177,7 @@ describe("Layout migration", () => {
     const { result, unmount } = renderHook(useSettings);
     const migrated = {
       version: 1,
+      collapsedCalibrateSections: [],
       theme: "dark",
       palette: "default",
       colourOverrides: {},
