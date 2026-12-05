@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import type { MenuCommand, MenuItem } from "./contextMenuItems";
+import type { MenuItem } from "./contextMenuItems";
 
 interface Position {
   x: number;
@@ -33,18 +33,20 @@ export function navigateMenu(event: KeyboardEvent) {
 }
 
 /** A single workspace menu, positioned in the viewport so lanes and panels can't clip it. */
-export function ContextMenu({
+export function ContextMenu<Command>({
   label,
   position,
   items,
   onRun,
   onClose,
+  onKeyDown,
 }: {
   label: string;
   position: Position;
-  items: readonly MenuItem[];
-  onRun: (command: MenuCommand) => void;
+  items: readonly MenuItem<Command>[];
+  onRun: (command: Command) => void;
   onClose: () => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -78,15 +80,18 @@ export function ContextMenu({
       role="menu"
       aria-label={label}
       tabIndex={-1}
-      onKeyDown={navigateMenu}
+      onKeyDown={(event) => {
+        navigateMenu(event);
+        onKeyDown?.(event);
+      }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) onClose();
       }}
       onContextMenu={(event) => event.preventDefault()}
     >
-      {items.map(({ label: name, command, shortcut, disabledReason }) => (
+      {items.map(({ label: name, command, shortcut, disabledReason }, index) => (
         <button
-          key={name}
+          key={`${index}-${name}`}
           type="button"
           role="menuitem"
           tabIndex={-1}

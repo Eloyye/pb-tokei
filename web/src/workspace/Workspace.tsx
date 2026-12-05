@@ -583,6 +583,13 @@ export function Workspace({
     if (!calibrating) setAnnotateSelectedPlayerId(null);
   };
 
+  const removePlayerAnchor = (anchorFrame: number, playerId: string) => {
+    const name = match.players.find((p) => p.id === playerId)?.name;
+    recording.editPlayers((curAnchors, curEnds) =>
+      deletePlayerAnchor(curAnchors, curEnds, anchorFrame, playerId, name),
+    );
+  };
+
   const movePlayerOnCourt = (playerId: string, courtPoint: Point) => {
     const imagePt = courtPointToImage(courtPoint, activeCourtToImage, activeLens);
     if (!imagePt) {
@@ -1576,6 +1583,7 @@ export function Workspace({
               ) : (calibrating && calibrateTab === "players") ||
                 (annotating && (showPlayerOverlay || Boolean(currentShot))) ? (
                 <PlayerOverlay
+                  key={workspace}
                   videoRef={videoRef}
                   players={match.players}
                   frameData={playerTracking.frameData}
@@ -1590,6 +1598,9 @@ export function Workspace({
                   onDeselectPlayer={deselectPlayer}
                   onAssignDetection={assignPlayerDetection}
                   onMovePlayer={movePlayerOnMonitor}
+                  anchors={anchors}
+                  onUnassignPlayer={removePlayerAnchor}
+                  onOpenBoxMenu={controls.pause}
                   onBackgroundClick={annotating ? togglePlayAnnotate : undefined}
                 />
               ) : undefined
@@ -1690,12 +1701,7 @@ export function Workspace({
                   onPlacePlayerOnCourt={placeSelectedOnCourt}
                   courtNavigation={courtNavigation}
                   onSeek={controls.seek}
-                  onDeleteAnchor={(anchorFrame, playerId) => {
-                    const name = match.players.find((p) => p.id === playerId)?.name;
-                    recording.editPlayers((curAnchors, curEnds) =>
-                      deletePlayerAnchor(curAnchors, curEnds, anchorFrame, playerId, name),
-                    );
-                  }}
+                  onDeleteAnchor={removePlayerAnchor}
                   onDeleteTeamEnd={(effectiveFrom) =>
                     recording.editPlayers((curAnchors, curEnds) =>
                       deleteTeamEnd(curAnchors, curEnds, effectiveFrom),

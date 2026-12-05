@@ -2078,6 +2078,150 @@ function expectMenuItems(menu: ReturnType<typeof within>, items: [string, string
   }
 }
 
+describe("Monitor Player box actions", () => {
+  const detection = {
+    x1: 0.25,
+    y1: 0.45,
+    x2: 0.35,
+    y2: 0.72,
+    foot_x: 0.3,
+    foot_y: 0.7,
+    score: 0.9,
+    ankles_visible: true,
+    feet_cropped: false,
+    court_x: null,
+    court_y: null,
+  };
+  const identityAnchor: PlayerAnchor = {
+    frame: 0,
+    player_id: "a1",
+    kind: "identity",
+    image_x: 0.3,
+    image_y: 0.5,
+  };
+
+  function trackingAtStart(playerId: string | null): PlayerTrackingFramesOut {
+    const tracked = liveTrackingFrames().frames[0]!;
+    return {
+      start_frame: 0,
+      end_frame: 0,
+      frames: [
+        {
+          ...tracked,
+          frame: 0,
+          players: tracked.players.map((player) =>
+            player.player_id === playerId
+              ? { ...player, position_certainty: "observed", image_x: 0.3, image_y: 0.7 }
+              : player,
+          ),
+          detections: [{ ...detection, player_id: playerId }],
+        },
+      ],
+    };
+  }
+
+  it.each(["calibrate", "annotate"] as const)(
+    "shows box details and assigns the Player chosen in the menu in %s",
+    async (workspace) => {
+      apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart(null));
+      const { container } = renderWorkspace(workspace);
+      if (workspace === "calibrate") fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+      const box = await screen.findByRole("button", { name: "Unassigned (Unknown)" });
+      mockLayerRect(container.querySelector<HTMLElement>(".player-layer")!);
+      fireEvent.mouseOver(box);
+      expect(screen.getByText("Unassigned (Unknown)")).toBeTruthy();
+
+      const click = { button: 2, clientX: 300, clientY: 250 };
+      fireEvent.pointerDown(box, { ...click, pointerId: 1 });
+      expect(fireEvent.contextMenu(box, click)).toBe(false);
+      const actions = within(screen.getByRole("menu", { name: "Player box actions" }));
+      expect(actions.queryByRole("menuitem", { name: "Unassign" })).toBeNull();
+      expect(actions.queryByRole("menuitem", { name: "Move feet…" })).toBeNull();
+      fireEvent.click(actions.getByRole("menuitem", { name: "Assign to…" }));
+      const players = within(screen.getByRole("menu", { name: "Assign to" }));
+      for (const player of ROSTER.players) {
+        expect(players.getByRole("menuitem", { name: player.name })).toBeTruthy();
+      }
+
+      apiMocks.replacePlayerAnchors.mockImplementation(async (_id, anchors) => {
+        apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart("b2"));
+        return anchors;
+      });
+      fireEvent.click(players.getByRole("menuitem", { name: "Dan Kim" }));
+      await waitFor(() =>
+        expect(apiMocks.replacePlayerAnchors).toHaveBeenCalledWith(MATCH.id, [
+          { ...identityAnchor, player_id: "b2" },
+        ]),
+      );
+      expect(await screen.findByRole("button", { name: "Dan Kim (Observed)" })).toBeTruthy();
+    },
+  );
+
+  it("opens by keyboard and unassigns only the Player's anchor on the box frame", async () => {
+    const otherFrame = { ...identityAnchor, frame: 1 };
+    const otherPlayer = { ...identityAnchor, player_id: "a2" };
+    apiMocks.getPlayerAnchors.mockResolvedValue([identityAnchor, otherPlayer, otherFrame]);
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart("a1"));
+    renderAnnotateWorkspace();
+    const box = await screen.findByRole("button", { name: "Anna Bright (Observed)" });
+    box.focus();
+    fireEvent.keyDown(box, { key: "ContextMenu" });
+    const actions = within(screen.getByRole("menu", { name: "Player box actions" }));
+    fireEvent.click(actions.getByRole("menuitem", { name: "Unassign" }));
+    await waitFor(() =>
+      expect(apiMocks.replacePlayerAnchors).toHaveBeenCalledWith(MATCH.id, [
+        otherPlayer,
+        otherFrame,
+      ]),
+    );
+  });
+
+  it("disables Unassign when the assigned Player has no anchor on this frame", async () => {
+    apiMocks.getPlayerAnchors.mockResolvedValue([{ ...identityAnchor, frame: 1 }]);
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart("a1"));
+    renderAnnotateWorkspace();
+    const box = await screen.findByRole("button", { name: "Anna Bright (Observed)" });
+    box.focus();
+    fireEvent.keyDown(box, { key: "ContextMenu" });
+    const actions = within(screen.getByRole("menu", { name: "Player box actions" }));
+    const unassign = actions.getByRole("menuitem", { name: "Unassign" });
+    expect(unassign.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(unassign);
+    expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
+    fireEvent.keyDown(unassign, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Player box actions" })).toBeNull();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("saves the moved foot dot as a position anchor only after the drop", async () => {
+    apiMocks.getPlayerAnchors.mockResolvedValue([identityAnchor]);
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart("a1"));
+    const { container } = renderAnnotateWorkspace();
+    const box = await screen.findByRole("button", { name: "Anna Bright (Observed)" });
+    const layer = container.querySelector<HTMLElement>(".player-layer")!;
+    mockLayerRect(layer);
+    box.focus();
+    fireEvent.keyDown(box, { key: "F10", shiftKey: true });
+    const actions = within(screen.getByRole("menu", { name: "Player box actions" }));
+    fireEvent.click(actions.getByRole("menuitem", { name: "Move feet…" }));
+
+    fireEvent.pointerMove(layer, { pointerId: 2, clientX: 400, clientY: 375 });
+    expect(screen.getByRole("button", { name: "Anna Bright foot position" }).style.left).toBe(
+      "40%",
+    );
+    expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
+
+    const drop = { button: 0, pointerId: 2, clientX: 400, clientY: 375 };
+    fireEvent.pointerDown(layer, drop);
+    fireEvent.pointerUp(layer, drop);
+    await waitFor(() =>
+      expect(apiMocks.replacePlayerAnchors).toHaveBeenCalledWith(MATCH.id, [
+        { ...identityAnchor, kind: "position", image_x: 0.4, image_y: 0.75 },
+      ]),
+    );
+  });
+});
+
 const rallyActions: [string, string?, string?][] = [
   ["Rally start at playhead", "Shift+I"],
   ["Rally end at playhead", "Shift+O"],
