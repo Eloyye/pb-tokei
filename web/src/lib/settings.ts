@@ -371,11 +371,15 @@ export function syncAppearance(): () => void {
   };
 }
 
+export function isEffectivelyMuted(audio: AudioSettings): boolean {
+  return audio.muted || audio.volume === 0;
+}
+
 export function setVolume(volume: number): void {
   if (!Number.isFinite(volume)) return;
   const clamped = clampVolume(volume);
   updateSettings((settings) => {
-    const muted = clamped > 0 && settings.audio.muted ? false : settings.audio.muted;
+    const muted = settings.audio.muted && clamped === 0;
     if (settings.audio.volume === clamped && settings.audio.muted === muted) return settings;
     return { ...settings, audio: { volume: clamped, muted } };
   });
@@ -391,8 +395,7 @@ export function setMuted(muted: boolean): void {
 
 export function toggleMuted(): void {
   updateSettings((settings) => {
-    const effectiveMuted = settings.audio.muted || settings.audio.volume === 0;
-    if (effectiveMuted) {
+    if (isEffectivelyMuted(settings.audio)) {
       return {
         ...settings,
         audio: {

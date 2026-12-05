@@ -4,7 +4,7 @@ import { formatTimecode } from "../lib/frames";
 import { parseGoto } from "../lib/goto";
 import { SPEEDS } from "../lib/keymap";
 import { VIEW_LABELS } from "../lib/segments";
-import { setVolume, toggleMuted, useSettings } from "../lib/settings";
+import { isEffectivelyMuted, setVolume, toggleMuted, useSettings } from "../lib/settings";
 import type { PlayerControls, PlayerState } from "../player/usePlayer";
 import { Icon } from "./icons";
 import { FetchPanel } from "./FetchPanel";
@@ -286,7 +286,7 @@ function PlaybackGroup({
   disabled: boolean;
 }) {
   const { audio } = useSettings();
-  const effectiveMuted = audio.muted || audio.volume === 0;
+  const effectiveMuted = isEffectivelyMuted(audio);
   const displayedVolume = audio.muted ? 0 : audio.volume;
   const volumePercent = Math.round(displayedVolume * 100);
   const muteLabel = effectiveMuted ? "Unmute" : "Mute";

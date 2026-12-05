@@ -252,5 +252,14 @@ describe("usePlayer", () => {
 
     act(() => setMuted(true));
     expect(video.muted).toBe(true);
+
+    // Re-applies stored audio on loadedmetadata even if the media element resets.
+    video.volume = 1;
+    video.muted = false;
+    act(() => {
+      video.dispatchEvent(new Event("loadedmetadata"));
+    });
+    expect(video.volume).toBe(0.75);
+    expect(video.muted).toBe(true);
   });
 });

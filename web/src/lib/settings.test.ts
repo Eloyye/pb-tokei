@@ -218,8 +218,18 @@ describe("Settings parsing", () => {
     act(() => setMuted(true));
     expect(result.current.audio).toEqual({ volume: 0.4, muted: true });
 
+    // Setting volume to 0 while muted stays muted.
+    act(() => setVolume(0));
+    expect(result.current.audio).toEqual({ volume: 0, muted: true });
+
     // Raising volume above 0 unmutes.
     act(() => setVolume(0.6));
+    expect(result.current.audio).toEqual({ volume: 0.6, muted: false });
+
+    // Toggling mute from unmuted with non-zero volume mutes and unmutes preserving volume.
+    act(() => toggleMuted());
+    expect(result.current.audio).toEqual({ volume: 0.6, muted: true });
+    act(() => toggleMuted());
     expect(result.current.audio).toEqual({ volume: 0.6, muted: false });
 
     // Clamping to [0, 1].

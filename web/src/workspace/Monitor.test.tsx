@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -147,5 +148,45 @@ describe("Monitor PlaybackGroup", () => {
       volume: 0.75,
       muted: false,
     });
+
+    // Dragging volume to 0 shows Unmute, and clicking Unmute restores volume to 1.
+    fireEvent.change(slider, { target: { value: "0" } });
+    const unmuteAtZero = screen.getByRole("button", { name: "Unmute" });
+    expect(unmuteAtZero.getAttribute("aria-pressed")).toBe("true");
+    expect(slider.getAttribute("aria-valuetext")).toBe("Muted");
+    fireEvent.click(unmuteAtZero);
+    expect(screen.getByRole("button", { name: "Mute" }).getAttribute("aria-pressed")).toBe("false");
+    expect(slider.value).toBe("1");
+    expect(slider.getAttribute("aria-valuetext")).toBe("100%");
+  });
+
+  it("disables playback controls when no video source is available", () => {
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Monitor
+          match={MATCH}
+          src={null}
+          title="Monitor"
+          videoRef={createRef()}
+          state={makeState()}
+          controls={makeControls()}
+          gotoOpen={false}
+          onCloseGoto={vi.fn<() => void>()}
+          focused={false}
+          cameraView={null}
+        />
+      </QueryClientProvider>,
+    );
+
+    for (const speed of SPEEDS) {
+      expect(
+        (screen.getByRole("button", { name: `${speed}×` }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    }
+    expect((screen.getByRole("button", { name: "Mute" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement).disabled).toBe(
+      true,
+    );
   });
 });
