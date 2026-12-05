@@ -556,6 +556,31 @@ describe("usePlayerTracking", () => {
     expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(3);
   });
 
+  it("stops asking for a window once its solve failed", async () => {
+    vi.useFakeTimers();
+    vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
+    vi.mocked(getPlayerTrackingFrames)
+      .mockImplementationOnce(async (_id, start, end) => outdatedWindow(start, end, "solving"))
+      .mockImplementationOnce(async (_id, start, end) => outdatedWindow(start, end, "error"));
+    const { result } = renderAt();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(2);
+    expect(result.current.frameData?.near_team_id).toBe("team-b");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps asking for an outdated window after a request fails", async () => {
     vi.useFakeTimers();
     vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
