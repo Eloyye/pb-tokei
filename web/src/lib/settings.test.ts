@@ -33,6 +33,7 @@ describe("Settings parsing", () => {
         panelSizes: { side: 380, bottom: 250, rallies: 220 },
         courtLayout: { swapped: false, orientation: { main: "horizontal", side: "vertical" } },
         computeBackend: "local",
+        audio: { volume: 1, muted: false },
         collapsedCalibrateSections: [],
       });
     },
@@ -62,6 +63,7 @@ describe("Settings parsing", () => {
       panelSizes: { side: 420, bottom: 440, rallies: 220 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "vertical" } },
       computeBackend: "cloud",
+      audio: { volume: 1, muted: false },
       collapsedCalibrateSections: ["anchors", "ball-tracking"],
     });
   });
@@ -164,6 +166,93 @@ describe("Settings parsing", () => {
     expect(result.current.uiScale).toBe(125);
     expect(localStorage.getItem(SETTINGS_KEY)).toBe(saved);
   });
+
+  it("parses and clamps audio settings and defaults invalid fields", async () => {
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ version: 1, audio: { volume: 1.5, muted: true } }),
+    );
+    const { useSettings } = await import("./settings");
+    expect(renderHook(useSettings).result.current.audio).toEqual({ volume: 1, muted: true });
+
+    vi.resetModules();
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ version: 1, audio: { volume: -0.25, muted: "yes" } }),
+    );
+    const clamped = await import("./settings");
+    expect(renderHook(clamped.useSettings).result.current.audio).toEqual({
+      volume: 0,
+      muted: false,
+    });
+
+    vi.resetModules();
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ version: 1, audio: { volume: "loud", muted: null } }),
+    );
+    const defaulted = await import("./settings");
+    expect(renderHook(defaulted.useSettings).result.current.audio).toEqual({
+      volume: 1,
+      muted: false,
+    });
+  });
+
+  it("updates, clamps, persists, and syncs audio settings", async () => {
+    const { setMuted, setVolume, toggleMuted, useSettings } = await import("./settings");
+    const { result } = renderHook(useSettings);
+
+    act(() => setVolume(0.4));
+    expect(result.current.audio).toEqual({ volume: 0.4, muted: false });
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").audio).toEqual({
+      volume: 0.4,
+      muted: false,
+    });
+
+    const saved = localStorage.getItem(SETTINGS_KEY);
+    act(() => setVolume(Number.NaN));
+    act(() => setVolume(Number.POSITIVE_INFINITY));
+    expect(result.current.audio).toEqual({ volume: 0.4, muted: false });
+    expect(localStorage.getItem(SETTINGS_KEY)).toBe(saved);
+
+    act(() => setMuted(true));
+    expect(result.current.audio).toEqual({ volume: 0.4, muted: true });
+
+    // Setting volume to 0 while muted stays muted.
+    act(() => setVolume(0));
+    expect(result.current.audio).toEqual({ volume: 0, muted: true });
+
+    // Raising volume above 0 unmutes.
+    act(() => setVolume(0.6));
+    expect(result.current.audio).toEqual({ volume: 0.6, muted: false });
+
+    // Toggling mute from unmuted with non-zero volume mutes and unmutes preserving volume.
+    act(() => toggleMuted());
+    expect(result.current.audio).toEqual({ volume: 0.6, muted: true });
+    act(() => toggleMuted());
+    expect(result.current.audio).toEqual({ volume: 0.6, muted: false });
+
+    // Clamping to [0, 1].
+    act(() => setVolume(2));
+    expect(result.current.audio.volume).toBe(1);
+    act(() => setVolume(-1));
+    expect(result.current.audio.volume).toBe(0);
+
+    // Toggling mute while volume === 0 unmutes and restores volume to 1.
+    act(() => toggleMuted());
+    expect(result.current.audio).toEqual({ volume: 1, muted: false });
+
+    // Cross-tab sync updates audio.
+    const incoming = JSON.stringify({
+      ...result.current,
+      audio: { volume: 0.25, muted: true },
+    });
+    act(() => {
+      localStorage.setItem(SETTINGS_KEY, incoming);
+      signalStorageChange(SETTINGS_KEY, incoming);
+    });
+    expect(result.current.audio).toEqual({ volume: 0.25, muted: true });
+  });
 });
 
 describe("Layout migration", () => {
@@ -185,6 +274,7 @@ describe("Layout migration", () => {
       panelSizes: { side: 430, bottom: 250, rallies: 275 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
       computeBackend: "local",
+      audio: { volume: 1, muted: false },
     };
 
     expect(result.current).toEqual(migrated);

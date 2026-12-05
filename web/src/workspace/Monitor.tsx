@@ -4,6 +4,7 @@ import { formatTimecode } from "../lib/frames";
 import { parseGoto } from "../lib/goto";
 import { SPEEDS } from "../lib/keymap";
 import { VIEW_LABELS } from "../lib/segments";
+import { isEffectivelyMuted, setVolume, toggleMuted, useSettings } from "../lib/settings";
 import type { PlayerControls, PlayerState } from "../player/usePlayer";
 import { Icon } from "./icons";
 import { FetchPanel } from "./FetchPanel";
@@ -222,34 +223,14 @@ function Transport({
           />
         </div>
         <div className="transport-group end">
-          <span className="hint">
-            <kbd>Enter</kbd> Rally Done, next
-          </span>
+          <PlaybackGroup state={state} controls={controls} disabled={disabled} />
         </div>
       </div>
     );
   }
   return (
     <div className="transport">
-      <fieldset className="transport-group" aria-label="Playback speed">
-        {SPEEDS.map((speed) => (
-          <button
-            key={speed}
-            type="button"
-            className="icon-button mono"
-            disabled={disabled}
-            aria-pressed={state.speed === speed}
-            style={
-              state.speed === speed
-                ? { color: "var(--text)", background: "var(--raised)" }
-                : undefined
-            }
-            onClick={() => controls.setSpeed(speed)}
-          >
-            {speed}×
-          </button>
-        ))}
-      </fieldset>
+      <PlaybackGroup state={state} controls={controls} disabled={disabled} />
       <div className="transport-group">
         <TransportButton
           icon="secondBack"
@@ -291,6 +272,69 @@ function Transport({
           <kbd>/</kbd> go to
         </span>
       </div>
+    </div>
+  );
+}
+
+function PlaybackGroup({
+  state,
+  controls,
+  disabled,
+}: {
+  state: PlayerState;
+  controls: PlayerControls;
+  disabled: boolean;
+}) {
+  const { audio } = useSettings();
+  const effectiveMuted = isEffectivelyMuted(audio);
+  const displayedVolume = audio.muted ? 0 : audio.volume;
+  const volumePercent = Math.round(displayedVolume * 100);
+  const muteLabel = effectiveMuted ? "Unmute" : "Mute";
+
+  return (
+    <div className="transport-group playback-group">
+      <fieldset className="transport-group" aria-label="Playback speed">
+        {SPEEDS.map((speed) => (
+          <button
+            key={speed}
+            type="button"
+            className="icon-button mono"
+            disabled={disabled}
+            aria-pressed={state.speed === speed}
+            style={
+              state.speed === speed
+                ? { color: "var(--text)", background: "var(--raised)" }
+                : undefined
+            }
+            onClick={() => controls.setSpeed(speed)}
+          >
+            {speed}×
+          </button>
+        ))}
+      </fieldset>
+      <button
+        type="button"
+        className="icon-button"
+        disabled={disabled}
+        aria-pressed={effectiveMuted}
+        aria-label={muteLabel}
+        title={muteLabel}
+        onClick={toggleMuted}
+      >
+        <Icon name={effectiveMuted ? "muted" : "volume"} />
+      </button>
+      <input
+        type="range"
+        className="volume-slider"
+        min={0}
+        max={1}
+        step={0.05}
+        value={displayedVolume}
+        disabled={disabled}
+        aria-label="Volume"
+        aria-valuetext={effectiveMuted ? "Muted" : `${volumePercent}%`}
+        onChange={(event) => setVolume(Number(event.target.value))}
+      />
     </div>
   );
 }

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { frameToSeekTime } from "../lib/frames";
+import { DEFAULT_AUDIO, SETTINGS_KEY, setMuted, setVolume } from "../lib/settings";
 import { usePlayer } from "./usePlayer";
 
 /** Just enough of a `<video>` for `usePlayer`: seeks and frame callbacks are driven by the test. */
@@ -13,6 +14,8 @@ class FakeVideo extends EventTarget {
   readyState = 0;
   playbackRate = 1;
   defaultPlaybackRate = 1;
+  volume = 1;
+  muted = false;
   private frameCallback: VideoFrameRequestCallback | null = null;
 
   play = vi.fn<() => Promise<void>>(async () => {
@@ -62,6 +65,15 @@ function renderPlayer(knownFrames: number | null = null) {
 
 beforeEach(() => {
   video = new FakeVideo();
+  setVolume(DEFAULT_AUDIO.volume);
+  setMuted(DEFAULT_AUDIO.muted);
+  localStorage.clear();
+});
+
+afterEach(() => {
+  setVolume(DEFAULT_AUDIO.volume);
+  setMuted(DEFAULT_AUDIO.muted);
+  localStorage.clear();
 });
 
 describe("usePlayer", () => {
@@ -214,5 +226,40 @@ describe("usePlayer", () => {
 
     expect(player.state().speed).toBe(0.25);
     expect(video.playbackRate).toBe(0.25);
+  });
+
+  it("applies stored audio settings and live updates to the video element", () => {
+    const stored = JSON.stringify({
+      version: 1,
+      audio: { volume: 0.35, muted: true },
+    });
+    localStorage.setItem(SETTINGS_KEY, stored);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: SETTINGS_KEY,
+        newValue: stored,
+        storageArea: localStorage,
+      }),
+    );
+
+    renderPlayer();
+    expect(video.volume).toBe(0.35);
+    expect(video.muted).toBe(true);
+
+    act(() => setVolume(0.75));
+    expect(video.volume).toBe(0.75);
+    expect(video.muted).toBe(false);
+
+    act(() => setMuted(true));
+    expect(video.muted).toBe(true);
+
+    // Re-applies stored audio on loadedmetadata even if the media element resets.
+    video.volume = 1;
+    video.muted = false;
+    act(() => {
+      video.dispatchEvent(new Event("loadedmetadata"));
+    });
+    expect(video.volume).toBe(0.75);
+    expect(video.muted).toBe(true);
   });
 });
