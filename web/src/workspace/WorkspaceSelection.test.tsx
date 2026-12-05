@@ -385,6 +385,7 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
       panelSizes: { side: 380, bottom: 250, rallies: 360 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
       computeBackend: "local",
+      audio: { volume: 1, muted: false },
     });
     initial.unmount();
 

@@ -14,6 +14,9 @@ const PATHS = {
   nextShot: "M8 13l5-6H3zM3 3h10v2H3z",
   prevRally: "M2 3h2v10H2zM14 3v10L9 8zM9 3v10L4 8z",
   nextRally: "M12 3h2v10h-2zM2 3v10l5-5zM7 3v10l5-5z",
+  volume:
+    "M2 6h3l4-3v10L5 10H2zM11.5 5.2a3.5 3.5 0 0 1 0 5.6l-1-1.1a2 2 0 0 0 0-3.4zM13.3 3.4a6 6 0 0 1 0 9.2l-1-1.1a4.5 4.5 0 0 0 0-7z",
+  muted: "M2 6h3l4-3v10L5 10H2zM11 6l4 4-1 1-4-4zm3 0l1 1-4 4-1-1z",
 } as const;
 
 export type IconName = keyof typeof PATHS;
