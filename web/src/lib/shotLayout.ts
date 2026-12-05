@@ -1,12 +1,13 @@
 import { type FrameRange, toPercent } from "./timeline";
+import { MONO_CHAR_REM } from "./timelineLabel";
 
 /**
  * Sizes on the Timeline's Shots lane, in rem, kept in step with `.pin`, `.gap-pill` and
- * `.shot-badge` in styles.css. `charRem` errs wide of a mono glyph (about 0.6em of the
- * 0.6875rem label font) so a label estimated to fit is never clipped.
+ * `.shot-badge` in styles.css. `charRem` is the mono label character every Timeline label is
+ * measured with.
  */
 export const SHOT_LANE_METRICS = {
-  charRem: 0.6875 * 0.62,
+  charRem: MONO_CHAR_REM,
   pinPadRem: 0.1875,
   pinMinRem: 1.125,
   /** A gap pill's padding plus its 1px dashed border, per side. */

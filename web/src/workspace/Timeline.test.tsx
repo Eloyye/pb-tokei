@@ -238,7 +238,7 @@ function renderRallies(
     onFitRally: vi.fn<NonNullable<TimelineRallies["onFitRally"]>>(),
   };
   const timeline = renderTimeline(playback, { rallyLog: log, segments });
-  const clip = screen.getByTitle("Game 1 Rally 1: frames 450–600");
+  const clip = screen.getByTitle(/^Game 1 Rally 1: frames 450–600 \(/);
   return { ...timeline, clip, onSelectRally, onMoveRallyEdge, onSelectEntry, onMoveContact };
 }
 
@@ -477,7 +477,7 @@ describe("Timeline Rally edge drags", () => {
 
   it("renders a start handle for an open-ended Rally and omits Unseen Rallies", () => {
     const { container } = renderRallies();
-    const open = screen.getByTitle("Game 1 Rally 2: frames 700–open");
+    const open = screen.getByTitle(/^Game 1 Rally 2: frames 700–open \(/);
     expect(open.querySelector(".seg-handle.start")).toBeTruthy();
     expect(open.querySelector(".seg-handle.end")).toBeNull();
     expect(container.querySelectorAll(".clip")).toHaveLength(2);
@@ -620,7 +620,7 @@ describe("Timeline edge snapping", () => {
 
   it("snaps a Rally start to prev.end_frame + 1 with a guide line at the touching seam", () => {
     const { container, onMoveRallyEdge } = renderRallies();
-    const rally2 = screen.getByTitle("Game 1 Rally 2: frames 700–open");
+    const rally2 = screen.getByTitle(/^Game 1 Rally 2: frames 700–open \(/);
     const handle = rally2.querySelector(".seg-handle.start")!;
 
     fireEvent.pointerDown(handle, { pointerId: 1, clientX: xForFrame(700) });
@@ -899,6 +899,125 @@ describe("Timeline Shot pin selection and drag", () => {
     expect(onMoveContact).not.toHaveBeenCalled();
     expect(onSelectEntry).toHaveBeenCalledExactlyOnceWith(0, 0, 0);
     expect(pin.getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+// The harness shows frames 400 to 1000 across a 600px (37.5rem) lane: 16 frames per rem.
+function renderMeasured(games: Game[], selection: Selection = NO_SELECTION) {
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.classList.contains("shots") ? DOMRect.fromRect({ width: 600 }) : rect.call(this);
+  });
+  const rallyLog: TimelineRallies = {
+    roster: ROSTER,
+    selection,
+    games,
+    onSelectRally: vi.fn<TimelineRallies["onSelectRally"]>(),
+    onSelectEntry: vi.fn<TimelineRallies["onSelectEntry"]>(),
+  };
+  return renderTimeline(undefined, {
+    rallyLog,
+    segments: [
+      { start_frame: 450, end_frame: 549, camera_view: "main" },
+      { start_frame: 550, end_frame: 555, camera_view: "sideline" },
+    ],
+  });
+}
+
+const rally = (number: number, start: number, end: number, status: Rally["status"]): Rally => ({
+  ...newRally(number, start),
+  end_frame: end,
+  status,
+  score: observed({ serving: 1, receiving: 0, server_number: 2 }),
+});
+
+const GAME: Game = {
+  number: 1,
+  start_frame: null,
+  end_frame: null,
+  rallies: [
+    rally(1, 450, 549, "done"),
+    rally(2, 560, 584, "in_progress"),
+    rally(3, 590, 606, "empty"),
+    rally(4, 610, 614, "done"),
+  ],
+};
+
+const clipLabels = (container: HTMLElement) =>
+  [...container.querySelectorAll(".lane.rallies .clip")].map(
+    (clip) => clip.querySelector(".clip-label")?.textContent ?? "",
+  );
+
+describe("Timeline labels", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shows the longest form of each label that fits its bar whole", () => {
+    const { container } = renderMeasured([GAME]);
+    expect(clipLabels(container)).toEqual(["R1 1-0-2", "R2", "3", ""]);
+    const segments = [...container.querySelectorAll(".lane.segments .seg")];
+    expect(segments.map((seg) => seg.textContent)).toEqual(["MAIN", ""]);
+  });
+
+  it("shows each Rally's status as its fill and names it in the tooltip", () => {
+    const { container } = renderMeasured([GAME]);
+    const clips = [...container.querySelectorAll<HTMLElement>(".lane.rallies .clip")];
+    expect(clips.map((clip) => clip.classList.contains("status-done"))).toEqual([
+      true,
+      false,
+      false,
+      true,
+    ]);
+    expect(clips[1]!.classList.contains("status-in_progress")).toBe(true);
+    expect(clips[2]!.classList.contains("status-empty")).toBe(true);
+    expect(clips[1]!.title).toBe("Game 1 Rally 2: frames 560–584 (In progress)");
+    expect(clips[1]!.getAttribute("aria-label")).toBe(clips[1]!.title);
+  });
+
+  it("tags the selected Rally with its full label when the clip is too narrow", () => {
+    const { container } = renderMeasured([GAME], { game: 0, rally: 3, entry: null });
+    const tag = container.querySelector<HTMLElement>(".lane.rallies .clip-tag")!;
+    expect(tag.textContent).toBe("R4 1-0-2");
+    // Frame 610 is 210 frames into the view.
+    expect(tag.style.left).toBe("13.125rem");
+  });
+
+  it("keeps the selected Rally's tag inside the lane's right edge", () => {
+    const game = { ...GAME, rallies: [rally(1, 995, 999, "done")] };
+    const { container } = renderMeasured([game], { game: 0, rally: 0, entry: null });
+    const tag = container.querySelector<HTMLElement>(".lane.rallies .clip-tag")!;
+    // An 8-character tag, 4.035rem wide, ends at the lane's 37.5rem edge.
+    expect(Number.parseFloat(tag.style.left)).toBeCloseTo(33.465);
+  });
+
+  it("draws no tag when the selected Rally's own label fits", () => {
+    const { container } = renderMeasured([GAME], { game: 0, rally: 0, entry: null });
+    expect(container.querySelector(".clip-tag")).toBeNull();
+  });
+
+  it("keeps a label at the view's left edge for a bar that starts left of the view", () => {
+    const game = {
+      ...GAME,
+      start_frame: 300,
+      end_frame: 999,
+      rallies: [rally(1, 380, 420, "done")],
+    };
+    const { container } = renderMeasured([game]);
+    const gameLabel = container.querySelector<HTMLElement>(".game-span .clip-label")!;
+    expect(gameLabel.textContent).toBe("Game 1");
+    // The view starts 100 frames into the Game: 6.25rem at 16 frames per rem.
+    expect(gameLabel.style.marginLeft).toBe("6.25rem");
+    // R1 fits the whole 41-frame clip, but only its last 21 frames are in view.
+    const rallyLabel = container.querySelector<HTMLElement>(".clip .clip-label")!;
+    expect(rallyLabel.textContent).toBe("1");
+    expect(rallyLabel.style.marginLeft).toBe("1.25rem");
+  });
+
+  it("shortens the Game label to G1 on a narrow Game", () => {
+    const narrow = { ...GAME, start_frame: 450, end_frame: 479 };
+    const { container } = renderMeasured([narrow]);
+    expect(container.querySelector(".game-span")!.textContent).toBe("G1");
   });
 });
 
