@@ -43,7 +43,7 @@ import {
   type WheelAxisLock,
   wheelToView,
 } from "../lib/timeline";
-import { barWidthRem, fitLabel, labelWidthRem } from "../lib/timelineLabel";
+import { fitLabel, type LabelRoom, labelRoom, labelWidthRem } from "../lib/timelineLabel";
 import type { OpenContextMenu } from "./contextMenuItems";
 import { Icon } from "./icons";
 import { Panel, PanelTitle } from "./Panel";
@@ -903,12 +903,15 @@ export function Timeline({
                         onContextMenu?.(event, { kind: "segment", segment: original })
                       }
                     >
-                      {fitLabel(
-                        [VIEW_TAGS[segment.camera_view]],
-                        barWidthRem(view, segment.start_frame, segment.end_frame + 1, labelLaneRem),
-                      ) === 0 && (
-                        <span className="clip-label">{VIEW_TAGS[segment.camera_view]}</span>
-                      )}
+                      <BarLabel
+                        forms={[VIEW_TAGS[segment.camera_view]]}
+                        room={labelRoom(
+                          view,
+                          segment.start_frame,
+                          segment.end_frame + 1,
+                          labelLaneRem,
+                        )}
+                      />
                       {(["start", "end"] as const).map((edge) =>
                         edgeHandle(
                           { kind: "segment", start: original.start_frame },
@@ -1069,10 +1072,7 @@ function gameSpans(
     const select = () => rallyLog.onSelectGame?.(gi);
     const label = `Game ${game.number}: frames ${bounds.start_frame}–${bounds.end_frame}`;
     const forms = [`Game ${game.number}`, `G${game.number}`];
-    const form = fitLabel(
-      forms,
-      barWidthRem(view, bounds.start_frame, bounds.end_frame + 1, laneRem),
-    );
+    const room = labelRoom(view, bounds.start_frame, bounds.end_frame + 1, laneRem);
     return (
       <button
         // Keyed by position, which an edge drag never changes (Games can't pass each other).
@@ -1098,7 +1098,7 @@ function gameSpans(
           : selectOnly(select))}
         onContextMenu={(event) => onContextMenu?.(event, target)}
       >
-        {form >= 0 && <span className="clip-label">{forms[form]}</span>}
+        <BarLabel forms={forms} room={room} />
         {rallyLog.onMoveGameEdge && (
           <>
             {edgeHandle(target, "start", bounds.start_frame)}
@@ -1108,6 +1108,32 @@ function gameSpans(
       </button>
     );
   });
+}
+
+/**
+ * A bar's label in the longest of `forms` that fits the bar's part in view, or nothing when none
+ * fits. It starts at the view's left edge when the bar starts left of the view. `full` replaces
+ * the text of the longest form.
+ */
+function BarLabel({
+  forms,
+  room,
+  full,
+}: {
+  forms: readonly string[];
+  room: LabelRoom | null;
+  full?: React.ReactNode;
+}) {
+  const form = fitLabel(forms, room?.widthRem ?? null);
+  if (form < 0) return null;
+  return (
+    <span
+      className="clip-label"
+      style={room && room.offsetRem > 0 ? { marginLeft: `${room.offsetRem}rem` } : undefined}
+    >
+      {form === 0 && full ? full : forms[form]}
+    </span>
+  );
 }
 
 function rallyClips(
@@ -1132,7 +1158,8 @@ function rallyClips(
       const title = `Game ${game.number} Rally ${rally.number}: frames ${rally.start_frame}–${rally.end_frame ?? "open"} (${RALLY_STATUS_LABEL[rally.status]})`;
       const score = formatScore(rally.score);
       const forms = [`R${rally.number} ${score}`, `R${rally.number}`, `${rally.number}`];
-      const form = fitLabel(forms, barWidthRem(view, rally.start_frame, end + 1, laneRem));
+      const room = labelRoom(view, rally.start_frame, end + 1, laneRem);
+      const form = fitLabel(forms, room?.widthRem ?? null);
       const fullLabel = (
         <>
           R{rally.number} <span className="score">{score}</span>
@@ -1158,7 +1185,7 @@ function rallyClips(
             : selectOnly(select))}
           onContextMenu={(event) => onContextMenu?.(event, target)}
         >
-          {form >= 0 && <span className="clip-label">{form === 0 ? fullLabel : forms[form]}</span>}
+          <BarLabel forms={forms} room={room} full={fullLabel} />
           {rallyLog.onMoveRallyEdge && edgeHandle(target, "start", rally.start_frame)}
           {rallyLog.onMoveRallyEdge &&
             rally.end_frame !== null &&

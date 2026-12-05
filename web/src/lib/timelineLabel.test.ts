@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barWidthRem, fitLabel } from "./timelineLabel";
+import { fitLabel, labelRoom } from "./timelineLabel";
 
 // A form needs 0.625rem of padding plus 0.42625rem per character.
 const RALLY = ["R5 1-0-2", "R5", "5"];
@@ -28,12 +28,25 @@ describe("fitLabel", () => {
   });
 });
 
-describe("barWidthRem", () => {
-  it("scales a frame span by the lane's width", () => {
-    expect(barWidthRem({ start: 0, end: 600 }, 100, 250, 72)).toBe(18);
+// A 72rem lane over frames 0 to 600: 0.12rem per frame.
+describe("labelRoom", () => {
+  const view = { start: 0, end: 600 };
+
+  it("gives a bar inside the view its whole width", () => {
+    expect(labelRoom(view, 100, 250, 72)).toEqual({ offsetRem: 0, widthRem: 18 });
+  });
+
+  it("starts the label at the view's left edge for a bar that starts before it", () => {
+    const room = labelRoom({ start: 100, end: 700 }, 50, 250, 72)!;
+    expect(room.offsetRem).toBeCloseTo(6);
+    expect(room.widthRem).toBeCloseTo(18);
+  });
+
+  it("counts only the part of a bar left of the view's right edge", () => {
+    expect(labelRoom(view, 500, 700, 72)!.widthRem).toBeCloseTo(12);
   });
 
   it("is unknown before the lane is measured", () => {
-    expect(barWidthRem({ start: 0, end: 600 }, 100, 250, null)).toBeNull();
+    expect(labelRoom(view, 100, 250, null)).toBeNull();
   });
 });

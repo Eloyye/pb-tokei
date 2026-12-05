@@ -996,6 +996,24 @@ describe("Timeline labels", () => {
     expect(container.querySelector(".clip-tag")).toBeNull();
   });
 
+  it("keeps a label at the view's left edge for a bar that starts left of the view", () => {
+    const game = {
+      ...GAME,
+      start_frame: 300,
+      end_frame: 999,
+      rallies: [rally(1, 380, 420, "done")],
+    };
+    const { container } = renderMeasured([game]);
+    const gameLabel = container.querySelector<HTMLElement>(".game-span .clip-label")!;
+    expect(gameLabel.textContent).toBe("Game 1");
+    // The view starts 100 frames into the Game: 6.25rem at 16 frames per rem.
+    expect(gameLabel.style.marginLeft).toBe("6.25rem");
+    // R1 fits the whole 41-frame clip, but only its last 21 frames are in view.
+    const rallyLabel = container.querySelector<HTMLElement>(".clip .clip-label")!;
+    expect(rallyLabel.textContent).toBe("1");
+    expect(rallyLabel.style.marginLeft).toBe("1.25rem");
+  });
+
   it("shortens the Game label to G1 on a narrow Game", () => {
     const narrow = { ...GAME, start_frame: 450, end_frame: 479 };
     const { container } = renderMeasured([narrow]);

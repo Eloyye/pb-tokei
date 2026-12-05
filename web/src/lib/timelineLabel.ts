@@ -25,12 +25,29 @@ export function fitLabel(candidates: readonly string[], barRem: number | null): 
   return candidates.findIndex((text) => labelWidthRem(text) <= barRem);
 }
 
-/** How wide frames `[start, endExclusive)` draw across a lane `laneRem` wide. */
-export function barWidthRem(
+/** The part of a bar inside the view, where its label goes: how far in from the bar's left edge it starts, and how wide it is. */
+export interface LabelRoom {
+  offsetRem: number;
+  widthRem: number;
+}
+
+/**
+ * The room for the label of a bar over frames `[start, endExclusive)` in a lane `laneRem` wide,
+ * or null before the lane is measured. A bar that starts left of the view keeps its label at the
+ * view's left edge.
+ */
+export function labelRoom(
   view: FrameRange,
   start: number,
   endExclusive: number,
   laneRem: number | null,
-): number | null {
-  return laneRem === null ? null : ((endExclusive - start) / (view.end - view.start)) * laneRem;
+): LabelRoom | null {
+  if (laneRem === null) return null;
+  const remPerFrame = laneRem / (view.end - view.start);
+  const shownStart = Math.max(start, view.start);
+  const shownEnd = Math.min(endExclusive, view.end);
+  return {
+    offsetRem: (shownStart - start) * remPerFrame,
+    widthRem: (shownEnd - shownStart) * remPerFrame,
+  };
 }
