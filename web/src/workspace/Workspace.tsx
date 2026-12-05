@@ -1306,7 +1306,9 @@ export function Workspace({
     if (
       (event.key === " " || event.key === "Enter") &&
       event.target instanceof Element &&
-      event.target.closest("button[data-court-control], .players-status button")
+      event.target.closest(
+        "button[data-court-control], .players-status button, [data-calibrate-section-toggle]",
+      )
     ) {
       if (!event.repeat && keyAction(event, speed)?.type === "togglePlay") {
         spaceKey.current = "control";

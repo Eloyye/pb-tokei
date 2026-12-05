@@ -200,6 +200,7 @@ function liveTrackingFrames(): PlayerTrackingFramesOut {
   return {
     start_frame: 120,
     end_frame: 120,
+    solve: "idle",
     frames: [
       {
         frame: 120,
@@ -351,6 +352,7 @@ beforeEach(() => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2.0,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     ball_spans: [],
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue(liveTrackingFrames());
@@ -394,9 +396,11 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
       palette: "high-contrast",
       colourOverrides: { "team-a": "#123456" },
       uiScale: 100,
+      collapsedCalibrateSections: [],
       panelSizes: { side: 380, bottom: 250, rallies: 360 },
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
       computeBackend: "local",
+      audio: { volume: 1, muted: false },
     });
     initial.unmount();
 
@@ -554,6 +558,7 @@ describe("Court Player Tracking banner", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     ball_spans: [],
   };
   const span = pending.spans[0]!;
@@ -732,6 +737,7 @@ describe("Court Player Tracking banner", () => {
     apiMocks.getPlayerTrackingFrames.mockResolvedValue({
       start_frame: 0,
       end_frame: 0,
+      solve: "idle",
       frames: [{ ...frames.frames[0]!, frame: 0 }],
     });
     const { container } = renderWorkspace("review");
@@ -1941,6 +1947,7 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
     apiMocks.getPlayerTrackingFrames.mockResolvedValue({
       start_frame: 120,
       end_frame: 120,
+      solve: "idle",
       frames: [
         {
           frame: 120,
@@ -2908,6 +2915,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     ball_spans: [],
   };
   const queuedCloud: PlayerTrackingOut = {
@@ -3089,6 +3097,7 @@ describe("Calibrate Ball tab", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
   };
 
   const ballEstimate: CloudBatchEstimate = {
@@ -3292,6 +3301,7 @@ describe("Calibrate Players tab selection", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
   };
   const estimate: CloudBatchEstimate = {
     task_kind: "player_layer1",

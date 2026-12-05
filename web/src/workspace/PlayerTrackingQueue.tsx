@@ -1,3 +1,4 @@
+import { CalibrateSection } from "./CalibrateSection";
 import type {
   ComputeBackend,
   PlayerTrackingOut,
@@ -42,7 +43,10 @@ export function PlayerTrackingQueue({
   const { computeBackend } = useSettings();
   const queue = tracking?.queue ?? [];
   const spans = tracking?.spans ?? [];
-  const runningHere = spans.some((span) => span.status === "running" && span.backend !== "cloud");
+  const running = spans.filter((span) => span.status === "running");
+  // Only a local item reports sample progress, so a cloud-only run shows an indeterminate bar.
+  const runningLocally = running.some((span) => span.backend !== "cloud");
+  const solve = tracking?.solve;
   const onBackend = ON_BACKEND[computeBackend];
   const videoReady = tracking !== null && tracking.status !== "no_video";
 
@@ -57,9 +61,10 @@ export function PlayerTrackingQueue({
         : "Needs a working Calibration";
 
   return (
-    <section className="cal-view players-status" aria-label="Player Tracking">
-      <h3>
-        Player Tracking
+    <CalibrateSection
+      section="player-tracking"
+      title="Player Tracking"
+      badge={
         <span className="players-badges">
           {tracking?.device && (
             <span className="device-badge" title="PyTorch compute device">
@@ -72,14 +77,34 @@ export function PlayerTrackingQueue({
               : "loading…"}
           </span>
         </span>
-      </h3>
-      {runningHere && tracking && (
+      }
+      className="players-status"
+    >
+      {running.length > 0 && tracking && (
         <progress
           aria-label="Running Play Segment progress"
           className="fetch-bar"
-          value={tracking.progress}
+          value={runningLocally ? tracking.progress : undefined}
           max={100}
         />
+      )}
+      {solve?.state === "solving" && (
+        <div className="players-solve">
+          <span>
+            Solving positions… {solve.solved_segments}/{solve.total_segments}
+          </span>
+          <progress
+            aria-label="Solving positions"
+            className="fetch-bar"
+            value={solve.solved_segments}
+            max={Math.max(solve.total_segments, 1)}
+          />
+        </div>
+      )}
+      {solve?.state === "error" && (
+        <p className="fit-summary flagged" role="alert">
+          Couldn't solve positions{solve.error ? `: ${solve.error}` : ""}
+        </p>
       )}
       {error && (
         <p className="fit-summary flagged" role="alert">
@@ -131,6 +156,6 @@ export function PlayerTrackingQueue({
             : trackReason(span)
         }
       />
-    </section>
+    </CalibrateSection>
   );
 }

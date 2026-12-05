@@ -36,7 +36,28 @@ export const COMPUTE_BACKEND_OPTIONS = {
   cloud: "Cloud",
 } as const satisfies Record<ComputeBackend, string>;
 
+export interface AudioSettings {
+  readonly volume: number;
+  readonly muted: boolean;
+}
+
+export const DEFAULT_AUDIO: AudioSettings = { volume: 1, muted: false };
+
+const CALIBRATE_SECTIONS = [
+  "main-calibrations",
+  "sideline-calibrations",
+  "camera-motion",
+  "player-tracking",
+  "players-on-frame",
+  "court-preview",
+  "anchors",
+  "end-changes",
+  "ball-tracking",
+] as const;
+export type CalibrateSectionId = (typeof CALIBRATE_SECTIONS)[number];
+
 export interface Settings {
+  readonly collapsedCalibrateSections: readonly CalibrateSectionId[];
   readonly version: typeof VERSION;
   readonly theme: Theme;
   readonly palette: Palette;
@@ -46,10 +67,12 @@ export interface Settings {
   readonly courtLayout: CourtLayout;
   /** Where the Players tab's queue actions run Player Tracking. Cloud is never the default. */
   readonly computeBackend: ComputeBackend;
+  readonly audio: AudioSettings;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   version: VERSION,
+  collapsedCalibrateSections: [],
   theme: "dark",
   palette: "default",
   colourOverrides: {},
@@ -57,6 +80,7 @@ export const DEFAULT_SETTINGS: Settings = {
   panelSizes: DEFAULT_SIZES,
   courtLayout: DEFAULT_COURT_LAYOUT,
   computeBackend: "local",
+  audio: DEFAULT_AUDIO,
 };
 
 function parseJson(stored: string | null): unknown {
@@ -125,11 +149,32 @@ function readCourtLayout(value: unknown): CourtLayout {
   };
 }
 
+function clampVolume(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+function readAudio(value: unknown): AudioSettings {
+  const record = asRecord(value);
+  const volume = record?.volume;
+  return {
+    volume:
+      typeof volume === "number" && Number.isFinite(volume)
+        ? clampVolume(volume)
+        : DEFAULT_AUDIO.volume,
+    muted: typeof record?.muted === "boolean" ? record.muted : DEFAULT_AUDIO.muted,
+  };
+}
+
 function parseSettings(stored: string | null): Settings {
   const record = asRecord(parseJson(stored));
   if (record?.version !== VERSION) return DEFAULT_SETTINGS;
   return {
     version: VERSION,
+    collapsedCalibrateSections: CALIBRATE_SECTIONS.filter(
+      (section) =>
+        Array.isArray(record.collapsedCalibrateSections) &&
+        record.collapsedCalibrateSections.includes(section),
+    ),
     theme: isTheme(record.theme) ? record.theme : DEFAULT_SETTINGS.theme,
     palette: isPalette(record.palette) ? record.palette : DEFAULT_SETTINGS.palette,
     colourOverrides: readColourOverrides(record.colourOverrides),
@@ -139,6 +184,7 @@ function parseSettings(stored: string | null): Settings {
     computeBackend: isComputeBackend(record.computeBackend)
       ? record.computeBackend
       : DEFAULT_SETTINGS.computeBackend,
+    audio: readAudio(record.audio),
   };
 }
 
@@ -236,6 +282,18 @@ export function updateSettings(update: (current: Settings) => Settings): void {
   publish(settings);
 }
 
+export function toggleCalibrateSection(section: CalibrateSectionId): void {
+  updateSettings((settings) => {
+    const collapsed = settings.collapsedCalibrateSections;
+    return {
+      ...settings,
+      collapsedCalibrateSections: collapsed.includes(section)
+        ? collapsed.filter((id) => id !== section)
+        : [...collapsed, section],
+    };
+  });
+}
+
 export function setTheme(theme: string): void {
   if (isTheme(theme)) {
     updateSettings((settings) => (settings.theme === theme ? settings : { ...settings, theme }));
@@ -311,6 +369,43 @@ export function syncAppearance(): () => void {
     systemLight.removeEventListener("change", apply);
     unsubscribe();
   };
+}
+
+export function isEffectivelyMuted(audio: AudioSettings): boolean {
+  return audio.muted || audio.volume === 0;
+}
+
+export function setVolume(volume: number): void {
+  if (!Number.isFinite(volume)) return;
+  const clamped = clampVolume(volume);
+  updateSettings((settings) => {
+    const muted = settings.audio.muted && clamped === 0;
+    if (settings.audio.volume === clamped && settings.audio.muted === muted) return settings;
+    return { ...settings, audio: { volume: clamped, muted } };
+  });
+}
+
+export function setMuted(muted: boolean): void {
+  updateSettings((settings) =>
+    settings.audio.muted === muted
+      ? settings
+      : { ...settings, audio: { ...settings.audio, muted } },
+  );
+}
+
+export function toggleMuted(): void {
+  updateSettings((settings) => {
+    if (isEffectivelyMuted(settings.audio)) {
+      return {
+        ...settings,
+        audio: {
+          volume: settings.audio.volume === 0 ? DEFAULT_AUDIO.volume : settings.audio.volume,
+          muted: false,
+        },
+      };
+    }
+    return { ...settings, audio: { ...settings.audio, muted: true } };
+  });
 }
 
 export function resetLayout(): void {

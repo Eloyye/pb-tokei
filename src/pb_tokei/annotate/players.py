@@ -41,6 +41,7 @@ from pb_tokei.annotate.jobs import (
 from pb_tokei.annotate.jobs import (
     TrackingSegment as TrackingSegment,
 )
+from pb_tokei.annotate.layer2 import Layer2SolveOut, Layer2Solver, Layer2SolveState
 from pb_tokei.ball_tracking import BALL_CACHE_DIR_NAME, BallTrackingCache
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
@@ -56,6 +57,7 @@ from pb_tokei.cloud.cost import (
 from pb_tokei.player_tracking import (
     DEFAULT_DETECTION_STRIDE,
     OPPOSITE_END_FLIP_Y_FT,
+    MatchPlayerTracking,
     PlayerTrackingCache,
 )
 from pb_tokei.player_vision import (
@@ -239,6 +241,9 @@ class PlayerTrackingOut(BaseModel):
         description="Ball tracking status for each Main View Play Segment, in timeline order."
     )
     queue: list[TrackingItemOut]
+    solve: Layer2SolveOut = Field(
+        description="The Layer 2 court solve the newest frames request asked for."
+    )
     opposite_end_flip_y_ft: float = OPPOSITE_END_FLIP_Y_FT
 
 
@@ -290,6 +295,13 @@ class PlayerTrackingFramesOut(BaseModel):
     start_frame: int
     end_frame: int
     frames: list[PlayerTrackingFrameOut]
+    solve: Layer2SolveState = Field(
+        description=(
+            "`idle` when the frames are solved from the Match as it is now. Otherwise they are "
+            "outdated while the solve runs or after it failed: the last solve's frames, or no "
+            "positions or detections before one finishes."
+        )
+    )
 
 
 @dataclass(eq=False)
@@ -383,7 +395,8 @@ class PlayerTrackingService:
     Items are keyed by Task Kind and Play Segment, so a segment's player and ball items queue,
     run and cancel independently. Local items of both kinds run on one worker, one at a time.
     Cloud items run on a separate dispatcher, up to `MAX_CLOUD_ITEMS` at once, alongside the
-    local worker. Each backend keeps its own order. Layer 2 is solved on demand.
+    local worker. Each backend keeps its own order. Layer 2 is solved in the background, one
+    solve per Match, and a frames request never waits for it.
     """
 
     def __init__(
@@ -414,6 +427,7 @@ class PlayerTrackingService:
             TaskKind.PLAYER_LAYER1: self._cache,
             TaskKind.BALL: self._ball_cache,
         }
+        self._layer2 = Layer2Solver(self._cache)
         self._motion_cache = motion_cache
         self._backend_factory = backend_factory
         self._backends: Mapping[
@@ -502,6 +516,7 @@ class PlayerTrackingService:
         for thread in threads:
             if thread is not None:
                 thread.join()
+        self._layer2.close()
 
     def _detected_device(self) -> DeviceKind | None:
         if self._default_device is not None:
@@ -630,6 +645,7 @@ class PlayerTrackingService:
             spans=spans,
             ball_spans=ball_spans,
             queue=queue,
+            solve=self._layer2.status(match_id),
         )
 
     def _runnable_segments_locked(
@@ -820,8 +836,9 @@ class PlayerTrackingService:
                 self._start_cloud_thread(item)
 
     def cancel_match(self, match_id: MatchId) -> None:
-        """Cancels queued and running items when a Match is deleted."""
+        """Cancels queued and running items and the Layer 2 solve when a Match is deleted."""
         self.discard_changed_segments(match_id, ())
+        self._layer2.forget(match_id)
 
     def discard_changed_segments(self, match_id: MatchId, segments: Sequence[PlaySegment]) -> None:
         """Keeps work of every Task Kind whose exact bounds and Camera View survived a Play
@@ -984,6 +1001,7 @@ class PlayerTrackingService:
 
     def frames(
         self,
+        match_id: MatchId,
         video_path: Path | None,
         video_sha256: str | None,
         roster: MatchRoster,
@@ -994,7 +1012,8 @@ class PlayerTrackingService:
         start_frame: int,
         end_frame: int,
     ) -> PlayerTrackingFramesOut:
-        """Solves (or loads cached) Layer 2 tracking for frames `[start_frame, end_frame]`."""
+        """Layer 2 tracking for frames `[start_frame, end_frame]`, starting its solve in the
+        background when it is not cached."""
         if start_frame < 0 or end_frame < start_frame:
             raise ValueError(f"Invalid frame range: {start_frame}-{end_frame}")
         if end_frame - start_frame + 1 > MAX_PLAYER_FRAME_WINDOW:
@@ -1015,16 +1034,21 @@ class PlayerTrackingService:
         mapping = CourtMapping(
             segments, calibrations, camera_motion=motion, landmark_frame_to_ref=reg_map
         )
-        tracking = self._cache.load_or_solve(
-            video_sha256=video_sha256,
-            roster=roster,
-            segments=segments,
-            calibrations=calibrations,
-            court_mapping=mapping,
-            camera_motion=motion,
-            player_anchors=player_anchors,
-            team_ends=team_ends,
+        inputs = self._cache.layer2_inputs(
+            video_sha256,
+            roster,
+            segments,
+            calibrations,
+            mapping,
+            motion,
+            player_anchors,
+            team_ends,
         )
+        tracking, solve = self._layer2.latest(match_id, inputs)
+        if tracking is None:
+            tracking = MatchPlayerTracking(
+                roster, (), anchors=player_anchors, effective_team_ends=team_ends
+            )
 
         frames_out: list[PlayerTrackingFrameOut] = []
         for f in range(start_frame, end_frame + 1):
@@ -1075,4 +1099,5 @@ class PlayerTrackingService:
             start_frame=start_frame,
             end_frame=end_frame,
             frames=frames_out,
+            solve=solve,
         )

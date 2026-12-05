@@ -201,11 +201,13 @@ beforeEach(() => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2.0,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     ball_spans: [],
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue({
     start_frame: 0,
     end_frame: 0,
+    solve: "idle",
     frames: [],
   });
 });
@@ -343,6 +345,40 @@ describe("Workspace Court layout", () => {
     expect(document.activeElement).toBe(input);
     fireEvent.keyUp(input, { key: " " });
     expect(play).not.toHaveBeenCalled();
+  });
+
+  it("keeps sections collapsed independently across Calibrate tabs and leaves their activation keys to the browser", () => {
+    const { container } = renderWorkspace("calibrate", []);
+    const play = vi.spyOn(loadVideoMetadata(container), "play").mockResolvedValue();
+    const main = screen.getByRole("button", { name: /Main View Calibrations/ });
+    main.focus();
+    for (const key of ["Enter", " "]) {
+      expect(fireEvent.keyDown(main, { key })).toBe(true);
+      expect(fireEvent.keyUp(main, { key })).toBe(true);
+    }
+    expect(play).not.toHaveBeenCalled();
+    fireEvent.click(main);
+    expect(main.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(main.getAttribute("aria-controls")!)?.hidden).toBe(true);
+    expect(
+      screen
+        .getByRole("button", { name: /Sideline View Calibrations/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+    const court = screen.getByRole("button", { name: "Court preview" });
+    fireEvent.click(court);
+    expect(screen.queryByRole("button", { name: "Fit" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Ball" }));
+    expect(
+      screen.getByRole("button", { name: /Ball Tracking/ }).getAttribute("aria-expanded"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: "Landmarks" }));
+    const restored = screen.getByRole("button", { name: /Main View Calibrations/ });
+    expect(restored.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(restored);
+    expect(document.getElementById(restored.getAttribute("aria-controls")!)?.hidden).toBe(false);
   });
 
   it("lets a focused Court control handle Space without toggling playback", () => {

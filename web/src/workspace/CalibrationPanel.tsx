@@ -1,3 +1,4 @@
+import { CalibrateSection } from "./CalibrateSection";
 import type { ReactNode } from "react";
 import type {
   Calibration,
@@ -457,10 +458,11 @@ function CalibrationList({
   onReuse: (source: Calibration) => void;
 }) {
   return (
-    <section className="cal-view">
-      <h3>
-        {VIEW_LABELS[view]} Calibrations <span>{calibrations.length}</span>
-      </h3>
+    <CalibrateSection
+      section={`${view}-calibrations`}
+      title={`${VIEW_LABELS[view]} Calibrations`}
+      badge={<span>{calibrations.length}</span>}
+    >
       {calibrations.length === 0 ? (
         <p className="empty">None yet: click Landmarks on a {VIEW_LABELS[view]} Play Segment.</p>
       ) : (
@@ -507,7 +509,7 @@ function CalibrationList({
             })}
         </ul>
       )}
-    </section>
+    </CalibrateSection>
   );
 }
 
@@ -544,16 +546,19 @@ function CameraMotionSection({
   const runningHere = motion.spans.some((span) => span.status === "running");
 
   return (
-    <section className="cal-view cal-motion" aria-label="Camera Motion">
-      <h3>
-        Camera Motion
+    <CalibrateSection
+      section="camera-motion"
+      title="Camera Motion"
+      badge={
         <span className="players-badges">
           {unmappedCount > 0 && <span className="flagged">{unmappedCount} unmapped</span>}
           <span>
             {motion.tracked_spans}/{motion.total_spans} tracked
           </span>
         </span>
-      </h3>
+      }
+      className="cal-motion"
+    >
       {runningHere && (
         <progress
           aria-label="Running Play Segment progress"
@@ -640,7 +645,7 @@ function CameraMotionSection({
           </ul>
         </div>
       )}
-    </section>
+    </CalibrateSection>
   );
 }
 

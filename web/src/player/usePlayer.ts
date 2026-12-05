@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { clampFrame, frameCount, frameToSeekTime, mediaTimeToFrame } from "../lib/frames";
 import type { Speed } from "../lib/keymap";
+import { useSettings } from "../lib/settings";
 
 export interface PlayerState {
   /** The canonical playhead position. */
@@ -34,6 +35,7 @@ export function usePlayer(
   videoRef: RefObject<HTMLVideoElement | null>,
   knownFrames: number | null = null,
 ): [PlayerState, PlayerControls] {
+  const { audio } = useSettings();
   const [frame, setFrame] = useState(0);
   const [previewFrame, setPreviewFrame] = useState<number | null>(null);
   const [totalFrames, setTotalFrames] = useState(0);
@@ -45,6 +47,7 @@ export function usePlayer(
   const previewRef = useRef<number | null>(null);
   const totalRef = useRef(0);
   const knownFramesRef = useRef<number | null>(knownFrames);
+  const audioRef = useRef(audio);
 
   // Kept: both Effects below depend on seek, and a new identity would re-attach the video's
   // listeners and run onLoadedMetadata's seek(0). The compiler doesn't guarantee stability.
@@ -114,6 +117,8 @@ export function usePlayer(
     if (!video) return;
 
     const onLoadedMetadata = () => {
+      video.volume = audioRef.current.volume;
+      video.muted = audioRef.current.muted;
       const count = frameCount(video.duration);
       const cap = knownFramesRef.current;
       totalRef.current = cap !== null && cap > 0 ? Math.min(count, cap) : count;
@@ -168,6 +173,14 @@ export function usePlayer(
       video.removeEventListener("pause", onPause);
     };
   }, [videoRef, seek]);
+
+  useEffect(() => {
+    audioRef.current = audio;
+    const video = videoRef.current;
+    if (!video) return;
+    video.volume = audio.volume;
+    video.muted = audio.muted;
+  }, [audio, videoRef]);
 
   useEffect(() => {
     knownFramesRef.current = knownFrames;

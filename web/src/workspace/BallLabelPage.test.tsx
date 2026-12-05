@@ -99,6 +99,7 @@ function ballTracking(span: Partial<TrackingSpanOut>): PlayerTrackingOut {
     tracked_segments: 0,
     total_segments: 1,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     spans: [],
     queue: [],
     ball_spans: [

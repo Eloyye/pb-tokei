@@ -1,3 +1,4 @@
+import { CalibrateSection } from "./CalibrateSection";
 import type {
   ComputeBackend,
   PlayerTrackingOut,
@@ -50,13 +51,16 @@ export function BallPanel({
   const onBackend = ON_BACKEND[computeBackend];
 
   return (
-    <section className="cal-view players-status" aria-label="Ball Tracking">
-      <h3>
-        Ball Tracking
+    <CalibrateSection
+      section="ball-tracking"
+      title="Ball Tracking"
+      badge={
         <span className="players-badges">
           <span>{tracking ? `${tracked}/${spans.length} tracked` : "loading…"}</span>
         </span>
-      </h3>
+      }
+      className="players-status"
+    >
       {runningHere && tracking && (
         <progress
           aria-label="Running Play Segment progress"
@@ -111,6 +115,6 @@ export function BallPanel({
           )
         }
       />
-    </section>
+    </CalibrateSection>
   );
 }

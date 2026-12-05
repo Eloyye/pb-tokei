@@ -3,13 +3,17 @@ two-layer caching, device selection, HTTP API, and `pb-tokei track` CLI."""
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 import shutil
 import threading
-from collections.abc import Sequence
+import time
+from collections.abc import Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -22,21 +26,27 @@ from test_calibration import MAIN, SIDELINE
 from pb_tokei import main
 from pb_tokei.annotate import players
 from pb_tokei.annotate.app import create_app
+from pb_tokei.annotate.layer2 import solve_and_encode, solve_in_child_process
 from pb_tokei.calibration import CourtMapping, Homography, Lens, fit_landmarks
 from pb_tokei.camera_motion import CalibrationSpan, CameraMotion, CameraMotionCache, SpanMotion
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import (
     METHOD_VERSION,
+    Layer2Inputs,
+    MatchPlayerTracking,
     PlayerTrackingCache,
+    default_player_cache_dir,
     positions_at,
     solve_match_tracking,
 )
 from pb_tokei.player_vision import (
     APPEARANCE_DIM,
     DeviceKind,
+    PlayerTrackingCancelledError,
     PlayerTrackingError,
     RawDetection,
     extract_appearance_embedding,
+    raise_if_cancelled,
     select_device,
 )
 from pb_tokei.rally_log import (
@@ -822,6 +832,16 @@ def _setup_api_match(tmp_path: Path) -> tuple[Path, MatchId, MatchRoster, Path]:
     return db, roster.match_id, roster, conv
 
 
+def _solved_frames(client: TestClient, match: str, window: Mapping[str, int]) -> dict[str, Any]:
+    """The frames once the Layer 2 solve they need has landed."""
+    deadline = time.monotonic() + 10
+    while True:
+        body = client.get(f"{match}/player-tracking/frames", params=window).json()
+        if body["solve"] != "solving" or time.monotonic() > deadline:
+            return body
+        time.sleep(0.01)
+
+
 def test_player_tracking_http_api_round_trip_priority_and_security(tmp_path: Path) -> None:
     db, match_id, roster, _conv = _setup_api_match(tmp_path)
     a1 = roster.team_a_players[0].id
@@ -903,12 +923,8 @@ def test_player_tracking_http_api_round_trip_priority_and_security(tmp_path: Pat
     assert tracked["progress"] == 100.0
 
     # Windowed frames endpoint returns resolved Player positions, Zones, Settled, and detections.
-    frames_res = client.get(
-        f"/api/matches/{match_id}/player-tracking/frames",
-        params={"start_frame": 0, "end_frame": 16},
-    )
-    assert frames_res.status_code == 200
-    body = frames_res.json()
+    body = _solved_frames(client, f"/api/matches/{match_id}", {"start_frame": 0, "end_frame": 16})
+    assert body["solve"] == "idle"
     assert len(body["frames"]) == 17
     f12 = body["frames"][12]
     a1_row = next(p for p in f12["players"] if p["player_id"] == str(a1))
@@ -962,7 +978,7 @@ def test_split_segments_retrack_without_serving_the_original_caches(
     original_calls = backend.calls
     window = {"start_frame": 4, "end_frame": 8}
     old_motion = client.get(f"{match}/camera-motion/frames", params=window).json()
-    old_players = client.get(f"{match}/player-tracking/frames", params=window).json()
+    old_players = _solved_frames(client, match, window)
     assert all(old_motion["court_to_image"])
     assert old_players["frames"][0]["detections"]
     assert old_players["frames"][-1]["detections"]
@@ -979,16 +995,318 @@ def test_split_segments_retrack_without_serving_the_original_caches(
         client.get(f"{match}/camera-motion/frames", params=window).json()["court_to_image"]
         == [None] * 5
     )
-    assert all(
-        not frame["detections"]
-        for frame in client.get(f"{match}/player-tracking/frames", params=window).json()["frames"]
-    )
+    assert all(not frame["detections"] for frame in _solved_frames(client, match, window)["frames"])
 
     # Undo saves the original bounds again and recovers their cache entries.
     assert client.put(f"{match}/play-segments", json=original).status_code == 200
     assert client.get(f"{match}/camera-motion/frames", params=window).json() == old_motion
-    assert client.get(f"{match}/player-tracking/frames", params=window).json() == old_players
+    assert _solved_frames(client, match, window) == old_players
     assert backend.calls == original_calls
+
+
+@contextmanager
+def _layer1_tracked(tmp_path: Path) -> Generator[tuple[TestClient, str, MatchRoster, Path]]:
+    """A client for a Match with Layer 1 cached for both Play Segments and no Layer 2 yet.
+
+    Leaving the block shuts the app down, which waits for every Layer 2 solve thread.
+    """
+    db, match_id, roster, _video = _setup_api_match(tmp_path)
+    homography = fit_landmarks(MAIN.clicks())
+    assert homography is not None
+    detection = _det_at_court(homography, -4.0, -8.0, emb=_unit_emb(0))
+    backend = _FakeVisionBackend([(detection,)])
+    app = create_app(db, player_backend_factory=lambda _pref: backend)
+    match = f"/api/matches/{match_id}"
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        tracked = client.post(f"{match}/player-tracking/track", json={"wait": True}).json()
+        assert tracked["status"] == "ready"
+        yield client, match, roster, db
+
+
+def _solve_on_server_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs Layer 2 solves in this process, where the test's patches apply."""
+    monkeypatch.setattr("pb_tokei.annotate.layer2.solve_in_child_process", solve_and_encode)
+
+
+class _GatedSolves:
+    """Holds each Layer 2 solve after its first Play Segment until `release` is set."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _solve_on_server_threads(monkeypatch)
+        self.release = threading.Event()
+        self._started = threading.Semaphore(0)
+
+        def gated(**kwargs: Any) -> Any:
+            kwargs["on_progress"](1, len(kwargs["segments"]))
+            self._started.release()
+            self.release.wait(timeout=10)
+            raise_if_cancelled(kwargs["cancel"])
+            return solve_match_tracking(**kwargs)
+
+        monkeypatch.setattr("pb_tokei.player_tracking.solve_match_tracking", gated)
+
+    def wait_started(self) -> None:
+        assert self._started.acquire(timeout=5)
+
+
+def _settled_solve(client: TestClient, match: str) -> dict[str, Any]:
+    """The status's Layer 2 solve once it is no longer solving."""
+    deadline = time.monotonic() + 10
+    while True:
+        solve = client.get(f"{match}/player-tracking").json()["solve"]
+        if solve["state"] != "solving" or time.monotonic() > deadline:
+            return solve
+        time.sleep(0.01)
+
+
+WINDOW = {"start_frame": 0, "end_frame": 16}
+
+
+def test_frames_never_wait_for_the_layer2_solve_and_status_reports_its_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _layer1_tracked(tmp_path) as (client, match, _roster, _db):
+        solves = _GatedSolves(monkeypatch)
+
+        # The first solve has nothing to fall back on, so the frames carry no positions yet.
+        pending = client.get(f"{match}/player-tracking/frames", params=WINDOW).json()
+        assert pending["solve"] == "solving"
+        assert len(pending["frames"]) == 17
+        assert all(not frame["detections"] for frame in pending["frames"])
+        assert {
+            player["position_certainty"]
+            for frame in pending["frames"]
+            for player in frame["players"]
+        } == {"unknown"}
+
+        solves.wait_started()
+        assert client.get(f"{match}/player-tracking").json()["solve"] == {
+            "state": "solving",
+            "solved_segments": 1,
+            "total_segments": 2,
+            "error": None,
+        }
+
+        solves.release.set()
+        solved = _solved_frames(client, match, WINDOW)
+        assert solved["solve"] == "idle"
+        assert solved["frames"][12]["detections"]
+        assert client.get(f"{match}/player-tracking").json()["solve"] == {
+            "state": "idle",
+            "solved_segments": 2,
+            "total_segments": 2,
+            "error": None,
+        }
+
+
+def test_an_edit_during_a_solve_leaves_only_the_newest_solve_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _layer1_tracked(tmp_path) as (client, match, roster, db):
+        solves = _GatedSolves(monkeypatch)
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        solves.wait_started()
+
+        near_end = [{"effective_from_frame": 0, "near_team_id": str(roster.team_b_id)}]
+        assert client.put(f"{match}/team-ends", json=near_end).status_code == 200
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        solves.wait_started()
+
+        solves.release.set()
+        solved = _solved_frames(client, match, WINDOW)
+
+    assert solved["solve"] == "idle"
+    assert {frame["near_team_id"] for frame in solved["frames"]} == {str(roster.team_b_id)}
+    assert len(list(default_player_cache_dir(db).glob("l2_*.npz"))) == 1
+
+
+def test_a_failed_solve_is_reported_and_only_an_edit_starts_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def fails_first(**kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("court solve failed")
+        return solve_match_tracking(**kwargs)
+
+    _solve_on_server_threads(monkeypatch)
+    monkeypatch.setattr("pb_tokei.player_tracking.solve_match_tracking", fails_first)
+    with _layer1_tracked(tmp_path) as (client, match, roster, _db):
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        assert _settled_solve(client, match) == {
+            "state": "error",
+            "solved_segments": 0,
+            "total_segments": 2,
+            "error": "court solve failed",
+        }
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "error"
+        )
+        assert calls == 1
+
+        near_end = [{"effective_from_frame": 0, "near_team_id": str(roster.team_a_id)}]
+        assert client.put(f"{match}/team-ends", json=near_end).status_code == 200
+        assert _solved_frames(client, match, WINDOW)["solve"] == "idle"
+        assert _settled_solve(client, match)["state"] == "idle"
+        assert calls == 2
+
+
+def test_an_unreadable_layer1_file_fails_the_solve_and_caches_nothing(tmp_path: Path) -> None:
+    with _layer1_tracked(tmp_path) as (client, match, _roster, db):
+        cache_dir = default_player_cache_dir(db)
+        corrupt = sorted(cache_dir.glob("l1_*.npz"))[0]
+        corrupt.write_bytes(b"not an npz")
+
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        solve = _settled_solve(client, match)
+
+    assert solve["state"] == "error"
+    assert "can't be read" in solve["error"]
+    assert not list(cache_dir.glob("l2_*.npz"))
+
+
+def test_deleting_a_match_cancels_its_solve_and_caches_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _layer1_tracked(tmp_path) as (client, match, _roster, db):
+        solves = _GatedSolves(monkeypatch)
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        solves.wait_started()
+
+        assert client.delete(match).status_code == 200
+        solves.release.set()
+        # Shutting the app down cancels every solve, so wait for this one to end first.
+        for thread in threading.enumerate():
+            if thread.name == "layer2-solve":
+                thread.join(timeout=10)
+
+        assert not list(default_player_cache_dir(db).glob("l2_*.npz"))
+
+
+def test_a_solve_that_cannot_be_cached_reports_why_and_keeps_the_last_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _solve_on_server_threads(monkeypatch)
+    write_layer2 = PlayerTrackingCache.write_layer2
+    writes: list[str] = []
+    disk_full = False
+
+    def write_unless_full(self: PlayerTrackingCache, key: str, payload: bytes) -> None:
+        writes.append(key)
+        if disk_full:
+            raise OSError("disk full")
+        write_layer2(self, key, payload)
+
+    monkeypatch.setattr(PlayerTrackingCache, "write_layer2", write_unless_full)
+    with _layer1_tracked(tmp_path) as (client, match, roster, _db):
+        solved = _solved_frames(client, match, WINDOW)
+        assert solved["solve"] == "idle"
+
+        disk_full = True
+        near_end = [{"effective_from_frame": 0, "near_team_id": str(roster.team_b_id)}]
+        assert client.put(f"{match}/team-ends", json=near_end).status_code == 200
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "solving"
+        )
+        solve = _settled_solve(client, match)
+        assert (solve["state"], solve["error"]) == ("error", "disk full")
+
+        failed = client.get(f"{match}/player-tracking/frames", params=WINDOW).json()
+        assert failed["solve"] == "error"
+        assert failed["frames"] == solved["frames"]
+        assert len(writes) == 2
+
+
+class _FailingCache(PlayerTrackingCache):
+    def solve_layer2(self, inputs: Layer2Inputs, **_kwargs: Any) -> MatchPlayerTracking:
+        raise RuntimeError("court solve failed in the child")
+
+
+def _small_layer2_inputs(cache: PlayerTrackingCache) -> Layer2Inputs:
+    _, _, _, roster = _make_roster()
+    segments = [PlaySegment(start, start + 12, CameraView.MAIN) for start in (0, 20)]
+    calibrations = [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
+    mapping = CourtMapping(segments, calibrations)
+    return cache.layer2_inputs(None, roster, segments, calibrations, mapping, None, [], [])
+
+
+def test_a_cancelled_solve_stops_its_child_process(tmp_path: Path) -> None:
+    cache = PlayerTrackingCache(tmp_path / "cache")
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(PlayerTrackingCancelledError):
+        solve_in_child_process(
+            cache, _small_layer2_inputs(cache), on_progress=lambda *_: None, cancel=cancel
+        )
+    assert not [child for child in multiprocessing.active_children() if child.is_alive()]
+
+
+def test_a_solve_that_fails_in_its_child_process_raises_its_message(tmp_path: Path) -> None:
+    cache = _FailingCache(tmp_path / "cache")
+    with pytest.raises(RuntimeError, match="court solve failed in the child"):
+        solve_in_child_process(
+            cache,
+            _small_layer2_inputs(cache),
+            on_progress=lambda *_: None,
+            cancel=threading.Event(),
+        )
+
+
+class _ExitingCache(PlayerTrackingCache):
+    def solve_layer2(self, inputs: Layer2Inputs, **_kwargs: Any) -> MatchPlayerTracking:
+        os._exit(3)
+
+
+def test_a_child_process_that_dies_without_a_result_raises_its_exit_code(tmp_path: Path) -> None:
+    cache = _ExitingCache(tmp_path / "cache")
+    with pytest.raises(RuntimeError, match="exited with code 3"):
+        solve_in_child_process(
+            cache,
+            _small_layer2_inputs(cache),
+            on_progress=lambda *_: None,
+            cancel=threading.Event(),
+        )
+
+
+def test_the_solve_reports_progress_in_play_segments_and_stops_when_cancelled() -> None:
+    _, _, _, roster = _make_roster()
+    segments = [PlaySegment(start, start + 12, CameraView.MAIN) for start in (0, 20, 40)]
+    mapping = CourtMapping(segments, [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))])
+    reports: list[tuple[int, int]] = []
+    solve_match_tracking(
+        roster=roster,
+        segments=segments,
+        layer1_by_segment={},
+        court_mapping=mapping,
+        on_progress=lambda solved, total: reports.append((solved, total)),
+    )
+    assert reports == sorted(reports)
+    assert reports[-1] == (3, 3)
+    assert {total for _solved, total in reports} == {3}
+
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(PlayerTrackingCancelledError):
+        solve_match_tracking(
+            roster=roster,
+            segments=segments,
+            layer1_by_segment={},
+            court_mapping=mapping,
+            cancel=cancel,
+        )
 
 
 def test_partial_layer1_decode_raises_and_is_not_cached(tmp_path: Path) -> None:

@@ -23,6 +23,7 @@ const POLL_MS = 1000;
 export const PLAYER_WINDOW_SIZE = 300;
 
 type QueueActionTarget = { segments: PlaySegment[] } | { itemId: string } | null;
+type WindowScope = { key: string; pending: Set<string> };
 
 export interface PlayerTrackingState {
   status: PlayerTrackingOut | null;
@@ -39,14 +40,16 @@ export interface PlayerTrackingState {
   queueBusy: boolean;
   queueError: string | null;
   /**
-   * Player Tracking at any frame: from a loaded window, or fetched on its own. Resolves to
-   * undefined when it can't be had (no video, or the request failed).
+   * Player Tracking at any frame: from a loaded window, or fetched on its own, waiting while its
+   * Layer 2 solve runs. Resolves to undefined when it can't be had (no video, the solve failed,
+   * or the request failed).
    */
   trackingAt: (frame: number) => Promise<PlayerTrackingFrameOut | undefined>;
   /**
-   * Player Tracking at a frame without waiting: the loaded frame, `null` when Tracking can't know
-   * anything there (no video, or never run and nothing anchored), or `undefined` when it must be
-   * fetched (including before the status has loaded).
+   * Player Tracking at a frame without waiting: the loaded frame of a finished solve, `null` when
+   * Tracking can't know anything there (no video, or never run and nothing anchored), or
+   * `undefined` when it must be fetched (including before the status has loaded or while the
+   * solve runs).
    */
   cachedAt: (frame: number) => PlayerTrackingFrameOut | null | undefined;
 }
@@ -138,6 +141,7 @@ export function usePlayerTracking(
   const pollQueue =
     watchQueue ||
     status?.status === "tracking" ||
+    status?.solve.state === "solving" ||
     (enabled && activeSegment !== undefined && (status === null || activeSpan?.tracked === false));
   useEffect(() => {
     if (!pollQueue || statusRequest === null) return;
@@ -180,7 +184,7 @@ export function usePlayerTracking(
     ],
   );
   // An undo can restore the same cache key while requests for that key are still in flight.
-  const windowScope = useMemo(
+  const windowScope = useMemo<WindowScope | null>(
     () => (scope === null ? null : { key: scope, pending: new Set<string>() }),
     [scope],
   );
@@ -208,35 +212,62 @@ export function usePlayerTracking(
       ? `${scope}:${windowStart}-${windowEnd}`
       : null;
 
-  useEffect(() => {
-    if (windowStart === null || windowEnd === null || !windowKey || !windowScope) {
-      return;
-    }
-    const { key, pending } = windowScope;
-    if (windowsRef.current.has(windowKey) || pending.has(windowKey)) return;
-    pending.add(windowKey);
-
-    getPlayerTrackingFrames(matchId, windowStart, windowEnd)
-      .then((data) => {
-        if (!mountedRef.current || windowScopeRef.current !== windowScope) return;
-        const prefix = `${key}:`;
-        setWindows((prev) => {
-          const next = new Map<string, PlayerTrackingFramesOut>();
-          for (const [k, v] of prev) {
-            if (k.startsWith(prefix)) next.set(k, v);
-          }
-          next.set(windowKey, data);
-          windowsRef.current = next;
-          return next;
+  // Resolves true once the window is stored, and false when nothing was stored.
+  const requestWindow = useCallback(
+    (requestScope: WindowScope, key: string, start: number, end: number): Promise<boolean> => {
+      const { pending } = requestScope;
+      if (pending.has(key)) return Promise.resolve(false);
+      pending.add(key);
+      return getPlayerTrackingFrames(matchId, start, end)
+        .then((data) => {
+          if (!mountedRef.current || windowScopeRef.current !== requestScope) return false;
+          const prefix = `${requestScope.key}:`;
+          setWindows((prev) => {
+            const next = new Map<string, PlayerTrackingFramesOut>();
+            for (const [k, v] of prev) {
+              if (k.startsWith(prefix)) next.set(k, v);
+            }
+            next.set(key, data);
+            windowsRef.current = next;
+            return next;
+          });
+          return true;
+        })
+        .catch(() => false)
+        .finally(() => {
+          pending.delete(key);
         });
-      })
-      .catch(() => {
-        // Leave uncached so a later seek or save retries cleanly.
-      })
-      .finally(() => {
-        pending.delete(windowKey);
-      });
-  }, [matchId, windowScope, windowStart, windowEnd, windowKey]);
+    },
+    [matchId],
+  );
+
+  useEffect(() => {
+    if (windowStart === null || windowEnd === null || !windowKey || !windowScope) return;
+    if (windowsRef.current.has(windowKey)) return;
+    // A failed request leaves the window uncached, so a later seek or save asks again.
+    void requestWindow(windowScope, windowKey, windowStart, windowEnd);
+  }, [requestWindow, windowScope, windowStart, windowEnd, windowKey]);
+
+  const loadedWindow = windowKey ? windows.get(windowKey) : undefined;
+  // A window from an outdated solve stays on screen and is asked for again until the solve lands.
+  // A stored window re-runs this effect. A failed request asks again on this effect's own timer.
+  useEffect(() => {
+    if (loadedWindow?.solve !== "solving") return;
+    if (windowStart === null || windowEnd === null || !windowKey || !windowScope) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      timer = setTimeout(async () => {
+        const stored = await requestWindow(windowScope, windowKey, windowStart, windowEnd);
+        if (!stored && !stopped) poll();
+      }, POLL_MS);
+    };
+    poll();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [loadedWindow, requestWindow, windowScope, windowStart, windowEnd, windowKey]);
 
   const mutateQueue = useCallback(
     async (
@@ -286,7 +317,7 @@ export function usePlayerTracking(
     if (activeWindowScope === null) return undefined;
     const prefix = `${activeWindowScope.key}:`;
     for (const [key, data] of windowsRef.current) {
-      if (!key.startsWith(prefix)) continue;
+      if (!key.startsWith(prefix) || data.solve !== "idle") continue;
       if (at >= data.start_frame && at <= data.end_frame) {
         return data.frames[at - data.start_frame];
       }
@@ -311,8 +342,18 @@ export function usePlayerTracking(
       const loaded = loadedAt(at);
       if (loaded) return loaded;
       try {
-        const data = await getPlayerTrackingFrames(matchId, at, at);
-        return mountedRef.current && statusRequestRef.current === statusRequest
+        let data = await getPlayerTrackingFrames(matchId, at, at);
+        while (
+          data.solve === "solving" &&
+          mountedRef.current &&
+          statusRequestRef.current === statusRequest
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+          data = await getPlayerTrackingFrames(matchId, at, at);
+        }
+        return data.solve === "idle" &&
+          mountedRef.current &&
+          statusRequestRef.current === statusRequest
           ? data.frames[0]
           : undefined;
       } catch {
@@ -322,7 +363,6 @@ export function usePlayerTracking(
     [enabled, matchId, statusRequest, loadedAt],
   );
 
-  const loadedWindow = windowKey ? windows.get(windowKey) : undefined;
   const frameData =
     loadedWindow && frame >= loadedWindow.start_frame && frame <= loadedWindow.end_frame
       ? loadedWindow.frames[frame - loadedWindow.start_frame]
