@@ -515,6 +515,25 @@ describe("selection", () => {
   });
 });
 
+it("shows the local item's sample progress when cloud items run alongside it", () => {
+  const spans = [
+    { ...span(0, "running", "cloud-0"), backend: "cloud" as const, phase: "running" as const },
+    span(10, "running", "local-10"),
+  ];
+  const tracking: PlayerTrackingOut = {
+    ...idle(spans),
+    status: "tracking",
+    progress: 45,
+    queue: spans.map((s) => item(s)),
+  };
+  render(<PlayerTrackingQueue {...queueProps(tracking)} />);
+  expect(
+    screen
+      .getByRole("progressbar", { name: "Running Play Segment progress" })
+      .getAttribute("value"),
+  ).toBe("45");
+});
+
 const solving = (
   state: PlayerTrackingOut["solve"]["state"],
   solved: number,
