@@ -17,6 +17,7 @@ function renderBanner(span: PlayerTrackingSpanOut, queue: PlayerTrackingOut["que
     total_segments: 1,
     tracked_segments: 0,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     ball_spans: [],
     spans: [span],
     queue,

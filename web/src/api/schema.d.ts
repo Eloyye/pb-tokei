@@ -1946,6 +1946,24 @@ export interface components {
       /** Residual Ft */
       residual_ft: number | null;
     };
+    /**
+     * Layer2SolveOut
+     * @description The Match's newest Layer 2 court solve. It is idle once its result is cached.
+     */
+    Layer2SolveOut: {
+      /** Error */
+      error: string | null;
+      /** Solved Segments */
+      solved_segments: number;
+      state: components["schemas"]["Layer2SolveState"];
+      /** Total Segments */
+      total_segments: number;
+    };
+    /**
+     * Layer2SolveState
+     * @enum {string}
+     */
+    Layer2SolveState: "idle" | "solving" | "error";
     /** Leaderboard */
     Leaderboard: {
       /** Bucket */
@@ -2513,6 +2531,8 @@ export interface components {
       end_frame: number;
       /** Frames */
       frames: components["schemas"]["PlayerTrackingFrameOut"][];
+      /** @description `idle` when the frames are solved from the Match as it is now. Otherwise they are outdated while the solve runs or after it failed: the last solve's frames, or no positions or detections before one finishes. */
+      solve: components["schemas"]["Layer2SolveState"];
       /** Start Frame */
       start_frame: number;
     };
@@ -2541,6 +2561,8 @@ export interface components {
       progress: number;
       /** Queue */
       queue: components["schemas"]["TrackingItemOut"][];
+      /** @description The Layer 2 court solve the newest frames request asked for. */
+      solve: components["schemas"]["Layer2SolveOut"];
       /** Spans */
       spans: components["schemas"]["PlayerTrackingSpanOut"][];
       status: components["schemas"]["PlayerTrackingStatus"];

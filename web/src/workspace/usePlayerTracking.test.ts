@@ -66,6 +66,7 @@ const IDLE_STATUS: PlayerTrackingOut = {
   tracked_segments: 0,
   total_segments: 1,
   opposite_end_flip_y_ft: 2.0,
+  solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
   ball_spans: [],
   spans: [SPAN],
   queue: [],
@@ -106,7 +107,21 @@ function makeFramesWindow(start: number, end: number): PlayerTrackingFramesOut {
       detections: [],
     });
   }
-  return { start_frame: start, end_frame: end, frames };
+  return { start_frame: start, end_frame: end, frames, solve: "idle" };
+}
+
+/** The last solve's window, outdated while a newer solve runs or after it failed. */
+function outdatedWindow(
+  start: number,
+  end: number,
+  solve: "solving" | "error",
+): PlayerTrackingFramesOut {
+  const window = makeFramesWindow(start, end);
+  return {
+    ...window,
+    solve,
+    frames: window.frames.map((frame) => ({ ...frame, near_team_id: "team-b" })),
+  };
 }
 
 function deferred<T>() {
@@ -127,7 +142,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.useRealTimers();
 });
 
@@ -509,6 +524,38 @@ describe("usePlayerTracking", () => {
     expect(result.current.queueError).toBe("Estimated cloud cost exceeds limit.");
   });
 
+  it("shows an outdated window and asks for it again until the solve lands", async () => {
+    vi.useFakeTimers();
+    vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
+    vi.mocked(getPlayerTrackingFrames)
+      .mockImplementationOnce(async (_id, start, end) => outdatedWindow(start, end, "solving"))
+      .mockImplementationOnce(async (_id, start, end) => outdatedWindow(start, end, "solving"));
+    const { result } = renderAt();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.frameData?.near_team_id).toBe("team-b");
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(2);
+    expect(result.current.frameData?.near_team_id).toBe("team-b");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(3);
+    expect(result.current.frameData?.near_team_id).toBe("team-a");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(3);
+  });
+
   describe("Player Tracking for a new Shot (cachedAt / trackingAt)", () => {
     it("asks for a fetch until the status has loaded, then knows nothing is tracked", async () => {
       const status = deferred<PlayerTrackingOut>();
@@ -559,6 +606,58 @@ describe("usePlayerTracking", () => {
       vi.mocked(getPlayerTrackingFrames).mockRejectedValue(new Error("offline"));
       const { result } = renderAt();
       expect(await result.current.trackingAt(350)).toBeUndefined();
+    });
+
+    it("waits for the solve to land before a new Shot takes positions", async () => {
+      vi.useFakeTimers();
+      vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
+      let solved = false;
+      vi.mocked(getPlayerTrackingFrames).mockImplementation(async (_id, start, end) =>
+        solved ? makeFramesWindow(start, end) : outdatedWindow(start, end, "solving"),
+      );
+      const { result } = renderAt();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(result.current.frameData?.near_team_id).toBe("team-b");
+      expect(result.current.cachedAt(10)).toBeUndefined();
+
+      const snapshot: { done: boolean; frame?: PlayerTrackingFrameOut } = { done: false };
+      void result.current.trackingAt(10).then((frame) => {
+        snapshot.done = true;
+        snapshot.frame = frame;
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(snapshot.done).toBe(false);
+
+      solved = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(snapshot.frame?.near_team_id).toBe("team-a");
+      expect(result.current.cachedAt(10)?.near_team_id).toBe("team-a");
+    });
+
+    it("gives a new Shot nothing, and stops asking, when the solve failed", async () => {
+      vi.useFakeTimers();
+      vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
+      vi.mocked(getPlayerTrackingFrames).mockImplementation(async (_id, start, end) =>
+        outdatedWindow(start, end, "error"),
+      );
+      const { result } = renderAt();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(result.current.frameData?.near_team_id).toBe("team-b");
+      expect(result.current.cachedAt(10)).toBeUndefined();
+      expect(await result.current.trackingAt(10)).toBeUndefined();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(2);
     });
   });
 });

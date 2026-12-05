@@ -192,6 +192,7 @@ function liveTrackingFrames(): PlayerTrackingFramesOut {
   return {
     start_frame: 120,
     end_frame: 120,
+    solve: "idle",
     frames: [
       {
         frame: 120,
@@ -339,6 +340,7 @@ beforeEach(() => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2.0,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     ball_spans: [],
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue(liveTrackingFrames());
@@ -544,6 +546,7 @@ describe("Court Player Tracking banner", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     ball_spans: [],
   };
   const span = pending.spans[0]!;
@@ -720,6 +723,7 @@ describe("Court Player Tracking banner", () => {
     apiMocks.getPlayerTrackingFrames.mockResolvedValue({
       start_frame: 0,
       end_frame: 0,
+      solve: "idle",
       frames: [{ ...frames.frames[0]!, frame: 0 }],
     });
     const { container } = renderWorkspace("review");
@@ -1917,6 +1921,7 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
     apiMocks.getPlayerTrackingFrames.mockResolvedValue({
       start_frame: 120,
       end_frame: 120,
+      solve: "idle",
       frames: [
         {
           frame: 120,
@@ -2884,6 +2889,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
     ball_spans: [],
   };
   const queuedCloud: PlayerTrackingOut = {
@@ -3065,6 +3071,7 @@ describe("Calibrate Ball tab", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
   };
 
   const ballEstimate: CloudBatchEstimate = {
@@ -3268,6 +3275,7 @@ describe("Calibrate Players tab selection", () => {
     queue: [],
     error: null,
     opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
   };
   const estimate: CloudBatchEstimate = {
     task_kind: "player_layer1",
