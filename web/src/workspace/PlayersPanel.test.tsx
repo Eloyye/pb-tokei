@@ -226,6 +226,7 @@ describe("PlayersPanel", () => {
       tracked_segments: 0,
       total_segments: 1,
       opposite_end_flip_y_ft: 2.0,
+      solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
       ball_spans: [],
       queue: [],
       spans: [
