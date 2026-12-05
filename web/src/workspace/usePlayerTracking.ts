@@ -211,14 +211,15 @@ export function usePlayerTracking(
       ? `${scope}:${windowStart}-${windowEnd}`
       : null;
 
+  // Resolves true once the window is stored, and false when nothing was stored.
   const requestWindow = useCallback(
-    (requestScope: WindowScope, key: string, start: number, end: number) => {
+    (requestScope: WindowScope, key: string, start: number, end: number): Promise<boolean> => {
       const { pending } = requestScope;
-      if (pending.has(key)) return;
+      if (pending.has(key)) return Promise.resolve(false);
       pending.add(key);
-      getPlayerTrackingFrames(matchId, start, end)
+      return getPlayerTrackingFrames(matchId, start, end)
         .then((data) => {
-          if (!mountedRef.current || windowScopeRef.current !== requestScope) return;
+          if (!mountedRef.current || windowScopeRef.current !== requestScope) return false;
           const prefix = `${requestScope.key}:`;
           setWindows((prev) => {
             const next = new Map<string, PlayerTrackingFramesOut>();
@@ -229,10 +230,9 @@ export function usePlayerTracking(
             windowsRef.current = next;
             return next;
           });
+          return true;
         })
-        .catch(() => {
-          // Leave uncached so a later seek or save retries cleanly.
-        })
+        .catch(() => false)
         .finally(() => {
           pending.delete(key);
         });
@@ -243,19 +243,29 @@ export function usePlayerTracking(
   useEffect(() => {
     if (windowStart === null || windowEnd === null || !windowKey || !windowScope) return;
     if (windowsRef.current.has(windowKey)) return;
-    requestWindow(windowScope, windowKey, windowStart, windowEnd);
+    // A failed request leaves the window uncached, so a later seek or save asks again.
+    void requestWindow(windowScope, windowKey, windowStart, windowEnd);
   }, [requestWindow, windowScope, windowStart, windowEnd, windowKey]);
 
   const loadedWindow = windowKey ? windows.get(windowKey) : undefined;
   // A window from an outdated solve stays on screen and is asked for again until the solve lands.
+  // A stored window re-runs this effect. A failed request asks again on this effect's own timer.
   useEffect(() => {
     if (loadedWindow?.solve !== "solving") return;
     if (windowStart === null || windowEnd === null || !windowKey || !windowScope) return;
-    const timer = setTimeout(
-      () => requestWindow(windowScope, windowKey, windowStart, windowEnd),
-      POLL_MS,
-    );
-    return () => clearTimeout(timer);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      timer = setTimeout(async () => {
+        const stored = await requestWindow(windowScope, windowKey, windowStart, windowEnd);
+        if (!stored && !stopped) poll();
+      }, POLL_MS);
+    };
+    poll();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
   }, [loadedWindow, requestWindow, windowScope, windowStart, windowEnd, windowKey]);
 
   const mutateQueue = useCallback(

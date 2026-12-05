@@ -556,6 +556,32 @@ describe("usePlayerTracking", () => {
     expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps asking for an outdated window after a request fails", async () => {
+    vi.useFakeTimers();
+    vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
+    vi.mocked(getPlayerTrackingFrames)
+      .mockImplementationOnce(async (_id, start, end) => outdatedWindow(start, end, "solving"))
+      .mockRejectedValueOnce(new Error("Failed to fetch"));
+    const { result } = renderAt();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.frameData?.near_team_id).toBe("team-b");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(2);
+    expect(result.current.frameData?.near_team_id).toBe("team-b");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(3);
+    expect(result.current.frameData?.near_team_id).toBe("team-a");
+  });
+
   describe("Player Tracking for a new Shot (cachedAt / trackingAt)", () => {
     it("asks for a fetch until the status has loaded, then knows nothing is tracked", async () => {
       const status = deferred<PlayerTrackingOut>();
