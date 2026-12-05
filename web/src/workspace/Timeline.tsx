@@ -1117,12 +1117,30 @@ function rallyClips(
   );
 }
 
+interface EntryAt {
+  game: number;
+  rally: number | null;
+  entry: number | null;
+}
+
+/** Whether `other` (a selection or a dragged pin) is the Rally Log entry at `at`. */
+function sameEntry(at: EntryAt, other: EntryAt | undefined): boolean {
+  return (
+    other !== undefined &&
+    at.game === other.game &&
+    at.rally === other.rally &&
+    at.entry === other.entry
+  );
+}
+
 interface ShotLaneEntry extends ShotLaneItem {
   game: number;
   rally: number;
   entry: number;
   team: string | null;
   inferred: boolean;
+  /** Whether this entry is the selected one. */
+  on: boolean;
   /** The gap's unseen-Shot parity, for a Gap pill. */
   missing?: string;
 }
@@ -1157,12 +1175,15 @@ function ShotMarks({
     game.rallies.flatMap((rally, ri) => {
       const frames = rally.entries.map((e, ei) => {
         if (e.type !== "shot") return null;
-        const dragged =
-          preview && preview.game === gi && preview.rally === ri && preview.entry === ei;
-        return dragged ? preview.frame : e.contact_frame.value;
+        return preview && sameEntry({ game: gi, rally: ri, entry: ei }, preview)
+          ? preview.frame
+          : e.contact_frame.value;
       });
       return rally.entries.flatMap((entry, ei): ShotLaneEntry[] => {
         const at = { game: gi, rally: ri, entry: ei };
+        const on = sameEntry(at, selection);
+        // The selected entry and a pin being dragged are always drawn full.
+        const pinned = on || sameEntry(at, preview);
         if (entry.type === "gap") {
           // Halfway between the Shots around it (or the Rally's start / end).
           const before = frames.slice(0, ei).findLast((f) => f !== null) ?? rally.start_frame;
@@ -1177,6 +1198,8 @@ function ShotMarks({
               kind: "gap",
               frame: (a + b) / 2,
               label,
+              pinned,
+              on,
               team: null,
               inferred: false,
               missing: entry.missing,
@@ -1186,16 +1209,14 @@ function ShotMarks({
         const frame = frames[ei];
         if (frame === null || frame === undefined) return [];
         const hitter = entry.hitter_id.value;
-        const dragged =
-          preview && preview.game === gi && preview.rally === ri && preview.entry === ei;
-        const on = gi === selection.game && ri === selection.rally && ei === selection.entry;
         return [
           {
             ...at,
             kind: "shot",
             frame,
             label: String(entry.shot_number.value ?? "?"),
-            pinned: Boolean(on || dragged),
+            pinned,
+            on,
             team: hitter === null ? null : teamKey(roster, teamOf(roster, hitter)),
             inferred: entry.hitter_id.certainty === "inferred",
           },
@@ -1230,8 +1251,7 @@ function ShotMarks({
       );
     }
     const { item, form, left } = mark;
-    const { game: gi, rally: ri, entry: ei } = item;
-    const on = gi === selection.game && ri === selection.rally && ei === selection.entry;
+    const { game: gi, rally: ri, entry: ei, on } = item;
     const select = () => rallyLog.onSelectEntry(gi, ri, ei);
     const tick = form === "tick" ? "tick" : "";
     if (item.kind === "gap") {

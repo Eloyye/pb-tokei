@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   layoutShotLane,
@@ -23,6 +24,8 @@ const gap = (frame: number, missing = "2"): ShotLaneItem => ({
   label: `${missing} gap`,
 });
 
+const rem = (n: number) => `${n}rem`;
+
 const forms = (marks: ShotLaneMark<ShotLaneItem>[]) =>
   marks.map((mark) => (mark.kind === "badge" ? `badge:${mark.label}` : mark.form));
 
@@ -40,6 +43,18 @@ function extent(mark: ShotLaneMark<ShotLaneItem>, laneRem: number): [number, num
     w = Math.max(m.pinMinRem, mark.item.label.length * m.charRem + 2 * m.pinPadRem);
   }
   return [c - w / 2, c + w / 2];
+}
+
+/** Every item in view is drawn by exactly one mark; none outside it is. */
+function expectEveryItemOnce(
+  marks: ShotLaneMark<ShotLaneItem>[],
+  items: readonly ShotLaneItem[],
+  view: { start: number; end: number },
+) {
+  const drawn = marks.flatMap((mark) => (mark.kind === "badge" ? mark.items : [mark.item]));
+  const inView = items.filter((item) => item.frame >= view.start && item.frame <= view.end);
+  expect(new Set(drawn).size).toBe(drawn.length);
+  expect(drawn.length).toBe(inView.length);
 }
 
 function expectNoOverlap(marks: ShotLaneMark<ShotLaneItem>[], laneRem: number) {
@@ -144,6 +159,22 @@ describe("layoutShotLane", () => {
     expectNoOverlap(marks, LANE);
   });
 
+  it("keeps a pinned Gap pill labelled inside a crowd", () => {
+    const items = [shot(497), shot(498), gap(500), shot(502), shot(503)];
+    items[2] = { ...gap(500), pinned: true };
+    const marks = layoutShotLane(items, VIEW, LANE);
+    expect(forms(marks)).toEqual(["badge:2", "full", "badge:2"]);
+    expectNoOverlap(marks, LANE);
+  });
+
+  it("nudges a pinned pin at the lane's edge inside it and still marks its neighbour", () => {
+    // Selected Shot at 0.2rem, a neighbour at 0.1rem under it.
+    const marks = layoutShotLane([shot(1), shot(2, "1", true)], VIEW, LANE);
+    expect(marks[1]).toMatchObject({ kind: "item", form: "full", left: m.pinMinRem / 2 });
+    expect(marks[0]).toMatchObject({ kind: "item", form: "tick" });
+    expectNoOverlap(marks, LANE);
+  });
+
   it("turns a pin cut by the lane's edge into a tick", () => {
     expect(forms(layoutShotLane([shot(2), shot(998)], VIEW, LANE))).toEqual(["tick", "tick"]);
   });
@@ -181,6 +212,7 @@ describe("layoutShotLane", () => {
           const view = { start, end: start + span };
           const marks = layoutShotLane(items, view, laneRem);
           expectNoOverlap(marks, laneRem);
+          expectEveryItemOnce(marks, items, view);
           for (const mark of marks) seen.add(mark.kind === "badge" ? "badge" : mark.form);
           // The pinned Shot is always drawn full whenever it is in view.
           const pinned = items.find((item) => item.pinned)!;
@@ -193,5 +225,39 @@ describe("layoutShotLane", () => {
       }
     }
     expect([...seen].toSorted()).toEqual(["badge", "full", "tick"]);
+  });
+
+  it("drops no item and overlaps nothing with pinned pins at the lane's edges or side by side", () => {
+    const frames = Array.from({ length: 200 }, (_, i) => i * 5);
+    for (const pinnedAt of [[0], [995], [0, 5], [495, 500], [0, 995], [490, 495, 500]]) {
+      const items = frames.map((f) => shot(f, String(f), pinnedAt.includes(f)));
+      for (const laneRem of [10, 37.5, 100]) {
+        const marks = layoutShotLane(items, VIEW, laneRem);
+        expectNoOverlap(marks, laneRem);
+        expectEveryItemOnce(marks, items, VIEW);
+        const full = marks.filter((mark) => mark.kind === "item" && mark.item.pinned);
+        expect(full.map((mark) => mark.kind === "item" && mark.form)).toEqual(
+          pinnedAt.map(() => "full"),
+        );
+      }
+    }
+  });
+
+  it("keeps the sizes it lays out by in step with styles.css", () => {
+    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    const rule = (selector: string) => {
+      const start = css.indexOf(`\n${selector} {`);
+      if (start < 0) throw new Error(`No ${selector} rule in styles.css`);
+      return css.slice(start, css.indexOf("}", start));
+    };
+    for (const selector of [".pin", ".shot-badge"]) {
+      expect(rule(selector)).toContain(`min-width: ${rem(m.pinMinRem)};`);
+      expect(rule(selector)).toContain(`padding: 0 ${rem(m.pinPadRem)};`);
+      expect(rule(selector)).toContain("font: 600 0.6875rem/1.375rem var(--mono);");
+    }
+    expect(rule(".gap-pill")).toContain(`padding: 0 ${rem(m.gapPadRem - 0.0625)};`);
+    expect(rule(".gap-pill")).toContain("border: 1px dashed");
+    expect(rule(".gap-pill")).toContain("font: 0.6875rem/1.125rem var(--mono);");
+    expect(rule(".pin.tick,\n.gap-pill.tick")).toContain(`width: ${rem(m.tickRem)};`);
   });
 });

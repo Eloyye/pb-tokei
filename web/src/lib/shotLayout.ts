@@ -93,7 +93,7 @@ function badgeWidth(members: readonly Placed<ShotLaneItem>[], m: ShotLaneMetrics
 /**
  * Places a lane's Shot pins and Gap pills so no two marks overlap and no label is cut off.
  * `laneRem` is the lane's width in rem; with no width yet (0) every item is drawn full.
- * Items outside the view are left out.
+ * Items outside the view are left out; every item in view appears in exactly one mark.
  */
 export function layoutShotLane<T extends ShotLaneItem>(
   items: readonly T[],
@@ -121,22 +121,40 @@ export function layoutShotLane<T extends ShotLaneItem>(
     .filter(({ x }) => x >= 0 && x <= laneRem)
     .toSorted((a, b) => a.x - b.x || a.index - b.index);
 
-  // Pinned items cut the lane into free intervals; the rest are laid out inside those.
-  const pinned = placed.filter((p) => p.item.pinned);
+  // Pinned items are drawn full, nudged inside the lane's edges and clear of each other.
+  const pinned = placed
+    .filter((p) => p.item.pinned)
+    .map((p) => ({ ...p, half: fullWidth(p.item, m) / 2 }));
+  let edge = -m.sepRem;
+  for (const p of pinned) {
+    p.x = Math.max(p.x, p.half, edge + m.sepRem + p.half);
+    edge = p.x + p.half;
+  }
+  edge = laneRem + m.sepRem;
+  for (const p of pinned.toReversed()) {
+    p.x = Math.min(p.x, laneRem - p.half, edge - m.sepRem - p.half);
+    edge = p.x - p.half;
+  }
+
+  // They cut the lane into free intervals; the rest are laid out inside those.
   const intervals: { L: number; R: number; members: Placed<T>[] }[] = [];
   let freeFrom = 0;
   for (const p of pinned) {
-    const half = fullWidth(p.item, m) / 2;
-    intervals.push({ L: freeFrom, R: p.x - half - m.sepRem, members: [] });
-    freeFrom = Math.max(freeFrom, p.x + half + m.sepRem);
+    intervals.push({ L: freeFrom, R: p.x - p.half - m.sepRem, members: [] });
+    freeFrom = p.x + p.half + m.sepRem;
   }
   intervals.push({ L: freeFrom, R: laneRem, members: [] });
+  // Only intervals that can hold any badge take items, so every item gets a mark.
+  const minWidth = Math.max(m.pinMinRem, labelWidth(String(placed.length).length, m.pinPadRem, m));
+  const usable = intervals.filter(({ L, R }) => R - L >= minWidth);
+  const widest = intervals.reduce((a, b) => (b.R - b.L > a.R - a.L ? b : a));
+  const targets = usable.length > 0 ? usable : [widest];
   for (const p of placed) {
     if (p.item.pinned) continue;
     // The interval holding x, or failing that (x under a pinned pin) the nearest one.
     let best: (typeof intervals)[number] | undefined;
     let bestDistance = Infinity;
-    for (const interval of intervals) {
+    for (const interval of targets) {
       const distance =
         p.x < interval.L ? interval.L - p.x : p.x > interval.R ? p.x - interval.R : 0;
       if (distance < bestDistance) {
@@ -155,9 +173,7 @@ export function layoutShotLane<T extends ShotLaneItem>(
     left: toLeft(p.x),
   }));
 
-  for (const { L, R, members } of intervals) {
-    // Too narrow for even one tick (two pinned pins nearly touching): nothing fits whole.
-    if (R - L < m.tickRem) continue;
+  for (const { L, R, members } of targets) {
     const place = (g: Omit<Group<T>, "c" | "w">): Group<T> => {
       const w = g.members.length === 1 ? m.tickRem : badgeWidth(g.members, m);
       const mid = (g.lo + g.hi) / 2;
@@ -185,8 +201,6 @@ export function layoutShotLane<T extends ShotLaneItem>(
     let prevRight = L - m.sepRem;
     groups.forEach((g, i) => {
       if (g.members.length > 1) {
-        // Squeezed between two pinned pins with no room for a badge: nothing fits whole.
-        if (g.w > R - L) return;
         const frames = g.members.map((p) => p.item.frame);
         marks.push({
           kind: "badge",
