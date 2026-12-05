@@ -1899,6 +1899,37 @@ fieldset.transport-group {
   border-radius: 0.1875rem;
 }
 
+/* A run with no sample count, such as a cloud one, sweeps instead of filling. */
+.fetch-bar:indeterminate {
+  background: linear-gradient(90deg, var(--app) 0%, var(--accent) 50%, var(--app) 100%) 0 0 / 200%
+    100%;
+  animation: fetch-bar-sweep 1.2s linear infinite;
+}
+
+.fetch-bar:indeterminate::-webkit-progress-bar {
+  background: transparent;
+}
+
+.fetch-bar:indeterminate::-moz-progress-bar {
+  background: transparent;
+}
+
+@keyframes fetch-bar-sweep {
+  from {
+    background-position: 100% 0;
+  }
+
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fetch-bar:indeterminate {
+    animation: none;
+  }
+}
+
 .fetch-error {
   display: grid;
   gap: 0.375rem;
@@ -2354,6 +2385,14 @@ fieldset.transport-group {
   color: var(--text);
   font: 600 0.6875rem/0.875rem var(--mono);
   letter-spacing: 0.04em;
+}
+
+.players-solve {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.375rem;
+  color: var(--dim);
+  font-size: 0.75rem;
 }
 
 .players-actions {

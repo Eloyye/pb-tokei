@@ -372,6 +372,32 @@ describe("usePlayerTracking", () => {
     expect(getPlayerTracking).toHaveBeenCalledTimes(2);
   });
 
+  it("polls the status while the Layer 2 solve runs, and stops once it lands", async () => {
+    vi.useFakeTimers();
+    const solving = (solved: number): PlayerTrackingOut => ({
+      ...READY_STATUS,
+      solve: { state: "solving", solved_segments: solved, total_segments: 2, error: null },
+    });
+    vi.mocked(getPlayerTracking)
+      .mockResolvedValueOnce(solving(0))
+      .mockResolvedValueOnce(solving(1))
+      .mockResolvedValue({
+        ...READY_STATUS,
+        solve: { state: "idle", solved_segments: 2, total_segments: 2, error: null },
+      });
+    const { result } = renderAt();
+    await act(async () => {});
+    expect(result.current.status?.solve.solved_segments).toBe(0);
+
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(result.current.status?.solve.solved_segments).toBe(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(result.current.status?.solve.state).toBe("idle");
+
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(getPlayerTracking).toHaveBeenCalledTimes(3);
+  });
+
   it("caches frame windows across seeks and fetches the next window past PLAYER_WINDOW_SIZE", async () => {
     vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
 
