@@ -3,6 +3,7 @@ two-layer caching, device selection, HTTP API, and `pb-tokei track` CLI."""
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 import shutil
 import threading
@@ -25,11 +26,14 @@ from test_calibration import MAIN, SIDELINE
 from pb_tokei import main
 from pb_tokei.annotate import players
 from pb_tokei.annotate.app import create_app
+from pb_tokei.annotate.layer2 import solve_and_encode, solve_in_child_process
 from pb_tokei.calibration import CourtMapping, Homography, Lens, fit_landmarks
 from pb_tokei.camera_motion import CalibrationSpan, CameraMotion, CameraMotionCache, SpanMotion
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import (
     METHOD_VERSION,
+    Layer2Inputs,
+    MatchPlayerTracking,
     PlayerTrackingCache,
     default_player_cache_dir,
     positions_at,
@@ -1019,10 +1023,16 @@ def _layer1_tracked(tmp_path: Path) -> Generator[tuple[TestClient, str, MatchRos
         yield client, match, roster, db
 
 
+def _solve_on_server_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs Layer 2 solves in this process, where the test's patches apply."""
+    monkeypatch.setattr("pb_tokei.annotate.layer2.solve_in_child_process", solve_and_encode)
+
+
 class _GatedSolves:
     """Holds each Layer 2 solve after its first Play Segment until `release` is set."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _solve_on_server_threads(monkeypatch)
         self.release = threading.Event()
         self._started = threading.Semaphore(0)
 
@@ -1126,6 +1136,7 @@ def test_a_failed_solve_is_reported_and_only_an_edit_starts_another(
             raise RuntimeError("court solve failed")
         return solve_match_tracking(**kwargs)
 
+    _solve_on_server_threads(monkeypatch)
     monkeypatch.setattr("pb_tokei.player_tracking.solve_match_tracking", fails_first)
     with _layer1_tracked(tmp_path) as (client, match, roster, _db):
         assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
@@ -1147,6 +1158,41 @@ def test_a_failed_solve_is_reported_and_only_an_edit_starts_another(
         assert _solved_frames(client, match, WINDOW)["solve"] == "idle"
         assert _settled_solve(client, match)["state"] == "idle"
         assert calls == 2
+
+
+class _FailingCache(PlayerTrackingCache):
+    def solve_layer2(self, inputs: Layer2Inputs, **_kwargs: Any) -> MatchPlayerTracking:
+        raise RuntimeError("court solve failed in the child")
+
+
+def _small_layer2_inputs(cache: PlayerTrackingCache) -> Layer2Inputs:
+    _, _, _, roster = _make_roster()
+    segments = [PlaySegment(start, start + 12, CameraView.MAIN) for start in (0, 20)]
+    calibrations = [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
+    mapping = CourtMapping(segments, calibrations)
+    return cache.layer2_inputs(None, roster, segments, calibrations, mapping, None, [], [])
+
+
+def test_a_cancelled_solve_stops_its_child_process(tmp_path: Path) -> None:
+    cache = PlayerTrackingCache(tmp_path / "cache")
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(PlayerTrackingCancelledError):
+        solve_in_child_process(
+            cache, _small_layer2_inputs(cache), on_progress=lambda *_: None, cancel=cancel
+        )
+    assert not [child for child in multiprocessing.active_children() if child.is_alive()]
+
+
+def test_a_solve_that_fails_in_its_child_process_raises_its_message(tmp_path: Path) -> None:
+    cache = _FailingCache(tmp_path / "cache")
+    with pytest.raises(RuntimeError, match="court solve failed in the child"):
+        solve_in_child_process(
+            cache,
+            _small_layer2_inputs(cache),
+            on_progress=lambda *_: None,
+            cancel=threading.Event(),
+        )
 
 
 def test_the_solve_reports_progress_in_play_segments_and_stops_when_cancelled() -> None:

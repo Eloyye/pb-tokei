@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from multiprocessing.connection import Connection
+from multiprocessing.sharedctypes import Synchronized
 
 from pydantic import BaseModel
 
 from pb_tokei.player_tracking import Layer2Inputs, MatchPlayerTracking, PlayerTrackingCache
-from pb_tokei.player_vision import PlayerTrackingCancelledError
+from pb_tokei.player_vision import PlayerTrackingCancelledError, raise_if_cancelled
 from pb_tokei.rally_log import MatchId
+
+CHILD_POLL_SECONDS = 0.1
 
 
 class Layer2SolveState(StrEnum):
@@ -51,6 +57,76 @@ class _MatchLayer2:
 
 def _describe(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
+
+
+def solve_and_encode(
+    cache: PlayerTrackingCache,
+    inputs: Layer2Inputs,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel: threading.Event | None = None,
+) -> tuple[MatchPlayerTracking, bytes]:
+    """Solves Layer 2 for `inputs`, and compresses the result for `write_layer2`."""
+    tracking = cache.solve_layer2(inputs, on_progress=on_progress, cancel=cancel)
+    return tracking, cache.encode_layer2(tracking)
+
+
+def solve_in_child_process(
+    cache: PlayerTrackingCache,
+    inputs: Layer2Inputs,
+    *,
+    on_progress: Callable[[int, int], None],
+    cancel: threading.Event,
+) -> tuple[MatchPlayerTracking, bytes]:
+    """`solve_and_encode` in a child process.
+
+    The solve is pure Python, so on a server thread it would hold the GIL and slow every request
+    for as long as it runs. Setting `cancel` kills the child and raises
+    `PlayerTrackingCancelledError`.
+    """
+    context = multiprocessing.get_context("spawn")
+    solved = context.Value("i", 0)
+    receiver, sender = context.Pipe(duplex=False)
+    child = context.Process(
+        target=_solve_child, args=(cache, inputs, solved, sender), name="layer2-solve", daemon=True
+    )
+    outcome: tuple[MatchPlayerTracking, bytes] | str | None = None
+    with receiver:
+        with sender:
+            child.start()
+        try:
+            while not receiver.poll(CHILD_POLL_SECONDS):
+                raise_if_cancelled(cancel)
+                on_progress(solved.value, len(inputs.segments))
+            outcome = receiver.recv()
+        except EOFError:
+            pass
+        finally:
+            child.terminate()
+            child.join()
+    if outcome is None:
+        raise RuntimeError(f"The Layer 2 solve process exited with code {child.exitcode}")
+    if isinstance(outcome, str):
+        raise RuntimeError(outcome)
+    return outcome
+
+
+def _solve_child(
+    cache: PlayerTrackingCache,
+    inputs: Layer2Inputs,
+    solved: Synchronized[int],
+    sender: Connection,
+) -> None:
+    def on_progress(done: int, _total: int) -> None:
+        solved.value = done
+
+    try:
+        outcome: tuple[MatchPlayerTracking, bytes] | str = solve_and_encode(
+            cache, inputs, on_progress=on_progress
+        )
+    except Exception as exc:
+        outcome = _describe(exc)
+    sender.send(outcome)
 
 
 class Layer2Solver:
@@ -144,10 +220,9 @@ class Layer2Solver:
         result: tuple[MatchPlayerTracking, bytes] | None = None
         error: str | None = None
         try:
-            tracking = self._cache.solve_layer2(
-                inputs, on_progress=on_progress, cancel=solve.cancel
+            result = solve_in_child_process(
+                self._cache, inputs, on_progress=on_progress, cancel=solve.cancel
             )
-            result = (tracking, self._cache.encode_layer2(tracking))
         except PlayerTrackingCancelledError:
             pass
         except Exception as exc:
