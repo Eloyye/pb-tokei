@@ -769,13 +769,18 @@ class CameraMotionCache:
         base_homography: Homography,
         *,
         cancel: threading.Event | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
     ) -> SpanMotion:
         """Returns cached Camera Motion for `span`, or tracks and caches it."""
         _check_cancelled(cancel)
         cached = self.get(video_path, span, base_homography)
         if cached is not None:
+            if on_progress is not None:
+                on_progress(span.frame_count, span.frame_count)
             return cached
-        motion = track_span(video_path, span, base_homography, cancel=cancel)
+        motion = track_span(
+            video_path, span, base_homography, cancel=cancel, on_progress=on_progress
+        )
         _check_cancelled(cancel)
         self.put(video_path, span, base_homography, motion)
         return motion
@@ -1107,6 +1112,7 @@ def track_span(
     *,
     keyframe_stride: int = _KEYFRAME_STRIDE,
     cancel: threading.Event | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> SpanMotion:
     """Tracks Camera Motion across every frame of `span` from `video_path`.
 
@@ -1127,7 +1133,12 @@ def track_span(
 
     try:
         return _track_span_open(
-            cap, span, base_homography, keyframe_stride=keyframe_stride, cancel=cancel
+            cap,
+            span,
+            base_homography,
+            keyframe_stride=keyframe_stride,
+            cancel=cancel,
+            on_progress=on_progress,
         )
     finally:
         cap.release()
@@ -1140,6 +1151,7 @@ def _track_span_open(
     *,
     keyframe_stride: int,
     cancel: threading.Event | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> SpanMotion:
     grid = _work_scale(cap)
     if grid is None:
@@ -1197,6 +1209,8 @@ def _track_span_open(
 
     available_kfs = [f for f in kf_frames if f in kf_gray]
     if not available_kfs:
+        if on_progress is not None:
+            on_progress(n_frames, n_frames)
         return _build_span_motion(span, mapped, matrices, line_error_ft)
 
     # Detect static overlay graphic (scorebug) when the camera moves.
@@ -1279,6 +1293,18 @@ def _track_span_open(
         kf_err[cur_f] = st.med_ft if math.isfinite(st.med_ft) else 0.0
         return True
 
+    done = 0
+    visited_kfs: set[int] = set()
+
+    def mark_keyframe_done(frame_idx: int) -> None:
+        nonlocal done
+        if frame_idx in visited_kfs:
+            return
+        visited_kfs.add(frame_idx)
+        done = min(n_frames, done + 1)
+        if on_progress is not None:
+            on_progress(done, n_frames)
+
     def walk(indices: Sequence[int], seed_f: int | None) -> None:
         last_good = seed_f
         prev_mapped = seed_f is not None
@@ -1288,6 +1314,7 @@ def _track_span_open(
             if cur_f in kf_c2p:
                 last_good = cur_f
                 prev_mapped = True
+                mark_keyframe_done(cur_f)
                 continue
             ok = False
             if prev_mapped and last_good is not None:
@@ -1301,10 +1328,12 @@ def _track_span_open(
                 prev_mapped = True
             else:
                 prev_mapped = False
+            mark_keyframe_done(cur_f)
 
     if ref_inside and ref_f in kf_gray:
         kf_c2p[ref_f] = h_anchor
         kf_err[ref_f] = 0.0 if anchor_err_ft is None else anchor_err_ft
+        mark_keyframe_done(ref_f)
         ref_pos = available_kfs.index(ref_f)
         walk(list(range(ref_pos + 1, len(available_kfs))), ref_f)
         walk(list(range(ref_pos - 1, -1, -1)), ref_f)
@@ -1338,6 +1367,16 @@ def _track_span_open(
 
     # Pass 2: stream intermediate frames in O(1) memory between consecutive keyframes.
     if len(available_kfs) >= 2:
+        kf_done = done
+
+        def on_intermediate(filled: int, _total: int) -> None:
+            nonlocal done
+            next_done = min(n_frames, kf_done + filled)
+            if next_done > done:
+                done = next_done
+                if on_progress is not None:
+                    on_progress(done, n_frames)
+
         _fill_intermediate_frames(
             cap=cap,
             available_kfs=available_kfs,
@@ -1352,7 +1391,11 @@ def _track_span_open(
             ref_f=ref_f,
             store_frame=store_frame,
             cancel=cancel,
+            on_progress=on_intermediate if on_progress is not None else None,
         )
+
+    if on_progress is not None and done < n_frames:
+        on_progress(n_frames, n_frames)
 
     return _build_span_motion(
         span, mapped, matrices, line_error_ft, lens=lens.lens if lens.k1 != 0.0 else None
@@ -1494,6 +1537,7 @@ def _fill_intermediate_frames(
     ref_f: int,
     store_frame: Callable[[int, Matrix, float], None],
     cancel: threading.Event | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> None:
     def register(score: np.ndarray, h_init: Matrix) -> tuple[Matrix, _LineStats]:
         return _register_frame(
@@ -1507,6 +1551,17 @@ def _fill_intermediate_frames(
             lens=lens,
         )
 
+    total_intermediate = sum(max(0, k1 - k0 - 1) for k0, k1 in itertools.pairwise(available_kfs))
+    filled = 0
+
+    def advance(count: int) -> None:
+        nonlocal filled
+        if count <= 0:
+            return
+        filled += count
+        if on_progress is not None:
+            on_progress(filled, total_intermediate)
+
     cap.set(cv2.CAP_PROP_POS_FRAMES, available_kfs[0])
     cur_pos = available_kfs[0]
 
@@ -1514,13 +1569,15 @@ def _fill_intermediate_frames(
         _check_cancelled(cancel)
         k0 = available_kfs[k_idx]
         k1 = available_kfs[k_idx + 1]
-        if k1 - k0 <= 1:
+        interval_frames = k1 - k0 - 1
+        if interval_frames <= 0:
             continue
         m0 = k0 in kf_c2p
         m1 = k1 in kf_c2p
 
         if not m0 and not m1:
             # Both keyframes unmapped: skip intermediate frames quickly.
+            advance(interval_frames)
             continue
 
         # Advance video stream to k0 + 1 sequentially (or seek if we skipped a big gap).
@@ -1529,6 +1586,7 @@ def _fill_intermediate_frames(
             cap.set(cv2.CAP_PROP_POS_FRAMES, target_start)
             cur_pos = target_start
         while cur_pos < target_start:
+            _check_cancelled(cancel)
             if not cap.grab():
                 return
             cur_pos += 1
@@ -1538,36 +1596,39 @@ def _fill_intermediate_frames(
             h1 = _normalise_h(kf_c2p[k1])
             steady = _max_corner_disp(h0, h1, sw, sh) < 1.0
             for f in range(k0 + 1, k1):
+                _check_cancelled(cancel)
                 ok, bgr = cap.read()
                 cur_pos += 1
                 if not ok or bgr is None:
                     return
-                if f == ref_f:
-                    continue
-                alpha = (f - k0) / (k1 - k0)
-                h_interp = (1.0 - alpha) * h0 + alpha * h1
-                sc = _white_score(_resize_work(bgr, sw, sh))
-                if steady:
-                    # Fast path for a stationary camera: verify court lines first without full GN.
-                    st0 = _evaluate_lines(
-                        sc,
-                        h_interp,
-                        search_radius=r_narrow,
-                        flank=flank,
-                        valid_mask=feat_mask,
-                        lens=lens,
-                    )
-                    if _lines_ok(st0) and st0.med_px < 1.0:
-                        store_frame(f, h_interp, st0.med_ft)
-                        continue
-                h_ref, st = register(sc, h_interp)
-                if _lines_ok(st):
-                    store_frame(f, h_ref, st.med_ft)
+                if f != ref_f:
+                    alpha = (f - k0) / (k1 - k0)
+                    h_interp = (1.0 - alpha) * h0 + alpha * h1
+                    sc = _white_score(_resize_work(bgr, sw, sh))
+                    matched_steady = False
+                    if steady:
+                        st0 = _evaluate_lines(
+                            sc,
+                            h_interp,
+                            search_radius=r_narrow,
+                            flank=flank,
+                            valid_mask=feat_mask,
+                            lens=lens,
+                        )
+                        if _lines_ok(st0) and st0.med_px < 1.0:
+                            store_frame(f, h_interp, st0.med_ft)
+                            matched_steady = True
+                    if not matched_steady:
+                        h_ref, st = register(sc, h_interp)
+                        if _lines_ok(st):
+                            store_frame(f, h_ref, st.med_ft)
+                advance(1)
         else:
             # Boundary interval (one mapped, one unmapped): decode the short slice (<= stride-1
             # frames) and walk from the mapped side to pinpoint the exact cut frame.
             slice_scores: list[tuple[int, np.ndarray]] = []
             for f in range(k0 + 1, k1):
+                _check_cancelled(cancel)
                 ok, bgr = cap.read()
                 cur_pos += 1
                 if not ok or bgr is None:
@@ -1576,12 +1637,17 @@ def _fill_intermediate_frames(
 
             ordered = slice_scores if m0 else list(reversed(slice_scores))
             h_cur = kf_c2p[k0] if m0 else kf_c2p[k1]
+            reported = 0
             for f, sc in ordered:
+                _check_cancelled(cancel)
                 h_ref, st = register(sc, h_cur)
+                reported += 1
+                advance(1)
                 if not _lines_ok(st):
                     break
                 h_cur = h_ref
                 store_frame(f, h_ref, st.med_ft)
+            advance(interval_frames - reported)
 
 
 # --- Low-level vision helpers -------------------------------------------------------------

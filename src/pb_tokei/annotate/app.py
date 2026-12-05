@@ -12,7 +12,7 @@ import datetime
 import math
 import shlex
 import threading
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -50,7 +50,12 @@ from pb_tokei.annotate.footage_jobs import (
 )
 from pb_tokei.annotate.frontend import STATIC_DIR
 from pb_tokei.annotate.games import GameIO, frames_in, games_from_domain
-from pb_tokei.annotate.jobs import BackgroundJobKind, BackgroundJobOut
+from pb_tokei.annotate.jobs import (
+    BackgroundJobKind,
+    BackgroundJobOut,
+    ReorderTrackingIn,
+    TrackingSegment,
+)
 from pb_tokei.annotate.match_setup import (
     CreatedMatchOut,
     CreateMatchIn,
@@ -74,6 +79,7 @@ from pb_tokei.annotate.motion import (
     CameraMotionFramesOut,
     CameraMotionOut,
     CameraMotionService,
+    TrackCameraMotionIn,
 )
 from pb_tokei.annotate.players import (
     CloudTrackEstimateIn,
@@ -81,9 +87,7 @@ from pb_tokei.annotate.players import (
     PlayerTrackingFramesOut,
     PlayerTrackingOut,
     PlayerTrackingService,
-    ReorderTrackingIn,
     TeamEndIO,
-    TrackingSegment,
     TrackPlayersIn,
 )
 from pb_tokei.ball_labels import default_ball_labels_path
@@ -1112,6 +1116,50 @@ def _check_is_rally_log(path: Path) -> None:
         raise HTTPException(status_code=422, detail=f"Not a Rally Log: {path}")
 
 
+def _select_segments(
+    segments: Sequence[PlaySegment],
+    runnable: set[PlaySegment],
+    wanted: list[TrackingSegment] | None,
+    priority_frame: int | None,
+    not_runnable: str,
+) -> list[PlaySegment]:
+    if wanted is None:
+        chosen = runnable
+    elif not wanted:
+        raise HTTPException(status_code=422, detail="Choose at least one Play Segment")
+    else:
+        by_bounds = {(s.start_frame, s.end_frame, s.camera_view): s for s in segments}
+        chosen = set()
+        for want in wanted:
+            matched = by_bounds.get((want.start_frame, want.end_frame, want.camera_view))
+            if matched is None:
+                raise HTTPException(status_code=422, detail="This Play Segment has changed")
+            if matched not in runnable:
+                raise HTTPException(status_code=422, detail=not_runnable)
+            chosen.add(matched)
+    return [s for s in prioritise_segments(segments, priority_frame) if s in chosen]
+
+
+def _resolve_camera_motion_segments(
+    rally_log: _OpenRallyLog,
+    match_id: UUID,
+    wanted: list[TrackingSegment] | None,
+    priority_frame: int | None,
+) -> tuple[_MatchVideoInputs, Path, list[PlaySegment]]:
+    i = rally_log.motion_inputs(match_id)
+    if i.video_path is None:
+        raise HTTPException(status_code=422, detail="Download and convert footage first")
+    calibrated = rally_log.motion.calibrated_segments(i.video_path, i.segments, i.calibrations)
+    requested = _select_segments(
+        i.segments,
+        calibrated,
+        wanted,
+        priority_frame,
+        "This Play Segment needs a working Calibration",
+    )
+    return i, i.video_path, requested
+
+
 def _resolve_tracking_segments(
     rally_log: _OpenRallyLog,
     match_id: UUID,
@@ -1132,21 +1180,7 @@ def _resolve_tracking_segments(
         not_runnable = "This Play Segment needs a working Calibration"
     if video_path is None:
         raise HTTPException(status_code=422, detail="Download and convert footage first")
-    if wanted is None:
-        chosen = runnable
-    elif not wanted:
-        raise HTTPException(status_code=422, detail="Choose at least one Play Segment")
-    else:
-        by_bounds = {(s.start_frame, s.end_frame, s.camera_view): s for s in segments}
-        chosen = set()
-        for want in wanted:
-            matched = by_bounds.get((want.start_frame, want.end_frame, want.camera_view))
-            if matched is None:
-                raise HTTPException(status_code=422, detail="This Play Segment has changed")
-            if matched not in runnable:
-                raise HTTPException(status_code=422, detail=not_runnable)
-            chosen.add(matched)
-    requested = [s for s in prioritise_segments(segments, priority_frame) if s in chosen]
+    requested = _select_segments(segments, runnable, wanted, priority_frame, not_runnable)
     return i, video_path, requested
 
 
@@ -1564,7 +1598,7 @@ def create_app(
         rally_log.players.cancel_match(mid)
         rally_log.footage.cancel(mid)
         rally_log.footage.wait_for(mid, timeout=5.0)
-        rally_log.motion.cancel(mid)
+        rally_log.motion.cancel_match(mid)
         return DeletedMatchOut(id=match_id)
 
     @app.post("/api/matches/{match_id}/replace-player", operation_id="replaceMatchPlayer")
@@ -1731,7 +1765,9 @@ def create_app(
             mid = MatchId(match_id)
             log.replace_play_segments(mid, [s.to_domain() for s in body])
             segments = log.get_play_segments(mid)
+            calibrations = log.get_calibrations(mid)
             rally_log.players.discard_changed_segments(mid, segments)
+            rally_log.motion.reconcile(mid, segments, calibrations)
             return segments
 
         return [PlaySegmentIO.from_domain(s) for s in rally_log.run_match_write(change)]
@@ -1789,6 +1825,7 @@ def create_app(
             log.replace_calibrations(mid, camera_view, calibrations)
             saved = log.get_calibrations(mid)
             segments = log.get_play_segments(mid)
+            rally_log.motion.reconcile(mid, segments, saved)
             return [c for c in saved if c.camera_view is camera_view], segments
 
         saved_of_view, segments = rally_log.run_match_write(change)
@@ -1835,13 +1872,60 @@ def create_app(
 
     @app.post("/api/matches/{match_id}/camera-motion/track", operation_id="trackCameraMotion")
     def track_camera_motion(
-        match_id: UUID, rally_log: OpenLog, wait: bool = False
+        match_id: UUID,
+        rally_log: OpenLog,
+        wait: bool = False,
+        body: Annotated[TrackCameraMotionIn | None, Body()] = None,
     ) -> CameraMotionOut:
-        """Tracks and caches Camera Motion for any uncached Calibration spans of the Match."""
-        i = rally_log.motion_inputs(match_id)
-        return rally_log.motion.trigger(
-            i.match_id, i.video_path, i.segments, i.calibrations, wait=wait
-        )
+        """Queues Camera Motion tracking for the listed Play Segments or all calibrated ones."""
+        opts = TrackCameraMotionIn() if body is None else body
+        with match_write_lock:
+            i, video_path, requested = _resolve_camera_motion_segments(
+                rally_log, match_id, opts.segments, opts.priority_frame
+            )
+            try:
+                events = rally_log.motion.enqueue(
+                    i.match_id,
+                    video_path,
+                    i.segments,
+                    i.calibrations,
+                    requested=requested,
+                    explicit=opts.segments is not None,
+                )
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+        if wait or opts.wait:
+            for event in events:
+                event.wait()
+        return get_camera_motion(match_id, rally_log)
+
+    @app.post(
+        "/api/matches/{match_id}/camera-motion/{item_id}/cancel",
+        operation_id="cancelCameraMotion",
+    )
+    def cancel_camera_motion(match_id: UUID, item_id: UUID, rally_log: OpenLog) -> CameraMotionOut:
+        """Cancels one waiting or running Camera Motion queue item."""
+        try:
+            rally_log.motion.cancel(MatchId(match_id), item_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Camera Motion item not found") from None
+        return get_camera_motion(match_id, rally_log)
+
+    @app.post(
+        "/api/matches/{match_id}/camera-motion/{item_id}/reorder",
+        operation_id="reorderCameraMotion",
+    )
+    def reorder_camera_motion(
+        match_id: UUID, item_id: UUID, body: ReorderTrackingIn, rally_log: OpenLog
+    ) -> CameraMotionOut:
+        """Moves one waiting Camera Motion item relative to the server-wide queue."""
+        try:
+            rally_log.motion.reorder(MatchId(match_id), item_id, body)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Camera Motion item not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return get_camera_motion(match_id, rally_log)
 
     @app.get("/api/matches/{match_id}/camera-motion/frames", operation_id="getCameraMotionFrames")
     def get_camera_motion_frames(

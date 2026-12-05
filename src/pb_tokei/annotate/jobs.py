@@ -1,14 +1,13 @@
-"""Shared background job types for `GET /api/jobs`."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from pb_tokei.rally_log import MatchId
+from pb_tokei.rally_log import CameraView, MatchId
 
 
 class BackgroundJobKind(StrEnum):
@@ -36,3 +35,25 @@ class BackgroundJobOut(BaseModel):
     match_id: UUID
     label: str
     state: BackgroundJobState
+
+
+class TrackingItemState(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    ERROR = "error"
+    CANCELLED = "cancelled"
+
+
+class TrackingSegment(BaseModel):
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(ge=0)
+    camera_view: CameraView
+
+
+class ReorderTrackingIn(BaseModel):
+    """Places a waiting item before or after another waiting item, or at the front of the
+    waiting queue."""
+
+    relative_to: UUID | None = None
+    placement: Literal["before", "after"] = "before"
