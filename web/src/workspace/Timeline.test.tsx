@@ -902,7 +902,6 @@ describe("Timeline Shot pin selection and drag", () => {
   });
 });
 
-/** One Rally: ten Shots a frame apart, a lone Shot, then two Shots half a rem apart. */
 /** A Shot at `frame` hit by `hitter`. */
 const hit = (frame: number, hitter: string) => ({
   ...newShot(frame),
@@ -914,6 +913,7 @@ function rallyOf(number: number, start: number, end: number, entries: Rally["ent
   return numberShots({ ...newRally(number, start), end_frame: end, entries });
 }
 
+/** By default one Rally: ten Shots a frame apart, a lone Shot, then two Shots half a rem apart. */
 function renderDenseShots(
   selection: Selection = NO_SELECTION,
   rallies: Rally[] = [
