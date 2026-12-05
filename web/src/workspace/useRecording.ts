@@ -58,6 +58,8 @@ export interface RecordingState {
    * refreshed. `currentFit` also checks that the fitted Landmarks match the edit.
    */
   fits: Map<string, CalibrationOut>;
+  /** A segment edit left off-reference fits stale and their refresh hasn't failed. */
+  fitsRefreshing: boolean;
   fitRefreshError: string | null;
 }
 
@@ -236,15 +238,12 @@ export function useRecording(
 
   const { segments: currentSegments, calibrations: currentCalibrations } = history?.present ?? {};
   // A segment boundary can change which off-reference Landmarks register to the reference frame.
+  const fitsRefreshing =
+    !fitsMatchSegments &&
+    fitRefreshError === null &&
+    currentCalibrations?.some(hasOffReferenceLandmarks) === true;
   useEffect(() => {
-    if (
-      fitsMatchSegments ||
-      fitRefreshError !== null ||
-      trackingSaveStatus.state !== "saved" ||
-      !currentCalibrations?.some(hasOffReferenceLandmarks)
-    ) {
-      return;
-    }
+    if (!fitsRefreshing || trackingSaveStatus.state !== "saved") return;
     let cancelled = false;
     const isCurrent = () => {
       const current = historyRef.current?.present;
@@ -270,14 +269,7 @@ export function useRecording(
     return () => {
       cancelled = true;
     };
-  }, [
-    matchId,
-    currentSegments,
-    currentCalibrations,
-    fitsMatchSegments,
-    fitRefreshError,
-    trackingSaveStatus.state,
-  ]);
+  }, [matchId, currentSegments, currentCalibrations, fitsRefreshing, trackingSaveStatus.state]);
   const currentFits = fitsMatchSegments
     ? fits
     : new Map([...fits].filter(([, fit]) => !hasOffReferenceLandmarks(fit)));
@@ -428,6 +420,7 @@ export function useRecording(
       saveStatus,
       trackingSaveStatus,
       fits: currentFits,
+      fitsRefreshing,
       fitRefreshError,
     },
     controls,

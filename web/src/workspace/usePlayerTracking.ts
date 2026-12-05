@@ -12,6 +12,7 @@ import {
   type PlaySegment,
   reorderPlayerTracking,
   type ReorderTrackingIn,
+  retryLayer2Solve,
   type TeamEnd,
   trackPlayers,
   type TrackPlayersIn,
@@ -37,6 +38,10 @@ export interface PlayerTrackingState {
   startTracking: (options: Partial<TrackPlayersIn>) => Promise<string | null>;
   cancelTracking: (itemId: string) => void;
   reorderTracking: (itemId: string, order: ReorderTrackingIn) => void;
+  /** The loaded window's Layer 2 solve, or null before a window loads. */
+  windowSolve: PlayerTrackingFramesOut["solve"] | null;
+  /** Starts a failed Layer 2 solve again and re-reads the loaded window. */
+  retrySolve: () => void;
   queueBusy: boolean;
   queueError: string | null;
   /**
@@ -111,56 +116,6 @@ export function usePlayerTracking(
       mountedRef.current = false;
     };
   }, []);
-
-  // Status reads also refresh when the playhead changes segments or Camera Motion completes.
-  const statusRead = useMemo(
-    () => ({ request: statusRequest, activeSegment, trackedMotionSpans }),
-    [statusRequest, activeSegment, trackedMotionSpans],
-  );
-  const refreshStatus = useCallback(async () => {
-    const { request } = statusRead;
-    if (request === null) return;
-    const action = queueActionRef.current;
-    if (action?.request === request && action.busy) return;
-    const read = ++statusReadRef.current;
-    const next = await getPlayerTracking(matchId);
-    if (
-      mountedRef.current &&
-      statusRequestRef.current === request &&
-      statusReadRef.current === read &&
-      queueActionRef.current === action
-    ) {
-      setStatusState({ scope: request.scope, value: next });
-    }
-  }, [matchId, statusRead]);
-
-  useEffect(() => {
-    void refreshStatus().catch(() => {});
-  }, [refreshStatus]);
-
-  const pollQueue =
-    watchQueue ||
-    status?.status === "tracking" ||
-    status?.solve.state === "solving" ||
-    (enabled && activeSegment !== undefined && (status === null || activeSpan?.tracked === false));
-  useEffect(() => {
-    if (!pollQueue || statusRequest === null) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const poll = () => {
-      timer = setTimeout(async () => {
-        await refreshStatus().catch(() => {});
-        if (!cancelled) poll();
-      }, POLL_MS);
-    };
-
-    poll();
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }, [pollQueue, refreshStatus, statusRequest]);
 
   const trackedSegments = status?.tracked_segments ?? 0;
   const scope = useMemo(
@@ -249,6 +204,61 @@ export function usePlayerTracking(
   }, [requestWindow, windowScope, windowStart, windowEnd, windowKey]);
 
   const loadedWindow = windowKey ? windows.get(windowKey) : undefined;
+  const windowSolve = loadedWindow?.solve ?? null;
+
+  // Status reads also refresh when the playhead changes segments, Camera Motion completes, or the
+  // loaded window's solve starts, lands, or fails.
+  const solveRead = windowSolve ?? "idle";
+  const statusRead = useMemo(
+    () => ({ request: statusRequest, activeSegment, trackedMotionSpans, solveRead }),
+    [statusRequest, activeSegment, trackedMotionSpans, solveRead],
+  );
+  const refreshStatus = useCallback(async () => {
+    const { request } = statusRead;
+    if (request === null) return;
+    const action = queueActionRef.current;
+    if (action?.request === request && action.busy) return;
+    const read = ++statusReadRef.current;
+    const next = await getPlayerTracking(matchId);
+    if (
+      mountedRef.current &&
+      statusRequestRef.current === request &&
+      statusReadRef.current === read &&
+      queueActionRef.current === action
+    ) {
+      setStatusState({ scope: request.scope, value: next });
+    }
+  }, [matchId, statusRead]);
+
+  useEffect(() => {
+    void refreshStatus().catch(() => {});
+  }, [refreshStatus]);
+
+  const pollQueue =
+    watchQueue ||
+    status?.status === "tracking" ||
+    status?.solve.state === "solving" ||
+    windowSolve === "solving" ||
+    (enabled && activeSegment !== undefined && (status === null || activeSpan?.tracked === false));
+  useEffect(() => {
+    if (!pollQueue || statusRequest === null) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const poll = () => {
+      timer = setTimeout(async () => {
+        await refreshStatus().catch(() => {});
+        if (!cancelled) poll();
+      }, POLL_MS);
+    };
+
+    poll();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [pollQueue, refreshStatus, statusRequest]);
+
   // A window from an outdated solve stays on screen and is asked for again until the solve lands.
   // A stored window re-runs this effect. A failed request asks again on this effect's own timer.
   useEffect(() => {
@@ -311,6 +321,12 @@ export function usePlayerTracking(
     void mutateQueue({ itemId }, () => cancelPlayerTracking(matchId, itemId));
   const reorderTracking = (itemId: string, order: ReorderTrackingIn) =>
     void mutateQueue({ itemId }, () => reorderPlayerTracking(matchId, itemId, order));
+  const retrySolve = () =>
+    void mutateQueue(null, () => retryLayer2Solve(matchId)).then((error) => {
+      if (error !== null || !windowKey || !windowScope) return;
+      if (windowStart === null || windowEnd === null) return;
+      void requestWindow(windowScope, windowKey, windowStart, windowEnd);
+    });
 
   const loadedAt = useCallback((at: number): PlayerTrackingFrameOut | undefined => {
     const activeWindowScope = windowScopeRef.current;
@@ -386,6 +402,8 @@ export function usePlayerTracking(
     startTracking,
     cancelTracking,
     reorderTracking,
+    windowSolve,
+    retrySolve,
     queueBusy: currentAction?.busy ?? false,
     queueError: currentAction?.error ?? null,
     trackingAt,
