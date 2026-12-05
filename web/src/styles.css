@@ -3196,8 +3196,7 @@ fieldset.transport-group {
   top: 0.125rem;
   bottom: 0.125rem;
   min-width: 1px;
-  padding: 0 0.25rem;
-  overflow: hidden;
+  padding: 0;
   border: 0;
   border-radius: 0.125rem;
   color: var(--on-segment);
@@ -3218,7 +3217,6 @@ fieldset.transport-group {
 }
 
 .seg.editable {
-  overflow: visible;
   outline: 1px solid var(--accent);
 }
 
@@ -4747,7 +4745,7 @@ fieldset.transport-group {
 .clip-label {
   display: block;
   overflow: hidden;
-  padding: 0 0.375rem;
+  text-indent: 0.375rem;
 }
 
 .clip .seg-handle {
