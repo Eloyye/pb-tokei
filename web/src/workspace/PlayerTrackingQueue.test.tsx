@@ -582,6 +582,25 @@ describe("Solving positions", () => {
     ).toBe("2");
   });
 
+  it("shows an empty bar while solving a Match with no Play Segments", () => {
+    render(
+      <PlayerTrackingQueue
+        {...queueProps({
+          ...solving("solving", 0),
+          solve: { state: "solving", solved_segments: 0, total_segments: 0, error: null },
+        })}
+      />,
+    );
+    expect(screen.getByText("Solving positions… 0/0")).toBeTruthy();
+    const bar = screen.getByRole("progressbar", { name: "Solving positions" });
+    expect([bar.getAttribute("value"), bar.getAttribute("max")]).toEqual(["0", "1"]);
+  });
+
+  it("says the solve failed even without a message", () => {
+    render(<PlayerTrackingQueue {...queueProps(solving("error", 1))} />);
+    expect(screen.getByRole("alert").textContent).toBe("Couldn't solve positions");
+  });
+
   it("says why positions are missing when the solve failed", () => {
     render(<PlayerTrackingQueue {...queueProps(solving("error", 1, "Layer 1 file unreadable"))} />);
     expect(screen.getByRole("alert").textContent).toBe(
