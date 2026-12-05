@@ -1,36 +1,36 @@
 import type { FrameRange } from "./timeline";
 
 /**
- * Which form of a Timeline bar's label fits the bar. Labels are set in the mono font at 11px,
- * so a label's width follows from its character count.
+ * Which form of a Timeline bar's label fits the bar. Labels are set in the 0.6875rem mono font,
+ * so a label's width follows from its character count. Widths are in rem.
  */
 
-/** One character of the 11px mono label font, rounded up across SF Mono, Menlo and Consolas. */
-export const CHAR_PX = 6.75;
+/** One character of the 0.6875rem mono label font, erring wide of a mono glyph (about 0.6em). */
+export const MONO_CHAR_REM = 0.6875 * 0.62;
 
 /** The bar's borders, the label's left indent and a gap before the bar's right edge. */
-export const LABEL_PAD_PX = 10;
+export const LABEL_PAD_REM = 0.625;
 
-/** The bar width, in pixels, that shows `text` whole. */
-export function labelWidthPx(text: string): number {
-  return LABEL_PAD_PX + text.length * CHAR_PX;
+/** The bar width that shows `text` whole. */
+export function labelWidthRem(text: string): number {
+  return LABEL_PAD_REM + text.length * MONO_CHAR_REM;
 }
 
 /**
- * The index of the first of `candidates` (longest first) that fits a bar `barPx` wide, or -1
- * when none fits. Before the lane is measured (`barPx` null), the longest form shows.
+ * The index of the first of `candidates` (longest first) that fits a bar `barRem` wide, or -1
+ * when none fits. Before the lane is measured (`barRem` null), the longest form shows.
  */
-export function fitLabel(candidates: readonly string[], barPx: number | null): number {
-  if (barPx === null) return 0;
-  return candidates.findIndex((text) => labelWidthPx(text) <= barPx);
+export function fitLabel(candidates: readonly string[], barRem: number | null): number {
+  if (barRem === null) return 0;
+  return candidates.findIndex((text) => labelWidthRem(text) <= barRem);
 }
 
-/** How wide frames `[start, endExclusive)` draw across a lane `laneWidth` pixels wide. */
-export function barWidthPx(
+/** How wide frames `[start, endExclusive)` draw across a lane `laneRem` wide. */
+export function barWidthRem(
   view: FrameRange,
   start: number,
   endExclusive: number,
-  laneWidth: number | null,
+  laneRem: number | null,
 ): number | null {
-  return laneWidth === null ? null : ((endExclusive - start) / (view.end - view.start)) * laneWidth;
+  return laneRem === null ? null : ((endExclusive - start) / (view.end - view.start)) * laneRem;
 }

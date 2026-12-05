@@ -6,6 +6,7 @@ import type { Game, PlaySegment, Rally } from "../api/client";
 import { NO_SELECTION, type Selection, toggleRally, toggleShot } from "../lib/annotate";
 import { newRally, newShot, numberShots, observed } from "../lib/rallyLog";
 import { ROSTER } from "../lib/testRoster";
+import { fitRange } from "../lib/timeline";
 import { wheelEvent } from "../test/wheelEvent";
 import { Timeline, type TimelineRallies } from "./Timeline";
 
@@ -901,15 +902,13 @@ describe("Timeline Shot pin selection and drag", () => {
   });
 });
 
-// The harness shows frames 400 to 1000 across a 600px lane: one pixel per frame.
+// The harness shows frames 400 to 1000 across a 600px (37.5rem) lane: 16 frames per rem.
 function renderMeasured(games: Game[], selection: Selection = NO_SELECTION) {
   const rect = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {
-    return this.classList.contains("ruler")
-      ? DOMRect.fromRect({ x: 100, width: 600, height: 22 })
-      : rect.call(this);
+    return this.classList.contains("shots") ? DOMRect.fromRect({ width: 600 }) : rect.call(this);
   });
   const rallyLog: TimelineRallies = {
     roster: ROSTER,
@@ -980,15 +979,16 @@ describe("Timeline labels", () => {
     const { container } = renderMeasured([GAME], { game: 0, rally: 3, entry: null });
     const tag = container.querySelector<HTMLElement>(".lane.rallies .clip-tag")!;
     expect(tag.textContent).toBe("R4 1-0-2");
-    expect(tag.style.left).toBe("210px");
+    // Frame 610 is 210 frames into the view.
+    expect(tag.style.left).toBe("13.125rem");
   });
 
   it("keeps the selected Rally's tag inside the lane's right edge", () => {
     const game = { ...GAME, rallies: [rally(1, 995, 999, "done")] };
     const { container } = renderMeasured([game], { game: 0, rally: 0, entry: null });
     const tag = container.querySelector<HTMLElement>(".lane.rallies .clip-tag")!;
-    // A 64px tag ends at the lane's 600px edge.
-    expect(tag.style.left).toBe("536px");
+    // An 8-character tag, 4.035rem wide, ends at the lane's 37.5rem edge.
+    expect(Number.parseFloat(tag.style.left)).toBeCloseTo(33.465);
   });
 
   it("draws no tag when the selected Rally's own label fits", () => {
@@ -1000,5 +1000,116 @@ describe("Timeline labels", () => {
     const narrow = { ...GAME, start_frame: 450, end_frame: 479 };
     const { container } = renderMeasured([narrow]);
     expect(container.querySelector(".game-span")!.textContent).toBe("G1");
+  });
+});
+
+/** A Shot at `frame` hit by `hitter`. */
+const hit = (frame: number, hitter: string) => ({
+  ...newShot(frame),
+  hitter_id: observed(hitter),
+});
+
+/** A Rally from `start` to `end` holding `entries`, its Shots numbered. */
+function rallyOf(number: number, start: number, end: number, entries: Rally["entries"]): Rally {
+  return numberShots({ ...newRally(number, start), end_frame: end, entries });
+}
+
+/** By default one Rally: ten Shots a frame apart, a lone Shot, then two Shots half a rem apart. */
+function renderDenseShots(
+  selection: Selection = NO_SELECTION,
+  rallies: Rally[] = [
+    rallyOf(
+      1,
+      450,
+      900,
+      [...Array.from({ length: 10 }, (_, i) => 500 + i), 700, 850, 858].map((f) => newShot(f)),
+    ),
+  ],
+) {
+  // A 600px (37.5rem) Shots lane over the harness's frames 400–1000: 16 frames per rem.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return DOMRect.fromRect({ width: this.classList.contains("shots") ? 600 : 0 });
+  });
+  const log: TimelineRallies = {
+    roster: ROSTER,
+    selection,
+    games: [{ number: 1, start_frame: null, end_frame: null, rallies }],
+    onSelectRally: vi.fn<TimelineRallies["onSelectRally"]>(),
+    onSelectEntry: vi.fn<TimelineRallies["onSelectEntry"]>(),
+    onMoveContact: vi.fn<NonNullable<TimelineRallies["onMoveContact"]>>(),
+  };
+  return renderTimeline(undefined, { rallyLog: log });
+}
+
+describe("Timeline Shots lane when zoomed out", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("merges crowded Shots into a count badge, ticks near ones, and numbers lone ones", () => {
+    const { container } = renderDenseShots();
+
+    const badge = screen.getByRole("button", { name: "10 Shots, frames 500–509" });
+    expect(badge.textContent).toBe("10");
+    expect(screen.queryByRole("button", { name: "Shot 1 at frame 500" })).toBeNull();
+
+    expect(screen.getByRole("button", { name: "Shot 11 at frame 700" }).textContent).toBe("11");
+    for (const name of ["Shot 12 at frame 850", "Shot 13 at frame 858"]) {
+      const tick = screen.getByRole("button", { name });
+      expect(tick.className).toContain("tick");
+      expect(tick.textContent).toBe("");
+    }
+    expect(container.querySelectorAll(".lane.shots button")).toHaveLength(4);
+  });
+
+  it("zooms to a badge's Shots when it is clicked", () => {
+    const { onViewChange } = renderDenseShots();
+    fireEvent.click(screen.getByRole("button", { name: "10 Shots, frames 500–509" }));
+    expect(onViewChange).toHaveBeenCalledExactlyOnceWith(fitRange(500, 509, 3000));
+  });
+
+  it("keeps the selected Shot numbered inside a crowd", () => {
+    renderDenseShots({ game: 0, rally: 0, entry: 4 });
+    const selected = screen.getByRole("button", { name: "Shot 5 at frame 504" });
+    expect(selected.textContent).toBe("5");
+    expect(selected.getAttribute("aria-pressed")).toBe("true");
+    // Its neighbours on either side merge instead of drawing under it.
+    expect(screen.getByRole("button", { name: /^4 Shots, frames 500–503/ }).textContent).toBe("4");
+    expect(screen.getByRole("button", { name: /^5 Shots, frames 505–509/ }).textContent).toBe("5");
+  });
+
+  it("keeps a selected Gap pill labelled inside a crowd", () => {
+    const shots = Array.from({ length: 10 }, (_, i) => newShot(500 + i));
+    const entries: Rally["entries"] = [...shots.slice(0, 5), { type: "gap", missing: "odd" }];
+    entries.push(...shots.slice(5));
+    renderDenseShots({ game: 0, rally: 0, entry: 5 }, [rallyOf(1, 450, 900, entries)]);
+
+    const gap = screen.getByRole("button", { name: "odd gap" });
+    expect(gap.textContent).toBe("odd gap");
+    expect(gap.getAttribute("aria-pressed")).toBe("true");
+    expect(gap.className).not.toContain("tick");
+  });
+
+  it("colours a one-team badge, dashes one holding gaps, and counts in its title", () => {
+    renderDenseShots(NO_SELECTION, [
+      rallyOf(1, 450, 600, [
+        hit(500, "a1"),
+        { type: "gap", missing: "even" },
+        hit(501, "a1"),
+        hit(502, "a2"),
+      ]),
+      rallyOf(2, 690, 701, [hit(700, "b1"), { type: "gap", missing: "odd" }]),
+      rallyOf(3, 800, 900, [hit(850, "a1"), hit(851, "b1")]),
+    ]);
+
+    const teamA = screen.getByRole("button", { name: "3 Shots, 1 gap, frames 500–502" });
+    expect(teamA.className).toMatch(/\bteam-a\b/);
+    expect(teamA.className).toMatch(/\bgaps\b/);
+    const single = screen.getByRole("button", { name: "1 Shot, 1 gap, frames 700–701" });
+    expect(single.textContent).toBe("1");
+    expect(single.className).toMatch(/\bteam-b\b/);
+    const mixed = screen.getByRole("button", { name: "2 Shots, frames 850–851" });
+    expect(mixed.className).not.toMatch(/\bteam-|\bgaps\b/);
+    expect(mixed.title).toBe("2 Shots, frames 850–851 (click to zoom)");
   });
 });
