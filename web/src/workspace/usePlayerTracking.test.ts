@@ -637,6 +637,45 @@ describe("usePlayerTracking", () => {
     expect(result.current.status?.solve.state).toBe("idle");
   });
 
+  it("counts an edit's window as solving until it arrives, and not after its request fails", async () => {
+    vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
+    const anchor: PlayerAnchor = {
+      frame: 5,
+      player_id: "p1",
+      kind: "identity",
+      image_x: 0.5,
+      image_y: 0.5,
+    };
+    const { result, rerender } = renderHook(
+      ({ anchors }) =>
+        usePlayerTracking(
+          "match-1",
+          true,
+          SAVED,
+          SEGMENTS,
+          CALIBRATIONS,
+          anchors,
+          EMPTY_ENDS,
+          0,
+          10,
+        ),
+      { initialProps: { anchors: EMPTY_ANCHORS } },
+    );
+    await waitFor(() => expect(result.current.windowSolve).toBe("idle"));
+
+    const edited = deferred<PlayerTrackingFramesOut>();
+    vi.mocked(getPlayerTrackingFrames).mockReturnValueOnce(edited.promise);
+    rerender({ anchors: [anchor] });
+    expect(result.current.windowSolve).toBe("solving");
+
+    await act(async () => edited.resolve(makeFramesWindow(0, 299)));
+    expect(result.current.windowSolve).toBe("idle");
+
+    vi.mocked(getPlayerTrackingFrames).mockRejectedValueOnce(new Error("offline"));
+    rerender({ anchors: EMPTY_ANCHORS });
+    await waitFor(() => expect(result.current.windowSolve).toBeNull());
+  });
+
   it("retries a failed solve and asks for the loaded window again", async () => {
     vi.useFakeTimers();
     const failed: PlayerTrackingOut = {

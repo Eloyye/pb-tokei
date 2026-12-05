@@ -80,6 +80,7 @@ export function usePlayerTracking(
     value: PlayerTrackingOut;
   } | null>(null);
   const [windows, setWindows] = useState<Map<string, PlayerTrackingFramesOut>>(() => new Map());
+  const [failedWindowKey, setFailedWindowKey] = useState<string | null>(null);
   const windowsRef = useRef<Map<string, PlayerTrackingFramesOut>>(new Map());
   const mountedRef = useRef(true);
   const saved = saveStatus.state === "saved";
@@ -176,6 +177,7 @@ export function usePlayerTracking(
       return getPlayerTrackingFrames(matchId, start, end)
         .then((data) => {
           if (!mountedRef.current || windowScopeRef.current !== requestScope) return false;
+          setFailedWindowKey((failed) => (failed === key ? null : failed));
           const prefix = `${requestScope.key}:`;
           setWindows((prev) => {
             const next = new Map<string, PlayerTrackingFramesOut>();
@@ -188,7 +190,12 @@ export function usePlayerTracking(
           });
           return true;
         })
-        .catch(() => false)
+        .catch(() => {
+          if (mountedRef.current && windowScopeRef.current === requestScope) {
+            setFailedWindowKey(key);
+          }
+          return false;
+        })
         .finally(() => {
           pending.delete(key);
         });
@@ -204,7 +211,14 @@ export function usePlayerTracking(
   }, [requestWindow, windowScope, windowStart, windowEnd, windowKey]);
 
   const loadedWindow = windowKey ? windows.get(windowKey) : undefined;
-  const windowSolve = loadedWindow?.solve ?? null;
+  // After an edit, the playhead's window is loaded only for the old inputs until the new one
+  // arrives: its positions are outdated, so count them as solving.
+  const windowOutdated =
+    windowKey !== null &&
+    loadedWindow === undefined &&
+    failedWindowKey !== windowKey &&
+    [...windows.keys()].some((key) => key.endsWith(`:${windowStart}-${windowEnd}`));
+  const windowSolve = loadedWindow?.solve ?? (windowOutdated ? "solving" : null);
 
   // Status reads also refresh when the playhead changes segments, Camera Motion completes, or the
   // loaded window's solve starts, lands, or fails.
