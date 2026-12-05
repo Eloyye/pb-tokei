@@ -230,6 +230,26 @@ const idle = (spans: PlayerTrackingSpanOut[]): PlayerTrackingOut => ({
   queue: [],
 });
 
+it("keeps the tracking count current across Matches while the section is collapsed", () => {
+  const tracking = idle([span(10, "pending", null)]);
+  const props = queueProps(tracking);
+  const { rerender } = render(<PlayerTrackingQueue {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: /Player Tracking.*0\/1 tracked/ }));
+  expect(screen.queryByRole("button", { name: /Track selected/ })).toBeNull();
+
+  rerender(
+    <PlayerTrackingQueue
+      {...props}
+      matchId="match-2"
+      tracking={{ ...tracking, tracked_segments: 1 }}
+    />,
+  );
+  const heading = screen.getByRole("button", { name: /Player Tracking.*1\/1 tracked/ });
+  expect(heading.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(heading);
+  expect(screen.getByRole("button", { name: /Track selected/ })).toBeTruthy();
+});
+
 describe("Compute Backend choice", () => {
   afterEach(() => {
     act(() => setComputeBackend("local"));
