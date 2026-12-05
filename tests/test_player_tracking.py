@@ -1160,6 +1160,37 @@ def test_a_failed_solve_is_reported_and_only_an_edit_starts_another(
         assert calls == 2
 
 
+def test_retrying_a_failed_solve_starts_another_for_the_same_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def fails_first(**kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("court solve failed")
+        return solve_match_tracking(**kwargs)
+
+    _solve_on_server_threads(monkeypatch)
+    monkeypatch.setattr("pb_tokei.player_tracking.solve_match_tracking", fails_first)
+    with _layer1_tracked(tmp_path) as (client, match, _roster, _db):
+        client.get(f"{match}/player-tracking/frames", params=WINDOW)
+        assert _settled_solve(client, match)["state"] == "error"
+
+        retried = client.post(f"{match}/player-tracking/solve/retry")
+        assert retried.status_code == 200
+        assert retried.json()["solve"]["state"] in ("solving", "idle")
+        assert _settled_solve(client, match)["state"] == "idle"
+        assert _solved_frames(client, match, WINDOW)["solve"] == "idle"
+        assert calls == 2
+
+        assert client.post(f"{match}/player-tracking/solve/retry").json()["solve"]["state"] == (
+            "idle"
+        )
+        assert calls == 2
+
+
 def test_an_unreadable_layer1_file_fails_the_solve_and_caches_nothing(tmp_path: Path) -> None:
     with _layer1_tracked(tmp_path) as (client, match, _roster, db):
         cache_dir = default_player_cache_dir(db)

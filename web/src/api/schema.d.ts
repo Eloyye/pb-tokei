@@ -656,6 +656,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/player-tracking/solve/retry": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Retry Layer2 Solve
+     * @description Starts the Layer 2 solve again when it failed. Does nothing otherwise.
+     *
+     *     Starts it through the frames path, the only place that assembles Layer 2 inputs.
+     */
+    post: operations["retryLayer2Solve"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/player-tracking/track": {
     parameters: {
       query?: never;
@@ -4833,6 +4855,37 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["PlayerTrackingFramesOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  retryLayer2Solve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PlayerTrackingOut"];
         };
       };
       /** @description Validation Error */

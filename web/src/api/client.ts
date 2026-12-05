@@ -794,6 +794,16 @@ export async function reorderPlayerTracking(
   return data;
 }
 
+/** Starts the Layer 2 solve again when it failed; does nothing otherwise. */
+export async function retryLayer2Solve(matchId: string): Promise<PlayerTrackingOut> {
+  const { data, error, response } = await api.POST(
+    "/api/matches/{match_id}/player-tracking/solve/retry",
+    { params: { path: { match_id: matchId } } },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
 /** Main View Play Segments and Label Clips with their labels; 409 for a Gold Set Match. */
 export async function getBallLabels(matchId: string, signal?: AbortSignal): Promise<BallLabels> {
   const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-labels", {

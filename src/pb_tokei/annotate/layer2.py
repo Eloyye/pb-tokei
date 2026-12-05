@@ -41,6 +41,7 @@ class _Solve:
     solved_segments: int = 0
     state: Layer2SolveState = Layer2SolveState.SOLVING
     error: str | None = None
+    retry: bool = False
     cancel: threading.Event = field(default_factory=threading.Event)
 
 
@@ -57,6 +58,10 @@ class _MatchLayer2:
 
 def _describe(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
+
+
+def _current(solve: _Solve, key: str) -> bool:
+    return solve.key == key and not solve.retry
 
 
 def solve_and_encode(
@@ -150,17 +155,17 @@ class Layer2Solver:
 
         Idle means the tracking is solved from `inputs`. Otherwise it is the last published
         tracking, or None before the first, while the solve for `inputs` runs or after it failed.
-        A failed solve is not retried for the same inputs.
+        A failed solve is not retried for the same inputs until `retry` asks for it.
         """
         with self._lock:
             match = self._matches.get(match_id)
-            if match is not None and match.solve.key == inputs.key:
+            if match is not None and _current(match.solve, inputs.key):
                 return match.tracking, match.solve.state
         loaded = self._cache.get_layer2(inputs.key, inputs.roster, inputs.player_anchors)
         with self._lock:
             match = self._matches.get(match_id)
             if match is not None:
-                if match.solve.key == inputs.key:
+                if _current(match.solve, inputs.key):
                     return match.tracking, match.solve.state
                 match.solve.cancel.set()
             total = len(inputs.segments)
@@ -179,6 +184,13 @@ class Layer2Solver:
             self._threads.add(thread)
             thread.start()
             return previous, Layer2SolveState.SOLVING
+
+    def retry(self, match_id: MatchId) -> None:
+        """Lets the next request start another solve when the Match's solve failed."""
+        with self._lock:
+            match = self._matches.get(match_id)
+            if match is not None and match.solve.state is Layer2SolveState.ERROR:
+                match.solve.retry = True
 
     def status(self, match_id: MatchId) -> Layer2SolveOut:
         with self._lock:
