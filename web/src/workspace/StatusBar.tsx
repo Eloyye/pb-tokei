@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { type MatchDetail, STALE_MATCH_MESSAGE } from "../api/client";
+import type { DerivedJob } from "../lib/derivedWork";
 import { FPS, formatLength } from "../lib/frames";
 import {
   formatActiveTime,
@@ -12,6 +13,7 @@ import type { IssueCounts } from "../lib/ruleChecks";
 import type { SaveStatus } from "../lib/saveQueue";
 import type { OperatorWorkspace } from "../lib/workspaces";
 import { useOpenHelp } from "../shell/help";
+import { DerivedWorkIndicator } from "./DerivedWorkIndicator";
 import { useOperatorTime } from "./useOperatorTime";
 
 const SAVE_LABELS: Record<SaveStatus["state"], string> = {
@@ -22,20 +24,21 @@ const SAVE_LABELS: Record<SaveStatus["state"], string> = {
 };
 
 /**
- * Save state, the current hint, operator time, and the shortcut button.
+ * Save state, the derived work an edit set off, the current hint, operator time, and the shortcut button.
  */
 export function StatusBar({
   message,
   saveStatus,
+  derivedJobs,
   match,
   workspace,
   issueCounts,
   onNextIssue,
-  calibrationFitRetry,
   reviewAction,
 }: {
   message: string;
   saveStatus: SaveStatus;
+  derivedJobs: DerivedJob[];
   match: Pick<
     MatchDetail,
     | "id"
@@ -48,7 +51,6 @@ export function StatusBar({
   workspace: OperatorWorkspace;
   issueCounts?: IssueCounts;
   onNextIssue?: () => void;
-  calibrationFitRetry?: { message: string; onRetry: () => void };
   reviewAction?: ReactNode;
 }) {
   const openHelp = useOpenHelp();
@@ -81,18 +83,8 @@ export function StatusBar({
           </button>
         )}
       </output>
+      {saveStatus.state === "saved" && <DerivedWorkIndicator jobs={derivedJobs} />}
       <span className="message">{message}</span>
-      {calibrationFitRetry && (
-        <span>
-          <button
-            type="button"
-            title={calibrationFitRetry.message}
-            onClick={calibrationFitRetry.onRetry}
-          >
-            Retry Calibration fits
-          </button>
-        </span>
-      )}
       <span
         className={`mono active-time${idle ? " idle" : ""}`}
         title={`${operatorTimeTitle(time)}${idle ? " (paused — idle)" : ""}`}

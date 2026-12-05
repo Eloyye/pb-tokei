@@ -89,6 +89,7 @@ import {
   toggleRally,
   toggleShot,
 } from "../lib/annotate";
+import { derivedJobs } from "../lib/derivedWork";
 import { COURT_BOUNDS, type CourtView, FIT_COURT } from "../lib/courtView";
 import {
   type AnnotateAction,
@@ -1885,11 +1886,15 @@ export function Workspace({
       <StatusBar
         message={edgeDragHint || recordingState.message || defaultMessage}
         saveStatus={recordingState.saveStatus}
-        calibrationFitRetry={
-          recordingState.fitRefreshError === null
-            ? undefined
-            : { message: recordingState.fitRefreshError, onRetry: recording.retryCalibrationFits }
-        }
+        derivedJobs={derivedJobs({
+          fits: {
+            refreshing: recordingState.fitsRefreshing,
+            error: recordingState.fitRefreshError,
+            retry: recording.retryCalibrationFits,
+          },
+          cameraMotion,
+          playerTracking,
+        })}
         match={match}
         workspace={workspace}
         issueCounts={showRuleChecks ? issueCounts : undefined}

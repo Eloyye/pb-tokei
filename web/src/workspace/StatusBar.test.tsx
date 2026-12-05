@@ -3,7 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
+import type { CameraMotionOut, PlayerTrackingOut } from "../api/client";
 import { STALE_MATCH_MESSAGE } from "../api/client";
+import { type DerivedJob, type DerivedWorkInputs, derivedJobs } from "../lib/derivedWork";
+import type { SaveStatus } from "../lib/saveQueue";
 import { StatusBar } from "./StatusBar";
 
 type StatusMatch = ComponentProps<typeof StatusBar>["match"];
@@ -27,22 +30,26 @@ function renderBar(
   extra: Partial<
     Pick<
       ComponentProps<typeof StatusBar>,
-      "issueCounts" | "onNextIssue" | "calibrationFitRetry" | "saveStatus"
+      "issueCounts" | "onNextIssue" | "derivedJobs" | "saveStatus"
     >
   > = {},
 ) {
-  const { saveStatus = { state: "saved" }, ...rest } = extra;
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+  const { saveStatus = { state: "saved" }, derivedJobs: initialJobs = [], ...rest } = extra;
+  const bar = (status: SaveStatus, jobs: DerivedJob[]) => (
+    <QueryClientProvider client={queryClient}>
       <StatusBar
         match={{ ...match, ...overrides }}
         workspace={workspace}
         message="Calibrate"
-        saveStatus={saveStatus}
+        saveStatus={status}
+        derivedJobs={jobs}
         {...rest}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const queryClient = new QueryClient();
+  const { rerender } = render(bar(saveStatus, initialJobs));
+  return (status: SaveStatus, jobs: DerivedJob[]) => rerender(bar(status, jobs));
 }
 
 afterEach(cleanup);
@@ -55,14 +62,123 @@ it("shows the stale-workspace reload message and Reload button when refused", ()
   expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
 });
 
-it("offers a retry when Calibration fits cannot be refreshed", () => {
-  const onRetry = vi.fn<() => void>();
-  const message = "Couldn't refresh Calibration fits (Rally Log unavailable)";
-  renderBar({}, "calibrate", { calibrationFitRetry: { message, onRetry } });
-  const retry = screen.getByRole("button", { name: "Retry Calibration fits" });
-  expect(retry.title).toBe(message);
-  fireEvent.click(retry);
-  expect(onRetry).toHaveBeenCalledOnce();
+const indicator = () => screen.getByRole("button", { name: /^Updat/ });
+
+describe("derived work in the StatusBar", () => {
+  it("is up to date when nothing is pending, and hidden while saving", () => {
+    const update = renderBar();
+    expect(screen.getByText("Up to date")).toBeTruthy();
+    update({ state: "saving" }, [{ kind: "positions", state: "running", progress: null }]);
+    expect(screen.getByText("Saving…")).toBeTruthy();
+    expect(screen.queryByText(/Up to date|Updating/)).toBeNull();
+  });
+
+  it("shows the first running job with or without progress", () => {
+    const update = renderBar({}, "annotate", {
+      derivedJobs: [{ kind: "camera-motion", state: "running", progress: { done: 3, total: 12 } }],
+    });
+    expect(indicator().textContent).toBe("Updating: Camera Motion (3/12)…");
+    update({ state: "saved" }, [{ kind: "positions", state: "running", progress: null }]);
+    expect(indicator().textContent).toBe("Updating: positions…");
+  });
+
+  it("lists each job in a popup that closes on Escape", () => {
+    const onRetry = vi.fn<() => void>();
+    renderBar({}, "review", {
+      derivedJobs: [
+        { kind: "calibration-fits", state: "running", progress: null },
+        { kind: "camera-motion", state: "running", progress: { done: 1, total: 4 } },
+        { kind: "positions", state: "failed", error: "court solve failed", onRetry },
+      ],
+    });
+    expect(indicator().textContent).toBe("Update failed: positions");
+    expect(indicator().getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(indicator());
+    expect(indicator().getAttribute("aria-expanded")).toBe("true");
+    const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows).toEqual([
+      "Calibration fits…",
+      "Camera Motion1/4",
+      "positions failed: court solve failedRetry",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Derived work" })).toBeNull();
+  });
+
+  it("closes the popup on a click outside it", () => {
+    renderBar({}, "annotate", {
+      derivedJobs: [{ kind: "positions", state: "running", progress: null }],
+    });
+    fireEvent.click(indicator());
+    expect(screen.getByRole("dialog", { name: "Derived work" })).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog", { name: "Derived work" })).toBeNull();
+  });
+
+  const MOTION: CameraMotionOut = {
+    status: "ready",
+    error: null,
+    spans: [],
+    total_spans: 4,
+    tracked_spans: 4,
+    unmapped_ranges: [],
+  };
+  const STATUS: PlayerTrackingOut = {
+    status: "ready",
+    error: null,
+    device: "mps",
+    progress: 100,
+    tracked_segments: 1,
+    total_segments: 1,
+    opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 12, total_segments: 12, error: null },
+    ball_spans: [],
+    spans: [],
+    queue: [],
+  };
+  const jobs = ({
+    motion = {},
+    solve = {},
+    windowSolve = "idle",
+  }: {
+    motion?: Partial<CameraMotionOut>;
+    solve?: Partial<PlayerTrackingOut["solve"]>;
+    windowSolve?: DerivedWorkInputs["playerTracking"]["windowSolve"];
+  }) =>
+    derivedJobs({
+      fits: { refreshing: false, error: null, retry: () => {} },
+      cameraMotion: { motion: { ...MOTION, ...motion }, retrack: () => {} },
+      playerTracking: {
+        status: { ...STATUS, solve: { ...STATUS.solve, ...solve } },
+        windowSolve,
+        retrySolve: () => {},
+      },
+    });
+
+  it("follows an anchor edit from Saving to Up to date", () => {
+    const update = renderBar({}, "calibrate", { saveStatus: { state: "saving" } });
+    expect(screen.getByText("Saving…")).toBeTruthy();
+    update({ state: "saved" }, jobs({ windowSolve: "solving" }));
+    expect(indicator().textContent).toBe("Updating: positions…");
+    update({ state: "saved" }, jobs({ solve: { state: "solving", solved_segments: 3 } }));
+    expect(indicator().textContent).toBe("Updating: positions (3/12)…");
+    update({ state: "saved" }, jobs({}));
+    expect(screen.getByText("Up to date")).toBeTruthy();
+  });
+
+  it("follows a Landmark edit through Camera Motion, then positions", () => {
+    const update = renderBar({}, "calibrate", { saveStatus: { state: "saving" } });
+    update({ state: "saved" }, jobs({ motion: { status: "tracking", tracked_spans: 1 } }));
+    expect(indicator().textContent).toBe("Updating: Camera Motion (1/4)…");
+    update({ state: "saved" }, jobs({ windowSolve: "solving" }));
+    expect(indicator().textContent).toBe("Updating: positions…");
+    update({ state: "saved" }, jobs({}));
+    expect(screen.getByText("Up to date")).toBeTruthy();
+  });
 });
 
 describe("operator time in the StatusBar", () => {
