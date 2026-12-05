@@ -3201,19 +3201,34 @@ fieldset.transport-group {
   border-radius: 0.125rem;
   color: var(--on-segment);
   font-size: 0.6875rem;
-  letter-spacing: 0.06em;
   line-height: 1rem;
   text-align: left;
   white-space: nowrap;
   cursor: ew-resize;
 }
 
-.seg.main {
+.seg.main,
+.seg-swatch.main {
   background: var(--seg-main);
 }
 
-.seg.sideline {
+.seg.sideline,
+.seg-swatch.sideline {
   background: var(--seg-side);
+}
+
+.seg-legend {
+  display: flex;
+  gap: 0.125rem;
+  margin-left: auto;
+}
+
+.seg-swatch {
+  width: 0.875rem;
+  border-radius: 0.125rem;
+  color: var(--on-segment);
+  font: 0.6875rem/0.875rem var(--mono);
+  text-align: center;
 }
 
 .seg.editable {
@@ -4731,9 +4746,9 @@ fieldset.transport-group {
   z-index: 3;
   min-width: 0.1875rem;
   padding: 0;
+  --clip-tint: var(--raised);
   border: 1px solid var(--line-2);
   border-radius: 0.1875rem;
-  background: var(--raised);
   color: var(--text);
   font-size: 0.6875rem;
   line-height: 1.125rem;
@@ -4742,9 +4757,12 @@ fieldset.transport-group {
   cursor: pointer;
 }
 
+/* Bars show a label form only when it fits whole (lib/timelineLabel.ts), which counts on the mono font. */
 .clip-label {
   display: block;
   overflow: hidden;
+  font-family: var(--mono);
+  letter-spacing: normal;
   text-indent: 0.375rem;
 }
 
@@ -4753,13 +4771,25 @@ fieldset.transport-group {
 }
 
 .clip.team-a {
+  --clip-tint: var(--team-a-soft);
   border-color: var(--team-a);
-  background: var(--team-a-soft);
 }
 
 .clip.team-b {
+  --clip-tint: var(--team-b-soft);
   border-color: var(--team-b);
-  background: var(--team-b-soft);
+}
+
+.clip.status-in_progress {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--clip-tint) 0 0.1875rem,
+    transparent 0.1875rem 0.375rem
+  );
+}
+
+.clip.status-done {
+  background: var(--clip-tint);
 }
 
 .clip.open {
@@ -4770,9 +4800,36 @@ fieldset.transport-group {
   box-shadow: inset 0 0 0 1px var(--text);
 }
 
-.clip .mono {
-  margin-left: 0.25rem;
+.clip .score,
+.clip-tag .score {
   color: var(--dim);
+}
+
+.clip-tag {
+  --clip-tint: var(--raised);
+  position: absolute;
+  top: 0.25rem;
+  bottom: 0.25rem;
+  z-index: 4;
+  border: 1px solid var(--line-2);
+  border-radius: 0.1875rem;
+  background: linear-gradient(var(--clip-tint), var(--clip-tint)), var(--raised);
+  box-shadow: inset 0 0 0 1px var(--text);
+  color: var(--text);
+  font: 0.6875rem/1.125rem var(--mono);
+  text-indent: 0.375rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.clip-tag.team-a {
+  --clip-tint: var(--team-a-soft);
+  border-color: var(--team-a);
+}
+
+.clip-tag.team-b {
+  --clip-tint: var(--team-b-soft);
+  border-color: var(--team-b);
 }
 
 .pin {

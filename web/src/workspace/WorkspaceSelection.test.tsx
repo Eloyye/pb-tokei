@@ -811,7 +811,7 @@ it.each([
       },
     ];
     const { container, video } = renderWorkspace("annotate", games, { resume });
-    await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     await act(async () => new Promise<void>((done) => requestAnimationFrame(() => done())));
     expect(container.querySelector(".r-row.on")).toBeNull();
     expect(timeToFrame(video.currentTime)).toBe(0);
@@ -845,7 +845,7 @@ describe("Workspace Timeline paging", () => {
       return 1;
     };
     const { container, video } = renderAnnotateWorkspace();
-    await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     const ruler = container.querySelector<HTMLElement>(".ruler")!;
     const overviewWindow = container.querySelector<HTMLElement>(".overview-window")!;
     const timecode = container.querySelector(".timeline-timecode")!;
@@ -2095,7 +2095,7 @@ describe("Workspace context menus", () => {
     games[0]!.rallies.push(newRally(2));
     const { video, container } = renderAnnotateWorkspace(games);
     const playhead = video.currentTime;
-    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const clip = await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     const row = within(container.querySelector<HTMLElement>(".rally-list")!).getByRole("button", {
       name: /R2/,
     });
@@ -2132,7 +2132,7 @@ describe("Workspace context menus", () => {
     const games = sampleGames();
     games[0]!.rallies[0]!.end_frame = null;
     renderAnnotateWorkspace(games);
-    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–open");
+    const clip = await screen.findByTitle(/^Game 1 Rally 1: frames 100–open \(/);
     for (let step = 0; step < 3; step++) {
       fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
     }
@@ -2260,7 +2260,7 @@ describe("Workspace context menus", () => {
     games[0]!.rallies[0]!.status = "done";
     games[0]!.rallies.push(newRally(2));
     renderAnnotateWorkspace(games);
-    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const clip = await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     const menu = openContextMenu(clip, "Rally actions");
     expectMenuItems(
       menu,
@@ -2326,7 +2326,7 @@ describe("Workspace context menus", () => {
     games[0]!.rallies[0]!.status = "done";
     games[0]!.rallies.push(newRally(2));
     renderAnnotateWorkspace(games);
-    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const clip = await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     fireEvent.click(clip);
     expect(clip.getAttribute("aria-pressed")).toBe("true");
 
@@ -2526,7 +2526,7 @@ describe("Workspace context menus", () => {
     expect(within(rallyList).getAllByRole("button", { name: /R\d/ })).toHaveLength(1);
 
     // Split from the Rally clip context menu at frame 180 produces the same result and undoes cleanly.
-    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const clip = await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     const menuInside = openContextMenu(clip, "Rally actions");
     const splitEnabled = menuInside.getByRole("menuitem", { name: "Split Rally at playhead" });
     expect(splitEnabled.getAttribute("aria-disabled")).toBeNull();
@@ -2635,7 +2635,7 @@ describe("Workspace context menus", () => {
       { number: 2, start_frame: null, end_frame: null, rallies: [g2r1, g2r2] },
     ];
     const { container } = renderAnnotateWorkspace(games);
-    const clip = await screen.findByTitle("Game 2 Rally 2: frames 450–650");
+    const clip = await screen.findByTitle(/^Game 2 Rally 2: frames 450–650 \(/);
     // Click G2 R2 (seeks to frame 450), then step +60 frames to 510 (inside G2 R2).
     fireEvent.click(clip);
     fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
@@ -2792,7 +2792,7 @@ describe("Workspace context menus", () => {
     const games = sampleGames();
     games[0]!.rallies[0]!.end_frame = null;
     const { container } = renderAnnotateWorkspace(games);
-    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–open");
+    const clip = await screen.findByTitle(/^Game 1 Rally 1: frames 100–open \(/);
     const lane = container.querySelector<HTMLElement>(".lane.rallies")!;
 
     // Select Rally 1 (seeks to Shot 1 at frame 120) and step +120 frames to 240.

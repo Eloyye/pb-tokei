@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Game, PlaySegment, Rally, UnmappedRangeOut } from "../api/client";
+import type { CameraView, Game, PlaySegment, Rally, UnmappedRangeOut } from "../api/client";
 import {
   moveRallyEdge,
   rallyEdgeBounds,
@@ -15,7 +15,7 @@ import {
   type Selection,
   withRallyEdge,
 } from "../lib/annotate";
-import { formatScore, type Roster, teamKey, teamOf } from "../lib/rallyLog";
+import { formatScore, RALLY_STATUS_LABEL, type Roster, teamKey, teamOf } from "../lib/rallyLog";
 import { type RuleIssue, timelineIssueMarkers } from "../lib/ruleChecks";
 import { clampFrame, formatTimecode } from "../lib/frames";
 import { boundsOf, type GameEdge, gameEdgeBounds, moveGameEdge, withGameEdge } from "../lib/games";
@@ -41,6 +41,7 @@ import {
   type WheelAxisLock,
   wheelToView,
 } from "../lib/timeline";
+import { barWidthPx, fitLabel, labelWidthPx } from "../lib/timelineLabel";
 import type { OpenContextMenu } from "./contextMenuItems";
 import { Icon } from "./icons";
 import { Panel, PanelTitle } from "./Panel";
@@ -202,7 +203,8 @@ type TimelineDrag = { pointerId: number; clientX: number } & (
   | ({ kind: "pin" } & PinDrag)
 );
 
-const STATUS_MARK = { empty: "○", in_progress: "●", done: "✓" } as const;
+/** The Segments lane's label for each Camera View, short enough to fit most Play Segments. */
+const VIEW_TAGS: Record<CameraView, string> = { main: "MAIN", sideline: "SIDE" };
 
 function preventMiddleDefault(event: MouseEvent<HTMLElement>) {
   if (event.button === MIDDLE_BUTTON) event.preventDefault();
@@ -291,11 +293,26 @@ export function Timeline({
   const activeDrag = useRef<TimelineDrag | null>(null);
   const [edgePreview, setEdgePreview] = useState<EdgeDrag>();
   const [pinPreview, setPinPreview] = useState<PinDrag>();
+  const [laneWidth, setLaneWidth] = useState<number | null>(null);
   const edgeTarget = edgePreview?.target;
   const shownSegments =
     segments && edgePreview && edgeTarget?.kind === "segment"
       ? moveEdge(segments, null, edgeTarget.start, edgePreview.edge, edgePreview.frame).segments
       : segments;
+
+  // Bars pick a label form from their width in pixels, so keep the lanes' width current.
+  useLayoutEffect(() => {
+    const ruler = rulerRef.current;
+    if (!ruler) return;
+    const measure = () => {
+      const { width } = ruler.getBoundingClientRect();
+      setLaneWidth(width > 0 ? width : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(ruler);
+    return () => observer.disconnect();
+  }, []);
 
   // Several drag or wheel events can arrive before React commits the view.
   const currentView = () => {
@@ -843,6 +860,19 @@ export function Timeline({
           <div key={track.id} style={{ display: "contents" }}>
             <div className="track-head" style={{ gridRow: i + 3 }}>
               {track.label}
+              {track.id === "segments" && (
+                <span className="seg-legend">
+                  {(["main", "sideline"] as const).map((cameraView) => (
+                    <span
+                      key={cameraView}
+                      className={`seg-swatch ${cameraView}`}
+                      title={VIEW_LABELS[cameraView]}
+                    >
+                      {VIEW_TAGS[cameraView][0]}
+                    </span>
+                  ))}
+                </span>
+              )}
             </div>
             <div
               className={`lane ${track.id}`}
@@ -881,9 +911,12 @@ export function Timeline({
                         onContextMenu?.(event, { kind: "segment", segment: original })
                       }
                     >
-                      <span className="clip-label">
-                        {VIEW_LABELS[segment.camera_view].toUpperCase()}
-                      </span>
+                      {fitLabel(
+                        [VIEW_TAGS[segment.camera_view]],
+                        barWidthPx(view, segment.start_frame, segment.end_frame + 1, laneWidth),
+                      ) === 0 && (
+                        <span className="clip-label">{VIEW_TAGS[segment.camera_view]}</span>
+                      )}
                       {(["start", "end"] as const).map((edge) =>
                         edgeHandle(
                           { kind: "segment", start: original.start_frame },
@@ -895,9 +928,25 @@ export function Timeline({
                   );
                 })
               ) : track.id === "games" && rallyLog && rallyLog.games.some(boundsOf) ? (
-                gameSpans(rallyLog, view, edgePreview, edgeHandle, selectOnly, onContextMenu)
+                gameSpans(
+                  rallyLog,
+                  view,
+                  laneWidth,
+                  edgePreview,
+                  edgeHandle,
+                  selectOnly,
+                  onContextMenu,
+                )
               ) : track.id === "rallies" && rallyLog && hasFramedRallies(rallyLog.games) ? (
-                rallyClips(rallyLog, view, edgePreview, edgeHandle, selectOnly, onContextMenu)
+                rallyClips(
+                  rallyLog,
+                  view,
+                  laneWidth,
+                  edgePreview,
+                  edgeHandle,
+                  selectOnly,
+                  onContextMenu,
+                )
               ) : track.id === "shots" && rallyLog && hasShots(rallyLog.games) ? (
                 <ShotMarks
                   rallyLog={rallyLog}
@@ -1010,6 +1059,7 @@ function gameWithPreview(game: Game, index: number, preview: EdgeDrag | undefine
 function gameSpans(
   rallyLog: TimelineRallies,
   view: FrameRange,
+  laneWidth: number | null,
   preview: EdgeDrag | undefined,
   edgeHandle: (target: EdgeTarget, edge: RallyEdge, frame: number) => React.ReactNode,
   selectOnly: SelectOnly,
@@ -1024,6 +1074,11 @@ function gameSpans(
     const target = { kind: "game", game: gi } as const;
     const select = () => rallyLog.onSelectGame?.(gi);
     const label = `Game ${game.number}: frames ${bounds.start_frame}–${bounds.end_frame}`;
+    const forms = [`Game ${game.number}`, `G${game.number}`];
+    const form = fitLabel(
+      forms,
+      barWidthPx(view, bounds.start_frame, bounds.end_frame + 1, laneWidth),
+    );
     return (
       <button
         // Keyed by position, which an edge drag never changes (Games can't pass each other).
@@ -1049,7 +1104,7 @@ function gameSpans(
           : selectOnly(select))}
         onContextMenu={(event) => onContextMenu?.(event, target)}
       >
-        <span className="clip-label">Game {game.number}</span>
+        {form >= 0 && <span className="clip-label">{forms[form]}</span>}
         {rallyLog.onMoveGameEdge && (
           <>
             {edgeHandle(target, "start", bounds.start_frame)}
@@ -1064,6 +1119,7 @@ function gameSpans(
 function rallyClips(
   rallyLog: TimelineRallies,
   view: FrameRange,
+  laneWidth: number | null,
   preview: EdgeDrag | undefined,
   edgeHandle: (target: EdgeTarget, edge: RallyEdge, frame: number) => React.ReactNode,
   selectOnly: SelectOnly,
@@ -1079,17 +1135,27 @@ function rallyClips(
       const on = gi === selection.game && ri === selection.rally;
       const target = { kind: "rally", game: gi, rally: ri } as const;
       const select = () => rallyLog.onSelectRally(gi, ri);
-      return (
+      const title = `Game ${game.number} Rally ${rally.number}: frames ${rally.start_frame}–${rally.end_frame ?? "open"} (${RALLY_STATUS_LABEL[rally.status]})`;
+      const score = formatScore(rally.score);
+      const forms = [`R${rally.number} ${score}`, `R${rally.number}`, `${rally.number}`];
+      const form = fitLabel(forms, barWidthPx(view, rally.start_frame, end + 1, laneWidth));
+      const fullLabel = (
+        <>
+          R{rally.number} <span className="score">{score}</span>
+        </>
+      );
+      const clip = (
         <button
           key={`clip-${gi}-${ri}`}
           type="button"
           aria-pressed={on}
-          className={`clip ${team ? `team-${team}` : ""} ${on ? "on" : ""} ${rally.end_frame === null ? "open" : ""}`}
+          aria-label={title}
+          className={`clip status-${rally.status} ${team ? `team-${team}` : ""} ${on ? "on" : ""} ${rally.end_frame === null ? "open" : ""}`}
           style={{
             left: `${toPercent(view, rally.start_frame)}%`,
             width: `${toPercent(view, end + 1) - toPercent(view, rally.start_frame)}%`,
           }}
-          title={`Game ${game.number} Rally ${rally.number}: frames ${rally.start_frame}–${rally.end_frame ?? "open"}`}
+          title={title}
           {...(rallyLog.onMoveRallyEdge
             ? {
                 onPointerDown: (event: PointerEvent<HTMLElement>) => event.stopPropagation(),
@@ -1098,16 +1164,30 @@ function rallyClips(
             : selectOnly(select))}
           onContextMenu={(event) => onContextMenu?.(event, target)}
         >
-          <span className="clip-label">
-            {STATUS_MARK[rally.status]} R{rally.number}
-            <span className="mono">{formatScore(rally.score)}</span>
-          </span>
+          {form >= 0 && <span className="clip-label">{form === 0 ? fullLabel : forms[form]}</span>}
           {rallyLog.onMoveRallyEdge && edgeHandle(target, "start", rally.start_frame)}
           {rallyLog.onMoveRallyEdge &&
             rally.end_frame !== null &&
             edgeHandle(target, "end", rally.end_frame)}
         </button>
       );
+      if (!on || form === 0 || laneWidth === null) return clip;
+      // The selected Rally's full label, drawn over its neighbours inside the lane.
+      const clipLeft = (toPercent(view, rally.start_frame) / 100) * laneWidth;
+      const clipRight = (toPercent(view, end + 1) / 100) * laneWidth;
+      if (clipRight <= 0 || clipLeft >= laneWidth) return clip;
+      const tagWidth = labelWidthPx(forms[0]!);
+      return [
+        clip,
+        <span
+          key={`clip-tag-${gi}-${ri}`}
+          className={`clip-tag ${team ? `team-${team}` : ""}`}
+          style={{ left: Math.max(0, Math.min(clipLeft, laneWidth - tagWidth)), width: tagWidth }}
+          aria-hidden
+        >
+          {fullLabel}
+        </span>,
+      ];
     }),
   );
 }

@@ -344,7 +344,7 @@ describe("Workspace Court layout", () => {
     const { container } = renderWorkspace("annotate", sampleGames());
     const video = loadVideoMetadata(container);
     const play = vi.spyOn(video, "play").mockResolvedValue();
-    await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     fireEvent.click(container.querySelector(".r-row")!);
     fireEvent.keyDown(window, { key: "/" });
     const input = screen.getByRole("textbox", { name: /go to a frame number/i });
@@ -379,7 +379,7 @@ it("shows selectable, read-only Rally and Shot lanes in Calibrate without the Is
   const video = loadVideoMetadata(container);
   mockFullTimelineRuler(container);
   const timeline = within(container.querySelector<HTMLElement>('[data-panel="timeline"]')!);
-  const clip = await timeline.findByTitle("Game 1 Rally 1: frames 100–300");
+  const clip = await timeline.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
   const shot = timeline.getByRole("button", { name: "Shot 2 at frame 150" });
   const gap = timeline.getByRole("button", { name: "odd gap" });
   expect(timeline.queryByText("Issues")).toBeNull();
@@ -627,15 +627,15 @@ describe("Workspace Timeline edge edits", () => {
     const { container, setWorkspace } = renderWorkspace("annotate", sampleGames());
     const video = loadVideoMetadata(container);
     mockFullTimelineRuler(container);
-    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const clip = await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     const handle = clip.querySelector(".seg-handle.end")!;
     fireEvent.pointerDown(handle, { pointerId: 1, clientX: 301 });
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 350 });
-    expect(clip.title).toBe("Game 1 Rally 1: frames 100–350");
+    expect(clip.title).toMatch(/^Game 1 Rally 1: frames 100–350 \(/);
     expect(video.currentTime).toBe(frameToSeekTime(350));
 
     setWorkspace("calibrate");
-    expect(clip.title).toBe("Game 1 Rally 1: frames 100–300");
+    expect(clip.title).toMatch(/^Game 1 Rally 1: frames 100–300 \(/);
     expect(clip.querySelector(".seg-handle")).toBeNull();
     expect(video.currentTime).toBe(frameToSeekTime(0));
     fireEvent.pointerUp(clip, { pointerId: 1, clientX: 350 });
@@ -690,7 +690,7 @@ describe("Workspace Timeline edge edits", () => {
     const { container } = renderWorkspace("review", games);
     const video = loadVideoMetadata(container);
     mockFullTimelineRuler(container);
-    const clip = await screen.findByTitle("Game 1 Rally 1: frames 100–300");
+    const clip = await screen.findByTitle(/^Game 1 Rally 1: frames 100–300 \(/);
     const handle = clip.querySelector(".seg-handle.end")!;
     fireEvent.pointerDown(handle, { pointerId: 1, clientX: 301 });
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 120 });
@@ -702,7 +702,7 @@ describe("Workspace Timeline edge edits", () => {
 
     fireEvent.pointerUp(handle, { pointerId: 1, clientX: 120 });
     expect(video.currentTime).toBe(frameToSeekTime(0));
-    expect(screen.getByTitle("Game 1 Rally 1: frames 100–150")).toBe(clip);
+    expect(screen.getByTitle(/^Game 1 Rally 1: frames 100–150 \(/)).toBe(clip);
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(1));
 
     fireEvent.pointerDown(handle, { pointerId: 2, clientX: 151 });
@@ -711,7 +711,7 @@ describe("Workspace Timeline edge edits", () => {
     fireEvent.keyDown(window, { key: "z", metaKey: true });
     expect(video.currentTime).toBe(frameToSeekTime(0));
     fireEvent.pointerUp(handle, { pointerId: 2, clientX: 200 });
-    expect(screen.getByTitle("Game 1 Rally 1: frames 100–300")).toBe(clip);
+    expect(screen.getByTitle(/^Game 1 Rally 1: frames 100–300 \(/)).toBe(clip);
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenLastCalledWith(MATCH.id, games));
 
     fireEvent.keyDown(window, { key: "z", metaKey: true });
