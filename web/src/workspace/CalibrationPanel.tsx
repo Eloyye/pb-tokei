@@ -1,3 +1,4 @@
+import { CalibrateSection } from "./CalibrateSection";
 import type { ReactNode } from "react";
 import type {
   Calibration,
@@ -434,10 +435,11 @@ function CalibrationList({
   onReuse: (source: Calibration) => void;
 }) {
   return (
-    <section className="cal-view">
-      <h3>
-        {VIEW_LABELS[view]} Calibrations <span>{calibrations.length}</span>
-      </h3>
+    <CalibrateSection
+      section={`${view}-calibrations`}
+      title={`${VIEW_LABELS[view]} Calibrations`}
+      badge={<span>{calibrations.length}</span>}
+    >
       {calibrations.length === 0 ? (
         <p className="empty">None yet: click Landmarks on a {VIEW_LABELS[view]} Play Segment.</p>
       ) : (
@@ -484,7 +486,7 @@ function CalibrationList({
             })}
         </ul>
       )}
-    </section>
+    </CalibrateSection>
   );
 }
 
@@ -503,9 +505,10 @@ function CameraMotionSection({
     0,
   );
   return (
-    <section className="cal-view cal-motion">
-      <h3>
-        Camera Motion
+    <CalibrateSection
+      section="camera-motion"
+      title="Camera Motion"
+      badge={
         <span className={unmappedCount > 0 || motion.status === "error" ? "flagged" : ""}>
           {motion.status === "tracking"
             ? `tracking ${motion.tracked_spans}/${motion.total_spans}…`
@@ -517,7 +520,9 @@ function CameraMotionSection({
                   ? `${unmappedCount} unmapped`
                   : "all mapped"}
         </span>
-      </h3>
+      }
+      className="cal-motion"
+    >
       {motion.status === "error" && (
         <p className="fit-summary flagged">
           {motion.error ?? "Camera Motion tracking failed."}{" "}
@@ -547,7 +552,7 @@ function CameraMotionSection({
           })}
         </ul>
       )}
-    </section>
+    </CalibrateSection>
   );
 }
 
