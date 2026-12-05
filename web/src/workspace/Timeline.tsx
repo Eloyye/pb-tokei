@@ -881,7 +881,9 @@ export function Timeline({
                         onContextMenu?.(event, { kind: "segment", segment: original })
                       }
                     >
-                      {VIEW_LABELS[segment.camera_view].toUpperCase()}
+                      <span className="clip-label">
+                        {VIEW_LABELS[segment.camera_view].toUpperCase()}
+                      </span>
                       {(["start", "end"] as const).map((edge) =>
                         edgeHandle(
                           { kind: "segment", start: original.start_frame },
