@@ -1,5 +1,13 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type PointerEvent, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import {
+  type PointerEvent,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   addLabelClip,
   type BallLabelSegment,
@@ -83,6 +91,7 @@ import {
 } from "./BallTimeline";
 import { CloudTrackConfirmDialog, type CloudTrackTarget } from "./CloudTrackConfirmDialog";
 import { ContextMenu } from "./ContextMenu";
+import { Loupe } from "./Loupe";
 import { CONTEXT_MENU_LABELS, type MenuItem, type OpenContextMenu } from "./contextMenuItems";
 import { Monitor } from "./Monitor";
 import { Panel, PanelTitle } from "./Panel";
@@ -132,7 +141,8 @@ const KEYS: [string, string][] = [
   ["⇧I / ⇧O", "Clip start / end at the playhead"],
   ["A", "Accept what's shown as a Keyframe, next frame"],
   ["⇧A", "Accept reviewed frames in bulk"],
-  ["Click", "Place the ball here (visible Keyframe)"],
+  ["Click", "Place the ball here (visible Keyframe); paused, a 4× magnifier follows the pointer"],
+  ["Hold H", "Hide the markers on the Monitor"],
   ["O", "Occluded (keeps the point as an estimate), next"],
   ["X", "Absent, next"],
   ["C / B", "Contact / bounce mark on this Keyframe"],
@@ -388,6 +398,8 @@ function BallLabeller({
   const [splits, setSplits] = useState<Splits>(initialSplits);
   const [testVideo, setTestVideo] = useState<TestVideo>(initialTestVideo);
   const [testBusy, setTestBusy] = useState(false);
+  /** While `H` is held the Monitor shows the bare picture, so markers don't hide the ball. */
+  const [markersHidden, setMarkersHidden] = useState(false);
   const [saveStatus, save] = useLabelSync(match.id, initial, setSplits);
   /** On the test video the model is never shown, and no Play Segment needs ball tracking. */
   const isTest = testVideo.state === "this";
@@ -818,6 +830,9 @@ function BallLabeller({
           case "f":
             event.preventDefault();
             return fitView();
+          case "h":
+            event.preventDefault();
+            return setMarkersHidden(true);
           case "c":
           case "b":
             event.preventDefault();
@@ -849,8 +864,19 @@ function BallLabeller({
   });
   useEffect(() => {
     const down = (event: KeyboardEvent) => onKeyDown(event);
+    const up = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() === "h") setMarkersHidden(false);
+    };
+    // A key released in another window never reaches this one.
+    const reveal = () => setMarkersHidden(false);
     window.addEventListener("keydown", down);
-    return () => window.removeEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", reveal);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", reveal);
+    };
   }, []);
 
   // Fixed per Match, so equal renders don't reload the video.
@@ -876,7 +902,10 @@ function BallLabeller({
           overlay={
             rect && (
               <BallOverlay
+                videoRef={videoRef}
                 rect={rect}
+                magnify={!playing}
+                markersHidden={markersHidden}
                 proposal={clip ? (proposal ?? null) : null}
                 label={label ?? null}
                 path={clip ? pathAround(labelling, clip, frame) : []}
@@ -1160,9 +1189,14 @@ function pointText(point: LabelPoint): string {
  * solid marker coloured by state (an occluded estimate is dashed, a filled frame a small dotted
  * ring). The clip's path near the playhead is drawn as a line with solid dots at Keyframes and
  * hollow ones at filled frames; marked Keyframes are tagged C or B. A click places the ball.
+ * While `magnify` is on, a 4× magnifier of the bare video follows the pointer, and while
+ * `markersHidden` is on every marker is left off so nothing covers the ball.
  */
 function BallOverlay({
+  videoRef,
   rect,
+  magnify,
+  markersHidden,
   proposal,
   label,
   path,
@@ -1170,7 +1204,10 @@ function BallOverlay({
   suspect,
   onPlace,
 }: {
+  videoRef: RefObject<HTMLVideoElement | null>;
   rect: PictureRect;
+  magnify: boolean;
+  markersHidden: boolean;
   proposal: BallProposal | null;
   label: FrameLabel | null;
   path: PathPoint[][];
@@ -1180,19 +1217,17 @@ function BallOverlay({
 }) {
   const px = (point: LabelPoint) => ({ x: point.x * rect.width, y: point.y * rect.height });
   const filled = label?.source === "interpolated";
+  const [pointer, setPointer] = useState<LabelPoint | null>(null);
+  const show = !markersHidden;
   return (
     <div
       className="ball-label-layer"
       style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
-      onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
-        const box = event.currentTarget.getBoundingClientRect();
-        onPlace({
-          x: Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)),
-          y: Math.min(1, Math.max(0, (event.clientY - box.top) / box.height)),
-        });
-      }}
+      onPointerMove={(event: PointerEvent<HTMLDivElement>) => setPointer(imagePoint(event))}
+      onPointerLeave={() => setPointer(null)}
+      onPointerDown={(event: PointerEvent<HTMLDivElement>) => onPlace(imagePoint(event))}
     >
-      {(path.length > 0 || trail) && (
+      {show && (path.length > 0 || trail) && (
         <svg
           className="ball-path"
           width={rect.width}
@@ -1247,10 +1282,10 @@ function BallOverlay({
           })}
         </svg>
       )}
-      {proposal && (
+      {show && proposal && (
         <span className="ball-proposal" style={at(proposal.point)} title="Ball model proposal" />
       )}
-      {label?.point && (
+      {show && label?.point && (
         <span
           className={`ball-marker ${filled ? "filled" : label.state}`}
           style={at(label.point)}
@@ -1259,6 +1294,16 @@ function BallOverlay({
       )}
       {label?.state === "absent" && <output className="ball-absent">NO BALL</output>}
       {suspect && <div className="ball-suspect">Suspect Frame</div>}
+      {magnify && pointer && <Loupe videoRef={videoRef} rect={rect} pointer={pointer} />}
     </div>
   );
+}
+
+/** Where the pointer is across the picture, as image coordinates clamped to [0, 1]. */
+function imagePoint(event: PointerEvent<HTMLDivElement>): LabelPoint {
+  const box = event.currentTarget.getBoundingClientRect();
+  return {
+    x: Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)),
+    y: Math.min(1, Math.max(0, (event.clientY - box.top) / box.height)),
+  };
 }

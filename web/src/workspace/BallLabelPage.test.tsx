@@ -221,6 +221,49 @@ it("accepts the proposal with A, saves it, and moves to the next frame", async (
   await screen.findByText("Saved");
 });
 
+it("magnifies the bare picture under the pointer while paused", async () => {
+  const { container } = renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  const layer = container.querySelector<HTMLElement>(".ball-label-layer")!;
+  layer.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 500);
+  expect(container.querySelector(".loupe")).toBeNull();
+
+  fireEvent.pointerMove(layer, { clientX: 900, clientY: 100 });
+
+  const loupe = container.querySelector<HTMLElement>(".loupe");
+  expect(loupe).not.toBeNull();
+  // Flipped left of the pointer near the right edge, so it stays inside the picture.
+  expect(Number.parseFloat(loupe!.style.left)).toBeLessThan(900);
+  fireEvent.pointerLeave(layer);
+  expect(container.querySelector(".loupe")).toBeNull();
+});
+
+it("hides the markers on the Monitor while H is held", async () => {
+  const { container } = renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  fireEvent.keyDown(window, { key: "a" });
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  await waitFor(() => expect(container.querySelector(".ball-marker")).not.toBeNull());
+  expect(container.querySelector(".ball-proposal")).not.toBeNull();
+
+  fireEvent.keyDown(window, { key: "h" });
+  expect(container.querySelector(".ball-marker")).toBeNull();
+  expect(container.querySelector(".ball-proposal")).toBeNull();
+  expect(container.querySelector(".ball-path")).toBeNull();
+
+  fireEvent.keyUp(window, { key: "h" });
+  expect(container.querySelector(".ball-marker")).not.toBeNull();
+  expect(container.querySelector(".ball-proposal")).not.toBeNull();
+
+  fireEvent.keyDown(window, { key: "h" });
+  fireEvent.blur(window);
+  expect(container.querySelector(".ball-marker")).not.toBeNull();
+});
+
 it("undoes a label and syncs the undo to the server", async () => {
   renderPage();
   await openVideo();
