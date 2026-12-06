@@ -216,7 +216,7 @@ describe("PlayersPanel", () => {
     const onSwapTeam = vi.fn<(team: "a" | "b") => void>();
     const onSwapEnds = vi.fn<() => void>();
     const onSeek = vi.fn<(frame: number) => void>();
-    const onDeleteAnchor = vi.fn<(frame: number, playerId: string) => void>();
+    const onDeleteAnchor = vi.fn<(anchor: PlayerAnchor) => void>();
     const onDeleteTeamEnd = vi.fn<(effectiveFromFrame: number) => void>();
     const tracking: PlayerTrackingOut = {
       status: "idle",
@@ -247,6 +247,7 @@ describe("PlayersPanel", () => {
     };
     const anchors: PlayerAnchor[] = [
       { frame: 120, player_id: "p-a1", kind: "identity", image_x: 0.3, image_y: 0.7 },
+      { frame: 140, player_id: null, kind: "ignore", image_x: 0.8, image_y: 0.4 },
     ];
     const ends: TeamEnd[] = [{ effective_from_frame: 0, near_team_id: "team-a" }];
 
@@ -298,7 +299,15 @@ describe("PlayersPanel", () => {
     fireEvent.click(
       screen.getByRole("button", { name: /Delete Anna Bright anchor on frame 120/i }),
     );
-    expect(onDeleteAnchor).toHaveBeenCalledWith(120, "p-a1");
+    expect(onDeleteAnchor).toHaveBeenCalledWith(anchors[0]);
+
+    const ignoreRow = screen.getByRole("button", { name: "f140 · Not a player ignore" });
+    fireEvent.click(ignoreRow);
+    expect(onSeek).toHaveBeenLastCalledWith(140);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete not-a-player anchor on frame 140" }),
+    );
+    expect(onDeleteAnchor).toHaveBeenLastCalledWith(anchors[1]);
     fireEvent.click(screen.getByRole("button", { name: /Delete end change from frame 0/i }));
     expect(onDeleteTeamEnd).toHaveBeenCalledWith(0);
   });

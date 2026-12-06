@@ -11,7 +11,13 @@ import type {
   TeamEnd,
 } from "../api/client";
 import type { Point } from "../lib/calibrations";
-import { nearTeamKeyFor, playerInitialsMap, settledLabel, zoneShortLabel } from "../lib/players";
+import {
+  anchorKey,
+  nearTeamKeyFor,
+  playerInitialsMap,
+  settledLabel,
+  zoneShortLabel,
+} from "../lib/players";
 import { CourtDiagram, type CourtNavigation, type CourtPlayerDot } from "./CourtDiagram";
 import { CourtViewControls } from "./CourtViewControls";
 import { PlayerTrackingQueue } from "./PlayerTrackingQueue";
@@ -61,7 +67,7 @@ export function PlayersPanel({
   onMovePlayerOnCourt: (playerId: string, courtPoint: Point) => void;
   onPlacePlayerOnCourt: (courtPoint: Point) => void;
   onSeek: (frame: number) => void;
-  onDeleteAnchor: (frame: number, playerId: string) => void;
+  onDeleteAnchor: (anchor: PlayerAnchor) => void;
   onDeleteTeamEnd: (effectiveFromFrame: number) => void;
   courtNavigation?: CourtNavigation;
 }) {
@@ -208,25 +214,29 @@ export function PlayersPanel({
         ) : (
           <ul>
             {anchors.map((a) => {
-              const player = playerById.get(a.player_id);
+              const player = a.player_id === null ? undefined : playerById.get(a.player_id);
+              const label =
+                a.player_id === null ? "Not a player" : (player?.name ?? a.player_id.slice(0, 8));
+              const deleteLabel =
+                a.player_id === null ? "not-a-player" : (player?.name ?? "Player");
               return (
-                <li key={`${a.frame}:${a.player_id}`}>
+                <li key={anchorKey(a)}>
                   <button
                     type="button"
                     title={`Go to frame ${a.frame}`}
                     onClick={() => onSeek(a.frame)}
                   >
                     <span>
-                      f{a.frame} · {player?.name ?? a.player_id.slice(0, 8)}
+                      f{a.frame} · {label}
                     </span>
                     <span className="anchor-kind-tag">{a.kind}</span>
                   </button>
                   <button
                     type="button"
                     className="icon-button"
-                    aria-label={`Delete ${player?.name ?? "Player"} anchor on frame ${a.frame}`}
+                    aria-label={`Delete ${deleteLabel} anchor on frame ${a.frame}`}
                     title="Delete this anchor"
-                    onClick={() => onDeleteAnchor(a.frame, a.player_id)}
+                    onClick={() => onDeleteAnchor(a)}
                   >
                     ×
                   </button>

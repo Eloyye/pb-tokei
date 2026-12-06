@@ -10,6 +10,7 @@ import {
   type Lens,
   type MatchDetail,
   matchVideoUrl,
+  type PlayerAnchor,
   type PlaySegment,
 } from "../api/client";
 import {
@@ -118,6 +119,7 @@ import {
 import {
   courtPointToImage,
   deletePlayerAnchor,
+  hideDetection,
   deleteTeamEnd,
   imagePointToCourt,
   setPlayerAnchor,
@@ -585,12 +587,17 @@ export function Workspace({
     if (!calibrating) setAnnotateSelectedPlayerId(null);
   };
 
-  const removePlayerAnchor = (anchorFrame: number, playerId: string) => {
-    const name = match.players.find((p) => p.id === playerId)?.name;
+  const removePlayerAnchor = (anchor: PlayerAnchor) => {
+    const name = match.players.find((p) => p.id === anchor.player_id)?.name;
     recording.editPlayers((curAnchors, curEnds) =>
-      deletePlayerAnchor(curAnchors, curEnds, anchorFrame, playerId, name),
+      deletePlayerAnchor(curAnchors, curEnds, anchor, name),
     );
   };
+
+  const hidePlayerDetection = (detectionFrame: number, point: Point) =>
+    recording.editPlayers((curAnchors, curEnds) =>
+      hideDetection(curAnchors, curEnds, detectionFrame, point),
+    );
 
   const movePlayerOnCourt = (playerId: string, courtPoint: Point) => {
     const imagePt = courtPointToImage(courtPoint, activeCourtToImage, activeLens);
@@ -1602,6 +1609,7 @@ export function Workspace({
                   onMovePlayer={movePlayerOnMonitor}
                   anchors={anchors}
                   onUnassignPlayer={removePlayerAnchor}
+                  onHideDetection={hidePlayerDetection}
                   onOpenBoxMenu={controls.pause}
                   onBackgroundClick={annotating ? togglePlayAnnotate : undefined}
                 />

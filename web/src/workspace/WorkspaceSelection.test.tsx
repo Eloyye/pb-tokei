@@ -2265,8 +2265,35 @@ describe("Monitor Player box actions", () => {
     expect(assign.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(assign);
     expect(screen.queryByRole("menu", { name: "Assign to" })).toBeNull();
+    const hide = screen.getByRole("menuitem", { name: "Not a player: hide" });
+    expect(hide.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(hide);
     expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
   });
+
+  it.each([null, "a1"])(
+    "hides a box as not a Player from the menu (assigned to %s)",
+    async (playerId) => {
+      apiMocks.getPlayerAnchors.mockResolvedValue([identityAnchor]);
+      apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart(playerId));
+      const { container } = renderAnnotateWorkspace();
+      const box = await screen.findByRole("button", {
+        name: playerId ? "Anna Bright (Observed)" : "Unassigned (Unknown)",
+      });
+      mockLayerRect(container.querySelector<HTMLElement>(".player-layer")!);
+      const click = { button: 2, clientX: 310, clientY: 300 };
+      fireEvent.pointerDown(box, { ...click, pointerId: 1 });
+      fireEvent.contextMenu(box, click);
+      const actions = within(screen.getByRole("menu", { name: "Player box actions" }));
+      fireEvent.click(actions.getByRole("menuitem", { name: "Not a player: hide" }));
+      await waitFor(() =>
+        expect(apiMocks.replacePlayerAnchors).toHaveBeenCalledWith(MATCH.id, [
+          identityAnchor,
+          { frame: 0, player_id: null, kind: "ignore", image_x: 0.31, image_y: 0.6 },
+        ]),
+      );
+    },
+  );
 
   it.each(["Ctrl-click", "touch long press"])(
     "opens with %s without assigning the selected Player",

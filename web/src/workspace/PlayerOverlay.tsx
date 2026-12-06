@@ -19,7 +19,7 @@ import type { MenuItem } from "./contextMenuItems";
 import { usePictureRect } from "./usePictureRect";
 
 type BoxCommand =
-  | { kind: "choosePlayer" | "back" }
+  | { kind: "choosePlayer" | "back" | "hide" }
   | { kind: "assign" | "unassign" | "move"; playerId: string };
 
 type BoxMenu = {
@@ -74,6 +74,7 @@ export interface MonitorLanding {
  * - Click inside a detected person box (with a Player selected) -> assigns (`kind = identity`).
  * - Drag any Player's foot dot -> saves a `kind = position` anchor directly.
  * - Click empty court when placing an undetected Player -> saves a `kind = position` anchor.
+ * - Right-click a box -> Assign, Unassign, Move feet, or hide a box that is not a Player.
  * - Plain click elsewhere with a Shot selected -> sets the Shot's landing; otherwise plays/pauses.
  */
 export function PlayerOverlay({
@@ -93,6 +94,7 @@ export function PlayerOverlay({
   onMovePlayer,
   anchors,
   onUnassignPlayer,
+  onHideDetection,
   onOpenBoxMenu,
   onBackgroundClick,
 }: {
@@ -117,7 +119,9 @@ export function PlayerOverlay({
   onAssignDetection: (playerId: string, point: Point, detection: FrameDetectionOut) => void;
   onMovePlayer: (playerId: string, point: Point) => void;
   anchors?: readonly PlayerAnchor[];
-  onUnassignPlayer?: (frame: number, playerId: string) => void;
+  onUnassignPlayer?: (anchor: PlayerAnchor) => void;
+  /** Saves an `ignore` anchor marking the box under `point` on `frame` as not a Player. */
+  onHideDetection?: (frame: number, point: Point) => void;
   onOpenBoxMenu?: () => void;
   onBackgroundClick?: () => void;
 }) {
@@ -194,8 +198,13 @@ export function PlayerOverlay({
       case "assign":
         if (menu.point) onAssignDetection(command.playerId, menu.point, menu.detection);
         break;
-      case "unassign":
-        onUnassignPlayer?.(menu.trackingSnapshot.frame, command.playerId);
+      case "unassign": {
+        const anchor = frameAnchorFor(menu, command.playerId, anchors);
+        if (anchor) onUnassignPlayer?.(anchor);
+        break;
+      }
+      case "hide":
+        if (menu.point) onHideDetection?.(menu.trackingSnapshot.frame, menu.point);
         break;
       case "move": {
         const tracked = trackedPlayers.find((tp) => tp.player_id === command.playerId);
@@ -499,16 +508,19 @@ function boxMenuItems(
       { label: "Back", command: { kind: "back" } },
     ];
   }
+  const covered = menu.point ? undefined : "This box is covered by another detection";
   const assign: MenuItem<BoxCommand> = {
     label: "Assign to…",
     command: { kind: "choosePlayer" },
-    disabledReason: menu.point ? undefined : "This box is covered by another detection",
+    disabledReason: covered,
   };
-  if (!assignedPlayerId) return [assign];
-  const hasAnchor = anchors?.some(
-    (anchor) =>
-      anchor.frame === menu.trackingSnapshot.frame && anchor.player_id === assignedPlayerId,
-  );
+  const hide: MenuItem<BoxCommand> = {
+    label: "Not a player: hide",
+    command: { kind: "hide" },
+    disabledReason: covered,
+  };
+  if (!assignedPlayerId) return [assign, hide];
+  const hasAnchor = frameAnchorFor(menu, assignedPlayerId, anchors) !== undefined;
   return [
     assign,
     {
@@ -517,7 +529,16 @@ function boxMenuItems(
       disabledReason: hasAnchor ? undefined : "No anchor on this frame",
     },
     { label: "Move feet…", command: { kind: "move", playerId: assignedPlayerId } },
+    hide,
   ];
+}
+
+function frameAnchorFor(
+  menu: BoxMenu,
+  playerId: string,
+  anchors: readonly PlayerAnchor[] | undefined,
+): PlayerAnchor | undefined {
+  return anchors?.find((a) => a.frame === menu.trackingSnapshot.frame && a.player_id === playerId);
 }
 
 function detectionArea(det: FrameDetectionOut): number {
