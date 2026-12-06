@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-
-export const DEFAULT_APP_NAME = "pb-tokei";
+import { MACOS_APP_NAME } from "./macosRelease.js";
 
 const ELECTRON_INFO_PLIST_RELATIVE_PATH = path.join(
   "node_modules",
@@ -23,14 +22,24 @@ function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
-export function patchInfoPlistAppName(xml: string, appName: string): string {
+export interface PatchInfoPlistResult {
+  readonly xml: string;
+  readonly matchedAllKeys: boolean;
+}
+
+export function patchInfoPlistAppName(xml: string, appName: string): PatchInfoPlistResult {
   const escaped = escapeXml(appName);
   let patched = xml;
+  let matchedAllKeys = true;
   for (const key of BUNDLE_NAME_KEYS) {
     const pattern = new RegExp(`(<key>${key}</key>\\s*<string>)[^<]*(</string>)`);
+    if (!pattern.test(patched)) {
+      matchedAllKeys = false;
+      continue;
+    }
     patched = patched.replace(pattern, `$1${escaped}$2`);
   }
-  return patched;
+  return { xml: patched, matchedAllKeys };
 }
 
 export interface SyncMacDevAppNameOptions {
@@ -41,7 +50,10 @@ export interface SyncMacDevAppNameOptions {
 
 export type SyncMacDevAppNameResult =
   | { readonly updated: true; readonly reason: "updated" }
-  | { readonly updated: false; readonly reason: "unchanged" | "non-darwin" | "missing" };
+  | {
+      readonly updated: false;
+      readonly reason: "unchanged" | "non-darwin" | "missing" | "keys-not-found";
+    };
 
 export function syncMacDevAppName(options: SyncMacDevAppNameOptions = {}): SyncMacDevAppNameResult {
   const platform = options.platform ?? process.platform;
@@ -50,7 +62,7 @@ export function syncMacDevAppName(options: SyncMacDevAppNameOptions = {}): SyncM
   }
 
   const desktopDir = options.desktopDir ?? path.resolve(import.meta.dirname, "..");
-  const appName = options.appName ?? DEFAULT_APP_NAME;
+  const appName = options.appName ?? MACOS_APP_NAME;
   const plistPath = path.join(desktopDir, ELECTRON_INFO_PLIST_RELATIVE_PATH);
 
   let current: string;
@@ -63,11 +75,14 @@ export function syncMacDevAppName(options: SyncMacDevAppNameOptions = {}): SyncM
     throw error;
   }
 
-  const next = patchInfoPlistAppName(current, appName);
-  if (next === current) {
+  const patched = patchInfoPlistAppName(current, appName);
+  if (!patched.matchedAllKeys) {
+    return { updated: false, reason: "keys-not-found" };
+  }
+  if (patched.xml === current) {
     return { updated: false, reason: "unchanged" };
   }
 
-  fs.writeFileSync(plistPath, next, "utf8");
+  fs.writeFileSync(plistPath, patched.xml, "utf8");
   return { updated: true, reason: "updated" };
 }
