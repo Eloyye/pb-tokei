@@ -3618,6 +3618,19 @@ fieldset.transport-group {
   stroke-opacity: 0.7;
 }
 
+.ball-path .ball-proposal-path {
+  stroke: var(--media-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+  stroke-opacity: 1;
+}
+
+.ball-suspect-marker {
+  fill: var(--media-warn);
+  stroke: var(--media-dot-ink);
+  stroke-width: 1;
+}
+
 .ball-path circle.keyframe {
   fill: var(--media-ok);
   stroke: var(--media-dot-ink);
@@ -3640,16 +3653,26 @@ fieldset.transport-group {
   stroke-width: 0.125rem;
 }
 
-.ball-absent {
+.ball-absent,
+.ball-suspect {
   position: absolute;
-  top: 0.5rem;
-  right: 0.5rem;
   padding: 0.1875rem 0.5rem;
   border-radius: 0.125rem;
   background: var(--media-scrim);
   color: var(--media-warn);
   font-family: var(--mono);
   pointer-events: none;
+}
+
+.ball-absent {
+  top: 0.5rem;
+  right: 0.5rem;
+}
+
+.ball-suspect {
+  bottom: 0.5rem;
+  right: 0.5rem;
+  text-transform: uppercase;
 }
 
 .ball-label-panel {
@@ -3663,6 +3686,10 @@ fieldset.transport-group {
   margin: 0 0 0.375rem;
   font-size: 0.75rem;
   font-weight: 600;
+}
+
+.ball-review .button {
+  margin-top: 0.5rem;
 }
 
 .ball-frame-facts,

@@ -504,6 +504,83 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
     assert not (db.parent / DEFAULT_CACHE_DIR_NAME / BALL_LABELS_FILE_NAME).exists()
 
 
+def test_http_bulk_labels_preserve_the_cached_detection_and_model(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    visible = {"state": "visible", "point": PROPOSED["point"], "kind": "bulk_accepted"}
+    absent = {"state": "absent", "kind": "bulk_accepted"}
+    changes = [{"frame": 2, "label": visible}, {"frame": 3, "label": absent}]
+
+    with _client(db, tmp_path) as client:
+        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 3}).is_success
+        assert client.put(f"{url}/frames", json=changes).status_code == 204
+        assert client.put(f"{url}/frames", json=changes).status_code == 204
+        [clip] = client.get(url).json()["clips"]
+
+    assert clip["finished"]
+    assert clip["labels"] == [
+        {
+            "frame": 2,
+            "state": "visible",
+            "point": PROPOSED["point"],
+            "source": "bulk_accepted",
+            "proposal": PROPOSED,
+            "proposal_model": DEFAULT_BALL_MODEL_ID,
+            "mark": None,
+        },
+        {
+            "frame": 3,
+            "state": "absent",
+            "point": None,
+            "source": "bulk_accepted",
+            "proposal": None,
+            "proposal_model": DEFAULT_BALL_MODEL_ID,
+            "mark": None,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("frame", "label"),
+    [
+        pytest.param(2, {"state": "visible", "point": {"x": 0.4, "y": 0.25}}, id="moved-point"),
+        pytest.param(2, {"state": "absent"}, id="absent-with-detection"),
+        pytest.param(
+            3, {"state": "visible", "point": PROPOSED["point"]}, id="visible-without-detection"
+        ),
+        pytest.param(2, {"state": "occluded", "point": PROPOSED["point"]}, id="occluded"),
+    ],
+)
+def test_http_bulk_labels_refuse_a_mismatched_proposal_without_saving_the_batch(
+    tmp_path: Path,
+    frame: int,
+    label: dict[str, Any],
+) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    with _client(db, tmp_path) as client:
+        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4}).is_success
+        refused = client.put(
+            f"{url}/frames",
+            json=[
+                {
+                    "frame": 4,
+                    "label": {
+                        "state": "visible",
+                        "point": PROPOSED["point"],
+                        "kind": "bulk_accepted",
+                    },
+                },
+                {"frame": frame, "label": {**label, "kind": "bulk_accepted"}},
+            ],
+        )
+        [clip] = client.get(url).json()["clips"]
+
+    assert refused.status_code == 422
+    assert "must match the proposal" in refused.json()["detail"]
+    assert clip["labels"] == []
+
+
 def test_labelling_a_segment_without_cached_ball_points_is_refused(tmp_path: Path) -> None:
     db, match_id, _sha256 = _labelling_match(tmp_path)
     url = f"/api/matches/{match_id}/ball-labels"
@@ -608,6 +685,11 @@ def test_the_test_video_hides_proposals_needs_no_tracking_and_holds_the_test_set
         proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 4})
         shutil.rmtree(default_ball_cache_dir(db))
         added = client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        bulk_refused = client.put(
+            f"{url}/frames",
+            json=[{"frame": 3, "label": {"state": "absent", "kind": "bulk_accepted"}}],
+        )
+        assert client.get(url).json()["clips"][0]["labels"] == []
         saved = client.put(
             f"{url}/frames",
             json=[
@@ -634,6 +716,8 @@ def test_the_test_video_hides_proposals_needs_no_tracking_and_holds_the_test_set
     assert proposals.json()["proposals"] == [None, None, None]
     assert added.status_code == 200
     assert added.json()["split"] == "test"
+    assert bulk_refused.status_code == 409
+    assert "test video" in bulk_refused.json()["detail"]
     assert saved.status_code == 204
     assert clip["split"] == "test"
     assert [
@@ -717,7 +801,7 @@ def test_export_writes_finished_clips_and_skips_unfinished_and_gold_set_ones(
                     None,
                     MODEL,
                 ),
-                4: _keyframe(4, LabelState.ABSENT, None, None),
+                4: BallLabel(4, LabelState.ABSENT, None, LabelSource.BULK_ACCEPTED, None, MODEL),
                 8: _keyframe(8, LabelState.ABSENT, None, None),
             },
         )
@@ -743,7 +827,7 @@ def test_export_writes_finished_clips_and_skips_unfinished_and_gold_set_ones(
         "file name,visibility,x-coordinate,y-coordinate,source,mark\n"
         "0000002.jpg,1,79.50,22.00,confirmed,contact\n"
         "0000003.jpg,3,39.50,44.50,interpolated,\n"
-        "0000004.jpg,0,0,0,confirmed,\n"
+        "0000004.jpg,0,0,0,bulk_accepted,\n"
     )
 
     assert main(["ball-labels", "export", str(out), "--db", str(db)]) == 1

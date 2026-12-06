@@ -75,10 +75,11 @@ class BallProposalOut(BaseModel):
 
 
 class LabelKind(StrEnum):
-    """A `keyframe` is placed by hand; an `interpolated` label is filled in between Keyframes."""
+    """How the operator set the label: by hand, by fill-in, or by accepting the proposal in bulk."""
 
     KEYFRAME = "keyframe"
     INTERPOLATED = "interpolated"
+    BULK_ACCEPTED = "bulk_accepted"
 
 
 class BallLabelIn(BaseModel):
@@ -104,7 +105,8 @@ class BallLabelOut(BaseModel):
     point: LabelPointIO | None
     source: LabelSource = Field(
         description="A Keyframe is `confirmed` if it is the proposal unchanged, else `changed`; "
-        "`interpolated` labels are filled in between Keyframes."
+        "`interpolated` labels are filled in between Keyframes, and `bulk_accepted` labels take "
+        "the proposal unchanged after a watch pass."
     )
     proposal: BallProposalOut | None = Field(description="The proposal when it was labelled.")
     proposal_model: str | None = Field(
@@ -401,11 +403,16 @@ class BallLabelService:
             def label_of(frame: int, body: BallLabelIn) -> BallLabel:
                 point = None if body.point is None else body.point.to_domain()
                 proposal = proposal_at(frame) if consulted else None
-                source = (
-                    LabelSource.INTERPOLATED
-                    if body.kind is LabelKind.INTERPOLATED
-                    else keyframe_source(body.state, point, proposal, model)
-                )
+                if body.kind is LabelKind.BULK_ACCEPTED:
+                    if not consulted:
+                        raise HTTPException(
+                            status_code=409, detail="Bulk accept is unavailable on the test video"
+                        )
+                    source = LabelSource.BULK_ACCEPTED
+                elif body.kind is LabelKind.INTERPOLATED:
+                    source = LabelSource.INTERPOLATED
+                else:
+                    source = keyframe_source(body.state, point, proposal, model)
                 return BallLabel(frame, body.state, point, source, proposal, model, body.mark)
 
             try:

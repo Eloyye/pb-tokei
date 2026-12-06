@@ -333,6 +333,15 @@ _Avoid_: clip on its own (a Play Segment is not a clip)
 **Keyframe**:
 A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark.
 
+**Suspect Frame**:
+A frame in a Label Clip flagged for manual review because the ball proposal has low confidence, departs from the fitted path, is near a detection gap, or is close to a sharp turn. Bulk acceptance leaves these frames for the operator to label.
+
+**Watch pass**:
+A record of the frames played at 0.5× or slower during proposal review in Label ball. Bulk accept unlocks when the watch pass covers every frame in the Label Clip.
+
+**Bulk accept**:
+A single Label ball edit that applies the ball model's proposals to unlabelled frames outside the suspect set after a complete watch pass.
+
 **Assisted Annotation**:
 Annotation in which the system pre-fills the Rally Log and an operator confirms or fixes it.
 

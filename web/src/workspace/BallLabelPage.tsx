@@ -1,18 +1,12 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type PointerEvent,
-  type RefObject,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  useState,
-} from "react";
+import { type PointerEvent, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   addLabelClip,
   type BallLabelSegment,
   type BallLabels,
   type BallMark,
   type BallProposal,
+  type BallProposals,
   type ComputeBackend,
   deleteLabelClip,
   getBallLabels,
@@ -38,6 +32,7 @@ import {
   accept,
   addClip,
   advance,
+  bulkAccept,
   type ClipRange,
   clearLabel,
   clipAt,
@@ -55,12 +50,14 @@ import {
   type ModelView,
   nextUnlabelled,
   placePoint,
+  type ProposalReview,
   syncPlan,
   toggleMark,
   toggleTag,
   withFramesFrom,
   withTags,
 } from "../lib/ballLabels";
+import { suspectFrameIndices } from "../lib/ballSuspects";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
@@ -74,7 +71,7 @@ import { CloudTrackConfirmDialog, type CloudTrackTarget } from "./CloudTrackConf
 import { Monitor } from "./Monitor";
 import { Panel, PanelTitle } from "./Panel";
 import { ON_BACKEND, untracked } from "./TrackingSpanList";
-import { usePictureRect } from "./usePictureRect";
+import { type PictureRect, usePictureRect } from "./usePictureRect";
 
 const SAVE_LABELS: Record<SaveStatus["state"], string> = {
   saved: "Saved",
@@ -118,19 +115,22 @@ const TAG_LABELS: Record<HardCase, string> = {
 const KEYS: [string, string][] = [
   ["⇧I / ⇧O", "Clip start / end at the playhead"],
   ["A", "Accept what's shown as a Keyframe, next frame"],
+  ["⇧A", "Accept reviewed frames in bulk"],
   ["Click", "Place the ball here (visible Keyframe)"],
   ["O", "Occluded (keeps the point as an estimate), next"],
   ["X", "Absent, next"],
   ["C / B", "Contact / bounce mark on this Keyframe"],
   ...TAG_KEYS.map(([key, tag]): [string, string] => [key, `${TAG_LABELS[tag]} tag on this clip`]),
   ["Backspace", "Clear this frame's label"],
-  ["N", "Next unlabelled frame in the clip"],
+  ["N", "Next unlabelled frame, Suspect Frames first"],
   ["← / →", "One frame back / forward"],
   ["⌘Z / ⇧⌘Z", "Undo / redo"],
 ];
 
 /** Frames either side of the playhead whose path is drawn. */
 const PATH_FRAMES = 30;
+const MAX_WATCH_RATE = 0.5;
+const WATCH_HINT = `Watch every frame at ${MAX_WATCH_RATE}× or slower before accepting in bulk`;
 
 const START_HINT = "Mark a Label Clip on a Main View Play Segment: ⇧I at its start, ⇧O at its end";
 const UNTRACKED_HINT =
@@ -149,6 +149,10 @@ type Splits = ReadonlyMap<string, LabelSplit>;
 
 function clipKey(clip: ClipRange): string {
   return `${clip.start_frame}-${clip.end_frame}`;
+}
+
+function proposalsKey(matchId: string, clip: ClipRange | undefined, tracked: boolean) {
+  return ["ball-proposals", matchId, clip?.start_frame, clip?.end_frame, tracked];
 }
 
 function splitsOf(clips: LabelClipOut[]): Splits {
@@ -335,7 +339,12 @@ function BallLabeller({
   initialTestVideo: TestVideo;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [state, controls] = usePlayer(videoRef, match.video_frames);
+  const queryClient = useQueryClient();
+  const rect = usePictureRect(videoRef);
+  const [watchPasses, setWatchPasses] = useState<ReadonlyMap<string, ReadonlySet<number>>>(
+    () => new Map(),
+  );
+  const [state, controls] = usePlayer(videoRef, match.video_frames, watchFrame);
   const { frame, speed } = state;
   const [history, setHistory] = useState<History<Labelling>>(() => startHistory(initial));
   const [splits, setSplits] = useState<Splits>(initialSplits);
@@ -373,14 +382,55 @@ function BallLabeller({
   };
 
   const clip = clipAt(labelling, frame);
+  const segment = segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
+  const hasTracking = segment !== undefined && ballTracked(segment);
   const proposals = useQuery({
-    queryKey: ["ball-proposals", match.id, clip?.start_frame, clip?.end_frame],
+    queryKey: proposalsKey(match.id, clip, hasTracking),
     queryFn:
       clip && !isTest
         ? ({ signal }) => getBallProposals(match.id, clip.start_frame, clip.end_frame, signal)
         : skipToken,
     staleTime: Infinity,
   });
+  const points = proposals.data?.proposals;
+  const sourceWidth = rect?.sourceWidth;
+  const sourceHeight = rect?.sourceHeight;
+  const review = useMemo<ProposalReview | null>(() => {
+    if (
+      isTest ||
+      !hasTracking ||
+      !clip ||
+      points?.length !== clipFrames(clip) ||
+      !sourceWidth ||
+      !sourceHeight
+    ) {
+      return null;
+    }
+    return {
+      proposals: points,
+      suspectIndices: suspectFrameIndices(points, { width: sourceWidth, height: sourceHeight }),
+    };
+  }, [clip, hasTracking, isTest, points, sourceWidth, sourceHeight]);
+  const watched = clip ? (watchPasses.get(clipKey(clip))?.size ?? 0) : 0;
+  const watchComplete = clip !== undefined && watched === clipFrames(clip);
+  const awaitingProposals = proposals.isError
+    ? proposals.error.message
+    : "Loading the ball model's proposals…";
+  const awaitingReview = hasTracking ? awaitingProposals : UNTRACKED_HINT;
+
+  function watchFrame(played: number, rate: number) {
+    if (isTest || !rect || rate > MAX_WATCH_RATE || rate <= 0) return;
+    const watchedClip = clipAt(labelling, played);
+    if (!watchedClip) return;
+    const data = queryClient.getQueryData<BallProposals>(proposalsKey(match.id, watchedClip, true));
+    if (data?.proposals.length !== clipFrames(watchedClip)) return;
+    const key = clipKey(watchedClip);
+    setWatchPasses((passes) => {
+      const seen = passes.get(key);
+      if (seen?.has(played)) return passes;
+      return new Map(passes).set(key, new Set(seen).add(played));
+    });
+  }
   // Undefined while the clip's proposals load; null where the model found no ball, and always
   // on the test video.
   const proposal: BallProposal | null | undefined = !clip
@@ -391,7 +441,6 @@ function BallLabeller({
         ? (proposals.data.proposals[frame - clip.start_frame] ?? null)
         : undefined;
   const label = labelling.labels.get(frame);
-  const segment = segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
 
   const record = (next: History<Labelling>) => {
     setHistory(next);
@@ -407,6 +456,19 @@ function BallLabeller({
     controls.seek(target);
   };
 
+  const acceptReviewed = () => {
+    if (isTest) return setMessage("Bulk accept is unavailable on the test video");
+    if (testBusy) return setMessage("Wait for the test video setting to save");
+    if (!clip) return setMessage(START_HINT);
+    if (!review) return setMessage(awaitingReview);
+    if (!watchComplete) return setMessage(WATCH_HINT);
+    const next = edit((current) => bulkAccept(current, clip, review));
+    const added = next.labels.size - labelling.labels.size;
+    setMessage(
+      added ? `Accepted ${added} frames in bulk` : "No unlabelled frames to accept in bulk",
+    );
+  };
+
   /** Runs a label edit on the playhead frame, or says why it can't. */
   const labelFrame = (
     change: (current: Labelling, model: ModelView) => Labelling,
@@ -414,9 +476,7 @@ function BallLabeller({
   ) => {
     if (!clip) return setMessage(START_HINT);
     if (proposal === undefined) {
-      return setMessage(
-        proposals.isError ? proposals.error.message : "Loading the ball model's proposals…",
-      );
+      return setMessage(awaitingProposals);
     }
     const model: ModelView = { consulted: !isTest, proposal };
     const labelled = edit((current) => change(current, model)).labels.get(frame);
@@ -447,6 +507,7 @@ function BallLabeller({
     setBallTestVideo(match.id, test).then(
       (out) => {
         setTestVideo(testVideoOf(out));
+        if (test) setWatchPasses(new Map());
         setSplits(splitsOf(out.clips));
         setTestBusy(false);
         setMessage(
@@ -504,6 +565,11 @@ function BallLabeller({
     }
     if (!event.ctrlKey && !event.metaKey && !event.altKey) {
       const key = event.key.toLowerCase();
+      if (event.shiftKey && key === "a") {
+        event.preventDefault();
+        if (!event.repeat) acceptReviewed();
+        return;
+      }
       if (event.shiftKey && (key === "i" || key === "o")) {
         event.preventDefault();
         if (!event.repeat) (key === "i" ? markStart : markEnd)();
@@ -526,7 +592,8 @@ function BallLabeller({
           case "n": {
             event.preventDefault();
             if (!clip) return setMessage(START_HINT);
-            const next = nextUnlabelled(labelling, clip, frame);
+            if (!isTest && hasTracking && !review) return setMessage(awaitingProposals);
+            const next = nextUnlabelled(labelling, clip, frame, review?.suspectIndices);
             if (next === null) return setMessage("Every frame in this Label Clip is labelled");
             return goTo(next);
           }
@@ -583,13 +650,17 @@ function BallLabeller({
           focused={false}
           cameraView={segment ? "main" : null}
           overlay={
-            <BallOverlay
-              videoRef={videoRef}
-              proposal={clip ? (proposal ?? null) : null}
-              label={label ?? null}
-              path={clip ? pathAround(labelling, clip, frame) : []}
-              onPlace={(point) => labelFrame((l, m) => placePoint(l, frame, point, m), false)}
-            />
+            rect && (
+              <BallOverlay
+                rect={rect}
+                proposal={clip ? (proposal ?? null) : null}
+                label={label ?? null}
+                path={clip ? pathAround(labelling, clip, frame) : []}
+                trail={clip && review ? proposalTrailAround(review, clip, frame) : null}
+                suspect={!!clip && (review?.suspectIndices.has(frame - clip.start_frame) ?? false)}
+                onPlace={(point) => labelFrame((l, m) => placePoint(l, frame, point, m), false)}
+              />
+            )
           }
         />
         <Panel
@@ -619,6 +690,24 @@ function BallLabeller({
                 <p className="ball-pending">Clip start at {pendingStart}: ⇧O at its end</p>
               )}
             </section>
+            {clip && !isTest && (
+              <section className="ball-review" aria-labelledby="ball-review-heading">
+                <h3 id="ball-review-heading">Review proposals</h3>
+                <p className="ball-hint">
+                  {review
+                    ? `Watched ${watched}/${clipFrames(clip)} frames at ${MAX_WATCH_RATE}× or slower`
+                    : awaitingReview}
+                </p>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={!review || !watchComplete || testBusy}
+                  onClick={acceptReviewed}
+                >
+                  Accept reviewed frames (⇧A)
+                </button>
+              </section>
+            )}
             <section aria-labelledby="ball-clips-heading">
               <h3 id="ball-clips-heading">Label Clips</h3>
               {labelling.clips.length === 0 ? (
@@ -657,6 +746,11 @@ function BallLabeller({
                           title="Delete this Label Clip and its labels"
                           onClick={() => {
                             edit((current) => deleteClip(current, c.start_frame));
+                            setWatchPasses((passes) => {
+                              const next = new Map(passes);
+                              next.delete(clipKey(c));
+                              return next;
+                            });
                             setMessage(`Deleted Label Clip ${c.start_frame}–${c.end_frame}`);
                           }}
                         >
@@ -812,6 +906,46 @@ function pathAround(labelling: Labelling, clip: LabelClip, frame: number): PathP
   return runs;
 }
 
+interface TrailPoint {
+  frame: number;
+  point: LabelPoint;
+}
+
+interface ProposalTrail {
+  runs: TrailPoint[][];
+  suspects: TrailPoint[];
+}
+
+function proposalTrailAround(
+  { proposals, suspectIndices }: ProposalReview,
+  clip: LabelClip,
+  frame: number,
+): ProposalTrail {
+  const runs: TrailPoint[][] = [];
+  const suspects: TrailPoint[] = [];
+  let run: TrailPoint[] | null = null;
+  const first = Math.max(0, frame - clip.start_frame - PATH_FRAMES);
+  const last = Math.min(proposals.length - 1, frame - clip.start_frame + PATH_FRAMES);
+  for (let index = first; index <= last; index++) {
+    const proposalFrame = clip.start_frame + index;
+    const point = proposals[index]?.point;
+    if (point) {
+      if (run === null) {
+        run = [];
+        runs.push(run);
+      }
+      run.push({ frame: proposalFrame, point });
+    } else {
+      run = null;
+    }
+    if (suspectIndices.has(index)) {
+      const nearby = point ?? proposals[index - 1]?.point ?? proposals[index + 1]?.point;
+      if (nearby) suspects.push({ frame: proposalFrame, point: nearby });
+    }
+  }
+  return { runs, suspects };
+}
+
 function at(point: LabelPoint) {
   return { left: `${point.x * 100}%`, top: `${point.y * 100}%` };
 }
@@ -827,20 +961,22 @@ function pointText(point: LabelPoint): string {
  * hollow ones at filled frames; marked Keyframes are tagged C or B. A click places the ball.
  */
 function BallOverlay({
-  videoRef,
+  rect,
   proposal,
   label,
   path,
+  trail,
+  suspect,
   onPlace,
 }: {
-  videoRef: RefObject<HTMLVideoElement | null>;
+  rect: PictureRect;
   proposal: BallProposal | null;
   label: FrameLabel | null;
   path: PathPoint[][];
+  trail: ProposalTrail | null;
+  suspect: boolean;
   onPlace: (point: LabelPoint) => void;
 }) {
-  const rect = usePictureRect(videoRef);
-  if (!rect) return null;
   const px = (point: LabelPoint) => ({ x: point.x * rect.width, y: point.y * rect.height });
   const filled = label?.source === "interpolated";
   return (
@@ -855,7 +991,7 @@ function BallOverlay({
         });
       }}
     >
-      {path.length > 0 && (
+      {(path.length > 0 || trail) && (
         <svg
           className="ball-path"
           width={rect.width}
@@ -863,6 +999,13 @@ function BallOverlay({
           viewBox={`0 0 ${rect.width} ${rect.height}`}
           aria-hidden="true"
         >
+          {trail?.runs.map((run) => (
+            <polyline
+              className="ball-proposal-path"
+              key={run[0]?.frame}
+              points={run.map(({ point }) => `${px(point).x},${px(point).y}`).join(" ")}
+            />
+          ))}
           {path.map((run) => (
             <polyline
               key={run[0]?.frame}
@@ -887,6 +1030,20 @@ function BallOverlay({
               </g>
             );
           })}
+          {trail?.suspects.map((p) => {
+            const { x, y } = px(p.point);
+            return (
+              <rect
+                className="ball-suspect-marker"
+                key={p.frame}
+                x={x - 3}
+                y={y - 3}
+                width={6}
+                height={6}
+                transform={`rotate(45 ${x} ${y})`}
+              />
+            );
+          })}
         </svg>
       )}
       {proposal && (
@@ -900,6 +1057,7 @@ function BallOverlay({
         />
       )}
       {label?.state === "absent" && <output className="ball-absent">NO BALL</output>}
+      {suspect && <div className="ball-suspect">Suspect Frame</div>}
     </div>
   );
 }

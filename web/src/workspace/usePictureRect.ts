@@ -5,6 +5,8 @@ export interface PictureRect {
   top: number;
   width: number;
   height: number;
+  sourceWidth: number;
+  sourceHeight: number;
 }
 
 /** Where the picture sits inside the `<video>` box once letterboxed, kept current on resize. */
@@ -24,6 +26,8 @@ export function usePictureRect(videoRef: RefObject<HTMLVideoElement | null>): Pi
         top: video.offsetTop + (bh - height) / 2,
         width,
         height,
+        sourceWidth: vw,
+        sourceHeight: vh,
       });
     };
     measure();

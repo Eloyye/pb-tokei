@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   BallLabels,
+  BallProposal,
   BallProposals,
   HardCase,
   CloudBatchEstimate,
@@ -16,7 +17,7 @@ import type {
   TrackingSpanOut,
   TrackPlayersIn,
 } from "../api/client";
-import { timeToFrame } from "../lib/frames";
+import { FPS, timeToFrame } from "../lib/frames";
 import { setComputeBackend } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import { BallLabelPage } from "./BallLabelPage";
@@ -238,6 +239,147 @@ it("undoes a label and syncs the undo to the server", async () => {
   expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
     { frame: 10, label: { state: "absent", point: null, kind: "keyframe", mark: null } },
   ]);
+});
+
+it("requires slow playback of every frame before bulk accept, then saves and undoes one batch", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      clips: [
+        clipOut(10, 17, {
+          labels: [
+            {
+              frame: 15,
+              state: "occluded",
+              source: "changed",
+              point: null,
+              mark: null,
+              proposal: null,
+              proposal_model: "test-model",
+            },
+          ],
+        }),
+      ],
+    }),
+  );
+  const points: (BallProposal | null)[] = [
+    PROPOSAL,
+    PROPOSAL,
+    { ...PROPOSAL, confidence: 0.6 },
+    PROPOSAL,
+    null,
+    null,
+    null,
+    null,
+  ];
+  api.getBallProposals.mockResolvedValue({ start_frame: 10, end_frame: 17, proposals: points });
+  let onPresent: VideoFrameRequestCallback | undefined;
+  HTMLVideoElement.prototype.requestVideoFrameCallback = (callback) => {
+    onPresent = callback;
+    return 1;
+  };
+  const { container } = renderPage();
+  const video = await openVideo();
+  let paused = true;
+  Object.defineProperty(video, "paused", { get: () => paused });
+  const present = (frame: number) =>
+    act(() => onPresent?.(0, { mediaTime: frame / FPS } as VideoFrameCallbackMetadata));
+  const press = (key: string, shiftKey = false) => fireEvent.keyDown(video, { key, shiftKey });
+
+  fireEvent.click(await screen.findByRole("button", { name: /^10–17/ }));
+  await screen.findByText("Watched 0/8 frames at 0.5× or slower");
+  expect(container.querySelector(".ball-proposal-path")).toBeTruthy();
+  press("n");
+  expect(timeToFrame(video.currentTime)).toBe(12);
+  expect(screen.getByText("Suspect Frame")).toBeTruthy();
+  expect(container.querySelectorAll(".ball-suspect-marker")).toHaveLength(3);
+
+  for (let frame = 12; frame < 17; frame++) {
+    present(frame);
+    press("ArrowRight");
+  }
+  present(17);
+  press("A", true);
+  expect(screen.getByText(/Watch every frame at 0.5× or slower/)).toBeTruthy();
+  expect(api.putBallLabels).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: /^10–17/ }));
+  paused = false;
+  for (let frame = 10; frame <= 17; frame++) present(frame);
+  expect(screen.getByText("Watched 0/8 frames at 0.5× or slower")).toBeTruthy();
+
+  paused = true;
+  fireEvent.click(screen.getByRole("button", { name: /^10–17/ }));
+  press("[");
+  expect(video.playbackRate).toBe(0.5);
+  paused = false;
+  present(10);
+  present(11);
+  for (let frame = 13; frame <= 17; frame++) present(frame);
+  expect(screen.getByText("Watched 7/8 frames at 0.5× or slower")).toBeTruthy();
+  press("A", true);
+  expect(api.putBallLabels).not.toHaveBeenCalled();
+
+  paused = true;
+  fireEvent.click(screen.getByRole("button", { name: /^10–17/ }));
+  paused = false;
+  for (let frame = 10; frame <= 13; frame++) present(frame);
+  expect(screen.getByText("Watched 8/8 frames at 0.5× or slower")).toBeTruthy();
+
+  press("A", true);
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
+    ...[10, 11].map((frame) => ({
+      frame,
+      label: { kind: "bulk_accepted", mark: null, point: PROPOSAL.point, state: "visible" },
+    })),
+    ...[16, 17].map((frame) => ({
+      frame,
+      label: { kind: "bulk_accepted", mark: null, point: null, state: "absent" },
+    })),
+  ]);
+  expect(screen.getByRole("button", { name: /^10–17/ }).textContent).toContain("5/8");
+
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(2));
+  expect(api.putBallLabels).toHaveBeenLastCalledWith(
+    "match-ball",
+    [10, 11, 16, 17].map((frame) => ({ frame, label: null })),
+  );
+  expect(screen.getByRole("button", { name: /^10–17/ }).textContent).toContain("1/8");
+});
+
+it("refuses Shift+A on the test video without fetching or showing proposals", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ test_video: "this" }));
+  const { container } = renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  fireEvent.keyDown(window, { key: "A", shiftKey: true });
+
+  expect(await screen.findByText("Bulk accept is unavailable on the test video")).toBeTruthy();
+  expect(screen.getByText("Hidden on the test video")).toBeTruthy();
+  expect(container.querySelector(".ball-proposal-path")).toBeNull();
+  expect(api.getBallProposals).not.toHaveBeenCalled();
+  expect(api.putBallLabels).not.toHaveBeenCalled();
+});
+
+it("requires cached tracking before reviewing an existing Label Clip", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS }));
+  api.getPlayerTracking.mockResolvedValue(UNTRACKED);
+  api.getBallProposals.mockResolvedValue({
+    start_frame: 10,
+    end_frame: 12,
+    proposals: [null, null, null],
+  });
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("No detection");
+
+  fireEvent.keyDown(window, { key: "A", shiftKey: true });
+  expect(await screen.findAllByText(/Track the ball on this Play Segment first/)).toHaveLength(2);
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: /Accept reviewed frames/ });
+  expect(button.disabled).toBe(true);
+  expect(api.putBallLabels).not.toHaveBeenCalled();
 });
 
 it("marks a Label Clip with Shift+I and Shift+O and saves it", async () => {

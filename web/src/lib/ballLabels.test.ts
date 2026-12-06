@@ -4,6 +4,7 @@ import {
   accept,
   addClip,
   advance,
+  bulkAccept,
   clearLabel,
   deleteClip,
   type FrameLabel,
@@ -120,6 +121,43 @@ describe("labelling a frame", () => {
   });
 });
 
+describe("proposal review", () => {
+  const review = {
+    proposals: [PROPOSAL, PROPOSAL, null, null],
+    suspectIndices: new Set([0, 2]),
+  };
+
+  it("visits unlabelled suspects first, including after wrapping, then falls back", () => {
+    const before = withClip();
+    expect(nextUnlabelled(before, CLIP, 10, review.suspectIndices)).toBe(12);
+    expect(nextUnlabelled(before, CLIP, 12, review.suspectIndices)).toBe(10);
+
+    const fixed = markAbsent(markAbsent(before, 10, SEEN), 12, NOTHING);
+    expect(nextUnlabelled(fixed, CLIP, 10, review.suspectIndices)).toBe(11);
+  });
+
+  it("leaves suspects unlabelled and creates no edit for incomplete or already accepted proposals", () => {
+    const before = withClip();
+    expect(bulkAccept(before, CLIP, { ...review, proposals: [PROPOSAL] })).toBe(before);
+
+    const accepted = bulkAccept(before, CLIP, review);
+    expect([...accepted.labels.keys()]).toEqual([11, 13]);
+    expect(bulkAccept(accepted, CLIP, review)).toBe(accepted);
+  });
+
+  it("saves a bulk label as a confirmed Keyframe when A accepts the same point by hand", () => {
+    const accepted = bulkAccept(withClip(), CLIP, review);
+    const confirmed = accept(accepted, 11, SEEN);
+    expect(confirmed.labels.get(11)?.source).toBe("confirmed");
+    expect(syncPlan(accepted, confirmed).frames).toEqual([
+      {
+        frame: 11,
+        label: { state: "visible", point: PROPOSAL.point, kind: "keyframe", mark: null },
+      },
+    ]);
+  });
+});
+
 /** An exact parabola, as a ball in flight traces in image coordinates. */
 function parabolaX(t: number): number {
   return 0.1 + 0.01 * t;
@@ -130,6 +168,24 @@ function parabolaY(t: number): number {
 }
 
 describe("fill-in", () => {
+  it("keeps bulk-accepted labels when Keyframes fill the surrounding frames", () => {
+    const reviewed = bulkAccept(withClip(), CLIP, {
+      proposals: [null, PROPOSAL, null, null],
+      suspectIndices: new Set([0, 2, 3]),
+    });
+    const edited = place(reviewed, [
+      [10, 0.1, 0.2],
+      [13, 0.3, 0.4],
+    ]);
+    expect(edited.labels.get(11)).toEqual({
+      state: "visible",
+      point: PROPOSAL.point,
+      source: "bulk_accepted",
+      mark: null,
+    });
+    expect(filled(edited)).toEqual([12]);
+  });
+
   it("fills the frames between two Keyframes along a line", () => {
     const labelling = place(withClip(LONG), [
       [0, 0.1, 0.2],
