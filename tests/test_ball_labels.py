@@ -391,13 +391,16 @@ def _client(db: Path, tmp_path: Path) -> TestClient:
 
 
 def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -> None:
-    db, match_id, _sha256 = _labelling_match(tmp_path)
+    db, match_id, sha256 = _labelling_match(tmp_path)
     url = f"/api/matches/{match_id}/ball-labels"
+    split = split_of(sha256, LabelClip(2, 4), None).value
 
     with _client(db, tmp_path) as client:
         assert client.get(url).json() == {
             "segments": [{"start_frame": 0, "end_frame": 16, "ball_tracked": True}],
             "clips": [],
+            "test_video": "none",
+            "test_video_match": None,
         }
         proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 5})
         assert proposals.json()["proposals"] == [PROPOSED, None, PROPOSED, None]
@@ -407,20 +410,52 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
             assert refused.status_code == 422
             assert "Main View Play Segment" in refused.json()["detail"]
         added = client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
-        assert added.json() == {"start_frame": 2, "end_frame": 4, "finished": False, "labels": []}
+        assert added.json() == {
+            "start_frame": 2,
+            "end_frame": 4,
+            "finished": False,
+            "labels": [],
+            "tags": [],
+            "split": split,
+        }
         overlap = client.post(f"{url}/clips", json={"start_frame": 4, "end_frame": 6})
         assert overlap.status_code == 409
 
         saved = client.put(
             f"{url}/frames",
             json=[
-                {"frame": 2, "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}}},
+                {
+                    "frame": 2,
+                    "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}, "mark": "bounce"},
+                },
                 {"frame": 3, "label": {"state": "absent"}},
-                {"frame": 4, "label": {"state": "occluded", "point": {"x": 0.5, "y": 0.25}}},
+                {
+                    "frame": 4,
+                    "label": {
+                        "state": "occluded",
+                        "point": {"x": 0.5, "y": 0.25},
+                        "kind": "interpolated",
+                    },
+                },
             ],
         )
         assert saved.status_code == 204
         [clip] = client.get(url).json()["clips"]
+        marked_fill = client.put(
+            f"{url}/frames",
+            json=[
+                {
+                    "frame": 4,
+                    "label": {
+                        "state": "visible",
+                        "point": {"x": 0.5, "y": 0.25},
+                        "kind": "interpolated",
+                        "mark": "contact",
+                    },
+                }
+            ],
+        )
+        assert marked_fill.status_code == 422
 
         outside = client.put(f"{url}/frames", json=[{"frame": 9, "label": {"state": "absent"}}])
         no_point = client.put(f"{url}/frames", json=[{"frame": 2, "label": {"state": "visible"}}])
@@ -440,16 +475,30 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
                 "point": {"x": 0.5, "y": 0.25},
                 "source": "confirmed",
                 "proposal": PROPOSED,
+                "proposal_model": DEFAULT_BALL_MODEL_ID,
+                "mark": "bounce",
             },
-            {"frame": 3, "state": "absent", "point": None, "source": "confirmed", "proposal": None},
+            {
+                "frame": 3,
+                "state": "absent",
+                "point": None,
+                "source": "confirmed",
+                "proposal": None,
+                "proposal_model": DEFAULT_BALL_MODEL_ID,
+                "mark": None,
+            },
             {
                 "frame": 4,
                 "state": "occluded",
                 "point": {"x": 0.5, "y": 0.25},
-                "source": "changed",
+                "source": "interpolated",
                 "proposal": PROPOSED,
+                "proposal_model": DEFAULT_BALL_MODEL_ID,
+                "mark": None,
             },
         ],
+        "tags": [],
+        "split": split,
     }
     assert (db.parent / BALL_LABELS_FILE_NAME).is_file()
     assert not (db.parent / DEFAULT_CACHE_DIR_NAME / BALL_LABELS_FILE_NAME).exists()
@@ -507,6 +556,8 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
         ("POST", "/clips", {"start_frame": 0, "end_frame": 3}),
         ("DELETE", "/clips/0", None),
         ("PUT", "/frames", []),
+        ("PUT", "/test-video", {"test": True}),
+        ("PUT", "/clips/0/tags", {"tags": []}),
     ],
 )
 def test_every_ball_label_endpoint_refuses_a_gold_set_match(
@@ -522,6 +573,83 @@ def test_every_ball_label_endpoint_refuses_a_gold_set_match(
     assert flagged.json()["gold_set"] is True
     assert refused.status_code == 409
     assert "Gold Set" in refused.json()["detail"]
+
+
+def test_http_tags_a_clip(tmp_path: Path) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        tagged = client.put(f"{url}/clips/2/tags", json={"tags": ["serve", "fast"]})
+        missing = client.put(f"{url}/clips/3/tags", json={"tags": ["serve"]})
+        unknown = client.put(f"{url}/clips/2/tags", json={"tags": ["spin"]})
+        [clip] = client.get(url).json()["clips"]
+
+    assert tagged.json()["tags"] == ["fast", "serve"]
+    assert tagged.json()["split"] == split_of(sha256, LabelClip(2, 4), None)
+    assert missing.status_code == 404
+    assert unknown.status_code == 422
+    assert clip["tags"] == ["fast", "serve"]
+
+
+def test_the_test_video_hides_proposals_needs_no_tracking_and_holds_the_test_set(
+    tmp_path: Path,
+) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    other, _conv, other_sha256 = _add_match(db, "other", width=64, height=48)
+    url = f"/api/matches/{match_id}/ball-labels"
+    other_url = f"/api/matches/{other}/ball-labels"
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.add_clip(other_sha256, LabelClip(0, 1))
+        store.put_labels(other_sha256, {0: _keyframe(0, LabelState.ABSENT, None, None)})
+
+    with _client(db, tmp_path) as client:
+        flagged = client.put(f"{url}/test-video", json={"test": True})
+        proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 4})
+        shutil.rmtree(default_ball_cache_dir(db))
+        added = client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        saved = client.put(
+            f"{url}/frames",
+            json=[
+                {"frame": 2, "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}}},
+                {"frame": 3, "label": {"state": "absent"}},
+                {
+                    "frame": 4,
+                    "label": {
+                        "state": "visible",
+                        "point": {"x": 0.5, "y": 0.5},
+                        "kind": "interpolated",
+                    },
+                },
+            ],
+        )
+        [clip] = client.get(url).json()["clips"]
+        seen_elsewhere = client.get(other_url).json()
+        taken = client.put(f"{other_url}/test-video", json={"test": True})
+        cleared = client.put(f"{url}/test-video", json={"test": False})
+        with_proposals = client.put(f"{other_url}/test-video", json={"test": True})
+
+    assert flagged.status_code == 200
+    assert (flagged.json()["test_video"], flagged.json()["test_video_match"]) == ("this", None)
+    assert proposals.json()["proposals"] == [None, None, None]
+    assert added.status_code == 200
+    assert added.json()["split"] == "test"
+    assert saved.status_code == 204
+    assert clip["split"] == "test"
+    assert [
+        (label["source"], label["proposal"], label["proposal_model"]) for label in clip["labels"]
+    ] == [("changed", None, None), ("changed", None, None), ("interpolated", None, None)]
+    assert seen_elsewhere["test_video"] == "other"
+    assert (
+        seen_elsewhere["test_video_match"]
+        == "Alice One / Bob Two vs Cara Three / Dan Four (Test Open)"
+    )
+    assert taken.status_code == 409
+    assert seen_elsewhere["test_video_match"] in taken.json()["detail"]
+    assert cleared.json()["test_video"] == "none"
+    assert cleared.json()["clips"][0]["split"] == split_of(sha256, LabelClip(2, 4), None)
+    assert with_proposals.status_code == 409
+    assert "proposals" in with_proposals.json()["detail"]
 
 
 def test_labelling_needs_converted_video(tmp_path: Path) -> None:

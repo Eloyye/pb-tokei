@@ -2,13 +2,15 @@
 Segments, pre-filled with the cached `ball` Vision Task's points as proposals.
 
 Requests are parsed and checked here; `pb_tokei.ball_labels` stores what passes. A Match in the
-Gold Set is never labelled: it measures the system and must not train it.
+Gold Set is never labelled: it measures the system and must not train it. The test video shows no
+proposals and needs no ball tracking, so the test set stays neutral between ball models.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -17,15 +19,21 @@ from pydantic import BaseModel, Field
 from pb_tokei.ball_labels import (
     BallLabel,
     BallLabelStore,
+    BallMark,
+    ClipNotFoundError,
     ClipOverlapError,
+    HardCase,
     ImagePoint,
     LabelClip,
     LabelledClip,
-    LabelOutsideClipError,
     LabelSource,
     LabelState,
     Proposal,
+    Split,
+    TestVideoHasProposalsError,
+    TestVideoTakenError,
     keyframe_source,
+    split_of,
 )
 from pb_tokei.ball_tracking import BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
@@ -66,11 +74,21 @@ class BallProposalOut(BaseModel):
         )
 
 
+class LabelKind(StrEnum):
+    """A `keyframe` is placed by hand; an `interpolated` label is filled in between Keyframes."""
+
+    KEYFRAME = "keyframe"
+    INTERPOLATED = "interpolated"
+
+
 class BallLabelIn(BaseModel):
-    """`visible` needs a point, `occluded` may have an estimated one, `absent` has none."""
+    """`visible` needs a point, `occluded` may have an estimated one, `absent` has none. Only a
+    Keyframe that isn't absent may carry a `mark`; a filled-in label has a point."""
 
     state: LabelState
     point: LabelPointIO | None = None
+    kind: LabelKind = LabelKind.KEYFRAME
+    mark: BallMark | None = None
 
 
 class FrameLabelIn(BaseModel):
@@ -85,9 +103,14 @@ class BallLabelOut(BaseModel):
     state: LabelState
     point: LabelPointIO | None
     source: LabelSource = Field(
-        description="`confirmed` if the label is the proposal unchanged, else `changed`."
+        description="A Keyframe is `confirmed` if it is the proposal unchanged, else `changed`; "
+        "`interpolated` labels are filled in between Keyframes."
     )
     proposal: BallProposalOut | None = Field(description="The proposal when it was labelled.")
+    proposal_model: str | None = Field(
+        description="The ball model the label was made against; null on the test video."
+    )
+    mark: BallMark | None
 
     @classmethod
     def from_domain(cls, label: BallLabel) -> BallLabelOut:
@@ -100,6 +123,8 @@ class BallLabelOut(BaseModel):
             proposal=None
             if label.proposal is None
             else BallProposalOut.from_domain(label.proposal),
+            proposal_model=label.proposal_model,
+            mark=label.mark,
         )
 
 
@@ -115,15 +140,31 @@ class LabelClipOut(BaseModel):
     end_frame: int
     finished: bool = Field(description="Whether every frame in the clip has a label.")
     labels: list[BallLabelOut]
+    tags: list[HardCase] = Field(description="The clip's hard-case tags, sorted.")
+    split: Split = Field(description="`test` on the test video, else `val` or `train` by hash.")
 
     @classmethod
-    def from_domain(cls, labelled: LabelledClip) -> LabelClipOut:
+    def from_domain(cls, labelled: LabelledClip, split: Split) -> LabelClipOut:
         return cls(
             start_frame=labelled.clip.start_frame,
             end_frame=labelled.clip.end_frame,
             finished=labelled.finished,
             labels=[BallLabelOut.from_domain(label) for label in labelled.labels],
+            tags=sorted(labelled.tags),
+            split=split,
         )
+
+
+class LabelClipTagsIn(BaseModel):
+    """A Label Clip's hard-case tags, replacing the ones it has."""
+
+    tags: list[HardCase]
+
+
+class TestVideoIn(BaseModel):
+    """Whether this Match's video is the test video."""
+
+    test: bool
 
 
 class BallLabelSegmentOut(BaseModel):
@@ -134,9 +175,21 @@ class BallLabelSegmentOut(BaseModel):
     ball_tracked: bool = Field(description="Whether its ball points are cached as proposals.")
 
 
+class TestVideoState(StrEnum):
+    """Whether this Match's video is the test video, another video is, or none is."""
+
+    NONE = "none"
+    THIS = "this"
+    OTHER = "other"
+
+
 class BallLabelsOut(BaseModel):
     segments: list[BallLabelSegmentOut]
     clips: list[LabelClipOut]
+    test_video: TestVideoState
+    test_video_match: str | None = Field(
+        description="A Match using the test video when it is another video's, else null."
+    )
 
 
 class BallProposalsOut(BaseModel):
@@ -188,13 +241,27 @@ def ball_label_target(
 class BallLabelService:
     """Ball labels for the open Rally Log's Matches, with proposals from its ball cache."""
 
-    def __init__(self, labels_path: Path, cache: BallTrackingCache) -> None:
+    def __init__(
+        self,
+        labels_path: Path,
+        cache: BallTrackingCache,
+        match_name_of: Callable[[str], str | None] = lambda _video_sha256: None,
+    ) -> None:
+        """`match_name_of` names a Match using a video, to say which Match the test video is."""
         self._path = labels_path
         self._cache = cache
+        self._match_name_of = match_name_of
 
     def overview(self, target: BallLabelTarget) -> BallLabelsOut:
         with BallLabelStore.open(self._path) as store:
             clips = store.clips(target.video_sha256)
+            test_video = store.test_video()
+        if test_video is None:
+            state, other = TestVideoState.NONE, None
+        elif test_video == target.video_sha256:
+            state, other = TestVideoState.THIS, None
+        else:
+            state, other = TestVideoState.OTHER, self._match_name_of(test_video)
         return BallLabelsOut(
             segments=[
                 BallLabelSegmentOut(
@@ -204,7 +271,46 @@ class BallLabelService:
                 )
                 for s in target.segments
             ],
-            clips=[LabelClipOut.from_domain(clip) for clip in clips],
+            clips=[
+                LabelClipOut.from_domain(c, split_of(target.video_sha256, c.clip, test_video))
+                for c in clips
+            ],
+            test_video=state,
+            test_video_match=other,
+        )
+
+    def set_test_video(self, target: BallLabelTarget, test: bool) -> BallLabelsOut:
+        """Flags or unflags this Match's video as the test video. 409 when another video is
+        flagged or this one has labels made against the model's proposals."""
+        with BallLabelStore.open(self._path) as store:
+            try:
+                store.set_test_video(target.video_sha256, test)
+            except TestVideoTakenError as exc:
+                name = self._match_name_of(exc.video_sha256)
+                holder = "another video" if name is None else f"the video of {name}"
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"The test video is already {holder}: clear its Test video flag first",
+                ) from None
+            except TestVideoHasProposalsError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+        return self.overview(target)
+
+    def set_clip_tags(
+        self, target: BallLabelTarget, start_frame: int, body: LabelClipTagsIn
+    ) -> LabelClipOut:
+        """Replaces the hard-case tags of the Label Clip starting at `start_frame` (404 if none)."""
+        with BallLabelStore.open(self._path) as store:
+            try:
+                store.set_clip_tags(target.video_sha256, start_frame, body.tags)
+            except ClipNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from None
+            labelled = next(
+                c for c in store.clips(target.video_sha256) if c.clip.start_frame == start_frame
+            )
+            test_video = store.test_video()
+        return LabelClipOut.from_domain(
+            labelled, split_of(target.video_sha256, labelled.clip, test_video)
         )
 
     def proposals(
@@ -218,6 +324,14 @@ class BallLabelService:
                 detail=f"Ask for at most {MAX_LABEL_CLIP_FRAMES} frames of proposals at once",
             )
         segment = self._main_view_segment(target, start_frame, end_frame)
+        with BallLabelStore.open(self._path) as store:
+            hidden = store.test_video() == target.video_sha256
+        if hidden:
+            return BallProposalsOut(
+                start_frame=start_frame,
+                end_frame=end_frame,
+                proposals=[None] * (end_frame - start_frame + 1),
+            )
         proposals = self._proposals(target.video_sha256, segment)
         return BallProposalsOut(
             start_frame=start_frame,
@@ -240,21 +354,24 @@ class BallLabelService:
                 detail=f"A Label Clip is at most {MAX_LABEL_CLIP_FRAMES} frames long",
             )
         segment = self._main_view_segment(target, clip.start_frame, clip.end_frame)
-        self._tracked_proposals(target.video_sha256, segment)
         with BallLabelStore.open(self._path) as store:
+            test_video = store.test_video()
+            if test_video != target.video_sha256:
+                self._tracked_proposals(target.video_sha256, segment)
             try:
                 store.add_clip(target.video_sha256, clip)
             except ClipOverlapError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
             labelled = next(c for c in store.clips(target.video_sha256) if c.clip == clip)
-        return LabelClipOut.from_domain(labelled)
+        return LabelClipOut.from_domain(labelled, split_of(target.video_sha256, clip, test_video))
 
     def delete_clip(self, target: BallLabelTarget, start_frame: int) -> None:
         with BallLabelStore.open(self._path) as store:
             store.delete_clip(target.video_sha256, start_frame)
 
     def put_frames(self, target: BallLabelTarget, body: Sequence[FrameLabelIn]) -> None:
-        """Sets and clears frame labels in one write, recording each new label's proposal."""
+        """Sets and clears frame labels in one write, recording each new label's proposal and
+        model. On the test video labels record neither, and every Keyframe is `changed`."""
         frames = [item.frame for item in body]
         if len(set(frames)) != len(frames):
             raise HTTPException(status_code=422, detail="A frame is listed more than once")
@@ -276,25 +393,27 @@ class BallLabelService:
                 cached[segment] = self._tracked_proposals(target.video_sha256, segment)
             return cached[segment][frame - segment.start_frame]
 
-        model = self._cache.models[BALL]
-
-        def label_of(frame: int, body: BallLabelIn) -> BallLabel:
-            point = None if body.point is None else body.point.to_domain()
-            proposal = proposal_at(frame)
-            source = keyframe_source(body.state, point, proposal, model)
-            return BallLabel(frame, body.state, point, source, proposal, model)
-
-        try:
-            changes = {
-                item.frame: None if item.label is None else label_of(item.frame, item.label)
-                for item in body
-            }
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from None
         with BallLabelStore.open(self._path) as store:
+            consulted = store.test_video() != target.video_sha256
+            model = self._cache.models[BALL] if consulted else None
+
+            def label_of(frame: int, body: BallLabelIn) -> BallLabel:
+                point = None if body.point is None else body.point.to_domain()
+                proposal = proposal_at(frame) if consulted else None
+                source = (
+                    LabelSource.INTERPOLATED
+                    if body.kind is LabelKind.INTERPOLATED
+                    else keyframe_source(body.state, point, proposal, model)
+                )
+                return BallLabel(frame, body.state, point, source, proposal, model, body.mark)
+
             try:
+                changes = {
+                    item.frame: None if item.label is None else label_of(item.frame, item.label)
+                    for item in body
+                }
                 store.put_labels(target.video_sha256, changes)
-            except LabelOutsideClipError as exc:
+            except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from None
 
     def _main_view_segment(
