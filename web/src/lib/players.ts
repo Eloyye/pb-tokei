@@ -206,6 +206,12 @@ export function anchorKey(anchor: PlayerAnchor): string {
     : `${anchor.frame}:${anchor.player_id}`;
 }
 
+/** What an anchor is about, for lists and messages: its Player's name, or "Not a player". */
+export function anchorLabel(anchor: PlayerAnchor, players: readonly MatchPlayer[]): string {
+  if (anchor.player_id === null) return "Not a player";
+  return players.find((p) => p.id === anchor.player_id)?.name ?? "Player";
+}
+
 /** Orders anchors like the Rally Log: frame, then Player (`ignore` anchors last), then point. */
 function compareAnchors(a: PlayerAnchor, b: PlayerAnchor): number {
   return (
@@ -245,18 +251,17 @@ export function deletePlayerAnchor(
   anchors: PlayerAnchor[],
   teamEnds: TeamEnd[],
   anchor: PlayerAnchor,
-  playerName?: string,
+  players: readonly MatchPlayer[],
 ): PlayerEdit {
   const key = anchorKey(anchor);
   const nextAnchors = anchors.filter((a) => anchorKey(a) !== key);
   if (nextAnchors.length === anchors.length) {
     return { anchors, teamEnds, message: "Anchor already removed" };
   }
-  const label = anchor.player_id === null ? "not-a-player" : (playerName ?? "Player");
   return {
     anchors: nextAnchors,
     teamEnds,
-    message: `Removed ${label} anchor on frame ${anchor.frame}`,
+    message: `Removed ${anchorLabel(anchor, players)} anchor on frame ${anchor.frame}`,
   };
 }
 

@@ -168,7 +168,12 @@ describe("players helpers", () => {
       { effective_from_frame: 600, near_team_id: "team-b" },
     ]);
 
-    const removed = deletePlayerAnchor(flipped.anchors, flipped.teamEnds, first.anchors[0]!);
+    const removed = deletePlayerAnchor(
+      flipped.anchors,
+      flipped.teamEnds,
+      first.anchors[0]!,
+      MATCH.players,
+    );
     expect(removed.anchors).toHaveLength(1);
     const removedEnd = deleteTeamEnd(removed.anchors, removed.teamEnds, 600);
     expect(removedEnd.teamEnds).toHaveLength(1);
@@ -188,8 +193,8 @@ describe("players helpers", () => {
     ]);
     expect(hideDetection(right.anchors, ends, 90, { x: 0.8, y: 0.5 }).anchors).toBe(right.anchors);
 
-    const shown = deletePlayerAnchor(right.anchors, ends, right.anchors[2]!);
-    expect(shown.message).toBe("Removed not-a-player anchor on frame 90");
+    const shown = deletePlayerAnchor(right.anchors, ends, right.anchors[2]!, MATCH.players);
+    expect(shown.message).toBe("Removed Not a player anchor on frame 90");
     expect(shown.anchors).toEqual(left.anchors);
     // Player helpers skip ignore anchors: the anchored Player still counts, the rest are free.
     expect(

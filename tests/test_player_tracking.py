@@ -582,7 +582,10 @@ def test_piecewise_anchor_override_and_manual_position_anchor() -> None:
     assert p36.anchor_kind is AnchorKind.POSITION
 
 
-def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end() -> None:
+@pytest.mark.parametrize("ignore_frame", [0, 16])
+def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
+    ignore_frame: int,
+) -> None:
     _, _, _, roster = _make_roster()
     a1 = roster.team_a_players[0].id
     h = fit_landmarks(MAIN.clicks())
@@ -605,7 +608,6 @@ def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
     img_a1 = h.to_image(CourtPoint(-5.0, -10.0))
     img_judge = h.to_image(judge)
     assert img_a1 is not None and img_judge is not None
-    ignore_frame = 16
     anchors = [
         PlayerAnchor(0, a1, AnchorKind.IDENTITY, img_a1.x, max(0.0, img_a1.y - 0.05)),
         PlayerAnchor(ignore_frame, None, AnchorKind.IGNORE, img_judge.x, img_judge.y - 0.05),
@@ -643,7 +645,15 @@ def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
         assert a1_at.value is not None and a1_at.value.x == pytest.approx(-5.0, abs=0.2)
 
     # Deleting the ignore anchor brings the box back.
-    assert judge_shown(solve(anchors[:1]), 30)
+    without = solve(anchors[:1])
+    assert judge_shown(without, 30)
+
+    # An ignore anchor on empty court hides nothing.
+    empty = PlayerAnchor(ignore_frame, None, AnchorKind.IGNORE, 0.02, 0.02)
+    missed = solve([anchors[0], empty])
+    for f in range(0, 41):
+        assert missed.frame_state(f).detections == without.frame_state(f).detections, f
+        assert positions_at(missed, f) == positions_at(without, f), f
 
 
 def test_layer2_cache_key_follows_ignore_anchors_not_their_order() -> None:

@@ -656,6 +656,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     image_x DOUBLE NOT NULL CHECK (image_x BETWEEN 0 AND 1),
     image_y DOUBLE NOT NULL CHECK (image_y BETWEEN 0 AND 1),
     CHECK ((kind = 'ignore') = (player_id IS NULL)),
+    -- NULLs are distinct here, so `check_player_anchors` keeps ignore anchors unique.
     UNIQUE (match_id, frame, player_id)
 )"""
 

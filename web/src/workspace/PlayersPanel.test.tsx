@@ -305,7 +305,7 @@ describe("PlayersPanel", () => {
     fireEvent.click(ignoreRow);
     expect(onSeek).toHaveBeenLastCalledWith(140);
     fireEvent.click(
-      screen.getByRole("button", { name: "Delete not-a-player anchor on frame 140" }),
+      screen.getByRole("button", { name: "Delete Not a player anchor on frame 140" }),
     );
     expect(onDeleteAnchor).toHaveBeenLastCalledWith(anchors[1]);
     fireEvent.click(screen.getByRole("button", { name: /Delete end change from frame 0/i }));

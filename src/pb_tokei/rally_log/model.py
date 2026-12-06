@@ -967,18 +967,23 @@ class PlayerAnchor:
         return ImagePoint(self.image_x, self.image_y)
 
 
+def anchor_identity(anchor: PlayerAnchor) -> tuple[int, PlayerId] | tuple[int, float, float]:
+    """What makes an anchor unique in a Match: its frame and Player, or for an `ignore` anchor
+    (no Player) its frame and point. `anchorKey` in `web/src/lib/players.ts` mirrors this."""
+    if anchor.player_id is None:
+        return (anchor.frame, anchor.image_x, anchor.image_y)
+    return (anchor.frame, anchor.player_id)
+
+
 def check_player_anchors(anchors: Iterable[PlayerAnchor]) -> None:
     """Raises ValueError if two anchors on one frame target the same Player or ignore one point."""
-    seen: set[tuple[int, PlayerId | None, float, float]] = set()
+    seen: set[tuple[int, PlayerId] | tuple[int, float, float]] = set()
     for anchor in anchors:
-        if anchor.player_id is None:
-            key = (anchor.frame, None, anchor.image_x, anchor.image_y)
-            message = f"two ignore anchors at one point on frame {anchor.frame}"
-        else:
-            key = (anchor.frame, anchor.player_id, 0.0, 0.0)
-            message = f"two anchors for Player {anchor.player_id} on frame {anchor.frame}"
+        key = anchor_identity(anchor)
         if key in seen:
-            raise ValueError(message)
+            if anchor.player_id is None:
+                raise ValueError(f"two ignore anchors at one point on frame {anchor.frame}")
+            raise ValueError(f"two anchors for Player {anchor.player_id} on frame {anchor.frame}")
         seen.add(key)
 
 

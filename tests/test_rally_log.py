@@ -204,6 +204,7 @@ def small_match() -> Match:
         calibrations=(MAIN_CALIBRATION, Calibration(CameraView.SIDELINE, 880, 900)),
         player_anchors=(
             PlayerAnchor(120, P1.id, AnchorKind.IDENTITY, 0.35, 0.78),
+            PlayerAnchor(150, None, AnchorKind.IGNORE, 0.9, 0.5),
             PlayerAnchor(178, P4.id, AnchorKind.POSITION, 0.62, 0.31),
         ),
         team_ends=(TeamEnd(0, SERVERS.id), TeamEnd(900, RECEIVERS.id)),

@@ -13,6 +13,7 @@ import type {
 import type { Point } from "../lib/calibrations";
 import {
   anchorKey,
+  anchorLabel,
   nearTeamKeyFor,
   playerInitialsMap,
   settledLabel,
@@ -75,7 +76,6 @@ export function PlayersPanel({
   // JSX below into one cache block, so every frame rebuilds all of it.
   const initials = useMemo(() => playerInitialsMap(match.players), [match.players]);
   // Not memoized: the compiler already caches this one on match.players.
-  const playerById = new Map(match.players.map((p) => [p.id, p]));
   // Kept for the same reason as initials.
   const trackedById = useMemo(
     () => new Map((frameData?.players ?? []).map((p) => [p.player_id, p])),
@@ -214,11 +214,7 @@ export function PlayersPanel({
         ) : (
           <ul>
             {anchors.map((a) => {
-              const player = a.player_id === null ? undefined : playerById.get(a.player_id);
-              const label =
-                a.player_id === null ? "Not a player" : (player?.name ?? a.player_id.slice(0, 8));
-              const deleteLabel =
-                a.player_id === null ? "not-a-player" : (player?.name ?? "Player");
+              const label = anchorLabel(a, match.players);
               return (
                 <li key={anchorKey(a)}>
                   <button
@@ -234,7 +230,7 @@ export function PlayersPanel({
                   <button
                     type="button"
                     className="icon-button"
-                    aria-label={`Delete ${deleteLabel} anchor on frame ${a.frame}`}
+                    aria-label={`Delete ${label} anchor on frame ${a.frame}`}
                     title="Delete this anchor"
                     onClick={() => onDeleteAnchor(a)}
                   >

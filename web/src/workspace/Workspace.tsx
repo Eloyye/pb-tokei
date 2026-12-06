@@ -587,12 +587,10 @@ export function Workspace({
     if (!calibrating) setAnnotateSelectedPlayerId(null);
   };
 
-  const removePlayerAnchor = (anchor: PlayerAnchor) => {
-    const name = match.players.find((p) => p.id === anchor.player_id)?.name;
+  const removePlayerAnchor = (anchor: PlayerAnchor) =>
     recording.editPlayers((curAnchors, curEnds) =>
-      deletePlayerAnchor(curAnchors, curEnds, anchor, name),
+      deletePlayerAnchor(curAnchors, curEnds, anchor, match.players),
     );
-  };
 
   const hidePlayerDetection = (detectionFrame: number, point: Point) =>
     recording.editPlayers((curAnchors, curEnds) =>
