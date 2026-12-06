@@ -28,6 +28,8 @@ const api = vi.hoisted(() => ({
   putBallLabels: vi.fn<(id: string, frames: FrameLabelIn[]) => Promise<void>>(),
   addLabelClip: vi.fn<(id: string, clip: LabelClipIn) => Promise<LabelClipOut>>(),
   deleteLabelClip: vi.fn<(id: string, startFrame: number) => Promise<void>>(),
+  resizeLabelClip:
+    vi.fn<(id: string, startFrame: number, clip: LabelClipIn) => Promise<LabelClipOut>>(),
   setLabelClipTags:
     vi.fn<(id: string, startFrame: number, tags: HardCase[]) => Promise<LabelClipOut>>(),
   setBallTestVideo: vi.fn<(id: string, test: boolean) => Promise<BallLabels>>(),
@@ -193,6 +195,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("accepts the proposal with A, saves it, and moves to the next frame", async () => {
@@ -422,7 +425,7 @@ it("refuses a Label Clip on an untracked Play Segment and points at Track ball",
 
   expect(
     await screen.findByText(
-      "Track the ball on this Play Segment first: Track ball on its row in Main View Play Segments",
+      "Track the ball on this Play Segment first: Track ball on its bar in the timeline",
     ),
   ).toBeTruthy();
   fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
@@ -431,7 +434,7 @@ it("refuses a Label Clip on an untracked Play Segment and points at Track ball",
   expect(api.trackPlayers).not.toHaveBeenCalled();
 });
 
-it("tracks one Play Segment's ball from its row and takes Label Clips once it is done", async () => {
+it("tracks one Play Segment's ball from its timeline bar and takes Label Clips once it is done", async () => {
   api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS, clips: [] }));
   api.getPlayerTracking.mockResolvedValue(UNTRACKED);
   const queued = ballTracking({ tracked: false, status: "queued", item_id: "ball-1" });
@@ -439,20 +442,20 @@ it("tracks one Play Segment's ball from its row and takes Label Clips once it is
   api.addLabelClip.mockResolvedValue(clipOut(0, 0));
   renderPage();
   await openVideo();
-  const segments = within(screen.getByRole("region", { name: "Main View Play Segments" }));
-
-  fireEvent.click(await segments.findByRole("button", { name: "Track ball (0–600)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Track ball (0–600)" }));
 
   expect(api.trackPlayers).toHaveBeenCalledExactlyOnceWith("match-ball", {
     task_kind: "ball",
     segments: [SEGMENT],
     backend: "local",
   });
-  expect(await segments.findByText("Queued")).toBeTruthy();
-  expect(segments.queryByRole("button", { name: /Track ball/ })).toBeNull();
+  expect(await screen.findByTitle(/^Main View Play Segment 0–600: Queued/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Track ball/ })).toBeNull();
 
   api.getPlayerTracking.mockResolvedValue(ballTracking({}));
-  expect(await segments.findByText("Ball tracked", {}, { timeout: 3000 })).toBeTruthy();
+  expect(
+    await screen.findByTitle(/^Main View Play Segment 0–600: Ball tracked/, {}, { timeout: 3000 }),
+  ).toBeTruthy();
   fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
   fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
   await waitFor(() =>
@@ -570,7 +573,7 @@ it("flags the test video, hides proposals and takes clips on untracked Play Segm
       test_video: "this",
     }),
   );
-  api.addLabelClip.mockResolvedValue(clipOut(0, 0, { split: "test" }));
+  api.addLabelClip.mockResolvedValue(clipOut(9, 9, { split: "test" }));
   renderPage();
   await openVideo();
   expect((await screen.findByRole("button", { name: /^10–12/ })).textContent).toContain("train");
@@ -597,11 +600,11 @@ it("flags the test video, hides proposals and takes clips on untracked Play Segm
   expect(await screen.findByText("Changed")).toBeTruthy();
   expect(api.getBallProposals).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole("button", { name: /^0–600/ }));
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
   fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
   fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
   await waitFor(() =>
-    expect(api.addLabelClip).toHaveBeenCalledWith("match-ball", { start_frame: 0, end_frame: 0 }),
+    expect(api.addLabelClip).toHaveBeenCalledWith("match-ball", { start_frame: 9, end_frame: 9 }),
   );
 });
 
@@ -633,4 +636,137 @@ it("disables the test video flag when another Match's video holds it", async () 
 
   expect(flag.disabled).toBe(true);
   expect(screen.getByText("Test video is Ann / Bo vs Cy / Di (Open)")).toBeTruthy();
+});
+
+const PX_PER_FRAME = 10;
+
+/** Where frame `frame` is on the timeline, laid out `PX_PER_FRAME` from x = 0. */
+function x(frame: number): number {
+  return frame * PX_PER_FRAME;
+}
+
+/** Lays the timeline out `PX_PER_FRAME` from x = 0 over the 20 s video. */
+async function timelineLanes() {
+  const ruler = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>(".ruler");
+    if (!found) throw new Error("no timeline yet");
+    return found;
+  });
+  vi.spyOn(ruler, "getBoundingClientRect").mockReturnValue(
+    DOMRect.fromRect({ x: 0, width: x(20 * FPS), height: 22 }),
+  );
+  return { clips: document.querySelector<HTMLElement>(".lane.ball-clips")! };
+}
+
+/** Answers the page's confirms with `answers` in turn. */
+function stubConfirm(...answers: boolean[]) {
+  const confirm = vi.fn<(message: string) => boolean>();
+  for (const answer of answers) confirm.mockReturnValueOnce(answer);
+  vi.stubGlobal("confirm", confirm);
+  return confirm;
+}
+
+function drag(element: HTMLElement, from: number, to: number) {
+  fireEvent.pointerDown(element, { pointerId: 1, button: 0, clientX: from });
+  fireEvent.pointerMove(element, { pointerId: 1, clientX: to });
+  fireEvent.pointerUp(element, { pointerId: 1, clientX: to });
+}
+
+function handle(name: RegExp, edge: "start" | "end"): HTMLElement {
+  return screen.getByRole("button", { name }).querySelector<HTMLElement>(`.seg-handle.${edge}`)!;
+}
+
+it("draws a Label Clip by dragging over a Play Segment on the timeline and resizes it by an edge", async () => {
+  api.addLabelClip.mockResolvedValue(clipOut(100, 150));
+  api.resizeLabelClip.mockResolvedValue(clipOut(100, 120));
+  const confirm = stubConfirm(true);
+  renderPage();
+  await openVideo();
+  await screen.findByRole("button", { name: /^10–12/ });
+  const lanes = await timelineLanes();
+
+  drag(lanes.clips, x(100.5), x(150.5));
+
+  await waitFor(() =>
+    expect(api.addLabelClip).toHaveBeenCalledWith("match-ball", {
+      start_frame: 100,
+      end_frame: 150,
+    }),
+  );
+  drag(handle(/^Label Clip 100–150/, "end"), x(151), x(120.5));
+
+  await waitFor(() =>
+    expect(api.resizeLabelClip).toHaveBeenCalledWith("match-ball", 100, {
+      start_frame: 100,
+      end_frame: 120,
+    }),
+  );
+  expect(screen.getByRole("button", { name: /^100–120/ }).textContent).toContain("0/21");
+  expect(confirm).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "Main View Play Segments" })).toBeNull();
+  expect(screen.queryByText("Main View Play Segments")).toBeNull();
+});
+
+/** The clip 10–12 with frame 10 labelled absent. */
+const LABELLED_CLIP = clipOut(10, 12, {
+  labels: [
+    {
+      frame: 10,
+      state: "absent",
+      point: null,
+      source: "confirmed",
+      proposal: null,
+      proposal_model: "m",
+      mark: null,
+    },
+  ],
+});
+
+it("seeks to a clip's first unlabelled frame, asks before a resize deletes labels, and reports the new split", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ clips: [LABELLED_CLIP] }));
+  api.resizeLabelClip.mockResolvedValue(clipOut(11, 12, { split: "val" }));
+  const confirm = stubConfirm(false, true);
+  renderPage();
+  const video = await openVideo();
+  await screen.findByRole("button", { name: /^10–12/ });
+  await timelineLanes();
+  const bar = screen.getByRole("button", { name: /^Label Clip 10–12/ });
+  fireEvent.pointerDown(bar, { pointerId: 1, button: 0, clientX: x(12) });
+  fireEvent.pointerUp(bar, { pointerId: 1, clientX: x(12) });
+  // A click goes to the clip's first unlabelled frame.
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(11));
+
+  drag(handle(/^Label Clip 10–12/, "start"), x(10), x(11.5));
+  expect(confirm).toHaveBeenLastCalledWith(
+    "Resize Label Clip 10–12 to 11–12? Its 1 label outside the new range will be deleted.",
+  );
+  expect(screen.getByRole("button", { name: /^10–12/ })).toBeTruthy();
+
+  drag(handle(/^Label Clip 10–12/, "start"), x(10), x(11.5));
+
+  await waitFor(() =>
+    expect(api.resizeLabelClip).toHaveBeenCalledWith("match-ball", 10, {
+      start_frame: 11,
+      end_frame: 12,
+    }),
+  );
+  expect(await screen.findByText("Label Clip 11–12 now val (was train)")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^11–12/ }).textContent).toContain("0/2");
+  expect(api.putBallLabels).not.toHaveBeenCalled();
+});
+
+it("deletes the playhead's Label Clip with Shift+Backspace after confirming its labels", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ clips: [LABELLED_CLIP] }));
+  api.deleteLabelClip.mockResolvedValue();
+  const confirm = stubConfirm(true);
+  renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(10));
+
+  fireEvent.keyDown(window, { key: "Backspace", shiftKey: true });
+
+  expect(confirm).toHaveBeenCalledWith("Delete Label Clip 10–12 and its 1 label?");
+  await waitFor(() => expect(api.deleteLabelClip).toHaveBeenCalledWith("match-ball", 10));
+  expect(screen.queryByRole("button", { name: /^10–12/ })).toBeNull();
 });
