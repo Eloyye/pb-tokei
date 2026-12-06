@@ -38,6 +38,7 @@ from pb_tokei.rally_log import (
     RallyLog,
     SourceVideo,
 )
+from pb_tokei.rally_log.schema import SCHEMA_FINGERPRINT
 from pb_tokei.roster import match_write_lock, parse_roster, set_up_match
 from pb_tokei.state import read_last_rally_log
 from pb_tokei.vision_tasks.player_layer1 import SegmentDetections, encode_payload
@@ -2806,15 +2807,19 @@ def test_rule_flags_persist_and_clear_only_when_their_evidence_changes(
     alternation = "1:1:shot-1:team_alternation"
     shooter = shot["hitter_id"]["value"]
     position = shot["positions"][shooter]["position"]
-    evidence_path = f"0/rallies/0/entries/0/positions/{shooter}/position"
+    evidence_path = f"games/0/rallies/0/entries/0/positions/{shooter}/position"
     assert client.put(shot_url, json=[game]).status_code == 200
     assert client.get(flags_url).json() == []
+    with duckdb.connect(str(db), read_only=True) as migrated:
+        assert migrated.execute("SELECT schema_fingerprint FROM schema_stamp").fetchall() == [
+            (SCHEMA_FINGERPRINT,)
+        ]
 
     body = {"note": "  Foot outside the kitchen  ", "evidence": {evidence_path: position}}
     assert client.put(f"{flags_url}/{volley}", json=body).status_code == 204
     alternate = {
         "note": None,
-        "evidence": {"0/rallies/0/serving_team_id": rally["serving_team_id"]},
+        "evidence": {"games/0/rallies/0/serving_team_id": rally["serving_team_id"]},
     }
     assert client.put(f"{flags_url}/{alternation}", json=alternate).status_code == 204
     assert client.put(f"{flags_url}/{volley}", json={**body, "note": "one\ntwo"}).status_code == 422
@@ -2837,6 +2842,92 @@ def test_rule_flags_persist_and_clear_only_when_their_evidence_changes(
     assert [flag["key"] for flag in client.get(flags_url).json()] == [alternation]
     assert client.delete(f"{flags_url}/{alternation}").status_code == 204
     assert client.get(flags_url).json() == []
+
+
+def test_match_team_order_change_clears_only_roster_dependent_rule_flags(
+    client: TestClient, db: Path
+) -> None:
+    match_id = add_match(db)
+    game = a_game(db, match_id)
+    games_url = f"/api/matches/{match_id}/games"
+    flags_url = f"/api/matches/{match_id}/rule-check-flags"
+    assert client.put(games_url, json=[game]).status_code == 200
+    with RallyLog.open(db) as log:
+        setup = log.get_match_setup(match_id)
+
+    team_flag = "1:1:rally:server_wrong_team"
+    frame_flag = "1:1:rally:rally_straddles_game"
+    team_evidence = {"team_a_id": str(setup.team_a_id), "team_b_id": str(setup.team_b_id)}
+    assert (
+        client.put(f"{flags_url}/{team_flag}", json={"evidence": team_evidence}).status_code == 204
+    )
+    assert (
+        client.put(
+            f"{flags_url}/{frame_flag}",
+            json={"evidence": {"games/0/start_frame": game["start_frame"]}},
+        ).status_code
+        == 204
+    )
+
+    with edit_log(db) as log:
+        log.update_match_setup(
+            match_id,
+            date=setup.date,
+            tournament_id=setup.tournament.id,
+            team_a_id=setup.team_b_id,
+            team_b_id=setup.team_a_id,
+            franchise_match_id=None,
+        )
+    assert [flag["key"] for flag in client.get(flags_url).json()] == [frame_flag]
+    assert (
+        client.put(f"{flags_url}/{team_flag}", json={"evidence": team_evidence}).status_code == 409
+    )
+
+
+def test_rule_flag_rejects_overlong_key_evidence_path_or_value(
+    client: TestClient, db: Path
+) -> None:
+    match_id = add_match(db)
+    flags_url = f"/api/matches/{match_id}/rule-check-flags"
+    evidence = {"evidence": {"games/length": 0}}
+    assert client.put(f"{flags_url}/{'x' * 129}", json=evidence).status_code == 422
+    assert client.delete(f"{flags_url}/{'x' * 129}").status_code == 422
+    assert (
+        client.put(
+            f"{flags_url}/1:1:rally:game_without_bounds", json={"evidence": {"x" * 257: None}}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            f"{flags_url}/1:1:rally:game_without_bounds",
+            json={"evidence": {"games/length": "x" * 1024}},
+        ).status_code
+        == 422
+    )
+    assert client.get(flags_url).json() == []
+
+
+def test_rule_flag_caps_preserve_existing_flag_updates(client: TestClient, db: Path) -> None:
+    match_id = add_match(db)
+    flags_url = f"/api/matches/{match_id}/rule-check-flags"
+    oversized = {"evidence": {f"extra-{index}": None for index in range(256)}}
+    assert client.put(f"{flags_url}/new", json=oversized).status_code == 422
+
+    body = {"evidence": {"games/length": 0}}
+    assert client.put(f"{flags_url}/existing", json=body).status_code == 204
+    with duckdb.connect(str(db)) as log:
+        log.execute(
+            "INSERT INTO rule_check_flags "
+            "SELECT ?, 'example-' || range, NULL, ?::JSON FROM range(1024)",
+            [match_id, json.dumps(body["evidence"])],
+        )
+    assert client.put(f"{flags_url}/new", json=body).status_code == 422
+    update = client.put(f"{flags_url}/existing", json={**body, "note": "updated"})
+    assert update.status_code == 204
+    flags = {flag["key"]: flag["note"] for flag in client.get(flags_url).json()}
+    assert flags["existing"] == "updated"
+    assert "new" not in flags
 
 
 def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:

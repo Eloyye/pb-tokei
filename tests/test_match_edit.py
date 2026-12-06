@@ -210,7 +210,7 @@ def _populate_full_match(db: Path, match_id: MatchId) -> dict[str, Any]:
             RuleCheckFlag(
                 key="1:1:shot-2:missing_landing",
                 note=None,
-                evidence={"0/rallies/0/entries/1/landing/value": None},
+                evidence={"games/0/rallies/0/entries/1/landing/value": None},
             ),
         )
         log.replace_play_segments(

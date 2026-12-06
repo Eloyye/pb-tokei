@@ -414,7 +414,9 @@ export function Workspace({
   // Kept for the same reason as games: the compiler would rerun checkMatch on every frame.
   const ruleIssues = useMemo(
     () =>
-      showRuleChecks ? attachRuleCheckFlags(games, checkMatch(games, roster), ruleFlags ?? []) : [],
+      showRuleChecks
+        ? attachRuleCheckFlags(games, roster, checkMatch(games, roster), ruleFlags ?? [])
+        : [],
     [showRuleChecks, games, roster, ruleFlags],
   );
   const issueCounts = countIssues(ruleIssues);
@@ -423,7 +425,7 @@ export function Workspace({
     await recording.settleGameSaves();
     if (getTabRallyLog() !== log) return;
     if (note === null) await deleteRuleCheckFlag(match.id, ruleCheckFlagKey(games, issue));
-    else await setRuleCheckFlag(match.id, ruleCheckFlag(games, issue, note || null));
+    else await setRuleCheckFlag(match.id, ruleCheckFlag(games, roster, issue, note || null));
     await queryClient.invalidateQueries({ queryKey: ruleFlagsKey, exact: true });
   };
 

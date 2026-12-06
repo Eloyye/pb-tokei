@@ -1,6 +1,31 @@
 import type { Game, RuleCheckFlag } from "../api/client";
-import { adjustmentsOf, isShot, letsOf } from "./rallyLog";
-import { isAdjustmentIssue, type RuleIssue } from "./ruleChecks";
+import { adjustmentsOf, isShot, letsOf, type Roster } from "./rallyLog";
+import { isAdjustmentIssue, type RuleIssue, type RuleIssueCode } from "./ruleChecks";
+
+const TEAM_DEPENDENT_CHECKS = new Set<RuleIssueCode>([
+  "team_alternation",
+  "serve_hitter_mismatch",
+  "return_hitter_mismatch",
+  "error_winner_mismatch",
+  "service_fault_shot_number",
+  "server_wrong_team",
+  "returner_wrong_team",
+  "official_scoreboard_mismatch",
+  "winner_official_mismatch",
+  "winner_scoreboard_mismatch",
+  "score_sequence",
+  "serving_team_sequence",
+  "server_turn_sequence",
+  "returner_turn_sequence",
+  "server_parity",
+  "returner_parity",
+  "score_backwards",
+  "score_jump",
+]);
+
+function evidenceSnapshot(games: readonly Game[], roster: Roster) {
+  return { games, team_a_id: roster.teamA, team_b_id: roster.teamB };
+}
 
 export function ruleCheckFlagKey(games: readonly Game[], issue: RuleIssue): string {
   const prefix = `${issue.gameNumber}:${issue.rallyNumber}`;
@@ -191,29 +216,49 @@ function inputs(games: readonly Game[], issue: RuleIssue): string[] {
   }
 }
 
-function valueAt(games: readonly Game[], path: string): unknown {
-  let value: unknown = games;
+// Evidence paths follow the Rally Log contract in rally_log/rule_check_flags.py.
+function valueAt(snapshot: unknown, path: string): unknown {
+  let value = snapshot;
   for (const part of path.split("/")) {
     if (typeof value !== "object" || value === null || !Object.hasOwn(value, part)) return null;
+    if (Array.isArray(value) && part !== "length" && !/^(0|[1-9][0-9]{0,9})$/.test(part)) {
+      return null;
+    }
     value = (value as Record<string, unknown>)[part];
   }
   return value ?? null;
 }
 
-export function evidenceMatches(
-  games: readonly Game[],
-  evidence: RuleCheckFlag["evidence"],
-): boolean {
-  return Object.entries(evidence).every(
-    ([path, expected]) => JSON.stringify(valueAt(games, path)) === JSON.stringify(expected),
+function sameEvidenceValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => sameEvidenceValue(value, right[index]))
+    );
+  }
+  if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) {
+    return false;
+  }
+  const entries = Object.entries(left);
+  const other = right as Record<string, unknown>;
+  return (
+    entries.length === Object.keys(other).length &&
+    entries.every(
+      ([key, value]) => Object.hasOwn(other, key) && sameEvidenceValue(value, other[key]),
+    )
   );
 }
 
-export function ruleCheckFlag(
-  games: readonly Game[],
-  issue: RuleIssue,
-  note: string | null,
-): RuleCheckFlag {
+export function evidenceMatches(snapshot: unknown, evidence: RuleCheckFlag["evidence"]): boolean {
+  return Object.entries(evidence).every(([path, expected]) =>
+    sameEvidenceValue(valueAt(snapshot, path), expected),
+  );
+}
+
+function evidencePaths(games: readonly Game[], issue: RuleIssue): string[] {
   const { gameIndex, rallyIndex, entryIndex } = issue;
   const base = `${gameIndex}/rallies/${rallyIndex}`;
   const identity = [`${gameIndex}/number`];
@@ -221,26 +266,40 @@ export function ruleCheckFlag(
     identity.push(`${base}/number`);
     if (entryIndex !== null) identity.push(`${base}/entries/${entryIndex}/shot_number`);
   }
+  const paths = [...new Set([...identity, ...inputs(games, issue)])].map((path) => `games/${path}`);
+  if (TEAM_DEPENDENT_CHECKS.has(issue.code)) paths.push("team_a_id", "team_b_id");
+  return paths;
+}
+
+export function ruleCheckFlag(
+  games: readonly Game[],
+  roster: Roster,
+  issue: RuleIssue,
+  note: string | null,
+): RuleCheckFlag {
+  const snapshot = evidenceSnapshot(games, roster);
   return {
     key: ruleCheckFlagKey(games, issue),
     note,
     evidence: Object.fromEntries(
-      [...identity, ...inputs(games, issue)].map((path) => [path, valueAt(games, path)]),
+      evidencePaths(games, issue).map((path) => [path, valueAt(snapshot, path)]),
     ),
   };
 }
 
 export function attachRuleCheckFlags(
   games: readonly Game[],
+  roster: Roster,
   issues: readonly RuleIssue[],
   flags: readonly RuleCheckFlag[],
 ): RuleIssue[] {
   if (flags.length === 0) return [...issues];
   const byKey = new Map(flags.map((flag) => [flag.key, flag]));
+  const snapshot = evidenceSnapshot(games, roster);
   return issues.map((issue) => {
     const flag = byKey.get(ruleCheckFlagKey(games, issue));
-    if (!flag || !evidenceMatches(games, flag.evidence)) return issue;
-    const currentPaths = Object.keys(ruleCheckFlag(games, issue, null).evidence);
+    if (!flag || !evidenceMatches(snapshot, flag.evidence)) return issue;
+    const currentPaths = evidencePaths(games, issue);
     return currentPaths.length === Object.keys(flag.evidence).length &&
       currentPaths.every((path) => Object.hasOwn(flag.evidence, path))
       ? { ...issue, falsePositive: { note: flag.note ?? null } }

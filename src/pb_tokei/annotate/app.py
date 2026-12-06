@@ -9,6 +9,7 @@ without restarting (`POST /api/rally-log`).
 from __future__ import annotations
 
 import datetime
+import json
 import math
 import shlex
 import threading
@@ -23,6 +24,7 @@ from uuid import UUID
 
 import duckdb
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field, JsonValue, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -278,9 +280,22 @@ class OperatorSessionIn(BaseModel):
         return value
 
 
+RuleCheckFlagKey = Annotated[str, PathParam(min_length=1, max_length=128)]
+RuleCheckEvidencePath = Annotated[str, Field(min_length=1, max_length=256)]
+
+
 class RuleCheckFlagIn(BaseModel):
     note: str | None = Field(default=None, max_length=240)
-    evidence: dict[str, JsonValue] = Field(min_length=1)
+    evidence: dict[RuleCheckEvidencePath, JsonValue] = Field(min_length=1)
+
+    @field_validator("evidence")
+    @classmethod
+    def _evidence_value_size(
+        cls, evidence: dict[RuleCheckEvidencePath, JsonValue]
+    ) -> dict[RuleCheckEvidencePath, JsonValue]:
+        if any(len(json.dumps(value, separators=(",", ":"))) > 1024 for value in evidence.values()):
+            raise ValueError("A rule check evidence value cannot exceed 1 KiB of JSON")
+        return evidence
 
     @field_validator("note")
     @classmethod
@@ -1900,7 +1915,7 @@ def create_app(
         status_code=204,
     )
     def set_rule_check_flag(
-        match_id: UUID, key: str, body: RuleCheckFlagIn, rally_log: OpenLog
+        match_id: UUID, key: RuleCheckFlagKey, body: RuleCheckFlagIn, rally_log: OpenLog
     ) -> None:
         flag = RuleCheckFlag(key, body.note, body.evidence)
         if not rally_log.run_match_write(
@@ -1915,7 +1930,7 @@ def create_app(
         operation_id="deleteRuleCheckFlag",
         status_code=204,
     )
-    def delete_rule_check_flag(match_id: UUID, key: str, rally_log: OpenLog) -> None:
+    def delete_rule_check_flag(match_id: UUID, key: RuleCheckFlagKey, rally_log: OpenLog) -> None:
         rally_log.run_match_write(lambda log: log.delete_rule_check_flag(MatchId(match_id), key))
 
     # --- Camera Motion -------------------------------------------------------------------

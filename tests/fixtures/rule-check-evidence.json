@@ -1,0 +1,57 @@
+{
+  "snapshot": {
+    "games": [
+      {
+        "number": 1,
+        "rallies": [
+          { "score": { "value": { "serving": 3, "receiving": 2 }, "certainty": "observed" } }
+        ]
+      }
+    ],
+    "team_a_id": "alpha",
+    "team_b_id": "beta"
+  },
+  "cases": [
+    {
+      "name": "array lengths and zero-based indices",
+      "evidence": { "games/length": 1, "games/0/rallies/length": 1, "games/0/number": 1 },
+      "matches": true
+    },
+    {
+      "name": "object order does not affect equality",
+      "evidence": {
+        "games/0/rallies/0/score": {
+          "certainty": "observed",
+          "value": { "receiving": 2, "serving": 3 }
+        }
+      },
+      "matches": true
+    },
+    {
+      "name": "missing paths resolve to null",
+      "evidence": {
+        "games/1/number": null,
+        "games/00": null,
+        "games/no-index": null,
+        "games/0/number/value": null,
+        "games/0/rallies/0/challenge/ruling": null
+      },
+      "matches": true
+    },
+    {
+      "name": "a boolean is not a number",
+      "evidence": { "games/0/number": true },
+      "matches": false
+    },
+    {
+      "name": "a checked field changed",
+      "evidence": { "games/0/rallies/0/score/value/receiving": 3 },
+      "matches": false
+    },
+    {
+      "name": "the Teams changed",
+      "evidence": { "team_a_id": "beta", "team_b_id": "alpha" },
+      "matches": false
+    }
+  ]
+}

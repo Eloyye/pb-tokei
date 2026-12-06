@@ -1,9 +1,24 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { Game } from "../api/client";
+import type { Game, RuleCheckFlag } from "../api/client";
 import { newRally, newShot, numberShots, observed, inferred, isShot } from "./rallyLog";
-import { attachRuleCheckFlags, ruleCheckFlag } from "./ruleCheckFlags";
+import { attachRuleCheckFlags, evidenceMatches, ruleCheckFlag } from "./ruleCheckFlags";
 import { checkMatch, countIssues, countIssuesByRally } from "./ruleChecks";
 import { ROSTER } from "./testRoster";
+
+const fixture: {
+  snapshot: unknown;
+  cases: { name: string; evidence: RuleCheckFlag["evidence"]; matches: boolean }[];
+} = JSON.parse(
+  readFileSync(
+    new URL("../../../tests/fixtures/rule-check-evidence.json", import.meta.url),
+    "utf8",
+  ),
+);
+
+it.each(fixture.cases)("matches saved evidence for $name", ({ evidence, matches }) => {
+  expect(evidenceMatches(fixture.snapshot, evidence)).toBe(matches);
+});
 
 function games(): Game[] {
   const volley = {
@@ -32,8 +47,8 @@ describe("rule check flags", () => {
     const match = games();
     const issues = checkMatch(match, ROSTER);
     const volley = issues.find((i) => i.code === "kitchen_volley" && i.entryIndex === 1)!;
-    const flag = ruleCheckFlag(match, volley, "An inferred position");
-    const flagged = attachRuleCheckFlags(match, issues, [flag]);
+    const flag = ruleCheckFlag(match, ROSTER, volley, "An inferred position");
+    const flagged = attachRuleCheckFlags(match, ROSTER, issues, [flag]);
     expect(flagged.filter((issue) => issue.falsePositive).map((issue) => issue.id)).toEqual([
       volley.id,
     ]);
@@ -43,11 +58,25 @@ describe("rule check flags", () => {
     );
   });
 
+  it("clears a Team-dependent flag when the Teams swap and keeps an unrelated flag", () => {
+    const match = games();
+    const issues = checkMatch(match, ROSTER);
+    const alternation = issues.find((issue) => issue.code === "team_alternation")!;
+    const volley = issues.find((issue) => issue.code === "kitchen_volley")!;
+    const flags = [alternation, volley].map((issue) => ruleCheckFlag(match, ROSTER, issue, null));
+    const swapped = { ...ROSTER, teamA: ROSTER.teamB, teamB: ROSTER.teamA };
+    const visible = attachRuleCheckFlags(match, swapped, checkMatch(match, swapped), flags);
+    const currentAlternation = visible.find((issue) => issue.id === alternation.id);
+    expect(currentAlternation).toBeDefined();
+    expect(currentAlternation?.falsePositive).toBeUndefined();
+    expect(visible.find((issue) => issue.id === volley.id)?.falsePositive).toBeDefined();
+  });
+
   it("clears for a changed hitter position even when the same rule still fires", () => {
     const match = games();
     const issues = checkMatch(match, ROSTER);
     const volley = issues.find((i) => i.code === "kitchen_volley")!;
-    const flag = ruleCheckFlag(match, volley, null);
+    const flag = ruleCheckFlag(match, ROSTER, volley, null);
     const rally = match[0]!.rallies[0]!;
     const shot = rally.entries[1];
     if (!isShot(shot)) throw new Error("expected a Shot");
@@ -59,7 +88,7 @@ describe("rule check flags", () => {
       positions: { b1: { position: inferred({ x: 1, y: 5 }), settled: observed(true) } },
     };
     expect(
-      attachRuleCheckFlags(modified, checkMatch(modified, ROSTER), [flag]).find(
+      attachRuleCheckFlags(modified, ROSTER, checkMatch(modified, ROSTER), [flag]).find(
         (i) => i.id === volley.id,
       )?.falsePositive,
     ).toBeDefined();
@@ -68,9 +97,9 @@ describe("rule check flags", () => {
       ...shot,
       positions: { b1: { position: inferred({ x: 1, y: 5.5 }), settled: observed(false) } },
     };
-    const restored = attachRuleCheckFlags(modified, checkMatch(modified, ROSTER), [flag]).find(
-      (i) => i.id === volley.id,
-    );
+    const restored = attachRuleCheckFlags(modified, ROSTER, checkMatch(modified, ROSTER), [
+      flag,
+    ]).find((i) => i.id === volley.id);
     expect(restored?.message).toContain("5.5 ft");
     expect(restored?.falsePositive).toBeUndefined();
   });
