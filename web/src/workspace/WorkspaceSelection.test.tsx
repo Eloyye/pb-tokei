@@ -3459,7 +3459,6 @@ describe("Monitor Ball overlay", () => {
     const toggle = within(monitor).getByRole("button", { name: "Ball" });
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
 
-    // Step to frame 2 so both the trail and the interpolated current-frame dot render on Main View.
     fireEvent.keyDown(window, { key: "ArrowRight" });
     fireEvent.keyDown(window, { key: "ArrowRight" });
     await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
@@ -3470,19 +3469,16 @@ describe("Monitor Ball overlay", () => {
       "true",
     );
 
-    // Toggling Ball off hides the overlay and persists showBallOverlay: false in browser settings.
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").showBallOverlay).toBe(false);
     expect(container.querySelector(".ball-track-layer")).toBeNull();
 
-    // Toggling Ball back on restores the overlay and persists showBallOverlay: true.
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
     expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").showBallOverlay).toBe(true);
     await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
 
-    // Seeking into the Sideline View Play Segment hides the Ball overlay and does not refetch.
     const callsBeforeSideline = apiMocks.getBallTrackingFrames.mock.calls.length;
     fireEvent.keyDown(window, { key: "/" });
     const gotoInput = screen.getByLabelText("Go to a frame number, m:ss or h:mm:ss.sss");

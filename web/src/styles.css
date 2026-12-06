@@ -2295,8 +2295,6 @@ fieldset.transport-group {
   stroke: var(--media-text);
 }
 
-/* --- Ball Tracking overlay ----------------------------------------------------------------- */
-
 .ball-track-layer {
   position: absolute;
   z-index: 1;

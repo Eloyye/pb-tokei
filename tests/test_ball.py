@@ -582,9 +582,6 @@ def test_cli_track_ball_tracks_main_view_play_segments_and_skips_camera_motion(
     assert "no Main View Play Segments" in capsys.readouterr().err
 
 
-# --- Ball Layer 2: solver, projection, cache, and HTTP API -------------------------------------
-
-
 def _moving_segment(
     start: int,
     length: int,
@@ -607,7 +604,6 @@ def _moving_segment(
 
 
 def test_layer2_links_smooth_motion_and_sharp_bounce_turns() -> None:
-    # Ball moves right for 5 frames, then bounces sharply back left for 5 frames.
     xs = [0.20, 0.24, 0.28, 0.32, 0.36, 0.32, 0.28, 0.24, 0.20, 0.16]
     ys = [0.40, 0.44, 0.48, 0.52, 0.56, 0.51, 0.46, 0.41, 0.36, 0.31]
     seg = SegmentBall(
@@ -632,7 +628,6 @@ def test_layer2_links_smooth_motion_and_sharp_bounce_turns() -> None:
 
 
 def test_layer2_rejects_static_runs_static_tails_and_recurring_static_decoys() -> None:
-    # 1. Pure motionless run with small jitter inside STATIC_MAX_DIAMETER.
     jitter = [0.002 * ((i % 3) - 1) for i in range(STATIC_MIN_SPAN_FRAMES + 5)]
     static_only = SegmentBall(
         0,
@@ -644,7 +639,6 @@ def test_layer2_rejects_static_runs_static_tails_and_recurring_static_decoys() -
     solved_static = solve_segment_ball(static_only)
     assert all(p is None for p in solved_static.points)
 
-    # 2. Moving ball followed by a long static tail (e.g. ball comes to rest).
     pts: list[BallPoint | None] = [BallPoint(0.10 + 0.03 * i, 0.50, 0.9) for i in range(8)]
     pts.extend(
         BallPoint(0.35 + 0.001 * (i % 2), 0.50, 0.9) for i in range(STATIC_MIN_SPAN_FRAMES + 2)
@@ -658,9 +652,6 @@ def test_layer2_rejects_static_runs_static_tails_and_recurring_static_decoys() -
     for f in range(8, len(pts)):
         assert solved_tail.point_at(f) is None
 
-    # 3. Recurring static decoy bursts at the same spot separated by large gaps.
-    # Four 3-frame bursts = 12 detections over span 63 frames -> dropped as recurring static spot.
-    # A moving ball later in the segment survives as track_id=1.
     total_frames = 85
     decoy_pts: list[BallPoint | None] = [None] * total_frames
     for burst_start in (0, 20, 40, 60):
@@ -677,7 +668,6 @@ def test_layer2_rejects_static_runs_static_tails_and_recurring_static_decoys() -
         pt = solved_decoy.point_at(f)
         assert pt is not None and pt.track_id == 1
 
-    # 4. Short slow hover below STATIC_MIN_SPAN_FRAMES is NOT falsely rejected.
     short_hover_len = STATIC_MIN_DETECTIONS - 1
     assert short_hover_len < STATIC_MIN_SPAN_FRAMES
     hover = SegmentBall(
@@ -692,16 +682,14 @@ def test_layer2_rejects_static_runs_static_tails_and_recurring_static_decoys() -
 
 
 def test_layer2_rejects_teleportation_flickers_and_splits_impossible_jumps() -> None:
-    # 1-frame and 2-frame teleportation flickers inside a moving track are rejected and bridged,
-    # while isolated stray noise at segment ends is dropped.
     overrides: dict[int, BallPoint | None] = {
-        0: BallPoint(0.95, 0.95, 0.99),  # stray noise at start (1 frame)
+        0: BallPoint(0.95, 0.95, 0.99),
         1: None,
-        6: BallPoint(0.92, 0.10, 0.99),  # 1-frame teleportation flicker
-        11: BallPoint(0.88, 0.88, 0.95),  # 2-frame teleportation flicker
+        6: BallPoint(0.92, 0.10, 0.99),
+        11: BallPoint(0.88, 0.88, 0.95),
         12: BallPoint(0.89, 0.88, 0.95),
         17: None,
-        18: BallPoint(0.05, 0.95, 0.95),  # 2-frame stray noise at end (< MIN_TRACK_DETECTIONS)
+        18: BallPoint(0.05, 0.95, 0.95),
         19: BallPoint(0.06, 0.95, 0.95),
     }
     seg = _moving_segment(0, 20, overrides=overrides, x0=0.10, dx=0.02, y0=0.50, confidence=0.8)
@@ -721,7 +709,6 @@ def test_layer2_rejects_teleportation_flickers_and_splits_impossible_jumps() -> 
         assert pt.y == pytest.approx(0.50)
         assert pt.interpolated is (f in {6, 11, 12})
 
-    # Impossible jump between two genuine moving tracks keeps both as distinct tracks, unbridged.
     two_tracks_pts: list[BallPoint | None] = [
         *[BallPoint(0.10 + 0.02 * i, 0.40, 0.9) for i in range(5)],
         *[BallPoint(0.75 + 0.02 * i, 0.60, 0.9) for i in range(5)],
@@ -736,16 +723,11 @@ def test_layer2_rejects_teleportation_flickers_and_splits_impossible_jumps() -> 
 
 
 def test_layer2_prefers_linear_prediction_when_two_active_tracks_pass_gate() -> None:
-    # Track A moves steadily right at +0.05/frame on frames 0, 1 -> predicts x=0.25 at frame 3
-    # (distance from last at frame 1 is 0.10 <= min(0.08*2, 0.28)).
-    # Frame 2 is a 1-frame stray detection at x=0.27 (closer in raw distance to frame 3's x=0.25,
-    # dist=0.02 vs 0.10, but Track A's linear prediction hits x=0.25 exactly).
-    # Track A should link frame 3, interpolate frame 2 to x=0.20, and drop the stray frame 2.
     pts: tuple[BallPoint | None, ...] = (
         BallPoint(0.10, 0.50, 0.9),
         BallPoint(0.15, 0.50, 0.9),
-        BallPoint(0.27, 0.50, 0.9),  # impossible 1-frame jump of 0.12 from 0.15 -> starts track B
-        BallPoint(0.25, 0.50, 0.9),  # both tracks pass gate; Track A's linear prediction wins
+        BallPoint(0.27, 0.50, 0.9),
+        BallPoint(0.25, 0.50, 0.9),
         BallPoint(0.30, 0.50, 0.9),
     )
     solved = solve_segment_ball(SegmentBall(0, 4, "fake-ball", pts, DeviceKind.CPU))
@@ -760,20 +742,15 @@ def test_layer2_prefers_linear_prediction_when_two_active_tracks_pass_gate() -> 
 
 
 def test_layer2_gap_interpolation_respects_max_gap_and_never_extrapolates() -> None:
-    # Leading/trailing Nones stay None; gap of MAX_GAP_FRAMES is interpolated;
-    # gap of MAX_GAP_FRAMES + 1 stays None and splits into a new track.
-    gap_ok_start = 5  # missing frames 5..9 (5 frames == MAX_GAP_FRAMES)
-    gap_too_long_start = 15  # missing frames 15..20 (6 frames == MAX_GAP_FRAMES + 1)
+    gap_ok_start = 5
+    gap_too_long_start = 15
     total = 28
     pts: list[BallPoint | None] = [None] * total
-    # Track 1 before gap: frames 2..4
     for i, f in enumerate(range(2, 5)):
         pts[f] = BallPoint(0.10 + 0.01 * i, 0.40 + 0.005 * i, 0.60 + 0.05 * i)
-    # Track 1 after gap of 5: frames 10..14 (dx=0.01/frame -> jump across dt=6 is 0.06 <= 0.28)
     for f in range(gap_ok_start + MAX_GAP_FRAMES, gap_too_long_start):
         i = f - 2
         pts[f] = BallPoint(0.10 + 0.01 * i, 0.40 + 0.005 * i, 0.60 + 0.02 * i)
-    # Track 2 after gap of 6: frames 21..25
     for f in range(gap_too_long_start + MAX_GAP_FRAMES + 1, 26):
         i = f - 2
         pts[f] = BallPoint(0.10 + 0.01 * i, 0.40 + 0.005 * i, 0.90)
@@ -783,11 +760,9 @@ def test_layer2_gap_interpolation_respects_max_gap_and_never_extrapolates() -> N
     mapping = CourtMapping((PlaySegment(0, total - 1, CameraView.MAIN),), (cal,))
     solved = solve_segment_ball(seg, mapping)
 
-    # No extrapolation at start or end.
     for f in (0, 1, 26, 27):
         assert solved.point_at(f) is None
 
-    # Gap of MAX_GAP_FRAMES is linearly interpolated in x, y, confidence and projected to court.
     p4 = pts[4]
     p10 = pts[10]
     assert p4 is not None and p10 is not None
@@ -811,7 +786,6 @@ def test_layer2_gap_interpolation_respects_max_gap_and_never_extrapolates() -> N
             (expected_court.x, expected_court.y)
         )
 
-    # Gap of MAX_GAP_FRAMES + 1 stays empty and splits track_id.
     for f in range(gap_too_long_start, gap_too_long_start + MAX_GAP_FRAMES + 1):
         assert solved.point_at(f) is None
     for f in range(21, 26):
@@ -820,9 +794,6 @@ def test_layer2_gap_interpolation_respects_max_gap_and_never_extrapolates() -> N
 
 
 def test_layer2_resolves_overlapping_tracks_without_overwriting_winner() -> None:
-    # Winner track: 4 detections at frames 10..13 with higher confidence (0.95).
-    # Loser track: frames 7, 8, 9, 14 with lower confidence (0.60) where 9 -> 14 is a 4-frame gap
-    # that spans across the winner [10..13]; loser must split and never overwrite [10..13].
     pts: list[BallPoint | None] = [None] * 16
     for f, x in ((7, 0.20), (8, 0.22), (9, 0.24), (14, 0.34)):
         pts[f] = BallPoint(x, 0.30, 0.60)
@@ -831,7 +802,6 @@ def test_layer2_resolves_overlapping_tracks_without_overwriting_winner() -> None
 
     solved = solve_segment_ball(SegmentBall(0, 15, "fake-ball", tuple(pts), DeviceKind.CPU))
 
-    # Chronological track_id: [7, 8, 9] becomes track 1, [10..13] becomes track 2, [14] is dropped.
     for f in (7, 8, 9):
         pt = solved.point_at(f)
         assert pt is not None and pt.track_id == 1 and pt.y == pytest.approx(0.30)
@@ -865,7 +835,6 @@ def test_layer2_projects_through_lens_distortion_and_handles_above_horizon() -> 
     mapping_with_lens = CourtMapping((play_seg,), (cal,), camera_motion=motion)
     mapping_no_lens = CourtMapping((play_seg,), (cal,))
 
-    # Off-centre trajectory with a 1-frame gap at frame 4 so radial lens distortion is non-trivial.
     seg = _moving_segment(
         0,
         n,
@@ -891,7 +860,6 @@ def test_layer2_projects_through_lens_distortion_and_handles_above_horizon() -> 
         assert (pt_lens.court_point.x, pt_lens.court_point.y) == pytest.approx(
             (expected.x, expected.y)
         )
-        # Radial lens distortion shifts off-centre court projections noticeably.
         assert (
             math.hypot(
                 pt_lens.court_point.x - pt_plain.court_point.x,
@@ -900,7 +868,6 @@ def test_layer2_projects_through_lens_distortion_and_handles_above_horizon() -> 
             > 0.2
         )
 
-    # Low camera looking slightly upward so top-of-frame points lie above the horizon -> None.
     low_cam = Camera(position=(0, -40, 4), target=(0, 10, 2), fov=60)
     low_cal = Calibration(CameraView.MAIN, 0, 0, low_cam.placed(0))
     low_mapping = CourtMapping((play_seg,), (low_cal,))
@@ -932,7 +899,6 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     cal_a = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
     mapping_a = CourtMapping((seg,), (cal_a,))
 
-    # Sideline View and untracked segments always return None.
     assert cache.load_or_solve_segment(sha, sideline_seg, (cal_a,), mapping_a, None) is None
     assert (
         cache.load_or_solve_segment(
@@ -947,7 +913,6 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     l2_path = cache.cache_dir / f"ball_l2_{key_a}.npz"
     assert l2_path.is_file()
 
-    # Round-trips cleanly from disk.
     loaded = cache.get_layer2(key_a, seg)
     assert loaded is not None
     for f in range(seg.start_frame, seg.end_frame + 1):
@@ -964,7 +929,6 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
                 (p_orig.court_point.x, p_orig.court_point.y)
             )
 
-    # Also round-trips cleanly when court_point is None (uncalibrated match).
     uncal_key = cache.layer2_key(sha, seg, (), None)
     solved_uncal = cache.load_or_solve_segment(sha, seg, (), None, None)
     assert solved_uncal is not None
@@ -974,7 +938,6 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
         pt = loaded_uncal.point_at(f)
         assert pt is not None and pt.court_point is None
 
-    # Corruption & mismatch validation on decode_layer2.
     valid_bytes = encode_layer2(key_a, solved_a)
     n = seg.end_frame - seg.start_frame + 1
     corrupt_samples = (
@@ -998,13 +961,11 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     assert decode_layer2(key_a, PlaySegment(10, 24, CameraView.MAIN), valid_bytes) is None
     assert decode_layer2(key_a, seg, valid_bytes, method_version=99) is None
 
-    # Corrupting the on-disk Layer 2 file causes load_or_solve_segment to rebuild from Layer 1.
     l2_path.write_bytes(b"corrupt")
     rebuilt = cache.load_or_solve_segment(sha, seg, (cal_a,), mapping_a, None)
     assert rebuilt is not None
     assert cache.get_layer2(key_a, seg) is not None
 
-    # Editing Calibration changes the Layer 2 key and updates court points without touching Layer 1.
     shifted_cam = Camera(position=(4, -52, 26), target=(0, -3, 0), fov=50)
     cal_b = Calibration(CameraView.MAIN, 0, 0, shifted_cam.placed(0))
     mapping_b = CourtMapping((seg,), (cal_b,))
@@ -1018,8 +979,6 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     assert p_a.court_point is not None and p_b.court_point is not None
     assert p_a.court_point != p_b.court_point
 
-    # Updating overlapping Camera Motion also changes the Layer 2 key, while non-overlapping or
-    # other-view spans and out-of-range calibrations do not.
     span_main = SpanMotion(
         start_frame=10,
         end_frame=25,
@@ -1048,8 +1007,6 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     assert cache.layer2_key(sha, seg, (cal_a, later_cal), None) == key_a
     f2r = {(CameraView.MAIN, 0): {5: np.eye(3, dtype=np.float64)}}
     assert cache.layer2_key(sha, seg, (cal_a,), None, f2r) != key_a
-    # A Camera Motion span covering an off-reference Landmark clicked outside the segment also
-    # feeds CourtMapping's fallback resolution and therefore changes the Layer 2 key.
     off_ref_placed = dict(cal_a.landmarks)
     first_lm = next(iter(off_ref_placed))
     off_ref_placed[first_lm] = replace(off_ref_placed[first_lm], frame=45)
@@ -1057,14 +1014,12 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     off_ref_key = cache.layer2_key(sha, seg, (cal_off_ref,), None)
     assert cache.layer2_key(sha, seg, (cal_off_ref,), CameraMotion((span_other,))) != off_ref_key
 
-    # Payload version bump changes key and rejects older payload.
     monkeypatch.setattr(
         ball_tracking, "LAYER2_PAYLOAD_VERSION", ball_tracking.LAYER2_PAYLOAD_VERSION + 1
     )
     assert ball_layer2_cache_key(seg, cache.layer1_key(sha, seg), (cal_a,), None) != key_a
     assert decode_layer2(key_a, seg, valid_bytes) is None
 
-    # Layer 1 file on disk was never modified.
     assert l1_path.read_bytes() == l1_bytes_before
     assert l1_path.stat().st_mtime_ns == l1_mtime_before
 
@@ -1093,12 +1048,10 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
     cal_url = f"/api/matches/{match_id}/calibrations/main"
 
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
-        # Untracked segment returns empty list.
         empty = client.get(frames_url, params={"start_frame": 0, "end_frame": 40})
         assert empty.status_code == 200
         assert empty.json() == {"start_frame": 0, "end_frame": 40, "frames": []}
 
-        # Invalid frame ranges return 422.
         assert client.get(frames_url, params={"start_frame": 10, "end_frame": 5}).status_code == 422
         assert (
             client.get(
@@ -1108,7 +1061,6 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
         )
         assert client.get(frames_url, params={"start_frame": -1, "end_frame": 5}).status_code == 422
 
-        # Run Layer 1 ball tracking on MAIN_SEGMENT (0..16).
         tracked = client.post(track_url, json={"task_kind": "ball", "wait": True})
         assert tracked.status_code == 200
         windows_after_l1 = len(fake.windows)
@@ -1124,12 +1076,8 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
         l1_bytes = l1_path.read_bytes()
         l1_mtime = l1_path.stat().st_mtime_ns
 
-        # Snapshot DuckDB bytes before querying Layer 2 to prove nothing is written to DuckDB.
         db_bytes_before = db.read_bytes()
 
-        # Main View segment returns filtered + interpolated Layer 2 points with court coordinates.
-        # _FrameNumberBall drops frames 0, 4, 8, 12, 16; Layer 2 interpolates 4, 8, 12 and does
-        # not extrapolate 0 or 16.
         resp = client.get(frames_url, params={"start_frame": 0, "end_frame": 40})
         assert resp.status_code == 200
         body = resp.json()
@@ -1142,7 +1090,6 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
             assert item["court_x"] is not None and item["court_y"] is not None
         assert db.read_bytes() == db_bytes_before
 
-        # Sideline View segment and outside-segment windows return empty.
         sideline_resp = client.get(frames_url, params={"start_frame": 20, "end_frame": 36})
         assert sideline_resp.status_code == 200
         assert sideline_resp.json()["frames"] == []
@@ -1150,8 +1097,6 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
         assert gap_resp.status_code == 200
         assert gap_resp.json()["frames"] == []
 
-        # Edit Main Calibration via HTTP PUT and verify Layer 2 court points update WITHOUT
-        # re-running Layer 1 or modifying the Layer 1 cache file.
         shifted_cam = Camera(position=(5, -52, 26), target=(0, -3, 0), fov=50)
         placed = shifted_cam.placed(0)
         cal_payload = [

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ApiError,
   type BallTrackingFrameOut,
   type BallTrackingFramesOut,
   type Calibration,
@@ -10,7 +11,12 @@ import {
   type TrackingSpanOut,
 } from "../api/client";
 import type { SaveStatus } from "../lib/saveQueue";
-import { BALL_TRAIL_FRAMES, BALL_WINDOW_SIZE, useBallTracking } from "./useBallTracking";
+import {
+  BALL_RETRY_MS,
+  BALL_TRAIL_FRAMES,
+  BALL_WINDOW_SIZE,
+  useBallTracking,
+} from "./useBallTracking";
 
 type Client = typeof import("../api/client");
 
@@ -133,27 +139,22 @@ describe("useBallTracking", () => {
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    // Sideline View segment: no fetch.
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSpans, frame: 350 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    // Outside any Play Segment: no fetch.
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSpans, frame: 700 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    // Untracked Main View segment: no fetch.
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: untrackedSpans, frame: 50 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    // Unsaved edits in flight: no fetch.
     rerender({ enabled: true, saveStatus: SAVING, ballSpans: trackedSpans, frame: 50 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    // Tracked Main View segment, enabled, and saved: fetches the full segment window.
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSpans, frame: 50 });
     await waitFor(() => expect(result.current.currentPoint?.frame).toBe(50));
     expect(getBallTrackingFrames).toHaveBeenCalledExactlyOnceWith("match-1", 0, 300);
@@ -161,13 +162,11 @@ describe("useBallTracking", () => {
     expect(result.current.trail[0]?.frame).toBe(50 - BALL_TRAIL_FRAMES);
     expect(result.current.trail.at(-1)?.frame).toBe(50);
 
-    // Moving within the same window does not refetch.
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSpans, frame: 10 });
     expect(getBallTrackingFrames).toHaveBeenCalledTimes(1);
     expect(result.current.currentPoint?.frame).toBe(10);
     expect(result.current.trail.map((p) => p.frame)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
-    // Toggling off clears output without fetching.
     rerender({ enabled: false, saveStatus: SAVED, ballSpans: trackedSpans, frame: 10 });
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
     expect(getBallTrackingFrames).toHaveBeenCalledTimes(1);
@@ -206,7 +205,6 @@ describe("useBallTracking", () => {
       100 + BALL_WINDOW_SIZE - 1,
     );
 
-    // Seeking to the start of chunk 1 requests 30 frames before chunkStart so the trail is full.
     const chunk1Start = 100 + BALL_WINDOW_SIZE;
     rerender({ frame: chunk1Start });
     await waitFor(() => expect(result.current.currentPoint?.frame).toBe(chunk1Start));
@@ -220,12 +218,10 @@ describe("useBallTracking", () => {
     expect(result.current.trail[0]?.frame).toBe(chunk1Start - BALL_TRAIL_FRAMES);
     expect(result.current.trail.at(-1)?.frame).toBe(chunk1Start);
 
-    // Seeking within chunk 1 does not refetch.
     rerender({ frame: chunk1Start + 50 });
     expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
     expect(result.current.currentPoint?.frame).toBe(chunk1Start + 50);
 
-    // Seeking into chunk 2 clamps end_frame to segment.end_frame.
     const chunk2Start = 100 + 2 * BALL_WINDOW_SIZE;
     rerender({ frame: chunk2Start });
     await waitFor(() => expect(result.current.currentPoint?.frame).toBe(chunk2Start));
@@ -271,7 +267,6 @@ describe("useBallTracking", () => {
 
     await waitFor(() => expect(getBallTrackingFrames).toHaveBeenCalledTimes(1));
 
-    // Calibration edit invalidates scope and triggers a fresh fetch.
     const nextCalibrations: Calibration[] = [{ ...CALIBRATIONS[0]!, reference_frame: 12 }];
     rerender({
       calibrations: nextCalibrations,
@@ -281,7 +276,6 @@ describe("useBallTracking", () => {
     await waitFor(() => expect(getBallTrackingFrames).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(result.current.currentPoint?.frame).toBe(50));
 
-    // Resolving the stale response from the previous scope does not overwrite the new window.
     stale.resolve({
       start_frame: 0,
       end_frame: 300,
@@ -290,7 +284,6 @@ describe("useBallTracking", () => {
     await Promise.resolve();
     expect(result.current.currentPoint?.x).toBe(makePoint(50).x);
 
-    // Camera Motion completing triggers a fresh fetch.
     rerender({
       calibrations: nextCalibrations,
       trackedMotionSpans: 1,
@@ -298,7 +291,6 @@ describe("useBallTracking", () => {
     });
     await waitFor(() => expect(getBallTrackingFrames).toHaveBeenCalledTimes(3));
 
-    // Another ball span becoming tracked changes trackedBallKey and refreshes scope.
     const extraMain: PlaySegment = { start_frame: 700, end_frame: 800, camera_view: "main" };
     rerender({
       calibrations: nextCalibrations,
@@ -321,7 +313,6 @@ describe("useBallTracking", () => {
     pending.resolve(makeWindow(0, 300));
     await Promise.resolve();
 
-    // Failed fetch leaves window uncached so a later scope/seek can retry.
     vi.mocked(getBallTrackingFrames)
       .mockRejectedValueOnce(new Error("offline"))
       .mockImplementationOnce(async (_id, start, end) => makeWindow(start, end));
@@ -338,5 +329,48 @@ describe("useBallTracking", () => {
     second.rerender({ enabled: true });
     await waitFor(() => expect(second.result.current.currentPoint?.frame).toBe(20));
     expect(getBallTrackingFrames).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries transient fetch errors automatically and stops on non-retryable 4xx errors", async () => {
+    vi.useFakeTimers();
+    try {
+      const trackedSpans = [ballSpan(MAIN_SEG, true)];
+      vi.mocked(getBallTrackingFrames)
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockImplementationOnce(async (_id, start, end) => makeWindow(start, end));
+
+      const transient = renderHook(() =>
+        useBallTracking("match-1", true, SAVED, SEGMENTS, CALIBRATIONS, 1, trackedSpans, 20),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(1);
+      expect(transient.result.current.currentPoint).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BALL_RETRY_MS);
+      });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
+      expect(transient.result.current.currentPoint?.frame).toBe(20);
+      transient.unmount();
+
+      vi.mocked(getBallTrackingFrames).mockRejectedValueOnce(new ApiError(422, "Invalid range"));
+      const nonRetryable = renderHook(() =>
+        useBallTracking("match-1", true, SAVED, SEGMENTS, CALIBRATIONS, 1, trackedSpans, 20),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BALL_RETRY_MS * 3);
+      });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(3);
+      nonRetryable.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

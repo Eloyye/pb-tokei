@@ -136,10 +136,8 @@ describe("BallOverlay", () => {
     const trail = [
       point(10, 0.1, 0.1, { track_id: 1 }),
       point(11, 0.2, 0.2, { track_id: 1 }),
-      // Frame gap: 12 missing.
       point(13, 0.3, 0.3, { track_id: 1 }),
       point(14, 0.4, 0.4, { track_id: 1 }),
-      // Track split on consecutive frames: track_id changes 1 -> 2.
       point(15, 0.8, 0.8, { track_id: 2 }),
       point(16, 0.85, 0.85, { track_id: 2 }),
     ];
@@ -152,7 +150,6 @@ describe("BallOverlay", () => {
     expect(svg?.getAttribute("aria-label")).toBe("Ball trail");
     expect(container.querySelector(".ball-track-dot")).toBeNull();
 
-    // Only (10->11), (13->14), and (15->16) connect; neither the gap (11->13) nor split (14->15).
     const segments = [...container.querySelectorAll<SVGLineElement>(".ball-trail-segment")];
     expect(segments).toHaveLength(3);
     expect(

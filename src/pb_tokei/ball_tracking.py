@@ -154,7 +154,6 @@ def _link_detections(segment: SegmentBall) -> list[_Track]:
 
 
 def _strip_static_sub_slices(track: _Track) -> list[_Track]:
-    """Removes detections belonging to any static contiguous sub-slice and splits across gaps."""
     m = len(track)
     if m < STATIC_MIN_DETECTIONS:
         return [track]
@@ -233,7 +232,6 @@ def _strip_static_sub_slices(track: _Track) -> list[_Track]:
 
 
 def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
-    """Drops stationary tracks whose combined recurring bursts meet the static thresholds."""
     stationary: list[tuple[int, float, float]] = []
     for idx, track in enumerate(tracks):
         xs = [p.x for _, p in track]
@@ -258,39 +256,34 @@ def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
         if ra != rb:
             parent[rb] = ra
 
-    # Cell diagonal is 0.7 * sqrt(2) * D < D, so same-cell points are guaranteed connected,
-    # and checking offsets in [-2, 2] covers every pair within D.
-    cell_size = STATIC_MAX_DIAMETER * 0.7
+    cell_size = STATIC_MAX_DIAMETER
     cells: dict[tuple[int, int], list[int]] = {}
     for pos, (_, cx, cy) in enumerate(stationary):
         key = (math.floor(cx / cell_size), math.floor(cy / cell_size))
-        bucket = cells.get(key)
-        if bucket is None:
-            cells[key] = [pos]
-        else:
-            union(bucket[0], pos)
-            bucket.append(pos)
+        cells.setdefault(key, []).append(pos)
 
     for (gx, gy), bucket in cells.items():
-        rep = bucket[0]
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
                 neighbor_key = (gx + dx, gy + dy)
-                if neighbor_key <= (gx, gy):
+                if neighbor_key < (gx, gy):
                     continue
                 other = cells.get(neighbor_key)
-                if other is None or find(rep) == find(other[0]):
+                if other is None:
                     continue
-                if any(
-                    math.hypot(
-                        stationary[a][1] - stationary[b][1],
-                        stationary[a][2] - stationary[b][2],
-                    )
-                    <= STATIC_MAX_DIAMETER
-                    for a in bucket
-                    for b in other
-                ):
-                    union(rep, other[0])
+                same_cell = neighbor_key == (gx, gy)
+                for a in bucket:
+                    ax, ay = stationary[a][1], stationary[a][2]
+                    for b in other:
+                        if same_cell and a >= b:
+                            continue
+                        if find(a) == find(b):
+                            continue
+                        if (
+                            math.hypot(ax - stationary[b][1], ay - stationary[b][2])
+                            <= STATIC_MAX_DIAMETER
+                        ):
+                            union(a, b)
 
     groups: dict[int, list[int]] = {}
     for pos in range(k):
@@ -313,7 +306,6 @@ def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
 
 
 def _resolve_overlaps(tracks: list[_Track]) -> list[_Track]:
-    """Greedily picks one non-overlapping ball track per frame and sorts chronologically."""
     ordered = sorted(
         tracks,
         key=lambda t: (len(t), sum(p.confidence for _, p in t), -t[0][0]),
