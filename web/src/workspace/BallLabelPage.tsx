@@ -57,7 +57,7 @@ import {
   withFramesFrom,
   withTags,
 } from "../lib/ballLabels";
-import { suspectFrames } from "../lib/ballSuspects";
+import { suspectFrameIndices } from "../lib/ballSuspects";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
@@ -408,7 +408,7 @@ function BallLabeller({
     }
     return {
       proposals: points,
-      suspectIndices: suspectFrames(points, { width: sourceWidth, height: sourceHeight }),
+      suspectIndices: suspectFrameIndices(points, { width: sourceWidth, height: sourceHeight }),
     };
   }, [clip, hasTracking, isTest, points, sourceWidth, sourceHeight]);
   const watched = clip ? (watchPasses.get(clipKey(clip))?.size ?? 0) : 0;

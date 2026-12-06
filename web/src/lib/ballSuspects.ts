@@ -27,6 +27,7 @@ function fittedPoint(points: readonly (PixelVector | null)[], index: number): Pi
   let t2 = 0;
   let t3 = 0;
   let t4 = 0;
+  // Exclude the candidate so its proposal cannot pull the quadratic fit toward itself.
   for (let t = -THRESHOLDS.fitRadius; t <= THRESHOLDS.fitRadius; t++) {
     const point = points[index + t];
     if (t === 0 || !point) continue;
@@ -88,6 +89,7 @@ function sharpTurn(points: readonly (PixelVector | null)[], index: number): bool
     cosine(incoming, earlier) >= legCosine && cosine(outgoing, later) >= legCosine;
   if (!sustainedLegs) return false;
 
+  // Evaluating both velocities at the centre frame keeps a smooth quadratic's tangents aligned.
   const approach = endpointVelocity(incoming, earlier);
   const departure = endpointVelocity(outgoing, later);
   return (
@@ -98,7 +100,7 @@ function sharpTurn(points: readonly (PixelVector | null)[], index: number): bool
 }
 
 /** Suspect indices relative to the first frame of a clip. */
-export function suspectFrames(
+export function suspectFrameIndices(
   proposals: readonly (BallProposal | null)[],
   picture: { width: number; height: number },
 ): ReadonlySet<number> {
@@ -110,14 +112,16 @@ export function suspectFrames(
   );
   const suspects = new Set<number>();
   for (const [i, proposal] of proposals.entries()) {
+    const previous = proposals[i - 1];
+    const next = proposals[i + 1];
     const hasTransition =
-      i > 0 &&
-      i + 1 < proposals.length &&
-      (proposals[i - 1] === null) !== (proposals[i + 1] === null);
+      previous !== undefined && next !== undefined && (previous === null) !== (next === null);
+    const missingNextToDetection = proposal === null && Boolean(previous || next);
     const point = points[i];
     const predicted = point && fittedPoint(points, i);
     if (
       hasTransition ||
+      missingNextToDetection ||
       (proposal && proposal.confidence < THRESHOLDS.minConfidence) ||
       (point && predicted && length(difference(point, predicted)) > THRESHOLDS.maxErrorPx)
     ) {

@@ -540,25 +540,38 @@ def test_http_bulk_labels_preserve_the_cached_detection_and_model(tmp_path: Path
     ]
 
 
-def test_http_bulk_labels_refuse_a_changed_proposal_without_saving_the_batch(
+@pytest.mark.parametrize(
+    ("frame", "label"),
+    [
+        pytest.param(2, {"state": "visible", "point": {"x": 0.4, "y": 0.25}}, id="moved-point"),
+        pytest.param(2, {"state": "absent"}, id="absent-with-detection"),
+        pytest.param(
+            3, {"state": "visible", "point": PROPOSED["point"]}, id="visible-without-detection"
+        ),
+        pytest.param(2, {"state": "occluded", "point": PROPOSED["point"]}, id="occluded"),
+    ],
+)
+def test_http_bulk_labels_refuse_a_mismatched_proposal_without_saving_the_batch(
     tmp_path: Path,
+    frame: int,
+    label: dict[str, Any],
 ) -> None:
     db, match_id, _sha256 = _labelling_match(tmp_path)
     url = f"/api/matches/{match_id}/ball-labels"
     with _client(db, tmp_path) as client:
-        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 3}).is_success
+        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4}).is_success
         refused = client.put(
             f"{url}/frames",
             json=[
-                {"frame": 3, "label": {"state": "absent", "kind": "bulk_accepted"}},
                 {
-                    "frame": 2,
+                    "frame": 4,
                     "label": {
                         "state": "visible",
-                        "point": {"x": 0.4, "y": 0.25},
+                        "point": PROPOSED["point"],
                         "kind": "bulk_accepted",
                     },
                 },
+                {"frame": frame, "label": {**label, "kind": "bulk_accepted"}},
             ],
         )
         [clip] = client.get(url).json()["clips"]

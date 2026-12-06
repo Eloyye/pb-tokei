@@ -143,11 +143,65 @@ describe("usePlayer", () => {
 
     video.present(13);
     video.present(15);
+    act(() => controls().seek(20));
+    video.present(20);
+    video.present(22);
     expect(played.mock.calls).toEqual([
       [12, 0.5],
       [13, 0.5],
       [15, 0.5],
+      [22, 0.5],
     ]);
+  });
+
+  it("credits an already displayed starting frame when playback presents its successor", () => {
+    const played = vi.fn<(frame: number, rate: number) => void>();
+    const { controls } = renderPlayer(null, played);
+    act(() => {
+      controls().setSpeed(0.5);
+      controls().seek(12);
+    });
+    video.present(12);
+    act(() => controls().play());
+    expect(played).not.toHaveBeenCalled();
+
+    video.present(13);
+    expect(played.mock.calls).toEqual([
+      [12, 0.5],
+      [13, 0.5],
+    ]);
+  });
+
+  it("discards pending credit when playback pauses before the successor", () => {
+    const played = vi.fn<(frame: number, rate: number) => void>();
+    const { controls } = renderPlayer(null, played);
+    act(() => {
+      controls().setSpeed(0.5);
+      controls().play();
+      controls().seek(12);
+    });
+    video.present(12);
+    act(() => controls().pause());
+    video.present(11);
+    expect(played).not.toHaveBeenCalled();
+
+    act(() => controls().play());
+    video.present(13);
+    expect(played.mock.calls).toEqual([[13, 0.5]]);
+  });
+
+  it("credits only the new frame when the speed changes before its presentation", () => {
+    const played = vi.fn<(frame: number, rate: number) => void>();
+    const { controls } = renderPlayer(null, played);
+    act(() => {
+      controls().play();
+      controls().seek(12);
+    });
+    video.present(12);
+    act(() => controls().setSpeed(0.5));
+
+    video.present(13);
+    expect(played.mock.calls).toEqual([[13, 0.5]]);
   });
 
   it("steps from the frame on screen, pausing first", () => {

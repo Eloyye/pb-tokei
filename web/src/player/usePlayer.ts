@@ -8,6 +8,7 @@ import {
 } from "../lib/frames";
 import type { Speed } from "../lib/keymap";
 import { useSettings } from "../lib/settings";
+import { PlaybackCredit } from "./playbackCredit";
 
 export interface PlayerState {
   /** The canonical playhead position. */
@@ -55,7 +56,7 @@ export function usePlayer(
   const totalRef = useRef(0);
   const knownFramesRef = useRef<number | null>(knownFrames);
   const audioRef = useRef(audio);
-  const seekFrameRef = useRef<number | null>(null);
+  const playbackCreditRef = useRef<PlaybackCredit | null>(null);
   const reportPlaybackFrame = useEffectEvent((played: number, rate: number) => {
     onPlaybackFrame?.(played, rate);
   });
@@ -70,7 +71,7 @@ export function usePlayer(
       frameRef.current = target;
       setFrame(target);
       if (previewRef.current === null) {
-        seekFrameRef.current = target;
+        playbackCreditRef.current?.seek(target);
         video.currentTime = frameToSeekTime(target);
       }
     },
@@ -85,8 +86,9 @@ export function usePlayer(
     previewRef.current = target;
     setPreviewFrame(target);
     if (!video.paused) video.pause();
-    seekFrameRef.current = target ?? frameRef.current;
-    video.currentTime = frameToSeekTime(seekFrameRef.current);
+    const shown = target ?? frameRef.current;
+    playbackCreditRef.current?.seek(shown);
+    video.currentTime = frameToSeekTime(shown);
   };
 
   const step = (frames: number, pause: boolean) => {
@@ -130,6 +132,8 @@ export function usePlayer(
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    const playbackCredit = new PlaybackCredit();
+    playbackCreditRef.current = playbackCredit;
 
     const onLoadedMetadata = () => {
       video.volume = audioRef.current.volume;
@@ -140,17 +144,13 @@ export function usePlayer(
       setTotalFrames(totalRef.current);
       seek(0);
     };
-    let presented: number | null = null;
-    let playbackStart: { frame: number; rate: number } | null = null;
     const onPlay = () => {
       setPlaying(true);
-      if (!video.seeking && presented === timeToFrame(video.currentTime)) {
-        playbackStart = { frame: presented, rate: video.playbackRate };
-      }
+      if (!video.seeking) playbackCredit.play(timeToFrame(video.currentTime), video.playbackRate);
     };
     const onPause = () => {
       setPlaying(false);
-      playbackStart = null;
+      playbackCredit.pause();
       // Settle on the frame last shown, at its midpoint, so stepping on from here is exact.
       if (
         previewRef.current === null &&
@@ -166,28 +166,17 @@ export function usePlayer(
       if (previewRef.current !== null) return;
       const decoded = mediaTimeToFrame(metadata.mediaTime);
       const shown = clampFrame(decoded, totalRef.current);
-      const previous = presented;
-      presented = shown;
-      if (!video.paused) {
-        if (!video.seeking && decoded === shown && totalRef.current > 0) {
-          const rate = video.playbackRate;
-          const seekFrame = seekFrameRef.current;
-          if (shown === seekFrame) {
-            playbackStart = { frame: shown, rate };
-          } else {
-            // Playback can start on a frame already on screen. Credit it only when playback
-            // presents the next frame, and never infer coverage across a jump.
-            if (playbackStart === null && seekFrame !== null && previous === seekFrame) {
-              playbackStart = { frame: seekFrame, rate };
-            }
-            if (playbackStart?.frame === shown - 1 && playbackStart.rate === rate) {
-              reportPlaybackFrame(playbackStart.frame, rate);
-            }
-            playbackStart = null;
-            seekFrameRef.current = null;
-            reportPlaybackFrame(shown, rate);
-          }
+      if (decoded === shown && totalRef.current > 0) {
+        const rate = video.playbackRate;
+        for (const played of playbackCredit.present(
+          shown,
+          video.paused ? null : rate,
+          video.seeking,
+        )) {
+          reportPlaybackFrame(played, rate);
         }
+      }
+      if (!video.paused) {
         frameRef.current = shown;
         setFrame(shown);
       } else if (
@@ -212,6 +201,7 @@ export function usePlayer(
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
     return () => {
+      playbackCreditRef.current = null;
       video.cancelVideoFrameCallback(callbackId);
       video.removeEventListener("loadedmetadata", onLoadedMetadata);
       video.removeEventListener("play", onPlay);
