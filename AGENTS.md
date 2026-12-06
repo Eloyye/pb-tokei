@@ -10,7 +10,7 @@ In Antigravity, use the native `self` subagent for pstack roles set to `inherit-
 
 ### deliver
 
-For `/deliver` or "deliver this" with a feature, bug, or issue, load `.agents/skills/deliver/SKILL.md` and follow it. It runs grill, implement, PR, CI, review, and end-to-end proof.
+For `/deliver` or "deliver this" with a feature, bug, or issue, load `.agents/skills/deliver/SKILL.md` and follow it. It runs implement, PR, CI, review, and end-to-end proof.
 
 ### Issue tracker
 
