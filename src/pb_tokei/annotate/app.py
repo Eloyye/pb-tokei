@@ -2115,6 +2115,18 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from None
         return get_player_tracking(match_id, rally_log)
 
+    @app.post(
+        "/api/matches/{match_id}/player-tracking/solve/retry", operation_id="retryLayer2Solve"
+    )
+    def retry_layer2_solve(match_id: UUID, rally_log: OpenLog) -> PlayerTrackingOut:
+        """Starts the Layer 2 solve again when it failed. Does nothing otherwise.
+
+        Starts it through the frames path, the only place that assembles Layer 2 inputs.
+        """
+        rally_log.players.retry_solve(MatchId(match_id))
+        get_player_tracking_frames(match_id, rally_log, start_frame=0, end_frame=0)
+        return get_player_tracking(match_id, rally_log)
+
     @app.get(
         "/api/matches/{match_id}/player-tracking/frames", operation_id="getPlayerTrackingFrames"
     )

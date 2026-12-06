@@ -12,6 +12,7 @@ import {
   type PlayerTrackingOut,
   type PlaySegment,
   reorderPlayerTracking,
+  retryLayer2Solve,
   type TeamEnd,
   trackPlayers,
 } from "../api/client";
@@ -27,6 +28,7 @@ vi.mock("../api/client", async (importActual) => ({
   cancelPlayerTracking: vi.fn<Client["cancelPlayerTracking"]>(),
   reorderPlayerTracking: vi.fn<Client["reorderPlayerTracking"]>(),
   getPlayerTrackingFrames: vi.fn<Client["getPlayerTrackingFrames"]>(),
+  retryLayer2Solve: vi.fn<Client["retryLayer2Solve"]>(),
 }));
 
 const SEGMENT: PlaySegment = { start_frame: 0, end_frame: 399, camera_view: "main" };
@@ -605,6 +607,137 @@ describe("usePlayerTracking", () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
     expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-reads the status once the loaded window starts solving, and polls it until it lands", async () => {
+    vi.useFakeTimers();
+    const solving: PlayerTrackingOut = {
+      ...READY_STATUS,
+      solve: { state: "solving", solved_segments: 1, total_segments: 2, error: null },
+    };
+    vi.mocked(getPlayerTracking)
+      .mockResolvedValueOnce(READY_STATUS)
+      .mockResolvedValueOnce(solving)
+      .mockResolvedValue(READY_STATUS);
+    vi.mocked(getPlayerTrackingFrames).mockImplementationOnce(async (_id, start, end) =>
+      outdatedWindow(start, end, "solving"),
+    );
+    const { result } = renderAt();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.windowSolve).toBe("solving");
+    expect(result.current.status?.solve.solved_segments).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(result.current.windowSolve).toBe("idle");
+    expect(result.current.status?.solve.state).toBe("idle");
+  });
+
+  it("counts an edit's window as solving until it arrives, and not after its request fails", async () => {
+    vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);
+    const anchor: PlayerAnchor = {
+      frame: 5,
+      player_id: "p1",
+      kind: "identity",
+      image_x: 0.5,
+      image_y: 0.5,
+    };
+    const { result, rerender } = renderHook(
+      ({ anchors }) =>
+        usePlayerTracking(
+          "match-1",
+          true,
+          SAVED,
+          SEGMENTS,
+          CALIBRATIONS,
+          anchors,
+          EMPTY_ENDS,
+          0,
+          10,
+        ),
+      { initialProps: { anchors: EMPTY_ANCHORS } },
+    );
+    await waitFor(() => expect(result.current.windowSolve).toBe("idle"));
+
+    const edited = deferred<PlayerTrackingFramesOut>();
+    vi.mocked(getPlayerTrackingFrames).mockReturnValueOnce(edited.promise);
+    rerender({ anchors: [anchor] });
+    expect(result.current.windowSolve).toBe("solving");
+
+    await act(async () => edited.resolve(makeFramesWindow(0, 299)));
+    expect(result.current.windowSolve).toBe("idle");
+
+    vi.mocked(getPlayerTrackingFrames).mockRejectedValueOnce(new Error("offline"));
+    rerender({ anchors: EMPTY_ANCHORS });
+    await waitFor(() => expect(result.current.windowSolve).toBeNull());
+  });
+
+  it("retries a failed solve and asks for the loaded window again", async () => {
+    vi.useFakeTimers();
+    const failed: PlayerTrackingOut = {
+      ...READY_STATUS,
+      solve: { state: "error", solved_segments: 0, total_segments: 1, error: "court solve failed" },
+    };
+    vi.mocked(getPlayerTracking).mockResolvedValue(failed);
+    vi.mocked(getPlayerTrackingFrames)
+      .mockImplementationOnce(async (_id, start, end) => outdatedWindow(start, end, "error"))
+      .mockImplementationOnce(async (_id, start, end) => outdatedWindow(start, end, "solving"));
+    vi.mocked(retryLayer2Solve).mockResolvedValue({
+      ...READY_STATUS,
+      solve: { state: "solving", solved_segments: 0, total_segments: 1, error: null },
+    });
+    const { result } = renderAt();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.windowSolve).toBe("error");
+
+    vi.mocked(getPlayerTracking).mockResolvedValue({
+      ...READY_STATUS,
+      solve: { state: "solving", solved_segments: 0, total_segments: 1, error: null },
+    });
+    await act(async () => {
+      result.current.retrySolve();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(retryLayer2Solve).toHaveBeenCalledWith("match-1");
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(2);
+    expect(result.current.windowSolve).toBe("solving");
+    expect(result.current.status?.solve.state).toBe("solving");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(result.current.windowSolve).toBe("idle");
+  });
+
+  it("reports a failed retry and asks for no window", async () => {
+    vi.useFakeTimers();
+    vi.mocked(getPlayerTracking).mockResolvedValue({
+      ...READY_STATUS,
+      solve: { state: "error", solved_segments: 0, total_segments: 1, error: "court solve failed" },
+    });
+    vi.mocked(getPlayerTrackingFrames).mockImplementationOnce(async (_id, start, end) =>
+      outdatedWindow(start, end, "error"),
+    );
+    vi.mocked(retryLayer2Solve).mockRejectedValue(new Error("Rally Log unavailable"));
+    const { result } = renderAt();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.windowSolve).toBe("error");
+
+    await act(async () => {
+      result.current.retrySolve();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.queueError).toBe("Rally Log unavailable");
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(1);
+    expect(result.current.windowSolve).toBe("error");
   });
 
   it("keeps asking for an outdated window after a request fails", async () => {

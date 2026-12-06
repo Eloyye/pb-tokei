@@ -270,11 +270,13 @@ describe("useRecording", () => {
     const { result } = await loaded();
     const finishSave = holdNextSegmentsSave();
     expect(result.current[0].fits.get(fitKey(fit))).toBe(fit);
+    expect(result.current[0].fitsRefreshing).toBe(false);
 
     act(() =>
       result.current[1].editSegments((list, pending) => splitPlaySegmentAt(list, pending, 150)),
     );
     expect(result.current[0].fits.has(fitKey(fit))).toBe(false);
+    expect(result.current[0].fitsRefreshing).toBe(true);
     expect(getCalibrations).toHaveBeenCalledTimes(1);
 
     await act(async () => finishSave());
@@ -282,11 +284,24 @@ describe("useRecording", () => {
     await waitFor(() => expect(result.current[0].fitRefreshError).toBe(message));
     expect(result.current[0].message).toBe(message);
     expect(result.current[0].fits.has(fitKey(fit))).toBe(false);
+    expect(result.current[0].fitsRefreshing).toBe(false);
 
     act(() => result.current[1].retryCalibrationFits());
+    expect(result.current[0].fitsRefreshing).toBe(true);
     await waitFor(() => expect(result.current[0].fits.get(fitKey(fit))).toBe(nextFit));
     expect(result.current[0].fitRefreshError).toBeNull();
+    expect(result.current[0].fitsRefreshing).toBe(false);
     expect(replaceCalibrations).not.toHaveBeenCalled();
+  });
+
+  it("refreshes no fits after a split when no Landmark is off its reference frame", async () => {
+    const { result } = await loaded();
+    act(() =>
+      result.current[1].editSegments((list, pending) => splitPlaySegmentAt(list, pending, 150)),
+    );
+    expect(result.current[0].fitsRefreshing).toBe(false);
+    await flush();
+    expect(getCalibrations).toHaveBeenCalledTimes(1);
   });
 
   it("loads segments and Calibrations without the server's fit", async () => {

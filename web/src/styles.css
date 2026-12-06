@@ -3733,6 +3733,62 @@ fieldset.transport-group {
   color: var(--fail);
 }
 
+.statusbar .derived-work.failed {
+  color: var(--fail);
+}
+
+.derived-work-popup {
+  position: fixed;
+  top: auto;
+  right: auto;
+  z-index: 10;
+  margin: 0;
+  max-width: min(22rem, calc(100vw - 0.75rem));
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--line-2);
+  border-radius: 0.25rem;
+  background: var(--header);
+  box-shadow: 0 0.25rem 1rem var(--shadow);
+  color: var(--dim);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+
+.derived-work-popup ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.derived-work-popup li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.derived-work-popup li.failed {
+  color: var(--fail);
+}
+
+.derived-work-popup button {
+  padding: 0 0.375rem;
+  border: 1px solid var(--fail);
+  border-radius: 0.125rem;
+  background: var(--fail-soft);
+  color: var(--text);
+  font-size: 0.6875rem;
+  line-height: 0.9375rem;
+  cursor: pointer;
+}
+
+.derived-work-popup button:hover {
+  background: var(--fail-fill);
+  color: var(--on-solid);
+}
+
 .statusbar .message {
   flex: 1;
   min-width: 0;

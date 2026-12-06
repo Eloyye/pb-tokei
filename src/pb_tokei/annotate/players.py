@@ -840,6 +840,10 @@ class PlayerTrackingService:
         self.discard_changed_segments(match_id, ())
         self._layer2.forget(match_id)
 
+    def retry_solve(self, match_id: MatchId) -> None:
+        """Lets the next frames request start another Layer 2 solve when the last one failed."""
+        self._layer2.retry(match_id)
+
     def discard_changed_segments(self, match_id: MatchId, segments: Sequence[PlaySegment]) -> None:
         """Keeps work of every Task Kind whose exact bounds and Camera View survived a Play
         Segment edit."""
