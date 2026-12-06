@@ -22,6 +22,7 @@ import {
   matchVideoUrl,
   type PlaySegment,
   putBallLabels,
+  resizeLabelClip,
   setBallTestVideo,
   setLabelClipTags,
   type TestVideoState,
@@ -55,6 +56,7 @@ import {
   toggleMark,
   toggleTag,
   withFramesFrom,
+  withResize,
   withTags,
 } from "../lib/ballLabels";
 import { suspectFrameIndices } from "../lib/ballSuspects";
@@ -285,6 +287,16 @@ function useLabelSync(
         for (const start of plan.deleteClips) {
           await deleteLabelClip(matchId, start);
           saved = deleteClip(saved, start);
+        }
+        for (const { from_start, clip } of plan.resizeClips) {
+          const out = await resizeLabelClip(matchId, from_start, clip);
+          const from = saved.clips.find((c) => c.start_frame === from_start);
+          setSplits((current) => {
+            const moved = new Map(current);
+            if (from) moved.delete(clipKey(from));
+            return moved.set(clipKey(out), out.split);
+          });
+          saved = withResize(saved, from_start, clip);
         }
         for (const clip of plan.addClips) {
           clipSaved(await addLabelClip(matchId, clip));

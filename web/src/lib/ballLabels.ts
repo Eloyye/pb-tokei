@@ -261,15 +261,72 @@ export function addClip(labelling: Labelling, range: ClipRange): Labelling | str
   if (clipFrames(range) > MAX_CLIP_FRAMES) {
     return `A Label Clip is at most ${MAX_CLIP_FRAMES} frames long`;
   }
-  const overlap = labelling.clips.find(
-    (c) => c.start_frame <= range.end_frame && range.start_frame <= c.end_frame,
-  );
+  const overlap = labelling.clips.find((c) => overlaps(c, range));
   if (overlap) {
     return `Frames ${range.start_frame}–${range.end_frame} overlap the Label Clip ${overlap.start_frame}–${overlap.end_frame}`;
   }
   const clip: LabelClip = { start_frame: range.start_frame, end_frame: range.end_frame, tags: [] };
   const clips = [...labelling.clips, clip].toSorted((a, b) => a.start_frame - b.start_frame);
   return { ...labelling, clips };
+}
+
+function overlaps(a: ClipRange, b: ClipRange): boolean {
+  return a.start_frame <= b.end_frame && b.start_frame <= a.end_frame;
+}
+
+function inRange(range: ClipRange, frame: number): boolean {
+  return range.start_frame <= frame && frame <= range.end_frame;
+}
+
+/** How many of the clip's labels lie outside `range`: a resize to `range` deletes them. */
+export function labelsOutside(labelling: Labelling, clip: ClipRange, range: ClipRange): number {
+  let count = 0;
+  for (let frame = clip.start_frame; frame <= clip.end_frame; frame++) {
+    if (!inRange(range, frame) && labelling.labels.has(frame)) count++;
+  }
+  return count;
+}
+
+/**
+ * Moves the edges of the clip starting at `startFrame` to `range`, keeping its tags, deleting its
+ * labels outside `range` and refitting its filled frames. Explains why when it can't.
+ */
+export function resizeClip(
+  labelling: Labelling,
+  startFrame: number,
+  range: ClipRange,
+): Labelling | string {
+  const clip = labelling.clips.find((c) => c.start_frame === startFrame);
+  if (!clip) return `No Label Clip starts at frame ${startFrame}`;
+  if (range.end_frame < range.start_frame) return "A Label Clip can't end before it starts";
+  if (clipFrames(range) > MAX_CLIP_FRAMES) {
+    return `A Label Clip is at most ${MAX_CLIP_FRAMES} frames long`;
+  }
+  if (sameClip(clip, range)) return labelling;
+  const overlap = labelling.clips.find((c) => c !== clip && overlaps(c, range));
+  if (overlap) {
+    return `Frames ${range.start_frame}–${range.end_frame} overlap the Label Clip ${overlap.start_frame}–${overlap.end_frame}`;
+  }
+  return refill(withResize(labelling, startFrame, range), range);
+}
+
+/**
+ * The clip starting at `startFrame` moved to `range` with its labels outside it deleted, and no
+ * refit: what the server holds once it takes the resize.
+ */
+export function withResize(labelling: Labelling, startFrame: number, range: ClipRange): Labelling {
+  const clip = labelling.clips.find((c) => c.start_frame === startFrame);
+  if (!clip) return labelling;
+  const labels = new Map(labelling.labels);
+  for (let frame = clip.start_frame; frame <= clip.end_frame; frame++) {
+    if (!inRange(range, frame)) labels.delete(frame);
+  }
+  const clips = labelling.clips
+    .map((c) =>
+      c === clip ? { ...c, start_frame: range.start_frame, end_frame: range.end_frame } : c,
+    )
+    .toSorted((a, b) => a.start_frame - b.start_frame);
+  return { clips, labels };
 }
 
 /** Deletes a clip and its labels. */
@@ -420,6 +477,7 @@ export function refill(labelling: Labelling, clip: ClipRange): Labelling {
 /** The requests that take the server from `saved` to `next`, in the order to send them. */
 export interface SyncPlan {
   deleteClips: number[];
+  resizeClips: { from_start: number; clip: ClipRange }[];
   addClips: ClipRange[];
   clipTags: { start_frame: number; tags: HardCase[] }[];
   frames: FrameLabelIn[];
@@ -433,23 +491,41 @@ function sameTags(a: readonly HardCase[], b: readonly HardCase[]): boolean {
   return a.length === b.length && a.every((tag, i) => tag === b[i]);
 }
 
+function rangeOf({ start_frame, end_frame }: ClipRange): ClipRange {
+  return { start_frame, end_frame };
+}
+
 export function syncPlan(saved: Labelling, next: Labelling): SyncPlan {
-  const deleted = saved.clips.filter((c) => !next.clips.some((n) => sameClip(c, n)));
-  const added = next.clips.filter((c) => !saved.clips.some((s) => sameClip(c, s)));
-  // A clip comes back from the server with no tags.
+  const gone = saved.clips.filter((c) => !next.clips.some((n) => sameClip(c, n)));
+  const fresh = next.clips.filter((c) => !saved.clips.some((s) => sameClip(c, s)));
+  // A changed clip that overlaps exactly one changed clip on the other side was resized. Clips
+  // never overlap within one Labelling, so a resize never lands on frames another clip holds.
+  const resizes = gone.flatMap((from) => {
+    const onto = fresh.filter((c) => overlaps(c, from));
+    const [to] = onto;
+    return onto.length === 1 && to && gone.filter((c) => overlaps(c, to)).length === 1
+      ? [{ from, to }]
+      : [];
+  });
+  const deleted = gone.filter((c) => !resizes.some((r) => r.from === c));
+  const added = fresh.filter((c) => !resizes.some((r) => r.to === c));
+  // A resized clip keeps its tags; an added one comes back from the server with none.
   const clipTags = next.clips.flatMap((clip) => {
-    const before = added.includes(clip) ? undefined : saved.clips.find((s) => sameClip(s, clip));
+    const before = added.includes(clip)
+      ? undefined
+      : (resizes.find((r) => r.to === clip)?.from ?? saved.clips.find((s) => sameClip(s, clip)));
     return sameTags(before?.tags ?? [], clip.tags)
       ? []
       : [{ start_frame: clip.start_frame, tags: [...clip.tags] }];
   });
-  // Deleting a clip deletes its labels on the server too.
-  const inDeleted = (frame: number) =>
-    deleted.some((c) => c.start_frame <= frame && frame <= c.end_frame);
+  // Deleting a clip deletes its labels on the server, and resizing one deletes those outside it.
+  const goneOnServer = (frame: number) =>
+    deleted.some((c) => inRange(c, frame)) ||
+    resizes.some(({ from, to }) => inRange(from, frame) && !inRange(to, frame));
   const frames: FrameLabelIn[] = [];
   const all = new Set([...saved.labels.keys(), ...next.labels.keys()]);
   for (const frame of [...all].toSorted((a, b) => a - b)) {
-    const before = inDeleted(frame) ? undefined : saved.labels.get(frame);
+    const before = goneOnServer(frame) ? undefined : saved.labels.get(frame);
     const after = next.labels.get(frame);
     if (after === undefined) {
       if (before !== undefined) frames.push({ frame, label: null });
@@ -467,7 +543,11 @@ export function syncPlan(saved: Labelling, next: Labelling): SyncPlan {
   }
   return {
     deleteClips: deleted.map((c) => c.start_frame),
-    addClips: added.map(({ start_frame, end_frame }) => ({ start_frame, end_frame })),
+    resizeClips: resizes.map(({ from, to }) => ({
+      from_start: from.start_frame,
+      clip: rangeOf(to),
+    })),
+    addClips: added.map(rangeOf),
     clipTags,
     frames,
   };
@@ -491,6 +571,7 @@ export function withFramesFrom(
 export function isEmptyPlan(plan: SyncPlan): boolean {
   return (
     plan.deleteClips.length === 0 &&
+    plan.resizeClips.length === 0 &&
     plan.addClips.length === 0 &&
     plan.clipTags.length === 0 &&
     plan.frames.length === 0
