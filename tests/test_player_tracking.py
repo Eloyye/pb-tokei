@@ -36,6 +36,7 @@ from pb_tokei.player_tracking import (
     MatchPlayerTracking,
     PlayerTrackingCache,
     default_player_cache_dir,
+    layer2_cache_key,
     positions_at,
     solve_match_tracking,
 )
@@ -579,6 +580,87 @@ def test_piecewise_anchor_override_and_manual_position_anchor() -> None:
     assert p36.position.value.x == pytest.approx(0.0, abs=0.15)
     assert p36.position.value.y == pytest.approx(-15.0, abs=0.15)
     assert p36.anchor_kind is AnchorKind.POSITION
+
+
+def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end() -> None:
+    _, _, _, roster = _make_roster()
+    a1 = roster.team_a_players[0].id
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    seg = PlaySegment(0, 40, CameraView.MAIN)
+    mapping = CourtMapping([seg], [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))])
+    samples = sample_frames_for_segment(0, 40, stride=4)
+
+    # Three Players plus a line judge standing inside the court lines on the near half.
+    judge = CourtPoint(5.0, -18.0)
+    dets = {
+        f: (
+            _det_at_court(h, -5.0, -10.0, emb=_unit_emb(0)),
+            _det_at_court(h, -5.0, 10.0, emb=_unit_emb(2)),
+            _det_at_court(h, 5.0, 10.0, emb=_unit_emb(3)),
+            _det_at_court(h, judge.x, judge.y, emb=_unit_emb(7)),
+        )
+        for f in samples
+    }
+    img_a1 = h.to_image(CourtPoint(-5.0, -10.0))
+    img_judge = h.to_image(judge)
+    assert img_a1 is not None and img_judge is not None
+    ignore_frame = 16
+    anchors = [
+        PlayerAnchor(0, a1, AnchorKind.IDENTITY, img_a1.x, max(0.0, img_a1.y - 0.05)),
+        PlayerAnchor(ignore_frame, None, AnchorKind.IGNORE, img_judge.x, img_judge.y - 0.05),
+    ]
+
+    def solve(player_anchors: Sequence[PlayerAnchor]) -> MatchPlayerTracking:
+        return solve_match_tracking(
+            roster=roster,
+            segments=[seg],
+            layer1_by_segment={
+                (0, 40): SegmentDetections(0, 40, 4, "d", "p", samples, dets, DeviceKind.CPU)
+            },
+            court_mapping=mapping,
+            player_anchors=player_anchors,
+        )
+
+    def near_judge(x: float | None, y: float | None) -> bool:
+        return x is not None and y is not None and abs(x - judge.x) < 1.0 and abs(y - judge.y) < 1.0
+
+    def judge_shown(tracking: MatchPlayerTracking, frame: int) -> bool:
+        state = tracking.frame_state(frame)
+        boxes = any(near_judge(d.court_x, d.court_y) for d in state.detections)
+        players = any(
+            p.position.value is not None and near_judge(p.position.value.x, p.position.value.y)
+            for p in positions_at(tracking, frame).values()
+        )
+        return boxes or players
+
+    tracking = solve(anchors)
+    assert all(judge_shown(tracking, f) for f in samples if f < ignore_frame)
+    for f in range(0, 41):
+        assert not (f >= ignore_frame and judge_shown(tracking, f)), f
+        a1_at = positions_at(tracking, f)[a1].position
+        assert a1_at.certainty is Certainty.OBSERVED
+        assert a1_at.value is not None and a1_at.value.x == pytest.approx(-5.0, abs=0.2)
+
+    # Deleting the ignore anchor brings the box back.
+    assert judge_shown(solve(anchors[:1]), 30)
+
+
+def test_layer2_cache_key_follows_ignore_anchors_not_their_order() -> None:
+    _, _, _, roster = _make_roster()
+    a1 = roster.team_a_players[0].id
+    seg = PlaySegment(0, 40, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+
+    def key(anchors: Sequence[PlayerAnchor]) -> str:
+        return layer2_cache_key(roster, [seg], {(0, 40): "l1"}, [cal], None, anchors, [])
+
+    identity = PlayerAnchor(8, a1, AnchorKind.IDENTITY, 0.3, 0.6)
+    left = PlayerAnchor(8, None, AnchorKind.IGNORE, 0.1, 0.5)
+    right = PlayerAnchor(8, None, AnchorKind.IGNORE, 0.9, 0.5)
+    assert key([identity, left]) != key([identity])
+    assert key([identity, left]) != key([identity, right])
+    assert key([right, identity, left]) == key([left, right, identity])
 
 
 # --- Settled velocity rules ---------------------------------------------------------------

@@ -483,6 +483,11 @@ def _slice_dets_by_track(
 # --- Layer 1 extraction & disk cache ------------------------------------------------------
 
 
+def _anchor_order(a: PlayerAnchor) -> tuple[int, str, float, float]:
+    """Total order over anchors: several `ignore` anchors can share a frame."""
+    return (a.frame, str(a.player_id or ""), a.image_x, a.image_y)
+
+
 def layer2_cache_key(
     roster: MatchRoster,
     segments: Sequence[PlaySegment],
@@ -547,8 +552,14 @@ def layer2_cache_key(
         ],
         "camera_motion": motion_sig,
         "anchors": [
-            [a.frame, str(a.player_id), a.kind.value, a.image_x, a.image_y]
-            for a in sorted(player_anchors, key=lambda x: (x.frame, str(x.player_id)))
+            [
+                a.frame,
+                None if a.player_id is None else str(a.player_id),
+                a.kind.value,
+                a.image_x,
+                a.image_y,
+            ]
+            for a in sorted(player_anchors, key=_anchor_order)
         ],
         "team_ends": [
             [te.effective_from_frame, str(te.near_team_id)]
@@ -1093,7 +1104,7 @@ def solve_match_tracking(
     ordered_segments = sorted(segments, key=lambda s: s.start_frame)
     total = len(ordered_segments)
     anchors_by_seg: dict[tuple[int, int], list[PlayerAnchor]] = defaultdict(list)
-    for anchor in sorted(player_anchors, key=lambda a: (a.frame, str(a.player_id))):
+    for anchor in sorted(player_anchors, key=_anchor_order):
         for seg in ordered_segments:
             if seg.contains(anchor.frame):
                 anchors_by_seg[(seg.start_frame, seg.end_frame)].append(anchor)
@@ -1231,6 +1242,7 @@ def _prepare_segment(
         dets_by_frame[f] = _suppress_court_duplicates(kept)
 
     tracklets = _build_segment_tracklets(sample_frames, dets_by_frame)
+    _drop_ignored_tracks(seg_anchors, sample_frames, tracklets, dets_by_frame, stride)
     bound_anchors = _bind_segment_anchors(
         seg_anchors, sample_frames, tracklets, court_mapping, stride
     )
@@ -1268,6 +1280,34 @@ def _prepare_segment(
         anchors=cleaned_anchors,
         assignments={},
     )
+
+
+def _drop_ignored_tracks(
+    seg_anchors: Sequence[PlayerAnchor],
+    sample_frames: tuple[int, ...],
+    tracklets: dict[int, _Tracklet],
+    dets_by_frame: dict[int, list[_ProjectedDet]],
+    stride: int,
+) -> None:
+    """Drops the tracklet under each `ignore` anchor from the anchor's frame on.
+
+    Tracklets never cross a Play Segment and break at camera cuts, so the box stays hidden to the
+    end of its Play Segment or the next cut. Earlier observations are kept.
+    """
+    for anchor in seg_anchors:
+        if anchor.kind is not AnchorKind.IGNORE:
+            continue
+        tid = _hit_test_tracklet(anchor, sample_frames, tracklets, stride)
+        if tid is None:
+            continue
+        tr = tracklets[tid]
+        tr.frames = [f for f in tr.frames if f < anchor.frame]
+        tr.observations = {f: d for f, d in tr.observations.items() if f < anchor.frame}
+        if not tr.frames:
+            del tracklets[tid]
+        for f in sample_frames:
+            if f >= anchor.frame:
+                dets_by_frame[f] = [d for d in dets_by_frame[f] if d.tracklet_id != tid]
 
 
 def _box_contains_or_near(det: RawDetection, anchor: PlayerAnchor) -> bool:
@@ -1465,7 +1505,7 @@ def _bind_segment_anchors(
 ) -> list[_BoundAnchor]:
     """Resolves each Player anchor in a segment to its bound tracklet and/or court point.
 
-    `ignore` anchors name no Player and never bind.
+    `ignore` anchors name no Player and never bind; `_drop_ignored_tracks` handles them.
     """
     bound: list[_BoundAnchor] = []
     for anchor in seg_anchors:
