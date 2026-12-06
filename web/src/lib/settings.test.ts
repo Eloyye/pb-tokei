@@ -278,10 +278,12 @@ describe("Settings parsing", () => {
     expect(result.current.showBallOverlay).toBe(false);
     expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").showBallOverlay).toBe(false);
 
-    // Setting the same value does not rewrite storage.
-    const saved = localStorage.getItem(SETTINGS_KEY);
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const before = result.current;
     act(() => setShowBallOverlay(false));
-    expect(localStorage.getItem(SETTINGS_KEY)).toBe(saved);
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(result.current).toBe(before);
+    setItemSpy.mockRestore();
 
     // Persists across reload.
     vi.resetModules();

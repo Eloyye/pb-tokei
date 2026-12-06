@@ -58,6 +58,16 @@ describe("BallOverlay", () => {
       />,
     );
     expect(noRect.container.firstChild).toBeNull();
+
+    const loneTrailPoint = render(
+      <BallOverlay
+        videoRef={makeVideoRef()}
+        frame={40}
+        currentPoint={null}
+        trail={[point(10, 0.5, 0.5)]}
+      />,
+    );
+    expect(loneTrailPoint.container.firstChild).toBeNull();
   });
 
   it("draws a solid dot and fading solid trail segments for detected frames and is read-only", () => {
@@ -130,6 +140,30 @@ describe("BallOverlay", () => {
     expect(dot?.classList.contains("interpolated")).toBe(true);
     expect(dot?.dataset.interpolated).toBe("true");
     expect(dot?.getAttribute("r")).toBe("5.5");
+
+    const closing = render(
+      <BallOverlay
+        videoRef={makeVideoRef()}
+        frame={22}
+        currentPoint={point(22, 0.3, 0.4, { interpolated: false })}
+        trail={[
+          point(20, 0.1, 0.2, { interpolated: false }),
+          point(21, 0.2, 0.3, { interpolated: true }),
+          point(22, 0.3, 0.4, { interpolated: false }),
+        ]}
+      />,
+    );
+    expect(closing.container.querySelector("svg.ball-track-svg")?.getAttribute("aria-label")).toBe(
+      "Ball track",
+    );
+    const closingSegments = [
+      ...closing.container.querySelectorAll<SVGLineElement>(".ball-trail-segment"),
+    ];
+    expect(closingSegments).toHaveLength(2);
+    expect(closingSegments.every((seg) => seg.dataset.interpolated === "true")).toBe(true);
+    const closingDot = closing.container.querySelector<SVGCircleElement>(".ball-track-dot");
+    expect(closingDot?.classList.contains("detected")).toBe(true);
+    expect(closingDot?.dataset.interpolated).toBe("false");
   });
 
   it("breaks the trail across frame gaps and track_id changes and labels trail-only frames", () => {

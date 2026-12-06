@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import zipfile
 import zlib
 from collections import deque
@@ -70,6 +71,11 @@ STATIC_MIN_SPAN_FRAMES = 15
 
 STATIC_MIN_DETECTIONS = 10
 """Minimum detections in a static run or repeated static spot to drop it."""
+
+_LAYER2_KEY_RE = re.compile(r"[0-9a-f]{32}")
+_MAX_LAYER2_META_BYTES = 4_096
+_MAX_LAYER2_HEADER_BYTES = 65_536
+_MAX_LAYER2_BYTES_PER_FRAME = 64
 
 type _Track = list[tuple[int, BallPoint]]
 
@@ -262,28 +268,25 @@ def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
         key = (math.floor(cx / cell_size), math.floor(cy / cell_size))
         cells.setdefault(key, []).append(pos)
 
+    half_plane_offsets = ((0, 0), (0, 1), (1, -1), (1, 0), (1, 1))
     for (gx, gy), bucket in cells.items():
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                neighbor_key = (gx + dx, gy + dy)
-                if neighbor_key < (gx, gy):
-                    continue
-                other = cells.get(neighbor_key)
-                if other is None:
-                    continue
-                same_cell = neighbor_key == (gx, gy)
-                for a in bucket:
-                    ax, ay = stationary[a][1], stationary[a][2]
-                    for b in other:
-                        if same_cell and a >= b:
-                            continue
-                        if find(a) == find(b):
-                            continue
-                        if (
-                            math.hypot(ax - stationary[b][1], ay - stationary[b][2])
-                            <= STATIC_MAX_DIAMETER
-                        ):
-                            union(a, b)
+        for dx, dy in half_plane_offsets:
+            other = cells.get((gx + dx, gy + dy))
+            if other is None:
+                continue
+            same_cell = dx == 0 and dy == 0
+            for a in bucket:
+                ax, ay = stationary[a][1], stationary[a][2]
+                for b in other:
+                    if same_cell and a >= b:
+                        continue
+                    if find(a) == find(b):
+                        continue
+                    if (
+                        math.hypot(ax - stationary[b][1], ay - stationary[b][2])
+                        <= STATIC_MAX_DIAMETER
+                    ):
+                        union(a, b)
 
     groups: dict[int, list[int]] = {}
     for pos in range(k):
@@ -500,6 +503,7 @@ def ball_layer2_cache_key(
                     "start": span.start_frame,
                     "end": span.end_frame,
                     "view": span.camera_view.value,
+                    "ref": span.calibration_reference_frame,
                     "lens": None
                     if span.lens is None
                     else [round(span.lens.k1, 6), round(span.lens.aspect, 6)],
@@ -581,6 +585,18 @@ def encode_layer2(
     return out.getvalue()
 
 
+def _read_npy_member(archive: zipfile.ZipFile, name: str, max_bytes: int) -> np.ndarray | None:
+    with archive.open(f"{name}.npy") as member:
+        raw = member.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        return None
+    return np.lib.format.read_array(io.BytesIO(raw), allow_pickle=False)
+
+
+def _layer2_max_bytes(n: int) -> int:
+    return _MAX_LAYER2_HEADER_BYTES + _MAX_LAYER2_BYTES_PER_FRAME * max(1, n)
+
+
 def decode_layer2(
     key: str,
     segment: PlaySegment,
@@ -589,16 +605,33 @@ def decode_layer2(
     method_version: int = LAYER2_METHOD_VERSION,
 ) -> SolvedBallSegment | None:
     """Parses a Layer 2 `.npz` payload, returning None if invalid, corrupt, or mismatched."""
+    n = segment.end_frame - segment.start_frame + 1
+    if n <= 0:
+        return None
+    expected = _layer2_meta(
+        key, segment.start_frame, segment.end_frame, method_version=method_version
+    )
+    array_limit = _layer2_max_bytes(n)
     try:
-        with np.load(io.BytesIO(data), allow_pickle=False) as npz:
-            meta = json.loads(bytes(npz["meta"].tolist()).decode("utf-8"))
-            found = npz["found"]
-            points = npz["points"]
-            confidence = npz["confidence"]
-            interpolated = npz["interpolated"]
-            track_id = npz["track_id"]
-            court_found = npz["court_found"]
-            court_points = npz["court_points"]
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            meta_arr = _read_npy_member(archive, "meta", _MAX_LAYER2_HEADER_BYTES)
+            if (
+                meta_arr is None
+                or meta_arr.dtype != np.uint8
+                or meta_arr.ndim != 1
+                or meta_arr.size > _MAX_LAYER2_META_BYTES
+            ):
+                return None
+            meta = json.loads(meta_arr.tobytes().decode("utf-8"))
+            if meta != expected:
+                return None
+            found = _read_npy_member(archive, "found", array_limit)
+            points = _read_npy_member(archive, "points", array_limit)
+            confidence = _read_npy_member(archive, "confidence", array_limit)
+            interpolated = _read_npy_member(archive, "interpolated", array_limit)
+            track_id = _read_npy_member(archive, "track_id", array_limit)
+            court_found = _read_npy_member(archive, "court_found", array_limit)
+            court_points = _read_npy_member(archive, "court_points", array_limit)
     except (
         OSError,
         ValueError,
@@ -612,12 +645,16 @@ def decode_layer2(
     ):
         return None
 
-    expected = _layer2_meta(
-        key, segment.start_frame, segment.end_frame, method_version=method_version
-    )
-    if meta != expected:
+    if (
+        found is None
+        or points is None
+        or confidence is None
+        or interpolated is None
+        or track_id is None
+        or court_found is None
+        or court_points is None
+    ):
         return None
-    n = segment.end_frame - segment.start_frame + 1
     if (
         found.dtype != np.bool_
         or found.shape != (n,)
@@ -743,6 +780,8 @@ class BallTrackingCache:
         return self._dir / f"ball_{self.layer1_key(video_sha256, segment)}.npz"
 
     def _layer2_path(self, key: str) -> Path:
+        if not _LAYER2_KEY_RE.fullmatch(key):
+            raise ValueError(f"Invalid Layer 2 cache key: {key!r}")
         return self._dir / f"ball_l2_{key}.npz"
 
     def has(self, video_sha256: str, segment: PlaySegment) -> bool:
@@ -778,9 +817,16 @@ class BallTrackingCache:
 
     def get_layer2(self, key: str, segment: PlaySegment) -> SolvedBallSegment | None:
         """Loads a cached Layer 2 `SolvedBallSegment`, or None if missing or invalid."""
+        n = segment.end_frame - segment.start_frame + 1
+        if n <= 0:
+            return None
+        max_file_bytes = _layer2_max_bytes(n)
         try:
-            data = self._layer2_path(key).read_bytes()
-        except OSError:
+            with self._layer2_path(key).open("rb") as f:
+                data = f.read(max_file_bytes + 1)
+        except OSError, ValueError:
+            return None
+        if len(data) > max_file_bytes:
             return None
         return decode_layer2(key, segment, data, method_version=self._layer2_method_version)
 
@@ -794,7 +840,6 @@ class BallTrackingCache:
         video_sha256: str,
         segment: PlaySegment,
         calibrations: Sequence[Calibration],
-        court_mapping: CourtMapping | None,
         camera_motion: CameraMotion | None,
         landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
     ) -> SolvedBallSegment | None:
@@ -816,6 +861,16 @@ class BallTrackingCache:
         layer1 = self.get(video_sha256, segment)
         if layer1 is None:
             return None
-        solved = solve_segment_ball(layer1, court_mapping)
+        mapping = (
+            CourtMapping(
+                (segment,),
+                calibrations,
+                camera_motion=camera_motion,
+                landmark_frame_to_ref=landmark_frame_to_ref,
+            )
+            if calibrations
+            else None
+        )
+        solved = solve_segment_ball(layer1, mapping)
         self.put_layer2(key, solved)
         return solved

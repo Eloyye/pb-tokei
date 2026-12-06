@@ -30,7 +30,7 @@ export function BallOverlay({
   trail: readonly BallTrackingFrameOut[];
 }) {
   const rect = usePictureRect(videoRef);
-  if (!rect || (currentPoint === null && trail.length === 0)) return null;
+  if (!rect) return null;
 
   const segments: TrailSegment[] = [];
   for (let i = 1; i < trail.length; i++) {
@@ -49,6 +49,8 @@ export function BallOverlay({
       interpolated: prev.interpolated || next.interpolated,
     });
   }
+
+  if (currentPoint === null && segments.length === 0) return null;
 
   const label = currentPoint
     ? currentPoint.interpolated

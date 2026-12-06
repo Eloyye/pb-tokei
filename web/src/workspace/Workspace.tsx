@@ -1673,8 +1673,8 @@ export function Workspace({
             overlay={
               interactiveOverlay || ballOverlay ? (
                 <>
-                  {interactiveOverlay}
                   {ballOverlay}
+                  {interactiveOverlay}
                 </>
               ) : undefined
             }

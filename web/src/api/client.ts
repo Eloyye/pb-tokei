@@ -981,14 +981,12 @@ export async function getBallTrackingFrames(
   matchId: string,
   startFrame: number,
   endFrame: number,
-  signal?: AbortSignal,
 ): Promise<BallTrackingFramesOut> {
   const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-tracking/frames", {
     params: {
       path: { match_id: matchId },
       query: { start_frame: startFrame, end_frame: endFrame },
     },
-    signal,
   });
   if (data === undefined) throw apiError(response, error);
   return data;

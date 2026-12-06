@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   type BallTrackingFrameOut,
+  type BallTrackingFramesOut,
   type Calibration,
   getBallTrackingFrames,
   isRetryable,
@@ -18,7 +19,7 @@ export const BALL_RETRY_MS = 1500;
 
 interface WindowScope {
   key: string;
-  pending: Set<string>;
+  pending: Map<string, Promise<BallTrackingFramesOut>>;
 }
 
 interface LoadedBallWindow {
@@ -86,7 +87,7 @@ export function useBallTracking(
     [matchId, enabled, saved, segments, calibrations, trackedMotionSpans, trackedBallKey],
   );
   const windowScope = useMemo<WindowScope | null>(
-    () => (scope === null ? null : { key: scope, pending: new Set<string>() }),
+    () => (scope === null ? null : { key: scope, pending: new Map() }),
     [scope],
   );
   const windowScopeRef = useRef(windowScope);
@@ -120,45 +121,50 @@ export function useBallTracking(
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
     const load = () => {
-      if (windowsRef.current.has(windowKey) || pending.has(windowKey)) return;
-      pending.add(windowKey);
-
-      getBallTrackingFrames(matchId, windowStart, windowEnd)
-        .then((data) => {
-          if (!mountedRef.current || windowScopeRef.current !== windowScope) return;
-          const byFrame = new Map<number, BallTrackingFrameOut>();
-          for (const point of data.frames) {
-            byFrame.set(point.frame, point);
-          }
-          const loaded: LoadedBallWindow = {
-            startFrame: data.start_frame,
-            endFrame: data.end_frame,
-            byFrame,
-          };
-          const prefix = `${requestScope}:`;
-          setWindows((prev) => {
-            const next = new Map<string, LoadedBallWindow>();
-            for (const [k, v] of prev) {
-              if (k.startsWith(prefix)) next.set(k, v);
+      if (windowsRef.current.has(windowKey)) return;
+      let request = pending.get(windowKey);
+      if (request === undefined) {
+        request = getBallTrackingFrames(matchId, windowStart, windowEnd);
+        pending.set(windowKey, request);
+        request
+          .then((data) => {
+            if (!mountedRef.current || windowScopeRef.current !== windowScope) return;
+            const byFrame = new Map<number, BallTrackingFrameOut>();
+            for (const point of data.frames) {
+              byFrame.set(point.frame, point);
             }
-            next.set(windowKey, loaded);
-            windowsRef.current = next;
-            return next;
+            const loaded: LoadedBallWindow = {
+              startFrame: data.start_frame,
+              endFrame: data.end_frame,
+              byFrame,
+            };
+            const prefix = `${requestScope}:`;
+            setWindows((prev) => {
+              const next = new Map<string, LoadedBallWindow>();
+              for (const [k, v] of prev) {
+                if (k.startsWith(prefix)) next.set(k, v);
+              }
+              next.set(windowKey, loaded);
+              windowsRef.current = next;
+              return next;
+            });
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (pending.get(windowKey) === request) pending.delete(windowKey);
           });
-        })
-        .catch((cause) => {
-          if (
-            !cancelled &&
-            mountedRef.current &&
-            windowScopeRef.current === windowScope &&
-            isRetryable(cause)
-          ) {
-            retryTimer = setTimeout(load, BALL_RETRY_MS);
-          }
-        })
-        .finally(() => {
-          pending.delete(windowKey);
-        });
+      }
+
+      void request.catch((cause) => {
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          windowScopeRef.current === windowScope &&
+          isRetryable(cause)
+        ) {
+          retryTimer = setTimeout(load, BALL_RETRY_MS);
+        }
+      });
     };
 
     load();

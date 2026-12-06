@@ -23,13 +23,15 @@ from test_vision_tasks import _frame_number, _FrameNumberBackend, _write_numbere
 
 from pb_tokei import ball_tracking, main, player_vision
 from pb_tokei.annotate.app import create_app
-from pb_tokei.annotate.ball import MAX_BALL_FRAME_WINDOW
+from pb_tokei.annotate.ball import MAX_BALL_FRAME_WINDOW, BallTrackingService
 from pb_tokei.ball_tracking import (
     MAX_GAP_FRAMES,
     MIN_TRACK_DETECTIONS,
     STATIC_MIN_DETECTIONS,
     STATIC_MIN_SPAN_FRAMES,
     BallTrackingCache,
+    SolvedBallSegment,
+    TrackedBallPoint,
     ball_layer2_cache_key,
     decode_layer2,
     default_ball_cache_dir,
@@ -37,12 +39,13 @@ from pb_tokei.ball_tracking import (
     solve_segment_ball,
 )
 from pb_tokei.calibration import CourtMapping, Lens
-from pb_tokei.camera_motion import CameraMotion, SpanMotion, default_cache_dir
+from pb_tokei.camera_motion import CameraMotion, CameraMotionCache, SpanMotion, default_cache_dir
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_vision import DeviceKind, PlayerTrackingError, RawDetection
 from pb_tokei.rally_log import (
     Calibration,
     CameraView,
+    CourtPoint,
     ImagePoint,
     MatchId,
     PlaySegment,
@@ -897,17 +900,14 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     l1_mtime_before = l1_path.stat().st_mtime_ns
 
     cal_a = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
-    mapping_a = CourtMapping((seg,), (cal_a,))
 
-    assert cache.load_or_solve_segment(sha, sideline_seg, (cal_a,), mapping_a, None) is None
+    assert cache.load_or_solve_segment(sha, sideline_seg, (cal_a,), None) is None
     assert (
-        cache.load_or_solve_segment(
-            sha, PlaySegment(50, 60, CameraView.MAIN), (cal_a,), mapping_a, None
-        )
+        cache.load_or_solve_segment(sha, PlaySegment(50, 60, CameraView.MAIN), (cal_a,), None)
         is None
     )
 
-    solved_a = cache.load_or_solve_segment(sha, seg, (cal_a,), mapping_a, None)
+    solved_a = cache.load_or_solve_segment(sha, seg, (cal_a,), None)
     assert solved_a is not None
     key_a = cache.layer2_key(sha, seg, (cal_a,), None)
     l2_path = cache.cache_dir / f"ball_l2_{key_a}.npz"
@@ -930,7 +930,7 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
             )
 
     uncal_key = cache.layer2_key(sha, seg, (), None)
-    solved_uncal = cache.load_or_solve_segment(sha, seg, (), None, None)
+    solved_uncal = cache.load_or_solve_segment(sha, seg, (), None)
     assert solved_uncal is not None
     loaded_uncal = cache.get_layer2(uncal_key, seg)
     assert loaded_uncal is not None
@@ -938,11 +938,39 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
         pt = loaded_uncal.point_at(f)
         assert pt is not None and pt.court_point is None
 
+    mixed_seg = PlaySegment(0, 3, CameraView.MAIN)
+    mixed_key = "b" * 32
+    mixed = SolvedBallSegment(
+        0,
+        3,
+        (
+            None,
+            TrackedBallPoint(0.2, 0.4, 0.9, False, None, 1),
+            TrackedBallPoint(0.3, 0.5, 0.85, True, CourtPoint(1.5, -4.25), 1),
+            None,
+        ),
+    )
+    decoded_mixed = decode_layer2(mixed_key, mixed_seg, encode_layer2(mixed_key, mixed))
+    assert decoded_mixed is not None
+    assert decoded_mixed.point_at(0) is None
+    assert decoded_mixed.point_at(3) is None
+    p1 = decoded_mixed.point_at(1)
+    p2 = decoded_mixed.point_at(2)
+    assert p1 is not None and p1.court_point is None and p1.interpolated is False
+    assert p2 is not None and p2.court_point is not None and p2.interpolated is True
+    assert (p2.court_point.x, p2.court_point.y) == pytest.approx((1.5, -4.25))
+
+    all_none = SolvedBallSegment(0, 3, (None, None, None, None))
+    decoded_empty = decode_layer2(mixed_key, mixed_seg, encode_layer2(mixed_key, all_none))
+    assert decoded_empty is not None
+    assert decoded_empty.points == (None, None, None, None)
+
     valid_bytes = encode_layer2(key_a, solved_a)
     n = seg.end_frame - seg.start_frame + 1
     corrupt_samples = (
         b"not a zip",
         valid_bytes[: len(valid_bytes) // 2],
+        _repack(valid_bytes, meta=np.array(10**18, dtype=np.int64)),
         _repack(valid_bytes, found=np.ones(n - 1, dtype=np.bool_)),
         _repack(valid_bytes, found=np.ones(n, dtype=np.uint8)),
         _repack(valid_bytes, points=np.full((n, 2), 1.5, dtype=np.float32)),
@@ -960,18 +988,20 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     assert decode_layer2("different-key", seg, valid_bytes) is None
     assert decode_layer2(key_a, PlaySegment(10, 24, CameraView.MAIN), valid_bytes) is None
     assert decode_layer2(key_a, seg, valid_bytes, method_version=99) is None
+    assert cache.get_layer2("../escape", seg) is None
+    with pytest.raises(ValueError, match="Invalid Layer 2 cache key"):
+        cache.put_layer2("../escape", solved_a)
 
     l2_path.write_bytes(b"corrupt")
-    rebuilt = cache.load_or_solve_segment(sha, seg, (cal_a,), mapping_a, None)
+    rebuilt = cache.load_or_solve_segment(sha, seg, (cal_a,), None)
     assert rebuilt is not None
     assert cache.get_layer2(key_a, seg) is not None
 
     shifted_cam = Camera(position=(4, -52, 26), target=(0, -3, 0), fov=50)
     cal_b = Calibration(CameraView.MAIN, 0, 0, shifted_cam.placed(0))
-    mapping_b = CourtMapping((seg,), (cal_b,))
     key_b = cache.layer2_key(sha, seg, (cal_b,), None)
     assert key_b != key_a
-    solved_b = cache.load_or_solve_segment(sha, seg, (cal_b,), mapping_b, None)
+    solved_b = cache.load_or_solve_segment(sha, seg, (cal_b,), None)
     assert solved_b is not None
     p_a = solved_a.point_at(12)
     p_b = solved_b.point_at(12)
@@ -1003,6 +1033,10 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     )
     assert cache.layer2_key(sha, seg, (cal_a,), CameraMotion((span_main,))) != key_a
     assert cache.layer2_key(sha, seg, (cal_a,), CameraMotion((span_other,))) == key_a
+    mid_main_cal = Calibration(CameraView.MAIN, 18, 18, shifted_cam.placed(18))
+    mid_sideline_cal = Calibration(CameraView.SIDELINE, 18, 18, shifted_cam.placed(18))
+    assert cache.layer2_key(sha, seg, (cal_a, mid_main_cal), None) != key_a
+    assert cache.layer2_key(sha, seg, (cal_a, mid_sideline_cal), None) == key_a
     later_cal = Calibration(CameraView.MAIN, 100, 100, shifted_cam.placed(100))
     assert cache.layer2_key(sha, seg, (cal_a, later_cal), None) == key_a
     f2r = {(CameraView.MAIN, 0): {5: np.eye(3, dtype=np.float64)}}
@@ -1012,7 +1046,13 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     off_ref_placed[first_lm] = replace(off_ref_placed[first_lm], frame=45)
     cal_off_ref = Calibration(CameraView.MAIN, 0, 0, off_ref_placed)
     off_ref_key = cache.layer2_key(sha, seg, (cal_off_ref,), None)
-    assert cache.layer2_key(sha, seg, (cal_off_ref,), CameraMotion((span_other,))) != off_ref_key
+    off_ref_span_ref0 = cache.layer2_key(sha, seg, (cal_off_ref,), CameraMotion((span_other,)))
+    span_other_ref40 = replace(span_other, calibration_reference_frame=40)
+    off_ref_span_ref40 = cache.layer2_key(
+        sha, seg, (cal_off_ref,), CameraMotion((span_other_ref40,))
+    )
+    assert off_ref_span_ref0 != off_ref_key
+    assert off_ref_span_ref40 != off_ref_span_ref0
 
     monkeypatch.setattr(
         ball_tracking, "LAYER2_PAYLOAD_VERSION", ball_tracking.LAYER2_PAYLOAD_VERSION + 1
@@ -1125,3 +1165,163 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
         assert l1_path.read_bytes() == l1_bytes
         assert l1_path.stat().st_mtime_ns == l1_mtime
         assert len(list(default_ball_cache_dir(db).glob("ball_l2_*.npz"))) == 2
+
+
+def test_layer2_enforces_max_gap_jump_cap_and_static_boundaries() -> None:
+    too_far_pts: list[BallPoint | None] = [
+        BallPoint(0.10, 0.50, 0.9),
+        BallPoint(0.14, 0.50, 0.9),
+        BallPoint(0.18, 0.50, 0.9),
+        None,
+        None,
+        None,
+        None,
+        BallPoint(0.50, 0.50, 0.9),
+        BallPoint(0.54, 0.50, 0.9),
+        BallPoint(0.58, 0.50, 0.9),
+    ]
+    solved_far = solve_segment_ball(
+        SegmentBall(0, 9, "fake-ball", tuple(too_far_pts), DeviceKind.CPU)
+    )
+    assert all(solved_far.point_at(f) is None for f in range(3, 7))
+    assert all((p := solved_far.point_at(f)) is not None and p.track_id == 1 for f in range(3))
+    assert all((p := solved_far.point_at(f)) is not None and p.track_id == 2 for f in range(7, 10))
+
+    within_cap_pts = list(too_far_pts)
+    within_cap_pts[7] = BallPoint(0.44, 0.50, 0.9)
+    within_cap_pts[8] = BallPoint(0.48, 0.50, 0.9)
+    within_cap_pts[9] = BallPoint(0.52, 0.50, 0.9)
+    solved_cap = solve_segment_ball(
+        SegmentBall(0, 9, "fake-ball", tuple(within_cap_pts), DeviceKind.CPU)
+    )
+    assert all(
+        (p := solved_cap.point_at(f)) is not None
+        and p.track_id == 1
+        and p.interpolated is (3 <= f <= 6)
+        for f in range(10)
+    )
+
+    mid_hover_len = 12
+    assert STATIC_MIN_DETECTIONS <= mid_hover_len < STATIC_MIN_SPAN_FRAMES
+    mid_hover = SegmentBall(
+        0,
+        mid_hover_len - 1,
+        "fake-ball",
+        tuple(BallPoint(0.45, 0.45, 0.85) for _ in range(mid_hover_len)),
+        DeviceKind.CPU,
+    )
+    solved_mid_hover = solve_segment_ball(mid_hover)
+    assert all(p is not None and p.track_id == 1 for p in solved_mid_hover.points)
+
+    mid_static: list[BallPoint | None] = [BallPoint(0.10 + 0.04 * i, 0.50, 0.9) for i in range(5)]
+    mid_static.extend(BallPoint(0.30, 0.50, 0.9) for _ in range(STATIC_MIN_SPAN_FRAMES + 2))
+    mid_static.extend(BallPoint(0.34 + 0.04 * i, 0.50, 0.9) for i in range(5))
+    solved_mid_static = solve_segment_ball(
+        SegmentBall(0, len(mid_static) - 1, "fake-ball", tuple(mid_static), DeviceKind.CPU)
+    )
+    for f in range(5):
+        pt = solved_mid_static.point_at(f)
+        assert pt is not None and pt.track_id == 1
+    for f in range(5, 5 + STATIC_MIN_SPAN_FRAMES + 2):
+        assert solved_mid_static.point_at(f) is None
+    for f in range(5 + STATIC_MIN_SPAN_FRAMES + 2, len(mid_static)):
+        pt = solved_mid_static.point_at(f)
+        assert pt is not None and pt.track_id == 2
+
+    distant_pts: list[BallPoint | None] = [None] * 40
+    for f in range(6):
+        distant_pts[f] = BallPoint(0.20, 0.20, 0.9)
+    for f in range(30, 36):
+        distant_pts[f] = BallPoint(0.80, 0.80, 0.9)
+    solved_distant = solve_segment_ball(
+        SegmentBall(0, 39, "fake-ball", tuple(distant_pts), DeviceKind.CPU)
+    )
+    assert all((p := solved_distant.point_at(f)) is not None and p.track_id == 1 for f in range(6))
+    assert all(
+        (p := solved_distant.point_at(f)) is not None and p.track_id == 2 for f in range(30, 36)
+    )
+
+    boundary_pts: list[BallPoint | None] = [None] * 50
+    for f in range(0, 6):
+        boundary_pts[f] = BallPoint(0.014, 0.20, 0.9)
+    for f in range(25, 31):
+        boundary_pts[f] = BallPoint(0.016, 0.20, 0.9)
+    solved_boundary = solve_segment_ball(
+        SegmentBall(0, 49, "fake-ball", tuple(boundary_pts), DeviceKind.CPU)
+    )
+    assert all(p is None for p in solved_boundary.points)
+
+    overlap_pts: list[BallPoint | None] = [
+        BallPoint(0.20, 0.30, 0.9),
+        BallPoint(0.22, 0.30, 0.9),
+        BallPoint(0.24, 0.30, 0.9),
+        BallPoint(0.70, 0.70, 0.95),
+        BallPoint(0.72, 0.70, 0.95),
+        BallPoint(0.74, 0.70, 0.95),
+        BallPoint(0.32, 0.30, 0.9),
+        BallPoint(0.34, 0.30, 0.9),
+        BallPoint(0.36, 0.30, 0.9),
+    ]
+    solved_overlap = solve_segment_ball(
+        SegmentBall(0, 8, "fake-ball", tuple(overlap_pts), DeviceKind.CPU)
+    )
+    for f in range(9):
+        pt = solved_overlap.point_at(f)
+        assert pt is not None
+        assert pt.track_id == 1
+        assert pt.y == pytest.approx(0.30)
+        assert pt.interpolated is (3 <= f <= 5)
+
+
+def test_ball_tracking_service_clips_orders_evicts_lru_and_handles_offline_video(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "c" * 64
+    ball_cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    motion_cache = CameraMotionCache(tmp_path / "camera_motion")
+    seg_a = PlaySegment(0, 16, CameraView.MAIN)
+    seg_b = PlaySegment(20, 36, CameraView.MAIN)
+    seg_c = PlaySegment(40, 56, CameraView.MAIN)
+
+    for seg in (seg_a, seg_c):
+        raw = _moving_segment(seg.start_frame, 17, x0=0.15, dx=0.02, y0=0.50)
+        ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw))
+
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=2)
+
+    assert service.frames(None, None, (seg_a, seg_c), (cal,), 0, 56).frames == []
+
+    clipped = service.frames(None, sha, (seg_c, seg_a, seg_b), (cal,), 5, 45)
+    assert [f.frame for f in clipped.frames] == [*range(5, 17), *range(40, 46)]
+    assert all(f.court_x is not None and f.court_y is not None for f in clipped.frames)
+
+    raw_b = _moving_segment(seg_b.start_frame, 17, x0=0.20, dx=0.02, y0=0.55)
+    ball_cache.put(sha, seg_b, encode_payload(ball_cache.request(sha, seg_b), raw_b))
+
+    loads: list[PlaySegment] = []
+    real_load = ball_cache.load_or_solve_segment
+
+    def spy_load(
+        video_sha256: str,
+        segment: PlaySegment,
+        calibrations: Sequence[Calibration],
+        camera_motion: CameraMotion | None,
+        landmark_frame_to_ref: object = None,
+    ) -> SolvedBallSegment | None:
+        loads.append(segment)
+        assert landmark_frame_to_ref is None or isinstance(landmark_frame_to_ref, dict)
+        return real_load(video_sha256, segment, calibrations, camera_motion, landmark_frame_to_ref)
+
+    monkeypatch.setattr(ball_cache, "load_or_solve_segment", spy_load)
+
+    assert len(service.frames(None, sha, (seg_a, seg_b, seg_c), (cal,), 0, 16).frames) == 17
+    assert loads == []
+
+    assert len(service.frames(None, sha, (seg_a, seg_b, seg_c), (cal,), 20, 36).frames) == 17
+    assert loads == [seg_b]
+
+    assert len(service.frames(None, sha, (seg_a, seg_b, seg_c), (cal,), 0, 16).frames) == 17
+    assert loads == [seg_b]
+    assert len(service.frames(None, sha, (seg_a, seg_b, seg_c), (cal,), 40, 56).frames) == 17
+    assert loads == [seg_b, seg_c]

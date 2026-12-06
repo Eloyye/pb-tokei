@@ -10,7 +10,6 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment
-from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.rally_log import Calibration, CameraView, PlaySegment
 
@@ -110,9 +109,6 @@ class BallTrackingService:
         else:
             reg_map = {}
             motion = None
-        mapping = CourtMapping(
-            segments, calibrations, camera_motion=motion, landmark_frame_to_ref=reg_map
-        )
 
         frames_out: list[BallTrackingFrameOut] = []
         for seg in tracked:
@@ -123,7 +119,6 @@ class BallTrackingService:
                     video_sha256,
                     seg,
                     calibrations,
-                    mapping,
                     motion,
                     reg_map,
                 )

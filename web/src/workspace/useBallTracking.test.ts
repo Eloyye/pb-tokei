@@ -373,4 +373,81 @@ describe("useBallTracking", () => {
       vi.useRealTimers();
     }
   });
+
+  it("retries after returning to a chunk while its initial fetch is in flight, cancels retry on unmount, and ignores untracked ballSpans churn", async () => {
+    vi.useFakeTimers();
+    try {
+      const longSeg: PlaySegment = { start_frame: 0, end_frame: 2200, camera_view: "main" };
+      const trackedSpans = [ballSpan(longSeg, true)];
+      const chunk0Pending = deferred<BallTrackingFramesOut>();
+      vi.mocked(getBallTrackingFrames)
+        .mockReturnValueOnce(chunk0Pending.promise)
+        .mockImplementationOnce(async (_id, start, end) => makeWindow(start, end))
+        .mockImplementationOnce(async (_id, start, end) => makeWindow(start, end));
+
+      const roundTrip = renderHook(
+        ({ frame }: { frame: number }) =>
+          useBallTracking("match-1", true, SAVED, [longSeg], CALIBRATIONS, 1, trackedSpans, frame),
+        { initialProps: { frame: 10 } },
+      );
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(1);
+
+      roundTrip.rerender({ frame: BALL_WINDOW_SIZE + 10 });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
+
+      roundTrip.rerender({ frame: 10 });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        chunk0Pending.reject(new Error("offline"));
+        await Promise.resolve();
+      });
+      expect(roundTrip.result.current.currentPoint).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BALL_RETRY_MS);
+      });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(3);
+      expect(roundTrip.result.current.currentPoint?.frame).toBe(10);
+      roundTrip.unmount();
+
+      vi.mocked(getBallTrackingFrames).mockRejectedValueOnce(new Error("offline"));
+      const cancelled = renderHook(() =>
+        useBallTracking("match-1", true, SAVED, [longSeg], CALIBRATIONS, 1, trackedSpans, 10),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(4);
+      cancelled.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BALL_RETRY_MS * 2);
+      });
+      expect(getBallTrackingFrames).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const otherMain: PlaySegment = { start_frame: 700, end_frame: 800, camera_view: "main" };
+    vi.mocked(getBallTrackingFrames).mockImplementation(async (_id, start, end) =>
+      makeWindow(start, end),
+    );
+    const polling = renderHook(
+      ({ ballSpans }: { ballSpans: TrackingSpanOut[] }) =>
+        useBallTracking("match-1", true, SAVED, SEGMENTS, CALIBRATIONS, 1, ballSpans, 50),
+      { initialProps: { ballSpans: [ballSpan(MAIN_SEG, true), ballSpan(otherMain, false)] } },
+    );
+    await waitFor(() => expect(polling.result.current.currentPoint?.frame).toBe(50));
+    const callsAfterLoad = vi.mocked(getBallTrackingFrames).mock.calls.length;
+
+    polling.rerender({
+      ballSpans: [{ ...ballSpan(otherMain, false), status: "running" }, ballSpan(MAIN_SEG, true)],
+    });
+    expect(vi.mocked(getBallTrackingFrames).mock.calls.length).toBe(callsAfterLoad);
+    expect(polling.result.current.currentPoint?.frame).toBe(50);
+    polling.unmount();
+  });
 });
