@@ -101,10 +101,13 @@ class PlayerTrackingStatus(StrEnum):
 
 
 class PlayerAnchorIO(BaseModel):
-    """One operator-placed Player anchor on a frame, in normalised image coordinates (0 to 1)."""
+    """One operator-placed anchor on a frame, in normalised image coordinates (0 to 1).
+
+    `player_id` is null for an `ignore` anchor and set for every other kind.
+    """
 
     frame: int = Field(ge=0)
-    player_id: UUID
+    player_id: UUID | None = None
     kind: AnchorKind
     image_x: float = Field(ge=0, le=1)
     image_y: float = Field(ge=0, le=1)
@@ -112,7 +115,7 @@ class PlayerAnchorIO(BaseModel):
     def to_domain(self) -> PlayerAnchor:
         return PlayerAnchor(
             frame=self.frame,
-            player_id=PlayerId(self.player_id),
+            player_id=None if self.player_id is None else PlayerId(self.player_id),
             kind=self.kind,
             image_x=self.image_x,
             image_y=self.image_y,

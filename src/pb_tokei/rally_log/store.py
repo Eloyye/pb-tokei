@@ -1364,7 +1364,8 @@ class RallyLog:
             self._insert_calibrations(match_id, calibrations)
 
     def get_player_anchors(self, match_id: MatchId) -> tuple[PlayerAnchor, ...]:
-        """A Match's operator-placed Player anchors, ordered by frame then player_id."""
+        """A Match's operator-placed anchors, ordered by frame, player_id (ignore anchors last),
+        then image point."""
         self._require_match(match_id)
         return self._load_player_anchors(match_id)
 
@@ -1375,7 +1376,7 @@ class RallyLog:
             roster = self.get_match_roster(match_id)
             valid_players = roster.player_ids
             for anchor in anchors:
-                if anchor.player_id not in valid_players:
+                if anchor.player_id is not None and anchor.player_id not in valid_players:
                     raise RosterMismatchError(
                         f"Player {anchor.player_id} is not in Match {match_id}"
                     )
@@ -1493,14 +1494,15 @@ class RallyLog:
         return tuple(
             PlayerAnchor(
                 frame=frame,
-                player_id=PlayerId(player_id),
+                player_id=None if player_id is None else PlayerId(player_id),
                 kind=AnchorKind(kind),
                 image_x=image_x,
                 image_y=image_y,
             )
             for frame, player_id, kind, image_x, image_y in self._all(
                 "SELECT frame, player_id, kind, image_x, image_y "
-                "FROM player_anchors WHERE match_id = ? ORDER BY frame, player_id",
+                "FROM player_anchors WHERE match_id = ? "
+                "ORDER BY frame, player_id, image_x, image_y",
                 match_id,
             )
         )
@@ -1535,7 +1537,7 @@ class RallyLog:
             roster = self.get_match_roster(m)
             valid_players = roster.player_ids
             for anchor in match.player_anchors:
-                if anchor.player_id not in valid_players:
+                if anchor.player_id is not None and anchor.player_id not in valid_players:
                     raise ValueError(f"Player {anchor.player_id} is not in Match {m}")
         self._insert_play_segments(m, match.play_segments)
         self._insert_calibrations(m, match.calibrations)
