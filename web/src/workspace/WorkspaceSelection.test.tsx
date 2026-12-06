@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  BallTrackingFramesOut,
   CalibrationOut,
   CameraMotionFramesOut,
   CameraMotionOut,
@@ -33,7 +34,7 @@ import {
   observed,
   UNKNOWN,
 } from "../lib/rallyLog";
-import { setComputeBackend, setUiScale, SETTINGS_KEY } from "../lib/settings";
+import { setComputeBackend, setShowBallOverlay, setUiScale, SETTINGS_KEY } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
 import { type OpenSettings, OpenSettingsContext } from "../shell/settings";
@@ -60,6 +61,8 @@ const apiMocks = vi.hoisted(() => ({
   getCameraMotionFrames: vi.fn<() => Promise<CameraMotionFramesOut>>(),
   getPlayerTracking: vi.fn<() => Promise<PlayerTrackingOut>>(),
   getPlayerTrackingFrames: vi.fn<() => Promise<PlayerTrackingFramesOut>>(),
+  getBallTrackingFrames:
+    vi.fn<(id: string, start: number, end: number) => Promise<BallTrackingFramesOut>>(),
   estimateCloudPlayerTracking:
     vi.fn<
       (
@@ -95,6 +98,7 @@ vi.mock("../api/client", async (importOriginal) => {
     getCameraMotionFrames: apiMocks.getCameraMotionFrames,
     getPlayerTracking: apiMocks.getPlayerTracking,
     getPlayerTrackingFrames: apiMocks.getPlayerTrackingFrames,
+    getBallTrackingFrames: apiMocks.getBallTrackingFrames,
     estimateCloudPlayerTracking: apiMocks.estimateCloudPlayerTracking,
     trackPlayers: apiMocks.trackPlayers,
     cancelPlayerTracking: apiMocks.cancelPlayerTracking,
@@ -357,6 +361,11 @@ beforeEach(() => {
     ball_spans: [],
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue(liveTrackingFrames());
+  apiMocks.getBallTrackingFrames.mockResolvedValue({
+    start_frame: 0,
+    end_frame: 0,
+    frames: [],
+  });
 });
 
 afterEach(() => {
@@ -402,6 +411,7 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
       computeBackend: "local",
       audio: { volume: 1, muted: false },
+      showBallOverlay: true,
     });
     initial.unmount();
 
@@ -3363,6 +3373,136 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull();
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
   });
+});
+
+describe("Monitor Ball overlay", () => {
+  const mainSegment: PlaySegment = { start_frame: 0, end_frame: 200, camera_view: "main" };
+  const sidelineSegment: PlaySegment = {
+    start_frame: 201,
+    end_frame: 400,
+    camera_view: "sideline",
+  };
+
+  beforeEach(() => {
+    act(() => setShowBallOverlay(true));
+    apiMocks.getPlaySegments.mockResolvedValue([mainSegment, sidelineSegment]);
+    apiMocks.getPlayerTracking.mockResolvedValue({
+      status: "ready",
+      device: "cpu",
+      total_segments: 2,
+      tracked_segments: 2,
+      progress: 100,
+      spans: [],
+      queue: [],
+      error: null,
+      opposite_end_flip_y_ft: 2,
+      solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+      ball_spans: [
+        {
+          ...mainSegment,
+          tracked: true,
+          status: "done",
+          item_id: null,
+          backend: null,
+          phase: null,
+          cancelling: false,
+          error: null,
+        },
+      ],
+    });
+    apiMocks.getBallTrackingFrames.mockResolvedValue({
+      start_frame: 0,
+      end_frame: 200,
+      frames: [
+        {
+          frame: 0,
+          x: 0.25,
+          y: 0.5,
+          confidence: 0.9,
+          interpolated: false,
+          court_x: null,
+          court_y: null,
+          track_id: 1,
+        },
+        {
+          frame: 1,
+          x: 0.3,
+          y: 0.48,
+          confidence: 0.88,
+          interpolated: false,
+          court_x: null,
+          court_y: null,
+          track_id: 1,
+        },
+        {
+          frame: 2,
+          x: 0.35,
+          y: 0.46,
+          confidence: 0.5,
+          interpolated: true,
+          court_x: null,
+          court_y: null,
+          track_id: 1,
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    act(() => setShowBallOverlay(true));
+    localStorage.clear();
+  });
+
+  it("toggles the read-only Ball overlay, persists showBallOverlay, and hides on Sideline View", async () => {
+    const { container } = renderWorkspace("annotate", []);
+    const monitor = container.querySelector<HTMLElement>('[data-panel="monitor"]')!;
+    const toggle = within(monitor).getByRole("button", { name: "Ball" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    // Step to frame 2 so both the trail and the interpolated current-frame dot render on Main View.
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
+
+    expect(apiMocks.getBallTrackingFrames).toHaveBeenCalledExactlyOnceWith(MATCH.id, 0, 200);
+    expect(container.querySelectorAll(".ball-trail-segment")).toHaveLength(2);
+    expect(container.querySelector(".ball-track-dot")?.getAttribute("data-interpolated")).toBe(
+      "true",
+    );
+
+    // Toggling Ball off hides the overlay and persists showBallOverlay: false in browser settings.
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").showBallOverlay).toBe(false);
+    expect(container.querySelector(".ball-track-layer")).toBeNull();
+
+    // Toggling Ball back on restores the overlay and persists showBallOverlay: true.
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").showBallOverlay).toBe(true);
+    await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
+
+    // Seeking into the Sideline View Play Segment hides the Ball overlay and does not refetch.
+    const callsBeforeSideline = apiMocks.getBallTrackingFrames.mock.calls.length;
+    fireEvent.keyDown(window, { key: "/" });
+    const gotoInput = screen.getByLabelText("Go to a frame number, m:ss or h:mm:ss.sss");
+    fireEvent.change(gotoInput, { target: { value: "250" } });
+    fireEvent.submit(gotoInput.closest("form")!);
+    await waitFor(() => expect(within(monitor).getByText("SIDELINE VIEW")).toBeTruthy());
+    expect(container.querySelector(".ball-track-layer")).toBeNull();
+    expect(apiMocks.getBallTrackingFrames).toHaveBeenCalledTimes(callsBeforeSideline);
+  });
+
+  it.each(["calibrate", "review"] as const)(
+    "shows the Ball toggle in the Monitor header in %s",
+    async (workspace) => {
+      const { container } = renderWorkspace(workspace, []);
+      const monitor = container.querySelector<HTMLElement>('[data-panel="monitor"]')!;
+      const toggle = within(monitor).getByRole("button", { name: "Ball" });
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
+    },
+  );
 });
 
 async function openBallTab() {

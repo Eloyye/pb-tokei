@@ -68,6 +68,7 @@ export interface Settings {
   /** Where the Players tab's queue actions run Player Tracking. Cloud is never the default. */
   readonly computeBackend: ComputeBackend;
   readonly audio: AudioSettings;
+  readonly showBallOverlay: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -81,6 +82,7 @@ export const DEFAULT_SETTINGS: Settings = {
   courtLayout: DEFAULT_COURT_LAYOUT,
   computeBackend: "local",
   audio: DEFAULT_AUDIO,
+  showBallOverlay: true,
 };
 
 function parseJson(stored: string | null): unknown {
@@ -185,6 +187,10 @@ function parseSettings(stored: string | null): Settings {
       ? record.computeBackend
       : DEFAULT_SETTINGS.computeBackend,
     audio: readAudio(record.audio),
+    showBallOverlay:
+      typeof record.showBallOverlay === "boolean"
+        ? record.showBallOverlay
+        : DEFAULT_SETTINGS.showBallOverlay,
   };
 }
 
@@ -406,6 +412,19 @@ export function toggleMuted(): void {
     }
     return { ...settings, audio: { ...settings.audio, muted: true } };
   });
+}
+
+export function setShowBallOverlay(showBallOverlay: boolean): void {
+  updateSettings((settings) =>
+    settings.showBallOverlay === showBallOverlay ? settings : { ...settings, showBallOverlay },
+  );
+}
+
+export function toggleBallOverlay(): void {
+  updateSettings((settings) => ({
+    ...settings,
+    showBallOverlay: !settings.showBallOverlay,
+  }));
 }
 
 export function resetLayout(): void {
