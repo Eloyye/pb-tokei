@@ -820,6 +820,22 @@ class CameraMotionCache:
                 missing.append((span, base))
         return CameraMotion(cached_spans), missing
 
+    def load_cached_with_registrations(
+        self,
+        video_path: Path | None,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+    ) -> tuple[dict[tuple[CameraView, int], dict[int, Matrix]], CameraMotion | None]:
+        """Loads cached Camera Motion and off-reference Landmark registrations, or empty when
+        no video file is available."""
+        if video_path is None or not video_path.is_file():
+            return {}, None
+        reg_map = self.landmark_frame_to_ref(video_path, segments, calibrations)
+        motion = self.load_cached(
+            video_path, segments, calibrations, landmark_frame_to_ref=reg_map
+        )[0]
+        return reg_map, motion
+
     def track_match(
         self,
         video_path: Path,

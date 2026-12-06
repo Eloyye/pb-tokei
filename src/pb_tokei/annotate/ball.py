@@ -24,9 +24,8 @@ from pb_tokei.ball_events import (
     detect_ball_events,
 )
 from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment
-from pb_tokei.calibration import Matrix
-from pb_tokei.camera_motion import CameraMotion, CameraMotionCache
-from pb_tokei.rally_log import Calibration, CameraView, PlaySegment
+from pb_tokei.camera_motion import CameraMotionCache
+from pb_tokei.rally_log import Calibration, PlaySegment
 
 MAX_BALL_FRAME_WINDOW = 2_000
 
@@ -183,26 +182,7 @@ class BallTrackingService:
         self, video_sha256: str | None, segments: Sequence[PlaySegment]
     ) -> bool:
         """Whether any Main View Play Segment has Layer 1 ball tracking cached."""
-        if video_sha256 is None:
-            return False
-        return any(
-            seg.camera_view is CameraView.MAIN and self._ball_cache.has(video_sha256, seg)
-            for seg in segments
-        )
-
-    def _load_motion(
-        self,
-        video_path: Path | None,
-        segments: Sequence[PlaySegment],
-        calibrations: Sequence[Calibration],
-    ) -> tuple[dict[tuple[CameraView, int], dict[int, Matrix]], CameraMotion | None]:
-        if video_path is not None and video_path.is_file():
-            reg_map = self._motion_cache.landmark_frame_to_ref(video_path, segments, calibrations)
-            motion = self._motion_cache.load_cached(
-                video_path, segments, calibrations, landmark_frame_to_ref=reg_map
-            )[0]
-            return reg_map, motion
-        return {}, None
+        return bool(self._ball_cache.tracked_main_segments(video_sha256, segments))
 
     def frames(
         self,
@@ -219,24 +199,17 @@ class BallTrackingService:
         if end_frame - start_frame + 1 > MAX_BALL_FRAME_WINDOW:
             raise ValueError(f"Frame window exceeds limit of {MAX_BALL_FRAME_WINDOW} frames")
 
-        if video_sha256 is None:
+        tracked = [
+            seg
+            for seg in self._ball_cache.tracked_main_segments(video_sha256, segments)
+            if seg.end_frame >= start_frame and seg.start_frame <= end_frame
+        ]
+        if not tracked or video_sha256 is None:
             return BallTrackingFramesOut(start_frame=start_frame, end_frame=end_frame, frames=[])
 
-        intersecting = sorted(
-            (
-                seg
-                for seg in segments
-                if seg.camera_view is CameraView.MAIN
-                and seg.end_frame >= start_frame
-                and seg.start_frame <= end_frame
-            ),
-            key=lambda seg: seg.start_frame,
+        reg_map, motion = self._motion_cache.load_cached_with_registrations(
+            video_path, segments, calibrations
         )
-        tracked = [seg for seg in intersecting if self._ball_cache.has(video_sha256, seg)]
-        if not tracked:
-            return BallTrackingFramesOut(start_frame=start_frame, end_frame=end_frame, frames=[])
-
-        reg_map, motion = self._load_motion(video_path, segments, calibrations)
 
         frames_out: list[BallTrackingFrameOut] = []
         for seg in tracked:
@@ -296,21 +269,13 @@ class BallTrackingService:
         `IDLE`; while a Player Layer 2 solve is running or failed, runs as a non-caching
         pass-through so stale player data is never cached under a current key.
         """
-        if video_sha256 is None:
+        tracked = self._ball_cache.tracked_main_segments(video_sha256, segments)
+        if not tracked or video_sha256 is None:
             return BallTrackingEventsOut(events=[], player_solve=player_solve)
 
-        tracked = sorted(
-            (
-                seg
-                for seg in segments
-                if seg.camera_view is CameraView.MAIN and self._ball_cache.has(video_sha256, seg)
-            ),
-            key=lambda seg: seg.start_frame,
+        reg_map, motion = self._motion_cache.load_cached_with_registrations(
+            video_path, segments, calibrations
         )
-        if not tracked:
-            return BallTrackingEventsOut(events=[], player_solve=player_solve)
-
-        reg_map, motion = self._load_motion(video_path, segments, calibrations)
         can_cache = player_solve is Layer2SolveState.IDLE and (
             player_tracking is None or player_layer2_key is not None
         )

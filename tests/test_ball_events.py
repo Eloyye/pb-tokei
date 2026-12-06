@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -22,9 +23,11 @@ from test_player_tracking import (
 from test_vision_tasks import _frame_number, _write_numbered_video
 
 from pb_tokei import ball_events
+from pb_tokei.annotate import layer2 as annotate_layer2
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.ball import BallTrackingService
 from pb_tokei.annotate.layer2 import Layer2SolveState
+from pb_tokei.annotate.players import PlayerTrackingService
 from pb_tokei.ball_events import (
     BALL_EVENTS_METHOD_VERSION,
     BALL_EVENTS_PAYLOAD_VERSION,
@@ -946,7 +949,6 @@ def test_evaluate_match_ball_events_optimal_matching_merge_and_format() -> None:
     other_ev = BallEventsEvaluation(
         tolerance_frames=5,
         matches_evaluated=1,
-        matches_refused_gold_set=0,
         rallies_evaluated=1,
         gt_contacts=2,
         pred_contacts=2,
@@ -962,17 +964,15 @@ def test_evaluate_match_ball_events_optimal_matching_merge_and_format() -> None:
     merged = merge_evaluations(
         (other_ev, opt_ev),
         tolerance_frames=CONTACT_EVAL_TOLERANCE_FRAMES,
-        matches_refused_gold_set=1,
     )
     assert merged.matches_evaluated == 2
-    assert merged.matches_refused_gold_set == 1
     assert merged.matched_contacts == 4
     assert merged.mean_contact_error_frames == pytest.approx((3.0 + 10.0) / 4.0)
 
     with pytest.raises(ValueError, match="tolerance"):
         merge_evaluations((other_ev,), tolerance_frames=3)
 
-    report = format_evaluation(merged)
+    report = format_evaluation(merged, refused_gold_set=1)
     assert "±5 frames" in report
     assert "refused Gold Set: 1" in report
     assert "recall" in report and "precision" in report
@@ -982,7 +982,6 @@ def test_evaluate_match_ball_events_optimal_matching_merge_and_format() -> None:
     empty = BallEventsEvaluation(
         tolerance_frames=5,
         matches_evaluated=0,
-        matches_refused_gold_set=0,
         rallies_evaluated=0,
         gt_contacts=0,
         pred_contacts=0,
@@ -1265,3 +1264,168 @@ def test_ball_tracking_service_events_lru_caches_when_idle_and_skips_when_error(
     )
     assert out_err.player_solve is Layer2SolveState.ERROR
     assert len(loads) == loads_before
+
+    uncached_service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=0)
+    loads_uncached_before = len(loads)
+    uncached_service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
+    uncached_service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
+    assert len(loads) == loads_uncached_before + 2
+
+
+def test_latest_layer2_masks_key_during_solving_and_error_and_skips_untracked_players(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match_id, roster, conv = _setup_api_match(tmp_path)
+    seg = PlaySegment(0, 20, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    sha = video_sha256(conv)
+    motion_cache = CameraMotionCache(tmp_path / "camera_motion")
+    player_service = PlayerTrackingService(
+        default_player_cache_dir(db),
+        motion_cache,
+        ball_cache_dir=default_ball_cache_dir(db),
+    )
+
+    try:
+        tracking_empty, key_empty, solve_empty = player_service.latest_layer2(
+            match_id, conv, sha, roster, (seg,), (cal,), (), ()
+        )
+        assert tracking_empty is None
+        assert key_empty is None
+        assert solve_empty is Layer2SolveState.IDLE
+
+        a1 = roster.team_a_players[0].id
+        anchor = PlayerAnchor(
+            frame=0, player_id=a1, kind=AnchorKind.POSITION, image_x=0.5, image_y=0.6
+        )
+
+        started = threading.Event()
+        release = threading.Event()
+        real_solve = annotate_layer2.solve_and_encode
+
+        def gated_solve(cache: Any, inputs: Any, **_kwargs: Any) -> Any:
+            started.set()
+            assert release.wait(timeout=5.0)
+            return real_solve(cache, inputs)
+
+        monkeypatch.setattr(annotate_layer2, "solve_in_child_process", gated_solve)
+        tracking_s, key_s, solve_s = player_service.latest_layer2(
+            match_id, conv, sha, roster, (seg,), (cal,), (anchor,), ()
+        )
+        assert started.wait(timeout=5.0)
+        assert tracking_s is None
+        assert key_s is None
+        assert solve_s is Layer2SolveState.SOLVING
+
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while True:
+            tracking_done, key_done, solve_done = player_service.latest_layer2(
+                match_id, conv, sha, roster, (seg,), (cal,), (anchor,), ()
+            )
+            if solve_done is Layer2SolveState.IDLE or time.monotonic() > deadline:
+                break
+            time.sleep(0.01)
+        assert solve_done is Layer2SolveState.IDLE
+        assert tracking_done is not None
+        assert key_done is not None
+
+        def failing_solve(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(annotate_layer2, "solve_in_child_process", failing_solve)
+        anchor2 = PlayerAnchor(
+            frame=4, player_id=a1, kind=AnchorKind.POSITION, image_x=0.52, image_y=0.62
+        )
+        player_service.latest_layer2(match_id, conv, sha, roster, (seg,), (cal,), (anchor2,), ())
+        deadline = time.monotonic() + 5.0
+        while True:
+            _tracking_err, key_err, solve_err = player_service.latest_layer2(
+                match_id, conv, sha, roster, (seg,), (cal,), (anchor2,), ()
+            )
+            if solve_err is Layer2SolveState.ERROR or time.monotonic() > deadline:
+                break
+            time.sleep(0.01)
+        assert solve_err is Layer2SolveState.ERROR
+        assert key_err is None
+    finally:
+        player_service.close()
+
+
+def test_http_get_ball_tracking_events_returns_solving_without_caching_while_player_solve_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match_id, roster, conv = _setup_api_match(tmp_path)
+    _write_numbered_video(conv, 0, 39)
+    seg = PlaySegment(0, 30, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    sha = video_sha256(conv)
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(match_id, (seg,))
+        log.replace_calibrations(match_id, CameraView.MAIN, (cal,))
+        log.set_match_video_sha256(match_id, sha)
+
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    bounce_img = h.to_image(CourtPoint(1.0, 10.0))
+    assert bounce_img is not None
+    script: dict[int, BallPoint | None] = {
+        f: BallPoint(
+            bounce_img.x,
+            max(0.05, min(0.95, bounce_img.y - 0.015 * abs(f - 15))),
+            0.9,
+        )
+        for f in range(31)
+    }
+    ball_backend = _ScriptedBallBackend(script)
+    a1 = roster.team_a_players[0].id
+
+    started = threading.Event()
+    release = threading.Event()
+    real_solve = annotate_layer2.solve_and_encode
+
+    def gated_solve(cache: Any, inputs: Any, **_kwargs: Any) -> Any:
+        started.set()
+        assert release.wait(timeout=5.0)
+        return real_solve(cache, inputs)
+
+    monkeypatch.setattr(annotate_layer2, "solve_in_child_process", gated_solve)
+
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, ball_backend_factory=lambda _pref: ball_backend)
+    events_url = f"/api/matches/{match_id}/ball-tracking/events"
+    track_url = f"/api/matches/{match_id}/player-tracking/track"
+    anchors_url = f"/api/matches/{match_id}/player-anchors"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        assert (
+            client.put(
+                anchors_url,
+                json=[
+                    {
+                        "frame": 0,
+                        "player_id": str(a1),
+                        "kind": "position",
+                        "image_x": 0.1,
+                        "image_y": 0.9,
+                    }
+                ],
+            ).status_code
+            == 200
+        )
+        assert client.post(track_url, json={"task_kind": "ball", "wait": True}).status_code == 200
+
+        first = client.get(events_url)
+        assert first.status_code == 200
+        assert started.wait(timeout=5.0)
+        first_body = first.json()
+        assert first_body["player_solve"] == "solving"
+        assert any(ev["kind"] == "bounce" for ev in first_body["events"])
+        assert list(default_ball_cache_dir(db).glob("ball_events_*.json")) == []
+
+        release.set()
+        final = _wait_for_ball_events(client, events_url)
+        assert final["player_solve"] == "idle"
+        assert any(ev["kind"] == "bounce" for ev in final["events"])
+        assert len(list(default_ball_cache_dir(db).glob("ball_events_*.json"))) == 1

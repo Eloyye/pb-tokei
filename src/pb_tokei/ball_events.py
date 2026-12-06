@@ -18,9 +18,6 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
 
-import numpy as np
-from scipy.optimize import linear_sum_assignment
-
 from pb_tokei.rally_log import (
     CameraView,
     Certainty,
@@ -1020,7 +1017,6 @@ class BallEventsEvaluation:
 
     tolerance_frames: int
     matches_evaluated: int
-    matches_refused_gold_set: int
     rallies_evaluated: int
     gt_contacts: int
     pred_contacts: int
@@ -1082,6 +1078,9 @@ def _match_contacts(
     n_pred = len(pred_contacts)
     if n_gt == 0 or n_pred == 0:
         return []
+
+    import numpy as np
+    from scipy.optimize import linear_sum_assignment
 
     big = float((tolerance_frames + 1) * min(n_gt, n_pred) + 1_000_000)
     cost = np.full((n_gt, n_pred), big, dtype=np.float64)
@@ -1242,7 +1241,6 @@ def evaluate_match_ball_events(
     return BallEventsEvaluation(
         tolerance_frames=tolerance_frames,
         matches_evaluated=1 if rallies_evaluated > 0 else 0,
-        matches_refused_gold_set=0,
         rallies_evaluated=rallies_evaluated,
         gt_contacts=gt_contacts,
         pred_contacts=pred_contacts,
@@ -1262,7 +1260,6 @@ def merge_evaluations(
     evaluations: Sequence[BallEventsEvaluation],
     *,
     tolerance_frames: int = CONTACT_EVAL_TOLERANCE_FRAMES,
-    matches_refused_gold_set: int = 0,
 ) -> BallEventsEvaluation:
     """Combines per-Match evaluations into one aggregate report."""
     for ev in evaluations:
@@ -1280,9 +1277,6 @@ def merge_evaluations(
     return BallEventsEvaluation(
         tolerance_frames=tolerance_frames,
         matches_evaluated=sum(e.matches_evaluated for e in evaluations),
-        matches_refused_gold_set=(
-            matches_refused_gold_set + sum(e.matches_refused_gold_set for e in evaluations)
-        ),
         rallies_evaluated=sum(e.rallies_evaluated for e in evaluations),
         gt_contacts=sum(e.gt_contacts for e in evaluations),
         pred_contacts=sum(e.pred_contacts for e in evaluations),
@@ -1304,13 +1298,13 @@ def _fmt_float(value: float | None, suffix: str) -> str:
     return "n/a" if value is None else f"{value:.2f}{suffix}"
 
 
-def format_evaluation(evaluation: BallEventsEvaluation) -> str:
+def format_evaluation(
+    evaluation: BallEventsEvaluation,
+    *,
+    refused_gold_set: int = 0,
+) -> str:
     """Formats a `BallEventsEvaluation` as a human-readable summary report."""
-    refused_note = (
-        f" (refused Gold Set: {evaluation.matches_refused_gold_set})"
-        if evaluation.matches_refused_gold_set > 0
-        else ""
-    )
+    refused_note = f" (refused Gold Set: {refused_gold_set})" if refused_gold_set > 0 else ""
     lines = [
         f"Ball events evaluation (±{evaluation.tolerance_frames} frames)",
         (

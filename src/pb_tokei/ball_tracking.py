@@ -808,6 +808,21 @@ class BallTrackingCache:
     def has(self, video_sha256: str, segment: PlaySegment) -> bool:
         return self._path(video_sha256, segment).is_file()
 
+    def tracked_main_segments(
+        self, video_sha256: str | None, segments: Sequence[PlaySegment]
+    ) -> list[PlaySegment]:
+        """Main View Play Segments with cached Layer 1 ball points, sorted by `start_frame`."""
+        if video_sha256 is None:
+            return []
+        return sorted(
+            (
+                seg
+                for seg in segments
+                if seg.camera_view is CameraView.MAIN and self.has(video_sha256, seg)
+            ),
+            key=lambda seg: seg.start_frame,
+        )
+
     def get(self, video_sha256: str, segment: PlaySegment) -> SegmentBall | None:
         """The cached ball points for `segment`, or None if missing or invalid."""
         request = self.request(video_sha256, segment)

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     )
     from pb_tokei.vision_tasks.ball import BallBackend
 
+from pb_tokei.ball_events import CONTACT_EVAL_TOLERANCE_FRAMES
 from pb_tokei.convert import (
     ConvertProgress,
     FootageConversionError,
@@ -65,7 +66,6 @@ from pb_tokei.roster import (
 from pb_tokei.state import RallyLogNotFoundError, resolve_rally_log, write_last_rally_log
 
 DEFAULT_ANNOTATE_PORT = 8000
-DEFAULT_CONTACT_EVAL_TOLERANCE_FRAMES = 5
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -267,10 +267,10 @@ def build_parser() -> argparse.ArgumentParser:
     eval_cmd.add_argument(
         "--tolerance",
         type=int,
-        default=DEFAULT_CONTACT_EVAL_TOLERANCE_FRAMES,
+        default=CONTACT_EVAL_TOLERANCE_FRAMES,
         help=(
             "Contact frame matching tolerance in ±N frames "
-            f"(default: {DEFAULT_CONTACT_EVAL_TOLERANCE_FRAMES})."
+            f"(default: {CONTACT_EVAL_TOLERANCE_FRAMES})."
         ),
     )
     eval_cmd.set_defaults(handler=_ball_events_eval)
@@ -904,15 +904,14 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
         merge_evaluations,
     )
     from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
-    from pb_tokei.calibration import CourtMapping, Matrix
-    from pb_tokei.camera_motion import CameraMotion, CameraMotionCache, default_cache_dir
+    from pb_tokei.camera_motion import CameraMotionCache, default_cache_dir
     from pb_tokei.player_tracking import (
         MatchPlayerTracking,
         PlayerTrackingCache,
         default_player_cache_dir,
     )
     from pb_tokei.player_vision import PlayerTrackingError
-    from pb_tokei.rally_log import CameraView, resolve_video_path
+    from pb_tokei.rally_log import resolve_video_path
 
     def resolve_converted_path(summary: MatchSummary) -> Path | None:
         if summary.source_video is None:
@@ -1023,15 +1022,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
     evaluations: list[BallEventsEvaluation] = []
     try:
         for item in eligible:
-            tracked_main_segments = (
-                [
-                    seg
-                    for seg in sorted(item.segments, key=lambda s: s.start_frame)
-                    if seg.camera_view is CameraView.MAIN and ball_cache.has(item.sha256, seg)
-                ]
-                if item.sha256 is not None
-                else []
-            )
+            tracked_main_segments = ball_cache.tracked_main_segments(item.sha256, item.segments)
             if not tracked_main_segments or item.sha256 is None:
                 evaluations.append(
                     evaluate_match_ball_events(
@@ -1043,53 +1034,30 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 )
                 continue
 
-            reg_map: dict[tuple[CameraView, int], dict[int, Matrix]]
-            motion: CameraMotion | None
-            if item.video_path is not None and item.video_path.is_file():
-                reg_map = motion_cache.landmark_frame_to_ref(
-                    item.video_path, item.segments, item.calibrations
-                )
-                motion = motion_cache.load_cached(
-                    item.video_path,
-                    item.segments,
-                    item.calibrations,
-                    landmark_frame_to_ref=reg_map,
-                )[0]
-            else:
-                reg_map = {}
-                motion = None
-
+            inputs, reg_map, motion = player_cache.resolve_layer2_inputs(
+                item.video_path,
+                item.sha256,
+                item.roster,
+                item.segments,
+                item.calibrations,
+                motion_cache,
+                item.anchors,
+                item.team_ends,
+            )
             player_tracking: MatchPlayerTracking | None = None
             player_layer2_key: str | None = None
-            if item.calibrations:
-                mapping = CourtMapping(
-                    item.segments,
-                    item.calibrations,
-                    camera_motion=motion,
-                    landmark_frame_to_ref=reg_map,
-                )
-                inputs = player_cache.layer2_inputs(
+            if inputs.layer1_segments or item.anchors:
+                player_tracking = player_cache.load_or_solve(
                     item.sha256,
                     item.roster,
                     item.segments,
                     item.calibrations,
-                    mapping,
+                    inputs.court_mapping,
                     motion,
                     item.anchors,
                     item.team_ends,
                 )
-                if inputs.layer1_segments or item.anchors:
-                    player_tracking = player_cache.load_or_solve(
-                        item.sha256,
-                        item.roster,
-                        item.segments,
-                        item.calibrations,
-                        mapping,
-                        motion,
-                        item.anchors,
-                        item.team_ends,
-                    )
-                    player_layer2_key = inputs.key
+                player_layer2_key = inputs.key
 
             tracked_segments: list[PlaySegment] = []
             match_events: list[BallEvent] = []
@@ -1120,12 +1088,8 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    merged = merge_evaluations(
-        evaluations,
-        tolerance_frames=args.tolerance,
-        matches_refused_gold_set=refused_count,
-    )
-    print(format_evaluation(merged))
+    merged = merge_evaluations(evaluations, tolerance_frames=args.tolerance)
+    print(format_evaluation(merged, refused_gold_set=refused_count))
     return 0
 
 

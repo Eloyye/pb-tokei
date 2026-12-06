@@ -8,6 +8,7 @@ import pytest
 from test_calibration import MAIN
 from test_player_tracking import _det_at_court, _make_roster, _unit_emb
 
+from pb_tokei.annotate.app import create_app
 from pb_tokei.ball_events import CONTACT_EVAL_TOLERANCE_FRAMES
 from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
 from pb_tokei.calibration import fit_landmarks
@@ -22,6 +23,7 @@ from pb_tokei.player_vision import (
     DEFAULT_DETECTOR_MODEL_ID,
     DEFAULT_POSE_MODEL_ID,
     DeviceKind,
+    PlayerTrackingError,
 )
 from pb_tokei.rally_log import (
     AnchorKind,
@@ -332,7 +334,7 @@ def test_ball_events_eval_refuses_explicit_gold_set_match(
     assert code == 1
     assert captured.out == ""
     assert str(gold_id) in captured.err
-    assert "Gold Set" in captured.err
+    assert "it is in the Gold Set" in captured.err
     assert list(default_ball_cache_dir(db).glob("ball_events_*.json")) == []
 
     code_mixed = main(["ball-events", "eval", str(normal_id), str(gold_id), "--db", str(db)])
@@ -340,7 +342,7 @@ def test_ball_events_eval_refuses_explicit_gold_set_match(
     assert code_mixed == 1
     assert captured_mixed.out == ""
     assert str(gold_id) in captured_mixed.err
-    assert "Gold Set" in captured_mixed.err
+    assert "it is in the Gold Set" in captured_mixed.err
     assert list(default_ball_cache_dir(db).glob("ball_events_*.json")) == []
 
 
@@ -379,7 +381,7 @@ def test_ball_events_eval_refuses_non_gold_match_sharing_gold_set_video_sha256(
         assert code == 1
         assert captured.out == ""
         assert str(target_id) in captured.err
-        assert "Gold Set" in captured.err
+        assert "its converted video belongs to a Gold Set Match" in captured.err
     assert list(default_ball_cache_dir(db).glob("ball_events_*.json")) == []
 
 
@@ -425,8 +427,8 @@ def test_ball_events_eval_db_wide_on_gold_set_only_db_refuses_and_exits_1(
 
     assert code == 1
     assert captured.out == ""
-    assert f"Refused Gold Set Match {gold_id}" in captured.err
-    assert "Gold Set" in captured.err
+    assert f"Refused Gold Set Match {gold_id}: it is in the Gold Set" in captured.err
+    assert "1 Gold Set Match refused" in captured.err
     assert list(default_ball_cache_dir(db).glob("ball_events_*.json")) == []
 
 
@@ -495,3 +497,46 @@ def test_ball_events_eval_rejects_invalid_args_and_missing_inputs(
     assert code_empty == 1
     assert captured_empty.out == ""
     assert "No Matches found" in captured_empty.err
+
+
+def test_ball_events_eval_shares_cache_entry_with_annotate_server(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from fastapi.testclient import TestClient
+
+    db = tmp_path / "log.duckdb"
+    match_id, _roster, _sha, _conv = _add_eval_match(db, "shared", populate_player_cache=False)
+
+    assert main(["ball-events", "eval", str(match_id), "--db", str(db)]) == 0
+    capsys.readouterr()
+    cli_files = set(default_ball_cache_dir(db).glob("ball_events_*.json"))
+    assert len(cli_files) == 1
+
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        resp = client.get(f"/api/matches/{match_id}/ball-tracking/events")
+        assert resp.status_code == 200
+        assert resp.json()["player_solve"] == "idle"
+        assert len(resp.json()["events"]) > 0
+    assert set(default_ball_cache_dir(db).glob("ball_events_*.json")) == cli_files
+
+
+def test_ball_events_eval_handles_player_tracking_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db = tmp_path / "log.duckdb"
+    match_id, _roster, _sha, _conv = _add_eval_match(db, "pt-err")
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise PlayerTrackingError("corrupt layer 1 detections")
+
+    monkeypatch.setattr(PlayerTrackingCache, "load_or_solve", boom)
+    code = main(["ball-events", "eval", str(match_id), "--db", str(db)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert "corrupt layer 1 detections" in captured.err
