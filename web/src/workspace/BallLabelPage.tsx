@@ -96,6 +96,7 @@ import { CONTEXT_MENU_LABELS, type MenuItem, type OpenContextMenu } from "./cont
 import { Monitor } from "./Monitor";
 import { Panel, PanelTitle } from "./Panel";
 import { ON_BACKEND, untracked } from "./TrackingSpanList";
+import { useHeldKey } from "./useHeldKey";
 import { type PictureRect, usePictureRect } from "./usePictureRect";
 
 const SAVE_LABELS: Record<SaveStatus["state"], string> = {
@@ -399,7 +400,7 @@ function BallLabeller({
   const [testVideo, setTestVideo] = useState<TestVideo>(initialTestVideo);
   const [testBusy, setTestBusy] = useState(false);
   /** While `H` is held the Monitor shows the bare picture, so markers don't hide the ball. */
-  const [markersHidden, setMarkersHidden] = useState(false);
+  const markersHidden = useHeldKey("h");
   const [saveStatus, save] = useLabelSync(match.id, initial, setSplits);
   /** On the test video the model is never shown, and no Play Segment needs ball tracking. */
   const isTest = testVideo.state === "this";
@@ -830,9 +831,6 @@ function BallLabeller({
           case "f":
             event.preventDefault();
             return fitView();
-          case "h":
-            event.preventDefault();
-            return setMarkersHidden(true);
           case "c":
           case "b":
             event.preventDefault();
@@ -864,19 +862,8 @@ function BallLabeller({
   });
   useEffect(() => {
     const down = (event: KeyboardEvent) => onKeyDown(event);
-    const up = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() === "h") setMarkersHidden(false);
-    };
-    // A key released in another window never reaches this one.
-    const reveal = () => setMarkersHidden(false);
     window.addEventListener("keydown", down);
-    window.addEventListener("keyup", up);
-    window.addEventListener("blur", reveal);
-    return () => {
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
-      window.removeEventListener("blur", reveal);
-    };
+    return () => window.removeEventListener("keydown", down);
   }, []);
 
   // Fixed per Match, so equal renders don't reload the video.

@@ -232,12 +232,35 @@ it("magnifies the bare picture under the pointer while paused", async () => {
 
   fireEvent.pointerMove(layer, { clientX: 900, clientY: 100 });
 
-  const loupe = container.querySelector<HTMLElement>(".loupe");
-  expect(loupe).not.toBeNull();
-  // Flipped left of the pointer near the right edge, so it stays inside the picture.
-  expect(Number.parseFloat(loupe!.style.left)).toBeLessThan(900);
+  // Near the right edge it flips left of the pointer (132px wide, 18px gap) to stay inside.
+  let loupe = container.querySelector<HTMLElement>(".loupe");
+  expect(loupe?.style.left).toBe("750px");
+  expect(loupe?.style.top).toBe("118px");
+
+  // Near the bottom it flips above the pointer.
+  fireEvent.pointerMove(layer, { clientX: 100, clientY: 450 });
+  loupe = container.querySelector<HTMLElement>(".loupe");
+  expect(loupe?.style.left).toBe("118px");
+  expect(loupe?.style.top).toBe("300px");
+
   fireEvent.pointerLeave(layer);
   expect(container.querySelector(".loupe")).toBeNull();
+});
+
+it("leaves the magnifier off while the video plays", async () => {
+  const { container } = renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  const layer = container.querySelector<HTMLElement>(".ball-label-layer")!;
+  layer.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 500);
+
+  fireEvent.play(video);
+  fireEvent.pointerMove(layer, { clientX: 500, clientY: 250 });
+  expect(container.querySelector(".loupe")).toBeNull();
+
+  fireEvent.pause(video);
+  await waitFor(() => expect(container.querySelector(".loupe")).not.toBeNull());
 });
 
 it("hides the markers on the Monitor while H is held", async () => {
@@ -260,7 +283,12 @@ it("hides the markers on the Monitor while H is held", async () => {
   expect(container.querySelector(".ball-proposal")).not.toBeNull();
 
   fireEvent.keyDown(window, { key: "h" });
+  expect(container.querySelector(".ball-marker")).toBeNull();
   fireEvent.blur(window);
+  expect(container.querySelector(".ball-marker")).not.toBeNull();
+
+  // Not with a modifier, which belongs to another action.
+  fireEvent.keyDown(window, { key: "h", altKey: true });
   expect(container.querySelector(".ball-marker")).not.toBeNull();
 });
 
