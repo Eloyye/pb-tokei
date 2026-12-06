@@ -144,6 +144,9 @@ _MAX_HUMAN_SPEED_FT_S = 22.0
 _MIN_COURT_GATE_FT = 3.0
 _MAX_ASSOC_COST = 1.15
 _RELINK_MAX_APPEARANCE_DIST = 0.65
+# A box an `ignore` anchor hid that the detector finds again starts this close to where it ended.
+# A Player's full box over a duplicate partial box overlaps it far less (about 0.4).
+_IGNORE_FOLLOW_MIN_IOU = 0.6
 _SAME_PERSON_COURT_DIST_FT = 1.8
 _NET_CROSS_MARGIN_FT = 1.5
 _ANCHOR_BOX_MARGIN = 0.04
@@ -1289,7 +1292,9 @@ def _drop_ignored_tracks(
     dets_by_frame: dict[int, list[_ProjectedDet]],
     stride: int,
 ) -> None:
-    """Drops the tracklet under each `ignore` anchor from the anchor's frame on.
+    """Drops the tracklet under each `ignore` anchor from the anchor's frame on, plus each later
+    tracklet that re-detects the same box after the detector lost it for longer than the linking
+    gap: it starts where the last dropped one ended (`_IGNORE_FOLLOW_MIN_IOU`) and looks the same.
 
     Tracklets never cross a Play Segment and break at camera cuts, so the box stays hidden to the
     end of its Play Segment or the next cut. Earlier observations are kept.
@@ -1300,14 +1305,31 @@ def _drop_ignored_tracks(
         tid = _hit_test_tracklet(anchor, sample_frames, tracklets, stride)
         if tid is None:
             continue
-        tr = tracklets[tid]
-        tr.frames = [f for f in tr.frames if f < anchor.frame]
-        tr.observations = {f: d for f, d in tr.observations.items() if f < anchor.frame}
-        if not tr.frames:
-            del tracklets[tid]
-        for f in sample_frames:
-            if f >= anchor.frame:
-                dets_by_frame[f] = [d for d in dets_by_frame[f] if d.tracklet_id != tid]
+        hidden = tracklets[tid]
+        cuts = {tid: anchor.frame}
+        for other in sorted(tracklets.values(), key=lambda t: t.first_frame):
+            last = hidden.observations[hidden.last_frame]
+            first = other.observations[other.first_frame]
+            if (
+                other.first_frame > hidden.last_frame
+                and _iou_boxes(
+                    (last.x1, last.y1, last.x2, last.y2), (first.x1, first.y1, first.x2, first.y2)
+                )
+                >= _IGNORE_FOLLOW_MIN_IOU
+                and _appearance_distance(hidden.ema_appearance, other.ema_appearance)
+                <= _RELINK_MAX_APPEARANCE_DIST
+            ):
+                cuts[other.tracklet_id] = max(other.first_frame, anchor.frame)
+                hidden = other
+        for cut_id, cut_frame in cuts.items():
+            tr = tracklets[cut_id]
+            tr.frames = [f for f in tr.frames if f < cut_frame]
+            tr.observations = {f: d for f, d in tr.observations.items() if f < cut_frame}
+            if not tr.frames:
+                del tracklets[cut_id]
+            for f in sample_frames:
+                if f >= cut_frame:
+                    dets_by_frame[f] = [d for d in dets_by_frame[f] if d.tracklet_id != cut_id]
 
 
 def _box_contains_or_near(det: RawDetection, anchor: PlayerAnchor) -> bool:

@@ -590,18 +590,20 @@ def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
     a1 = roster.team_a_players[0].id
     h = fit_landmarks(MAIN.clicks())
     assert h is not None
-    seg = PlaySegment(0, 40, CameraView.MAIN)
+    seg = PlaySegment(0, 100, CameraView.MAIN)
     mapping = CourtMapping([seg], [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))])
-    samples = sample_frames_for_segment(0, 40, stride=4)
+    samples = sample_frames_for_segment(0, 100, stride=4)
 
-    # Three Players plus a line judge standing inside the court lines on the near half.
+    # Three Players plus a line judge standing inside the court lines on the near half. The
+    # detector loses the judge for longer than the linking gap, so it comes back as a new track.
     judge = CourtPoint(5.0, -18.0)
+    lost = range(45, 80)
     dets = {
         f: (
             _det_at_court(h, -5.0, -10.0, emb=_unit_emb(0)),
             _det_at_court(h, -5.0, 10.0, emb=_unit_emb(2)),
             _det_at_court(h, 5.0, 10.0, emb=_unit_emb(3)),
-            _det_at_court(h, judge.x, judge.y, emb=_unit_emb(7)),
+            *(() if f in lost else (_det_at_court(h, judge.x, judge.y, emb=_unit_emb(7)),)),
         )
         for f in samples
     }
@@ -618,7 +620,7 @@ def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
             roster=roster,
             segments=[seg],
             layer1_by_segment={
-                (0, 40): SegmentDetections(0, 40, 4, "d", "p", samples, dets, DeviceKind.CPU)
+                (0, 100): SegmentDetections(0, 100, 4, "d", "p", samples, dets, DeviceKind.CPU)
             },
             court_mapping=mapping,
             player_anchors=player_anchors,
@@ -638,20 +640,20 @@ def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
 
     tracking = solve(anchors)
     assert all(judge_shown(tracking, f) for f in samples if f < ignore_frame)
-    for f in range(0, 41):
+    for f in range(0, 101):
         assert not (f >= ignore_frame and judge_shown(tracking, f)), f
         a1_at = positions_at(tracking, f)[a1].position
         assert a1_at.certainty is Certainty.OBSERVED
         assert a1_at.value is not None and a1_at.value.x == pytest.approx(-5.0, abs=0.2)
 
-    # Deleting the ignore anchor brings the box back.
+    # Deleting the ignore anchor brings the box back, before and after the detector lost it.
     without = solve(anchors[:1])
-    assert judge_shown(without, 30)
+    assert judge_shown(without, 30) and judge_shown(without, 90)
 
     # An ignore anchor on empty court hides nothing.
     empty = PlayerAnchor(ignore_frame, None, AnchorKind.IGNORE, 0.02, 0.02)
     missed = solve([anchors[0], empty])
-    for f in range(0, 41):
+    for f in range(0, 101):
         assert missed.frame_state(f).detections == without.frame_state(f).detections, f
         assert positions_at(missed, f) == positions_at(without, f), f
 
