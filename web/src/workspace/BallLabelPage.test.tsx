@@ -221,6 +221,77 @@ it("accepts the proposal with A, saves it, and moves to the next frame", async (
   await screen.findByText("Saved");
 });
 
+it("magnifies the bare picture under the pointer while paused", async () => {
+  const { container } = renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  const layer = container.querySelector<HTMLElement>(".ball-label-layer")!;
+  layer.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 500);
+  expect(container.querySelector(".loupe")).toBeNull();
+
+  fireEvent.pointerMove(layer, { clientX: 900, clientY: 100 });
+
+  // Near the right edge it flips left of the pointer (132px wide, 18px gap) to stay inside.
+  let loupe = container.querySelector<HTMLElement>(".loupe");
+  expect(loupe?.style.left).toBe("750px");
+  expect(loupe?.style.top).toBe("118px");
+
+  // Near the bottom it flips above the pointer.
+  fireEvent.pointerMove(layer, { clientX: 100, clientY: 450 });
+  loupe = container.querySelector<HTMLElement>(".loupe");
+  expect(loupe?.style.left).toBe("118px");
+  expect(loupe?.style.top).toBe("300px");
+
+  fireEvent.pointerLeave(layer);
+  expect(container.querySelector(".loupe")).toBeNull();
+});
+
+it("leaves the magnifier off while the video plays", async () => {
+  const { container } = renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  const layer = container.querySelector<HTMLElement>(".ball-label-layer")!;
+  layer.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 500);
+
+  fireEvent.play(video);
+  fireEvent.pointerMove(layer, { clientX: 500, clientY: 250 });
+  expect(container.querySelector(".loupe")).toBeNull();
+
+  fireEvent.pause(video);
+  await waitFor(() => expect(container.querySelector(".loupe")).not.toBeNull());
+});
+
+it("hides the markers on the Monitor while H is held", async () => {
+  const { container } = renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  fireEvent.keyDown(window, { key: "a" });
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  await waitFor(() => expect(container.querySelector(".ball-marker")).not.toBeNull());
+  expect(container.querySelector(".ball-proposal")).not.toBeNull();
+
+  fireEvent.keyDown(window, { key: "h" });
+  expect(container.querySelector(".ball-marker")).toBeNull();
+  expect(container.querySelector(".ball-proposal")).toBeNull();
+  expect(container.querySelector(".ball-path")).toBeNull();
+
+  fireEvent.keyUp(window, { key: "h" });
+  expect(container.querySelector(".ball-marker")).not.toBeNull();
+  expect(container.querySelector(".ball-proposal")).not.toBeNull();
+
+  fireEvent.keyDown(window, { key: "h" });
+  expect(container.querySelector(".ball-marker")).toBeNull();
+  fireEvent.blur(window);
+  expect(container.querySelector(".ball-marker")).not.toBeNull();
+
+  // Not with a modifier, which belongs to another action.
+  fireEvent.keyDown(window, { key: "h", altKey: true });
+  expect(container.querySelector(".ball-marker")).not.toBeNull();
+});
+
 it("undoes a label and syncs the undo to the server", async () => {
   renderPage();
   await openVideo();

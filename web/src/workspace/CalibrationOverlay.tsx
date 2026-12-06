@@ -1,4 +1,4 @@
-import { type PointerEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { type PointerEvent, type RefObject, useState } from "react";
 import type { Calibration, CalibrationOut, Landmark, Lens } from "../api/client";
 import {
   COURT_LINES,
@@ -8,11 +8,8 @@ import {
   projectLine,
   visibleLandmarkMarkers,
 } from "../lib/calibrations";
+import { Loupe } from "./Loupe";
 import { usePictureRect } from "./usePictureRect";
-
-/** How much the magnifier enlarges, and its size on screen in CSS pixels. */
-const ZOOM = 4;
-const LOUPE = 132;
 
 /**
  * Calibrate's layer over the Monitor: the fitted court template, the clicked Landmarks, and a 4×
@@ -68,38 +65,10 @@ export function CalibrationOverlay({
   onBlocked: (reason: string) => void;
 }) {
   const rect = usePictureRect(videoRef);
-  const loupeRef = useRef<HTMLCanvasElement>(null);
   const [pointer, setPointer] = useState<Point | null>(null);
   const [drag, setDrag] = useState<{ landmark: Landmark; from: Point; at: Point } | null>(null);
 
-  // The magnifier redraws from the video whenever the pointer moves.
   const showLoupe = editable && pointer !== null && (drag !== null || selected !== null);
-  useEffect(() => {
-    const canvas = loupeRef.current;
-    const video = videoRef.current;
-    if (!showLoupe || !canvas || !video || !pointer || video.videoWidth === 0) return;
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    const scale = window.devicePixelRatio || 1;
-    canvas.width = LOUPE * scale;
-    canvas.height = LOUPE * scale;
-    // The source square spans LOUPE / ZOOM CSS pixels of the picture, in video pixels.
-    const span = (LOUPE / ZOOM) * (video.videoWidth / (rect?.width || video.videoWidth));
-    const cx = pointer.x * video.videoWidth;
-    const cy = pointer.y * video.videoHeight;
-    context.imageSmoothingEnabled = false;
-    context.drawImage(
-      video,
-      cx - span / 2,
-      cy - span / 2,
-      span,
-      span,
-      0,
-      0,
-      canvas.width,
-      canvas.height,
-    );
-  }, [showLoupe, pointer, videoRef, rect]);
 
   if (!rect) return null;
 
@@ -214,21 +183,12 @@ export function CalibrationOverlay({
         </button>
       ))}
       {showLoupe && pointer && (
-        <div
-          className="loupe"
-          style={{
-            // Beside the pointer, flipped to stay inside the picture.
-            left: pointer.x * rect.width + (pointer.x > 0.75 ? -LOUPE - 18 : 18),
-            top: pointer.y * rect.height + (pointer.y > 0.7 ? -LOUPE - 18 : 18),
-            width: LOUPE,
-            height: LOUPE,
-          }}
-        >
-          <canvas ref={loupeRef} />
-          <span className="loupe-label">
-            {drag ? landmarkLabel(drag.landmark) : selected && landmarkLabel(selected)}
-          </span>
-        </div>
+        <Loupe
+          videoRef={videoRef}
+          rect={rect}
+          pointer={pointer}
+          label={drag ? landmarkLabel(drag.landmark) : selected && landmarkLabel(selected)}
+        />
       )}
     </div>
   );
