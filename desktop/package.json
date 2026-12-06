@@ -9,7 +9,7 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "start": "bun run build && electron-forge start",
+    "start": "bun run build && node scripts/set-dev-app-name.mjs && electron-forge start",
     "package:mac": "bun run build && electron-forge package --platform=darwin",
     "package:dmg": "bun run build && node scripts/package-dmg.mjs",
     "typecheck": "tsc --noEmit",
