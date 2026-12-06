@@ -1046,7 +1046,10 @@ class _GatedSolves:
         monkeypatch.setattr("pb_tokei.player_tracking.solve_match_tracking", gated)
 
     def wait_started(self) -> None:
-        assert self._started.acquire(timeout=5)
+        assert self.wait_started_within(5)
+
+    def wait_started_within(self, seconds: float) -> bool:
+        return self._started.acquire(timeout=seconds)
 
 
 def _settled_solve(client: TestClient, match: str) -> dict[str, Any]:
@@ -1189,6 +1192,52 @@ def test_retrying_a_failed_solve_starts_another_for_the_same_inputs(
             "idle"
         )
         assert calls == 2
+
+
+def test_a_retry_while_the_solve_runs_starts_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _layer1_tracked(tmp_path) as (client, match, _roster, _db):
+        solves = _GatedSolves(monkeypatch)
+        client.get(f"{match}/player-tracking/frames", params=WINDOW)
+        solves.wait_started()
+
+        assert client.post(f"{match}/player-tracking/solve/retry").json()["solve"]["state"] == (
+            "solving"
+        )
+        solves.release.set()
+        assert _settled_solve(client, match)["state"] == "idle"
+        assert not solves.wait_started_within(0.2)
+
+
+def test_a_retry_that_fails_again_can_be_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def fails_twice(**kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            raise RuntimeError(f"court solve failed {calls}")
+        return solve_match_tracking(**kwargs)
+
+    _solve_on_server_threads(monkeypatch)
+    monkeypatch.setattr("pb_tokei.player_tracking.solve_match_tracking", fails_twice)
+    with _layer1_tracked(tmp_path) as (client, match, _roster, _db):
+        client.get(f"{match}/player-tracking/frames", params=WINDOW)
+        assert _settled_solve(client, match)["error"] == "court solve failed 1"
+
+        client.post(f"{match}/player-tracking/solve/retry")
+        assert _settled_solve(client, match)["error"] == "court solve failed 2"
+        assert client.get(f"{match}/player-tracking/frames", params=WINDOW).json()["solve"] == (
+            "error"
+        )
+        assert calls == 2
+
+        client.post(f"{match}/player-tracking/solve/retry")
+        assert _settled_solve(client, match)["state"] == "idle"
+        assert calls == 3
 
 
 def test_an_unreadable_layer1_file_fails_the_solve_and_caches_nothing(tmp_path: Path) -> None:

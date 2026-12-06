@@ -715,6 +715,31 @@ describe("usePlayerTracking", () => {
     expect(result.current.windowSolve).toBe("idle");
   });
 
+  it("reports a failed retry and asks for no window", async () => {
+    vi.useFakeTimers();
+    vi.mocked(getPlayerTracking).mockResolvedValue({
+      ...READY_STATUS,
+      solve: { state: "error", solved_segments: 0, total_segments: 1, error: "court solve failed" },
+    });
+    vi.mocked(getPlayerTrackingFrames).mockImplementationOnce(async (_id, start, end) =>
+      outdatedWindow(start, end, "error"),
+    );
+    vi.mocked(retryLayer2Solve).mockRejectedValue(new Error("Rally Log unavailable"));
+    const { result } = renderAt();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.windowSolve).toBe("error");
+
+    await act(async () => {
+      result.current.retrySolve();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.queueError).toBe("Rally Log unavailable");
+    expect(getPlayerTrackingFrames).toHaveBeenCalledTimes(1);
+    expect(result.current.windowSolve).toBe("error");
+  });
+
   it("keeps asking for an outdated window after a request fails", async () => {
     vi.useFakeTimers();
     vi.mocked(getPlayerTracking).mockResolvedValue(READY_STATUS);

@@ -21,6 +21,9 @@ import type { SaveStatus } from "../lib/saveQueue";
 import { sameSegment, segmentAt } from "../lib/segments";
 
 const POLL_MS = 1000;
+
+/** The part of a window key that names its frames, shared by every scope's key for them. */
+const windowRange = (start: number, end: number) => `:${start}-${end}`;
 export const PLAYER_WINDOW_SIZE = 300;
 
 type QueueActionTarget = { segments: PlaySegment[] } | { itemId: string } | null;
@@ -163,10 +166,9 @@ export function usePlayerTracking(
       windowEnd = Math.min(activeSegment.end_frame, windowStart + PLAYER_WINDOW_SIZE - 1);
     }
   }
-  const windowKey =
-    windowStart !== null && windowEnd !== null && scope
-      ? `${scope}:${windowStart}-${windowEnd}`
-      : null;
+  const range =
+    windowStart !== null && windowEnd !== null ? windowRange(windowStart, windowEnd) : null;
+  const windowKey = range !== null && scope ? `${scope}${range}` : null;
 
   // Resolves true once the window is stored, and false when nothing was stored.
   const requestWindow = useCallback(
@@ -214,10 +216,11 @@ export function usePlayerTracking(
   // After an edit, the playhead's window is loaded only for the old inputs until the new one
   // arrives: its positions are outdated, so count them as solving.
   const windowOutdated =
+    range !== null &&
     windowKey !== null &&
     loadedWindow === undefined &&
     failedWindowKey !== windowKey &&
-    [...windows.keys()].some((key) => key.endsWith(`:${windowStart}-${windowEnd}`));
+    [...windows.keys()].some((key) => key.endsWith(range));
   const windowSolve = loadedWindow?.solve ?? (windowOutdated ? "solving" : null);
 
   // Status reads also refresh when the playhead changes segments, Camera Motion completes, or the

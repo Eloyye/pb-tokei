@@ -4,14 +4,10 @@ import { DERIVED_JOB_LABELS, type DerivedJob } from "../lib/derivedWork";
 
 const POPUP_GAP = 6;
 
-function summary(jobs: DerivedJob[]): string {
-  const failed = jobs.find((job) => job.state === "failed");
-  if (failed) return `Update failed: ${DERIVED_JOB_LABELS[failed.kind]}`;
-  const running = jobs.find((job) => job.state === "running");
-  if (!running) return "Up to date";
-  const { progress } = running;
-  const count = progress ? ` (${progress.done}/${progress.total})` : "";
-  return `Updating: ${DERIVED_JOB_LABELS[running.kind]}${count}…`;
+function summary(job: DerivedJob): string {
+  if (job.state === "failed") return `Update failed: ${DERIVED_JOB_LABELS[job.kind]}`;
+  const count = job.progress ? ` (${job.progress.done}/${job.progress.total})` : "";
+  return `Updating: ${DERIVED_JOB_LABELS[job.kind]}${count}…`;
 }
 
 /** What an edit set off and is still recomputing, with a list of each job on click. */
@@ -45,8 +41,9 @@ export function DerivedWorkIndicator({ jobs }: { jobs: DerivedJob[] }) {
     };
   }, [anchor]);
 
-  if (jobs.length === 0) return <output className="derived-work">Up to date</output>;
-  const failed = jobs.some((job) => job.state === "failed");
+  const headline = jobs.find((job) => job.state === "failed") ?? jobs[0];
+  if (headline === undefined) return <output className="derived-work">Up to date</output>;
+  const failed = headline.state === "failed";
   return (
     <span className={`derived-work${failed ? " failed" : ""}`}>
       <button
@@ -62,7 +59,7 @@ export function DerivedWorkIndicator({ jobs }: { jobs: DerivedJob[] }) {
           );
         }}
       >
-        {summary(jobs)}
+        {summary(headline)}
       </button>
       {anchor !== null &&
         createPortal(
