@@ -81,6 +81,10 @@ export function ContextMenu<Command>({
       aria-label={label}
       tabIndex={-1}
       onKeyDown={(event) => {
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          return;
+        }
         navigateMenu(event);
         onKeyDown?.(event);
       }}

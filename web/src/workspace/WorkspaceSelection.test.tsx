@@ -2234,6 +2234,64 @@ describe("Monitor Player box actions", () => {
     expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
   });
 
+  it.each(["Ctrl-click", "touch long press"])(
+    "opens with %s without assigning the selected Player",
+    async (gesture) => {
+      apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart(null));
+      const { container, video } = renderWorkspace("calibrate");
+      fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+      const box = await screen.findByRole("button", { name: "Unassigned (Unknown)" });
+      expect(screen.getByRole("button", { name: "Anna Bright" }).getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+      Object.defineProperty(video, "paused", { value: false, configurable: true });
+      const pause = vi.spyOn(video, "pause");
+      mockLayerRect(container.querySelector<HTMLElement>(".player-layer")!);
+      const pointer = {
+        button: 0,
+        pointerId: 1,
+        pointerType: gesture === "Ctrl-click" ? "mouse" : "touch",
+        ctrlKey: gesture === "Ctrl-click",
+        clientX: 300,
+        clientY: 250,
+      };
+      fireEvent.pointerDown(box, pointer);
+      fireEvent.contextMenu(box, pointer);
+      fireEvent.pointerUp(box, pointer);
+      expect(screen.getByRole("menu", { name: "Player box actions" })).toBeTruthy();
+      expect(pause).toHaveBeenCalledOnce();
+      expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still assigns the selected Player after an ordinary touch tap", async () => {
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart(null));
+    const { container } = renderWorkspace("calibrate");
+    fireEvent.click(screen.getByRole("tab", { name: "Players" }));
+    const box = await screen.findByRole("button", { name: "Unassigned (Unknown)" });
+    mockLayerRect(container.querySelector<HTMLElement>(".player-layer")!);
+    const tap = { button: 0, pointerId: 1, pointerType: "touch", clientX: 300, clientY: 250 };
+    fireEvent.pointerDown(box, tap);
+    fireEvent.pointerUp(box, tap);
+    await waitFor(() =>
+      expect(apiMocks.replacePlayerAnchors).toHaveBeenCalledExactlyOnceWith(MATCH.id, [
+        identityAnchor,
+      ]),
+    );
+  });
+
+  it("expires the Player box menu when the playhead leaves its tracking snapshot", async () => {
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingAtStart("a1"));
+    renderAnnotateWorkspace();
+    const box = await screen.findByRole("button", { name: "Anna Bright (Observed)" });
+    box.focus();
+    fireEvent.keyDown(box, { key: "ContextMenu" });
+    expect(screen.getByRole("menu", { name: "Player box actions" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.queryByRole("menu", { name: "Player box actions" })).toBeNull();
+    expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
+  });
+
   it.each(["Enter", " "])(
     "opens by keyboard activation with %j and returns from Assign to",
     async (key) => {
@@ -2247,7 +2305,11 @@ describe("Monitor Player box actions", () => {
       fireEvent.keyDown(box, { key, repeat: true });
       expect(screen.queryByRole("menu")).toBeNull();
       fireEvent.keyDown(box, { key });
-      fireEvent.click(screen.getByRole("menuitem", { name: "Assign to…" }));
+      const assign = screen.getByRole("menuitem", { name: "Assign to…" });
+      expect(fireEvent.keyDown(assign, { key, repeat: true })).toBe(false);
+      fireEvent.click(assign);
+      const player = screen.getByRole("menuitem", { name: "Anna Bright" });
+      expect(fireEvent.keyDown(player, { key, repeat: true })).toBe(false);
       fireEvent.click(screen.getByRole("menuitem", { name: "Back" }));
       expect(screen.getByRole("menu", { name: "Player box actions" })).toBeTruthy();
       expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
@@ -2268,6 +2330,11 @@ describe("Monitor Player box actions", () => {
     };
     startMove();
     fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.queryByText("Click to place feet. Esc to cancel.")).toBeNull();
+    expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
+
+    startMove();
+    fireEvent.blur(box, { relatedTarget: document.body });
     expect(screen.queryByText("Click to place feet. Esc to cancel.")).toBeNull();
     expect(apiMocks.replacePlayerAnchors).not.toHaveBeenCalled();
 

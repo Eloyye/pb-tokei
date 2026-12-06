@@ -35,6 +35,13 @@ type BoxMenu = {
 type OverlayInteraction =
   | BoxMenu
   | {
+      kind: "boxTap";
+      trackingSnapshot: PlayerTrackingFrameOut;
+      detection: FrameDetectionOut;
+      at: Point;
+      pointerId: number;
+    }
+  | {
       kind: "move";
       trackingSnapshot: PlayerTrackingFrameOut;
       playerId: string;
@@ -122,7 +129,7 @@ export function PlayerOverlay({
   const playerById = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
 
   const trackingSnapshotChanged =
-    interaction && interaction.kind !== "drag" && interaction.trackingSnapshot !== frameData;
+    interaction && "trackingSnapshot" in interaction && interaction.trackingSnapshot !== frameData;
   const activeInteraction =
     editable && showPlayers && !trackingSnapshotChanged ? interaction : null;
   if (interaction !== activeInteraction) setInteraction(activeInteraction);
@@ -145,7 +152,11 @@ export function PlayerOverlay({
   const detections = showPlayers ? (frameData?.detections ?? []) : [];
   const trackedPlayers = showPlayers ? (frameData?.players ?? []) : [];
   const menu = activeInteraction?.kind === "menu" ? activeInteraction : null;
-  const moving = activeInteraction?.kind === "menu" ? null : activeInteraction;
+  const boxTap = activeInteraction?.kind === "boxTap" ? activeInteraction : null;
+  const moving =
+    activeInteraction?.kind === "drag" || activeInteraction?.kind === "move"
+      ? activeInteraction
+      : null;
   const move = moving?.kind === "move" ? moving : null;
   const assignedForMenu = menu?.detection.player_id
     ? playerById.get(menu.detection.player_id)
@@ -213,8 +224,26 @@ export function PlayerOverlay({
     selectedPlayerId !== null &&
     (clickEmptyPlaces || selectedKnownUnknown);
 
-  const cancelDrag = (event: PointerEvent) => {
-    if (moving?.pointerId === event.pointerId) setInteraction(null);
+  const cancelPointerInteraction = (event: PointerEvent) => {
+    if ((moving ?? boxTap)?.pointerId === event.pointerId) setInteraction(null);
+  };
+
+  const activatePicture = (event: PointerEvent, at: Point, hit: FrameDetectionOut | null) => {
+    if (event.altKey && onSetLanding) {
+      event.stopPropagation();
+      onSetLanding(at);
+    } else if (hit && editable && selectedPlayerId) {
+      event.stopPropagation();
+      onAssignDetection(selectedPlayerId, at, hit);
+    } else if (allowEmptyPlacement && selectedPlayerId) {
+      event.stopPropagation();
+      onMovePlayer(selectedPlayerId, at);
+    } else if (onSetLanding) {
+      event.stopPropagation();
+      onSetLanding(at);
+    } else {
+      onBackgroundClick?.();
+    }
   };
 
   return (
@@ -236,7 +265,7 @@ export function PlayerOverlay({
           setInteraction({ ...moving, at });
         }}
         onPointerDown={(event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || event.ctrlKey || boxTap) return;
           const at = fraction(event.currentTarget, event.clientX, event.clientY);
           if (move) {
             if (move.pointerId === null) {
@@ -247,35 +276,29 @@ export function PlayerOverlay({
             }
             return;
           }
-          if (event.altKey && onSetLanding) {
+          const hit = findDetectionAtPoint(detections, at);
+          if (event.pointerType === "touch" && editable && frameData && hit) {
             event.stopPropagation();
-            onSetLanding(at);
+            setInteraction({
+              kind: "boxTap",
+              trackingSnapshot: frameData,
+              detection: hit,
+              at,
+              pointerId: event.pointerId,
+            });
             return;
           }
-          if (showPlayers) {
-            // Detection boxes only have a Player action when a Player is selected for binding;
-            // otherwise clicks inside a box fall through to landing/background (foot dots handle
-            // their own selection and dragging above).
-            const hit = findDetectionAtPoint(detections, at);
-            if (hit && editable && selectedPlayerId) {
-              event.stopPropagation();
-              onAssignDetection(selectedPlayerId, at, hit);
-              return;
-            }
-            if (allowEmptyPlacement && selectedPlayerId) {
-              event.stopPropagation();
-              onMovePlayer(selectedPlayerId, at);
-              return;
-            }
-          }
-          if (onSetLanding) {
-            event.stopPropagation();
-            onSetLanding(at);
-            return;
-          }
-          onBackgroundClick?.();
+          activatePicture(event, at, hit);
         }}
         onPointerUp={(event) => {
+          if (boxTap?.pointerId === event.pointerId) {
+            setInteraction(null);
+            const point = fraction(event.currentTarget, event.clientX, event.clientY);
+            if (findDetectionAtPoint(detections, point) === boxTap.detection) {
+              activatePicture(event, boxTap.at, boxTap.detection);
+            }
+            return;
+          }
           if (!moving || moving.pointerId !== event.pointerId || (move && event.button !== 0))
             return;
           if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
@@ -293,8 +316,8 @@ export function PlayerOverlay({
             onDeselectPlayer?.();
           }
         }}
-        onPointerCancel={cancelDrag}
-        onLostPointerCapture={cancelDrag}
+        onPointerCancel={cancelPointerInteraction}
+        onLostPointerCapture={cancelPointerInteraction}
       >
         {detections
           .map((det, idx) => ({ det, idx }))
@@ -407,7 +430,7 @@ export function PlayerOverlay({
               aria-label={`${player.name} foot position`}
               title={`${player.name} (${tp.position_certainty}${tp.anchor_kind ? `, ${tp.anchor_kind} anchor` : ""}) — drag to move`}
               onPointerDown={(event) => {
-                if (event.button !== 0) return;
+                if (event.button !== 0 || event.ctrlKey) return;
                 if (move) return;
                 if (event.altKey && onSetLanding) return;
                 event.stopPropagation();
