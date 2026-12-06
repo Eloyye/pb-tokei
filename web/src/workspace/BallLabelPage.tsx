@@ -151,8 +151,8 @@ function clipKey(clip: ClipRange): string {
   return `${clip.start_frame}-${clip.end_frame}`;
 }
 
-function proposalsKey(matchId: string, clip?: ClipRange) {
-  return ["ball-proposals", matchId, clip?.start_frame, clip?.end_frame];
+function proposalsKey(matchId: string, clip: ClipRange | undefined, tracked: boolean) {
+  return ["ball-proposals", matchId, clip?.start_frame, clip?.end_frame, tracked];
 }
 
 function splitsOf(clips: LabelClipOut[]): Splits {
@@ -382,8 +382,10 @@ function BallLabeller({
   };
 
   const clip = clipAt(labelling, frame);
+  const segment = segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
+  const hasTracking = segment !== undefined && ballTracked(segment);
   const proposals = useQuery({
-    queryKey: proposalsKey(match.id, clip),
+    queryKey: proposalsKey(match.id, clip, hasTracking),
     queryFn:
       clip && !isTest
         ? ({ signal }) => getBallProposals(match.id, clip.start_frame, clip.end_frame, signal)
@@ -394,25 +396,33 @@ function BallLabeller({
   const sourceWidth = rect?.sourceWidth;
   const sourceHeight = rect?.sourceHeight;
   const review = useMemo<ProposalReview | null>(() => {
-    if (isTest || !clip || points?.length !== clipFrames(clip) || !sourceWidth || !sourceHeight) {
+    if (
+      isTest ||
+      !hasTracking ||
+      !clip ||
+      points?.length !== clipFrames(clip) ||
+      !sourceWidth ||
+      !sourceHeight
+    ) {
       return null;
     }
     return {
       proposals: points,
       suspectIndices: suspectFrames(points, { width: sourceWidth, height: sourceHeight }),
     };
-  }, [clip, isTest, points, sourceWidth, sourceHeight]);
+  }, [clip, hasTracking, isTest, points, sourceWidth, sourceHeight]);
   const watched = clip ? (watchPasses.get(clipKey(clip))?.size ?? 0) : 0;
   const watchComplete = clip !== undefined && watched === clipFrames(clip);
   const awaitingProposals = proposals.isError
     ? proposals.error.message
     : "Loading the ball model's proposals…";
+  const awaitingReview = hasTracking ? awaitingProposals : UNTRACKED_HINT;
 
   function watchFrame(played: number, rate: number) {
     if (isTest || !rect || rate > MAX_WATCH_RATE || rate <= 0) return;
     const watchedClip = clipAt(labelling, played);
     if (!watchedClip) return;
-    const data = queryClient.getQueryData<BallProposals>(proposalsKey(match.id, watchedClip));
+    const data = queryClient.getQueryData<BallProposals>(proposalsKey(match.id, watchedClip, true));
     if (data?.proposals.length !== clipFrames(watchedClip)) return;
     const key = clipKey(watchedClip);
     setWatchPasses((passes) => {
@@ -431,7 +441,6 @@ function BallLabeller({
         ? (proposals.data.proposals[frame - clip.start_frame] ?? null)
         : undefined;
   const label = labelling.labels.get(frame);
-  const segment = segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
 
   const record = (next: History<Labelling>) => {
     setHistory(next);
@@ -451,7 +460,7 @@ function BallLabeller({
     if (isTest) return setMessage("Bulk accept is unavailable on the test video");
     if (testBusy) return setMessage("Wait for the test video setting to save");
     if (!clip) return setMessage(START_HINT);
-    if (!review) return setMessage(awaitingProposals);
+    if (!review) return setMessage(awaitingReview);
     if (!watchComplete) return setMessage(WATCH_HINT);
     const next = edit((current) => bulkAccept(current, clip, review));
     const added = next.labels.size - labelling.labels.size;
@@ -583,7 +592,7 @@ function BallLabeller({
           case "n": {
             event.preventDefault();
             if (!clip) return setMessage(START_HINT);
-            if (!isTest && !review) return setMessage(awaitingProposals);
+            if (!isTest && hasTracking && !review) return setMessage(awaitingProposals);
             const next = nextUnlabelled(labelling, clip, frame, review?.suspectIndices);
             if (next === null) return setMessage("Every frame in this Label Clip is labelled");
             return goTo(next);
@@ -687,7 +696,7 @@ function BallLabeller({
                 <p className="ball-hint">
                   {review
                     ? `Watched ${watched}/${clipFrames(clip)} frames at ${MAX_WATCH_RATE}× or slower`
-                    : awaitingProposals}
+                    : awaitingReview}
                 </p>
                 <button
                   type="button"

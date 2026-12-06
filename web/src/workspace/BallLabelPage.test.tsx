@@ -362,6 +362,26 @@ it("refuses Shift+A on the test video without fetching or showing proposals", as
   expect(api.putBallLabels).not.toHaveBeenCalled();
 });
 
+it("requires cached tracking before reviewing an existing Label Clip", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS }));
+  api.getPlayerTracking.mockResolvedValue(UNTRACKED);
+  api.getBallProposals.mockResolvedValue({
+    start_frame: 10,
+    end_frame: 12,
+    proposals: [null, null, null],
+  });
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("No detection");
+
+  fireEvent.keyDown(window, { key: "A", shiftKey: true });
+  expect(await screen.findAllByText(/Track the ball on this Play Segment first/)).toHaveLength(2);
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: /Accept reviewed frames/ });
+  expect(button.disabled).toBe(true);
+  expect(api.putBallLabels).not.toHaveBeenCalled();
+});
+
 it("marks a Label Clip with Shift+I and Shift+O and saves it", async () => {
   api.addLabelClip.mockResolvedValue(clipOut(0, 3, { split: "val" }));
   renderPage();
