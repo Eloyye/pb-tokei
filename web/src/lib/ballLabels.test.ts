@@ -4,6 +4,7 @@ import {
   accept,
   addClip,
   advance,
+  bulkAccept,
   clearLabel,
   deleteClip,
   type FrameLabel,
@@ -130,6 +131,24 @@ function parabolaY(t: number): number {
 }
 
 describe("fill-in", () => {
+  it("keeps bulk-accepted labels when Keyframes fill the surrounding frames", () => {
+    const reviewed = bulkAccept(withClip(), CLIP, {
+      proposals: [null, PROPOSAL, null, null],
+      suspectIndices: new Set([0, 2, 3]),
+    });
+    const edited = place(reviewed, [
+      [10, 0.1, 0.2],
+      [13, 0.3, 0.4],
+    ]);
+    expect(edited.labels.get(11)).toEqual({
+      state: "visible",
+      point: PROPOSAL.point,
+      source: "bulk_accepted",
+      mark: null,
+    });
+    expect(filled(edited)).toEqual([12]);
+  });
+
   it("fills the frames between two Keyframes along a line", () => {
     const labelling = place(withClip(LONG), [
       [0, 0.1, 0.2],

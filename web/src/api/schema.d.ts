@@ -1221,7 +1221,7 @@ export interface components {
        * @description The ball model the label was made against; null on the test video.
        */
       proposal_model: string | null;
-      /** @description A Keyframe is `confirmed` if it is the proposal unchanged, else `changed`; `interpolated` labels are filled in between Keyframes. */
+      /** @description A Keyframe is `confirmed` if it is the proposal unchanged, else `changed`; `interpolated` labels are filled in between Keyframes, and `bulk_accepted` labels take the proposal unchanged after a watch pass. */
       source: components["schemas"]["LabelSource"];
       state: components["schemas"]["LabelState"];
     };
@@ -2105,10 +2105,10 @@ export interface components {
     };
     /**
      * LabelKind
-     * @description A `keyframe` is placed by hand; an `interpolated` label is filled in between Keyframes.
+     * @description How the operator set the label: by hand, by fill-in, or by accepting the proposal in bulk.
      * @enum {string}
      */
-    LabelKind: "keyframe" | "interpolated";
+    LabelKind: "keyframe" | "interpolated" | "bulk_accepted";
     /**
      * LabelPointIO
      * @description A point in normalised image coordinates of the original frame, `(0, 0)` top-left.
@@ -2124,9 +2124,7 @@ export interface components {
      * @description How a label was made. A Keyframe (placed by hand) is `confirmed` when it is the model's
      *     proposal unchanged: visible at the proposed point, or absent where the model found nothing.
      *     Any other Keyframe is `changed`. `interpolated` labels are filled in between Keyframes, and
-     *     `bulk_accepted` ones are proposals accepted in bulk; neither is a Keyframe. Nothing writes
-     *     `bulk_accepted` yet: the review issue that follows #292 will. It is in schema v2 now so that
-     *     feature needs no `labels` rebuild.
+     *     `bulk_accepted` labels take the model's proposal unchanged after a watch pass.
      * @enum {string}
      */
     LabelSource: "confirmed" | "changed" | "interpolated" | "bulk_accepted";

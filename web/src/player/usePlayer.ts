@@ -1,5 +1,11 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { clampFrame, frameCount, frameToSeekTime, mediaTimeToFrame } from "../lib/frames";
+import { type RefObject, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  clampFrame,
+  frameCount,
+  frameToSeekTime,
+  mediaTimeToFrame,
+  timeToFrame,
+} from "../lib/frames";
 import type { Speed } from "../lib/keymap";
 import { useSettings } from "../lib/settings";
 
@@ -34,6 +40,7 @@ export interface PlayerControls {
 export function usePlayer(
   videoRef: RefObject<HTMLVideoElement | null>,
   knownFrames: number | null = null,
+  onPlaybackFrame?: (frame: number, rate: number) => void,
 ): [PlayerState, PlayerControls] {
   const { audio } = useSettings();
   const [frame, setFrame] = useState(0);
@@ -48,6 +55,10 @@ export function usePlayer(
   const totalRef = useRef(0);
   const knownFramesRef = useRef<number | null>(knownFrames);
   const audioRef = useRef(audio);
+  const seekFrameRef = useRef<number | null>(null);
+  const reportPlaybackFrame = useEffectEvent((played: number, rate: number) => {
+    onPlaybackFrame?.(played, rate);
+  });
 
   // Kept: both Effects below depend on seek, and a new identity would re-attach the video's
   // listeners and run onLoadedMetadata's seek(0). The compiler doesn't guarantee stability.
@@ -58,7 +69,10 @@ export function usePlayer(
       const target = clampFrame(n, totalRef.current);
       frameRef.current = target;
       setFrame(target);
-      if (previewRef.current === null) video.currentTime = frameToSeekTime(target);
+      if (previewRef.current === null) {
+        seekFrameRef.current = target;
+        video.currentTime = frameToSeekTime(target);
+      }
     },
     [videoRef],
   );
@@ -71,7 +85,8 @@ export function usePlayer(
     previewRef.current = target;
     setPreviewFrame(target);
     if (!video.paused) video.pause();
-    video.currentTime = frameToSeekTime(target ?? frameRef.current);
+    seekFrameRef.current = target ?? frameRef.current;
+    video.currentTime = frameToSeekTime(seekFrameRef.current);
   };
 
   const step = (frames: number, pause: boolean) => {
@@ -125,9 +140,17 @@ export function usePlayer(
       setTotalFrames(totalRef.current);
       seek(0);
     };
-    const onPlay = () => setPlaying(true);
+    let presented: number | null = null;
+    let playbackStart: { frame: number; rate: number } | null = null;
+    const onPlay = () => {
+      setPlaying(true);
+      if (!video.seeking && presented === timeToFrame(video.currentTime)) {
+        playbackStart = { frame: presented, rate: video.playbackRate };
+      }
+    };
     const onPause = () => {
       setPlaying(false);
+      playbackStart = null;
       // Settle on the frame last shown, at its midpoint, so stepping on from here is exact.
       if (
         previewRef.current === null &&
@@ -141,8 +164,30 @@ export function usePlayer(
     const onFrame = (_now: number, metadata: VideoFrameCallbackMetadata) => {
       callbackId = video.requestVideoFrameCallback(onFrame);
       if (previewRef.current !== null) return;
-      const shown = clampFrame(mediaTimeToFrame(metadata.mediaTime), totalRef.current);
+      const decoded = mediaTimeToFrame(metadata.mediaTime);
+      const shown = clampFrame(decoded, totalRef.current);
+      const previous = presented;
+      presented = shown;
       if (!video.paused) {
+        if (!video.seeking && decoded === shown && totalRef.current > 0) {
+          const rate = video.playbackRate;
+          const seekFrame = seekFrameRef.current;
+          if (shown === seekFrame) {
+            playbackStart = { frame: shown, rate };
+          } else {
+            // Playback can start on a frame already on screen. Credit it only when playback
+            // presents the next frame, and never infer coverage across a jump.
+            if (playbackStart === null && seekFrame !== null && previous === seekFrame) {
+              playbackStart = { frame: seekFrame, rate };
+            }
+            if (playbackStart?.frame === shown - 1 && playbackStart.rate === rate) {
+              reportPlaybackFrame(playbackStart.frame, rate);
+            }
+            playbackStart = null;
+            seekFrameRef.current = null;
+            reportPlaybackFrame(shown, rate);
+          }
+        }
         frameRef.current = shown;
         setFrame(shown);
       } else if (

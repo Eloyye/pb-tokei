@@ -12,6 +12,7 @@ import type {
   BallProposal,
   FrameLabelIn,
   HardCase,
+  LabelKind,
   LabelPoint,
   LabelSource,
 } from "../api/client";
@@ -53,6 +54,18 @@ export interface Labelling {
   clips: readonly LabelClip[];
   labels: ReadonlyMap<number, FrameLabel>;
 }
+
+export interface ProposalReview {
+  proposals: readonly (BallProposal | null)[];
+  suspectIndices: ReadonlySet<number>;
+}
+
+const LABEL_KIND: Record<LabelSource, LabelKind> = {
+  confirmed: "keyframe",
+  changed: "keyframe",
+  interpolated: "interpolated",
+  bulk_accepted: "bulk_accepted",
+};
 
 export function fromServer(out: BallLabels): Labelling {
   const labels = new Map<number, FrameLabel>();
@@ -143,14 +156,13 @@ function withLabel(labelling: Labelling, frame: number, label: FrameLabel | null
   return refill({ ...labelling, labels }, clip);
 }
 
-/** Whether two labels save the same: state, point, mark and whether each is a Keyframe. */
 function sameLabel(a: FrameLabel | undefined, b: FrameLabel): boolean {
   return (
     a !== undefined &&
     a.state === b.state &&
     samePoint(a.point, b.point) &&
     a.mark === b.mark &&
-    isKeyframe(a) === isKeyframe(b)
+    LABEL_KIND[a.source] === LABEL_KIND[b.source]
   );
 }
 
@@ -168,12 +180,11 @@ function keyframe(
 }
 
 /**
- * Accepts what is shown. A Keyframe stays; a filled frame becomes a Keyframe where it is;
- * otherwise the proposal, or absent without one.
+ * Accepts what is shown as a Keyframe: the existing label, then the proposal or its absence.
  */
 export function accept(labelling: Labelling, frame: number, model: ModelView): Labelling {
   const current = labelling.labels.get(frame);
-  if (current?.source === "interpolated") {
+  if (current && !isKeyframe(current)) {
     return withLabel(
       labelling,
       frame,
@@ -275,19 +286,44 @@ export function advance(clip: ClipRange, frame: number): number {
   return Math.min(frame + 1, clip.end_frame);
 }
 
-/** The next unlabelled frame in the clip after `frame`, wrapping to its start; null if none. */
+export function bulkAccept(
+  labelling: Labelling,
+  clip: ClipRange,
+  { proposals, suspectIndices }: ProposalReview,
+): Labelling {
+  if (proposals.length !== clipFrames(clip)) return labelling;
+  const labels = new Map(labelling.labels);
+  for (const [index, proposal] of proposals.entries()) {
+    const frame = clip.start_frame + index;
+    if (suspectIndices.has(index) || labels.has(frame)) continue;
+    labels.set(frame, {
+      state: proposal ? "visible" : "absent",
+      point: proposal?.point ?? null,
+      source: "bulk_accepted",
+      mark: null,
+    });
+  }
+  return labels.size > labelling.labels.size ? { ...labelling, labels } : labelling;
+}
+
+/** The next unlabelled frame after `frame`, with Suspect Frames first. Wraps within the clip. */
 export function nextUnlabelled(
   labelling: Labelling,
   clip: ClipRange,
   frame: number,
+  suspectIndices?: ReadonlySet<number>,
 ): number | null {
   const count = clipFrames(clip);
   const from = Math.min(Math.max(frame, clip.start_frame - 1), clip.end_frame);
+  let next: number | null = null;
   for (let i = 1; i <= count; i++) {
-    const candidate = clip.start_frame + ((from - clip.start_frame + i) % count);
-    if (!labelling.labels.has(candidate)) return candidate;
+    const index = (from - clip.start_frame + i) % count;
+    const candidate = clip.start_frame + index;
+    if (labelling.labels.has(candidate)) continue;
+    if (!suspectIndices?.size || suspectIndices.has(index)) return candidate;
+    next ??= candidate;
   }
-  return null;
+  return next;
 }
 
 // --- Fill-in --------------------------------------------------------------------------------
@@ -423,7 +459,7 @@ export function syncPlan(saved: Labelling, next: Labelling): SyncPlan {
         label: {
           state: after.state,
           point: after.point,
-          kind: after.source === "interpolated" ? "interpolated" : "keyframe",
+          kind: LABEL_KIND[after.source],
           mark: after.mark,
         },
       });

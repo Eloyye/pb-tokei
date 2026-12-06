@@ -53,9 +53,7 @@ class LabelSource(StrEnum):
     """How a label was made. A Keyframe (placed by hand) is `confirmed` when it is the model's
     proposal unchanged: visible at the proposed point, or absent where the model found nothing.
     Any other Keyframe is `changed`. `interpolated` labels are filled in between Keyframes, and
-    `bulk_accepted` ones are proposals accepted in bulk; neither is a Keyframe. Nothing writes
-    `bulk_accepted` yet: the review issue that follows #292 will. It is in schema v2 now so that
-    feature needs no `labels` rebuild."""
+    `bulk_accepted` labels take the model's proposal unchanged after a watch pass."""
 
     CONFIRMED = "confirmed"
     CHANGED = "changed"
@@ -148,6 +146,12 @@ class BallLabel:
             raise ValueError("A proposal needs the model that made it")
         if self.source is LabelSource.CONFIRMED and self.proposal_model is None:
             raise ValueError("A label can only confirm a model's proposal")
+        if (
+            self.source is LabelSource.BULK_ACCEPTED
+            and keyframe_source(self.state, self.point, self.proposal, self.proposal_model)
+            is not LabelSource.CONFIRMED
+        ):
+            raise ValueError(f"Frame {self.frame}: a bulk-accepted label must match the proposal")
         if self.mark is not None and not self.is_keyframe:
             raise ValueError("Only a Keyframe can carry a contact or bounce mark")
         if self.mark is not None and self.state is LabelState.ABSENT:

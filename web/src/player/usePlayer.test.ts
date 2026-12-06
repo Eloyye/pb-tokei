@@ -53,9 +53,12 @@ class FakeVideo extends EventTarget {
 
 let video: FakeVideo;
 
-function renderPlayer(knownFrames: number | null = null) {
+function renderPlayer(
+  knownFrames: number | null = null,
+  onPlaybackFrame?: (frame: number, rate: number) => void,
+) {
   const ref = { current: video as unknown as HTMLVideoElement };
-  const { result } = renderHook(() => usePlayer(ref, knownFrames));
+  const { result } = renderHook(() => usePlayer(ref, knownFrames, onPlaybackFrame));
   video.loadMetadata();
   return {
     state: () => result.current[0],
@@ -122,6 +125,29 @@ describe("usePlayer", () => {
     act(() => player.controls().togglePlay());
     expect(player.state()).toMatchObject({ frame: 42, playing: false });
     expect(video.currentTime).toBe(frameToSeekTime(42));
+  });
+
+  it("reports decoded playback frames without crediting a seek or a skipped frame", () => {
+    const played = vi.fn<(frame: number, rate: number) => void>();
+    const { controls } = renderPlayer(null, played);
+    act(() => {
+      controls().setSpeed(0.5);
+      controls().play();
+      controls().seek(12);
+    });
+    video.seeking = true;
+    video.present(11);
+    video.seeking = false;
+    video.present(12);
+    expect(played).not.toHaveBeenCalled();
+
+    video.present(13);
+    video.present(15);
+    expect(played.mock.calls).toEqual([
+      [12, 0.5],
+      [13, 0.5],
+      [15, 0.5],
+    ]);
   });
 
   it("steps from the frame on screen, pausing first", () => {
