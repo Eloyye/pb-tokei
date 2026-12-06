@@ -14,7 +14,10 @@ export type ContextMenuTarget =
   | { kind: "games" }
   | { kind: "lane" };
 
-export type OpenContextMenu = (event: MouseEvent<HTMLElement>, target: ContextMenuTarget) => void;
+export type OpenContextMenu<Target = ContextMenuTarget> = (
+  event: MouseEvent<HTMLElement>,
+  target: Target,
+) => void;
 
 export type MenuCommand =
   | { kind: "annotate"; action: AnnotateAction }

@@ -1120,7 +1120,7 @@ function gameSpans(
  * fits. It starts at the view's left edge when the bar starts left of the view. `full` replaces
  * the text of the longest form.
  */
-function BarLabel({
+export function BarLabel({
   forms,
   room,
   full,
@@ -1418,7 +1418,7 @@ function ShotMarks({
 }
 
 /** The element's width in rem, kept current as it (or the UI scale) resizes; 0 before then. */
-function useWidthRem(element: HTMLElement | null): number {
+export function useWidthRem(element: HTMLElement | null): number {
   const [rem, setRem] = useState(0);
   useLayoutEffect(() => {
     if (!element) return;
