@@ -1,22 +1,37 @@
-"""Ball tracking's disk cache beside the Rally Log (`.pb-tokei-cache/ball_tracking/`).
+"""Ball tracking's Layer 2 solver and disk cache beside the Rally Log
+(`.pb-tokei-cache/ball_tracking/`).
 
 Part of Tracking (ADR 0001): Event Processing never reads this. Holds one `ball` Task Kind
-payload per Play Segment, keyed like Player Tracking Layer 1 by the converted video's sha256,
-the Play Segment bounds, the model ID and `METHOD_VERSION` (ADR 0019).
+Layer 1 payload per Play Segment, keyed like Player Tracking Layer 1 by the converted video's
+sha256, the Play Segment bounds, the model ID and `METHOD_VERSION` (ADR 0019), alongside
+recomputable Layer 2 track caches keyed additionally by Calibration and Camera Motion.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import hashlib
+import io
+import json
+import math
+import zipfile
+import zlib
+from collections import deque
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
+from pb_tokei.calibration import CourtMapping, Matrix, calibration_at
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
-from pb_tokei.rally_log import PlaySegment
+from pb_tokei.rally_log import Calibration, CameraView, CourtPoint, ImagePoint, PlaySegment
 from pb_tokei.state import atomic_write_bytes
 from pb_tokei.vision_tasks.ball import (
     BALL,
     DEFAULT_BALL_MODEL_ID,
     METHOD_VERSION,
+    BallPoint,
     SegmentBall,
     ball_request,
     cache_key,
@@ -24,7 +39,654 @@ from pb_tokei.vision_tasks.ball import (
 )
 from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
+if TYPE_CHECKING:
+    from pb_tokei.camera_motion import CameraMotion
+
 BALL_CACHE_DIR_NAME = "ball_tracking"
+
+LAYER2_PAYLOAD_VERSION = 1
+"""Bump whenever the Layer 2 cache layout changes, so older files are rejected."""
+
+LAYER2_METHOD_VERSION = 1
+"""Bump whenever the Layer 2 solver changes, so cached ball tracks rebuild."""
+
+MAX_STEP_PER_FRAME = 0.08
+"""Maximum normalised image distance per 60 fps frame when linking detections."""
+
+MAX_GAP_FRAMES = 5
+"""Maximum consecutive missing frames bridged by linear interpolation."""
+
+MAX_GAP_JUMP = 0.28
+"""Hard cap on normalised image distance across a bridged gap."""
+
+MIN_TRACK_DETECTIONS = 3
+"""Minimum kept detections required for a surviving ball track."""
+
+STATIC_MAX_DIAMETER = 0.015
+"""Maximum bounding-box diagonal in normalised coords for stationary detections."""
+
+STATIC_MIN_SPAN_FRAMES = 15
+"""Minimum inclusive frame span for static detection rejection."""
+
+STATIC_MIN_DETECTIONS = 10
+"""Minimum detections in a static run or repeated static spot to drop it."""
+
+type _Track = list[tuple[int, BallPoint]]
+
+
+@dataclass(frozen=True)
+class TrackedBallPoint:
+    """One Layer 2 ball position on a frame, in normalised image and optional court coordinates."""
+
+    x: float
+    y: float
+    confidence: float
+    interpolated: bool
+    court_point: CourtPoint | None
+    track_id: int
+
+
+@dataclass(frozen=True)
+class SolvedBallSegment:
+    """Layer 2 ball tracking for one Play Segment: `points[i]` is frame `start_frame + i`."""
+
+    start_frame: int
+    end_frame: int
+    points: tuple[TrackedBallPoint | None, ...]
+
+    def point_at(self, frame: int) -> TrackedBallPoint | None:
+        """The solved ball point at `frame`, or None if absent or outside the segment."""
+        if not (self.start_frame <= frame <= self.end_frame):
+            return None
+        idx = frame - self.start_frame
+        if idx >= len(self.points):
+            return None
+        return self.points[idx]
+
+
+def _link_detections(segment: SegmentBall) -> list[_Track]:
+    active: list[_Track] = []
+    finished: list[_Track] = []
+    max_dt = MAX_GAP_FRAMES + 1
+
+    for offset, point in enumerate(segment.points):
+        if point is None:
+            continue
+        frame = segment.start_frame + offset
+        still_active: list[_Track] = []
+        for track in active:
+            if frame - track[-1][0] <= max_dt:
+                still_active.append(track)
+            else:
+                finished.append(track)
+        active = still_active
+
+        best_track: _Track | None = None
+        best_key: tuple[float, int, int] | None = None
+        for track in active:
+            last_frame, last_pt = track[-1]
+            dt = frame - last_frame
+            if dt < 1 or dt > max_dt:
+                continue
+            dist = math.hypot(point.x - last_pt.x, point.y - last_pt.y)
+            if dist > min(MAX_STEP_PER_FRAME * dt, MAX_GAP_JUMP):
+                continue
+            if len(track) >= 2:
+                prev_frame, prev_pt = track[-2]
+                step_dt = last_frame - prev_frame
+                pred_x = last_pt.x + (last_pt.x - prev_pt.x) * (dt / step_dt)
+                pred_y = last_pt.y + (last_pt.y - prev_pt.y) * (dt / step_dt)
+                pred_dist = math.hypot(point.x - pred_x, point.y - pred_y)
+            else:
+                pred_dist = dist
+            key = (pred_dist, dt, -len(track))
+            if best_key is None or key < best_key:
+                best_key = key
+                best_track = track
+
+        if best_track is not None:
+            best_track.append((frame, point))
+        else:
+            active.append([(frame, point)])
+
+    finished.extend(active)
+    return finished
+
+
+def _strip_static_sub_slices(track: _Track) -> list[_Track]:
+    """Removes detections belonging to any static contiguous sub-slice and splits across gaps."""
+    m = len(track)
+    if m < STATIC_MIN_DETECTIONS:
+        return [track]
+
+    frames = [f for f, _ in track]
+    xs = [p.x for _, p in track]
+    ys = [p.y for _, p in track]
+
+    min_x: deque[int] = deque()
+    max_x: deque[int] = deque()
+    min_y: deque[int] = deque()
+    max_y: deque[int] = deque()
+    diff = [0] * (m + 1)
+
+    j = -1
+    for i in range(m):
+        while j + 1 < m:
+            nxt = j + 1
+            if j < i:
+                nx_min = nx_max = xs[nxt]
+                ny_min = ny_max = ys[nxt]
+            else:
+                nx_min = min(xs[min_x[0]], xs[nxt])
+                nx_max = max(xs[max_x[0]], xs[nxt])
+                ny_min = min(ys[min_y[0]], ys[nxt])
+                ny_max = max(ys[max_y[0]], ys[nxt])
+            if math.hypot(nx_max - nx_min, ny_max - ny_min) > STATIC_MAX_DIAMETER:
+                break
+            while min_x and xs[min_x[-1]] >= xs[nxt]:
+                min_x.pop()
+            min_x.append(nxt)
+            while max_x and xs[max_x[-1]] <= xs[nxt]:
+                max_x.pop()
+            max_x.append(nxt)
+            while min_y and ys[min_y[-1]] >= ys[nxt]:
+                min_y.pop()
+            min_y.append(nxt)
+            while max_y and ys[max_y[-1]] <= ys[nxt]:
+                max_y.pop()
+            max_y.append(nxt)
+            j = nxt
+
+        if (
+            j - i + 1 >= STATIC_MIN_DETECTIONS
+            and frames[j] - frames[i] + 1 >= STATIC_MIN_SPAN_FRAMES
+        ):
+            diff[i] += 1
+            diff[j + 1] -= 1
+
+        if min_x and min_x[0] == i:
+            min_x.popleft()
+        if max_x and max_x[0] == i:
+            max_x.popleft()
+        if min_y and min_y[0] == i:
+            min_y.popleft()
+        if max_y and max_y[0] == i:
+            max_y.popleft()
+
+    kept: _Track = []
+    running = 0
+    for idx, item in enumerate(track):
+        running += diff[idx]
+        if running == 0:
+            kept.append(item)
+
+    if not kept:
+        return []
+    sub_tracks: list[_Track] = [[kept[0]]]
+    max_dt = MAX_GAP_FRAMES + 1
+    for item in kept[1:]:
+        if item[0] - sub_tracks[-1][-1][0] > max_dt:
+            sub_tracks.append([item])
+        else:
+            sub_tracks[-1].append(item)
+    return sub_tracks
+
+
+def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
+    """Drops stationary tracks whose combined recurring bursts meet the static thresholds."""
+    stationary: list[tuple[int, float, float]] = []
+    for idx, track in enumerate(tracks):
+        xs = [p.x for _, p in track]
+        ys = [p.y for _, p in track]
+        if math.hypot(max(xs) - min(xs), max(ys) - min(ys)) <= STATIC_MAX_DIAMETER:
+            stationary.append((idx, sum(xs) / len(xs), sum(ys) / len(ys)))
+
+    if not stationary:
+        return tracks
+
+    k = len(stationary)
+    parent = list(range(k))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    # Cell diagonal is 0.7 * sqrt(2) * D < D, so same-cell points are guaranteed connected,
+    # and checking offsets in [-2, 2] covers every pair within D.
+    cell_size = STATIC_MAX_DIAMETER * 0.7
+    cells: dict[tuple[int, int], list[int]] = {}
+    for pos, (_, cx, cy) in enumerate(stationary):
+        key = (math.floor(cx / cell_size), math.floor(cy / cell_size))
+        bucket = cells.get(key)
+        if bucket is None:
+            cells[key] = [pos]
+        else:
+            union(bucket[0], pos)
+            bucket.append(pos)
+
+    for (gx, gy), bucket in cells.items():
+        rep = bucket[0]
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                neighbor_key = (gx + dx, gy + dy)
+                if neighbor_key <= (gx, gy):
+                    continue
+                other = cells.get(neighbor_key)
+                if other is None or find(rep) == find(other[0]):
+                    continue
+                if any(
+                    math.hypot(
+                        stationary[a][1] - stationary[b][1],
+                        stationary[a][2] - stationary[b][2],
+                    )
+                    <= STATIC_MAX_DIAMETER
+                    for a in bucket
+                    for b in other
+                ):
+                    union(rep, other[0])
+
+    groups: dict[int, list[int]] = {}
+    for pos in range(k):
+        groups.setdefault(find(pos), []).append(stationary[pos][0])
+
+    dropped: set[int] = set()
+    for member_indices in groups.values():
+        total_dets = sum(len(tracks[i]) for i in member_indices)
+        min_frame = min(tracks[i][0][0] for i in member_indices)
+        max_frame = max(tracks[i][-1][0] for i in member_indices)
+        if (
+            total_dets >= STATIC_MIN_DETECTIONS
+            and max_frame - min_frame + 1 >= STATIC_MIN_SPAN_FRAMES
+        ):
+            dropped.update(member_indices)
+
+    if not dropped:
+        return tracks
+    return [track for idx, track in enumerate(tracks) if idx not in dropped]
+
+
+def _resolve_overlaps(tracks: list[_Track]) -> list[_Track]:
+    """Greedily picks one non-overlapping ball track per frame and sorts chronologically."""
+    ordered = sorted(
+        tracks,
+        key=lambda t: (len(t), sum(p.confidence for _, p in t), -t[0][0]),
+        reverse=True,
+    )
+    accepted: list[_Track] = []
+    accepted_spans: list[tuple[int, int]] = []
+    max_dt = MAX_GAP_FRAMES + 1
+
+    for track in ordered:
+        remaining = [
+            item
+            for item in track
+            if not any(start <= item[0] <= end for start, end in accepted_spans)
+        ]
+        if len(remaining) < MIN_TRACK_DETECTIONS:
+            continue
+
+        sub_tracks: list[_Track] = [[remaining[0]]]
+        for item in remaining[1:]:
+            prev_frame = sub_tracks[-1][-1][0]
+            curr_frame = item[0]
+            if curr_frame - prev_frame > max_dt or any(
+                prev_frame < start and end < curr_frame for start, end in accepted_spans
+            ):
+                sub_tracks.append([item])
+            else:
+                sub_tracks[-1].append(item)
+
+        for sub in sub_tracks:
+            if len(sub) >= MIN_TRACK_DETECTIONS:
+                accepted.append(sub)
+                accepted_spans.append((sub[0][0], sub[-1][0]))
+
+    accepted.sort(key=lambda t: t[0][0])
+    return accepted
+
+
+def _project_to_court(
+    court_mapping: CourtMapping | None, frame: int, x: float, y: float
+) -> CourtPoint | None:
+    if court_mapping is None:
+        return None
+    homography = court_mapping.at(frame)
+    if homography is None:
+        return None
+    court_point = homography.to_court(ImagePoint(x, y))
+    if court_point is None or not (math.isfinite(court_point.x) and math.isfinite(court_point.y)):
+        return None
+    return court_point
+
+
+def solve_segment_ball(
+    segment: SegmentBall, court_mapping: CourtMapping | None = None
+) -> SolvedBallSegment:
+    """Builds Layer 2 ball tracks for one Play Segment from its Layer 1 detections."""
+    n = segment.end_frame - segment.start_frame + 1
+    if n <= 0:
+        return SolvedBallSegment(segment.start_frame, segment.end_frame, ())
+    if not segment.points:
+        return SolvedBallSegment(segment.start_frame, segment.end_frame, (None,) * n)
+
+    linked = _link_detections(segment)
+    split: list[_Track] = []
+    for track in linked:
+        split.extend(_strip_static_sub_slices(track))
+    non_static = _drop_recurring_static_spots(split)
+    surviving = [track for track in non_static if len(track) >= MIN_TRACK_DETECTIONS]
+    accepted = _resolve_overlaps(surviving)
+
+    out: list[TrackedBallPoint | None] = [None] * n
+    for track_id, track in enumerate(accepted, start=1):
+        for idx, (frame, pt) in enumerate(track):
+            out[frame - segment.start_frame] = TrackedBallPoint(
+                x=pt.x,
+                y=pt.y,
+                confidence=pt.confidence,
+                interpolated=False,
+                court_point=_project_to_court(court_mapping, frame, pt.x, pt.y),
+                track_id=track_id,
+            )
+            if idx + 1 >= len(track):
+                continue
+            next_frame, next_pt = track[idx + 1]
+            gap = next_frame - frame - 1
+            if 1 <= gap <= MAX_GAP_FRAMES:
+                span = next_frame - frame
+                for step in range(1, span):
+                    alpha = step / span
+                    interp_frame = frame + step
+                    xi = min(1.0, max(0.0, pt.x + alpha * (next_pt.x - pt.x)))
+                    yi = min(1.0, max(0.0, pt.y + alpha * (next_pt.y - pt.y)))
+                    ci = min(
+                        1.0,
+                        max(0.0, pt.confidence + alpha * (next_pt.confidence - pt.confidence)),
+                    )
+                    out[interp_frame - segment.start_frame] = TrackedBallPoint(
+                        x=xi,
+                        y=yi,
+                        confidence=ci,
+                        interpolated=True,
+                        court_point=_project_to_court(court_mapping, interp_frame, xi, yi),
+                        track_id=track_id,
+                    )
+
+    return SolvedBallSegment(
+        start_frame=segment.start_frame,
+        end_frame=segment.end_frame,
+        points=tuple(out),
+    )
+
+
+def ball_layer2_cache_key(
+    segment: PlaySegment,
+    layer1_key: str,
+    calibrations: Sequence[Calibration],
+    camera_motion: CameraMotion | None,
+    landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
+    *,
+    method_version: int = LAYER2_METHOD_VERSION,
+) -> str:
+    """Stable hash keying Ball Layer 2 to Layer 1, effective Calibrations, and Camera Motion."""
+    effective_cals: list[Calibration] = []
+    seen_cal_keys: set[tuple[CameraView, int]] = set()
+    initial = calibration_at(calibrations, segment.camera_view, segment.start_frame)
+    if initial is not None:
+        effective_cals.append(initial)
+        seen_cal_keys.add((initial.camera_view, initial.effective_from_frame))
+    for cal in sorted(
+        (
+            c
+            for c in calibrations
+            if c.camera_view is segment.camera_view
+            and segment.start_frame < c.effective_from_frame <= segment.end_frame
+        ),
+        key=lambda c: c.effective_from_frame,
+    ):
+        cal_key = (cal.camera_view, cal.effective_from_frame)
+        if cal_key not in seen_cal_keys:
+            effective_cals.append(cal)
+            seen_cal_keys.add(cal_key)
+
+    cal_sig: list[dict[str, Any]] = []
+    for cal in effective_cals:
+        cal_key = (cal.camera_view, cal.effective_from_frame)
+        f2r_sig: dict[str, str] | None = None
+        if landmark_frame_to_ref is not None and cal_key in landmark_frame_to_ref:
+            f2r = landmark_frame_to_ref[cal_key]
+            if f2r:
+                f2r_sig = {
+                    str(frame): hashlib.sha256(
+                        np.ascontiguousarray(mat, dtype=np.float64).tobytes()
+                    ).hexdigest()[:16]
+                    for frame, mat in sorted(f2r.items())
+                }
+        cal_sig.append(
+            {
+                "view": cal.camera_view.value,
+                "from": cal.effective_from_frame,
+                "ref": cal.reference_frame,
+                "landmarks": {
+                    lm.value: [cal.landmarks[lm].x, cal.landmarks[lm].y, cal.landmarks[lm].frame]
+                    for lm in sorted(cal.landmarks, key=lambda item: item.value)
+                },
+                "not_visible": sorted(lm.value for lm in cal.not_visible),
+                "landmark_frame_to_ref": f2r_sig,
+            }
+        )
+
+    off_ref_frames = {
+        placed.frame
+        for cal in effective_cals
+        for placed in cal.landmarks.values()
+        if placed.frame != cal.reference_frame
+    }
+    motion_sig: list[dict[str, Any]] = []
+    if camera_motion is not None:
+        for span in sorted(camera_motion.spans, key=lambda s: (s.start_frame, s.end_frame)):
+            overlaps = (
+                span.end_frame >= segment.start_frame and span.start_frame <= segment.end_frame
+            )
+            covers_off_ref = any(
+                span.start_frame <= frame <= span.end_frame for frame in off_ref_frames
+            )
+            if span.camera_view is not segment.camera_view or not (overlaps or covers_off_ref):
+                continue
+            h = hashlib.sha256()
+            h.update(np.ascontiguousarray(span.mapped, dtype=np.bool_).tobytes())
+            h.update(np.ascontiguousarray(span.matrices, dtype=np.float64).tobytes())
+            motion_sig.append(
+                {
+                    "start": span.start_frame,
+                    "end": span.end_frame,
+                    "view": span.camera_view.value,
+                    "lens": None
+                    if span.lens is None
+                    else [round(span.lens.k1, 6), round(span.lens.aspect, 6)],
+                    "digest": h.hexdigest()[:16],
+                }
+            )
+
+    payload = {
+        "layer": 2,
+        "payload_version": LAYER2_PAYLOAD_VERSION,
+        "method_version": method_version,
+        "segment": {
+            "start": segment.start_frame,
+            "end": segment.end_frame,
+            "view": segment.camera_view.value,
+        },
+        "l1": layer1_key,
+        "calibrations": cal_sig,
+        "camera_motion": motion_sig,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _layer2_meta(
+    key: str, start_frame: int, end_frame: int, *, method_version: int
+) -> dict[str, object]:
+    return {
+        "payload_version": LAYER2_PAYLOAD_VERSION,
+        "method_version": method_version,
+        "start_frame": start_frame,
+        "end_frame": end_frame,
+        "key": key,
+    }
+
+
+def encode_layer2(
+    key: str, solved: SolvedBallSegment, *, method_version: int = LAYER2_METHOD_VERSION
+) -> bytes:
+    """Serialises a `SolvedBallSegment` to one compressed `.npz` payload."""
+    found = np.array([p is not None for p in solved.points], dtype=np.bool_)
+    points = np.array(
+        [(math.nan, math.nan) if p is None else (p.x, p.y) for p in solved.points],
+        dtype=np.float32,
+    ).reshape(-1, 2)
+    confidence = np.array(
+        [0.0 if p is None else p.confidence for p in solved.points], dtype=np.float32
+    )
+    interpolated = np.array(
+        [False if p is None else p.interpolated for p in solved.points], dtype=np.bool_
+    )
+    track_id = np.array([0 if p is None else p.track_id for p in solved.points], dtype=np.int32)
+    court_found = np.array(
+        [p is not None and p.court_point is not None for p in solved.points], dtype=np.bool_
+    )
+    court_points = np.array(
+        [
+            (math.nan, math.nan)
+            if p is None or p.court_point is None
+            else (p.court_point.x, p.court_point.y)
+            for p in solved.points
+        ],
+        dtype=np.float32,
+    ).reshape(-1, 2)
+    meta = _layer2_meta(key, solved.start_frame, solved.end_frame, method_version=method_version)
+    out = io.BytesIO()
+    np.savez_compressed(
+        out,
+        allow_pickle=False,
+        meta=np.frombuffer(json.dumps(meta, sort_keys=True).encode("utf-8"), dtype=np.uint8),
+        found=found,
+        points=points,
+        confidence=confidence,
+        interpolated=interpolated,
+        track_id=track_id,
+        court_found=court_found,
+        court_points=court_points,
+    )
+    return out.getvalue()
+
+
+def decode_layer2(
+    key: str,
+    segment: PlaySegment,
+    data: bytes,
+    *,
+    method_version: int = LAYER2_METHOD_VERSION,
+) -> SolvedBallSegment | None:
+    """Parses a Layer 2 `.npz` payload, returning None if invalid, corrupt, or mismatched."""
+    try:
+        with np.load(io.BytesIO(data), allow_pickle=False) as npz:
+            meta = json.loads(bytes(npz["meta"].tolist()).decode("utf-8"))
+            found = npz["found"]
+            points = npz["points"]
+            confidence = npz["confidence"]
+            interpolated = npz["interpolated"]
+            track_id = npz["track_id"]
+            court_found = npz["court_found"]
+            court_points = npz["court_points"]
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        AttributeError,
+        EOFError,
+        TypeError,
+        UnicodeDecodeError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ):
+        return None
+
+    expected = _layer2_meta(
+        key, segment.start_frame, segment.end_frame, method_version=method_version
+    )
+    if meta != expected:
+        return None
+    n = segment.end_frame - segment.start_frame + 1
+    if (
+        found.dtype != np.bool_
+        or found.shape != (n,)
+        or points.dtype != np.float32
+        or points.shape != (n, 2)
+        or confidence.dtype != np.float32
+        or confidence.shape != (n,)
+        or interpolated.dtype != np.bool_
+        or interpolated.shape != (n,)
+        or track_id.dtype != np.int32
+        or track_id.shape != (n,)
+        or court_found.dtype != np.bool_
+        or court_found.shape != (n,)
+        or court_points.dtype != np.float32
+        or court_points.shape != (n, 2)
+    ):
+        return None
+    if np.any(court_found & ~found):
+        return None
+
+    hits_xy = points[found]
+    hits_conf = confidence[found]
+    hits_tid = track_id[found]
+    hits_court = court_points[court_found]
+    if not (
+        np.all(np.isfinite(hits_xy))
+        and np.all((hits_xy >= 0) & (hits_xy <= 1))
+        and np.all(np.isfinite(hits_conf))
+        and np.all((hits_conf >= 0) & (hits_conf <= 1))
+        and np.all(hits_tid > 0)
+        and np.all(np.isfinite(hits_court))
+    ):
+        return None
+
+    reconstructed = tuple(
+        TrackedBallPoint(
+            x=float(xy[0]),
+            y=float(xy[1]),
+            confidence=float(conf),
+            interpolated=bool(interp),
+            court_point=CourtPoint(float(c_xy[0]), float(c_xy[1])) if c_hit else None,
+            track_id=int(tid),
+        )
+        if hit
+        else None
+        for hit, xy, conf, interp, tid, c_hit, c_xy in zip(
+            found.tolist(),
+            points.tolist(),
+            confidence.tolist(),
+            interpolated.tolist(),
+            track_id.tolist(),
+            court_found.tolist(),
+            court_points.tolist(),
+            strict=True,
+        )
+    )
+    return SolvedBallSegment(
+        start_frame=segment.start_frame,
+        end_frame=segment.end_frame,
+        points=reconstructed,
+    )
 
 
 def default_ball_cache_dir(db_path: Path) -> Path:
@@ -33,7 +695,7 @@ def default_ball_cache_dir(db_path: Path) -> Path:
 
 
 class BallTrackingCache:
-    """One `ball` payload per Play Segment, written atomically."""
+    """Layer 1 and Layer 2 ball tracking payloads per Play Segment, written atomically."""
 
     def __init__(
         self,
@@ -41,10 +703,12 @@ class BallTrackingCache:
         *,
         method_version: int = METHOD_VERSION,
         model: str = DEFAULT_BALL_MODEL_ID,
+        layer2_method_version: int = LAYER2_METHOD_VERSION,
     ) -> None:
         self._dir = cache_dir
         self._method_version = method_version
         self._model = model
+        self._layer2_method_version = layer2_method_version
 
     @property
     def task_kind(self) -> TaskKind:
@@ -66,6 +730,10 @@ class BallTrackingCache:
     def method_version(self) -> int:
         return self._method_version
 
+    @property
+    def layer2_method_version(self) -> int:
+        return self._layer2_method_version
+
     def request(self, video_sha256: str, segment: PlaySegment) -> VisionTaskRequest:
         """The `ball` Vision Task for `segment` of the whole converted video."""
         return ball_request(
@@ -76,8 +744,14 @@ class BallTrackingCache:
             method_version=self._method_version,
         )
 
+    def layer1_key(self, video_sha256: str, segment: PlaySegment) -> str:
+        return cache_key(self.request(video_sha256, segment))
+
     def _path(self, video_sha256: str, segment: PlaySegment) -> Path:
-        return self._dir / f"ball_{cache_key(self.request(video_sha256, segment))}.npz"
+        return self._dir / f"ball_{self.layer1_key(video_sha256, segment)}.npz"
+
+    def _layer2_path(self, key: str) -> Path:
+        return self._dir / f"ball_l2_{key}.npz"
 
     def has(self, video_sha256: str, segment: PlaySegment) -> bool:
         return self._path(video_sha256, segment).is_file()
@@ -92,3 +766,64 @@ class BallTrackingCache:
 
     def put(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
         atomic_write_bytes(self._path(video_sha256, segment), payload, prefix=".ball-")
+
+    def layer2_key(
+        self,
+        video_sha256: str,
+        segment: PlaySegment,
+        calibrations: Sequence[Calibration],
+        camera_motion: CameraMotion | None,
+        landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
+    ) -> str:
+        return ball_layer2_cache_key(
+            segment,
+            self.layer1_key(video_sha256, segment),
+            calibrations,
+            camera_motion,
+            landmark_frame_to_ref,
+            method_version=self._layer2_method_version,
+        )
+
+    def get_layer2(self, key: str, segment: PlaySegment) -> SolvedBallSegment | None:
+        """Loads a cached Layer 2 `SolvedBallSegment`, or None if missing or invalid."""
+        try:
+            data = self._layer2_path(key).read_bytes()
+        except OSError:
+            return None
+        return decode_layer2(key, segment, data, method_version=self._layer2_method_version)
+
+    def put_layer2(self, key: str, solved: SolvedBallSegment) -> None:
+        """Atomically writes a Layer 2 `SolvedBallSegment` to the cache directory."""
+        payload = encode_layer2(key, solved, method_version=self._layer2_method_version)
+        atomic_write_bytes(self._layer2_path(key), payload, prefix=".ball-l2-")
+
+    def load_or_solve_segment(
+        self,
+        video_sha256: str,
+        segment: PlaySegment,
+        calibrations: Sequence[Calibration],
+        court_mapping: CourtMapping | None,
+        camera_motion: CameraMotion | None,
+        landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
+    ) -> SolvedBallSegment | None:
+        """Returns cached Layer 2 tracks for `segment`, solving and caching them on miss."""
+        if segment.camera_view is not CameraView.MAIN:
+            return None
+        if not self.has(video_sha256, segment):
+            return None
+        key = self.layer2_key(
+            video_sha256,
+            segment,
+            calibrations,
+            camera_motion,
+            landmark_frame_to_ref,
+        )
+        cached = self.get_layer2(key, segment)
+        if cached is not None:
+            return cached
+        layer1 = self.get(video_sha256, segment)
+        if layer1 is None:
+            return None
+        solved = solve_segment_ball(layer1, court_mapping)
+        self.put_layer2(key, solved)
+        return solved

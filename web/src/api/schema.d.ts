@@ -404,6 +404,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/ball-tracking/frames": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Ball Tracking Frames
+     * @description Windowed Layer 2 ball tracks and court projections on Main View Play Segments.
+     */
+    get: operations["getBallTrackingFrames"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/calibrations": {
     parameters: {
       query?: never;
@@ -1277,6 +1297,40 @@ export interface components {
        * @description One per frame from `start_frame`; null where the model found no ball or the Play Segment has no cached ball points.
        */
       proposals: (components["schemas"]["BallProposalOut"] | null)[];
+      /** Start Frame */
+      start_frame: number;
+    };
+    /**
+     * BallTrackingFrameOut
+     * @description One Layer 2 ball position on a frame, with optional ground-plane court coordinates.
+     */
+    BallTrackingFrameOut: {
+      /** Confidence */
+      confidence: number;
+      /** Court X */
+      court_x: number | null;
+      /** Court Y */
+      court_y: number | null;
+      /** Frame */
+      frame: number;
+      /** Interpolated */
+      interpolated: boolean;
+      /** Track Id */
+      track_id: number;
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
+    };
+    /**
+     * BallTrackingFramesOut
+     * @description Windowed Layer 2 ball points across an inclusive frame range.
+     */
+    BallTrackingFramesOut: {
+      /** End Frame */
+      end_frame: number;
+      /** Frames */
+      frames: components["schemas"]["BallTrackingFrameOut"][];
       /** Start Frame */
       start_frame: number;
     };
@@ -4589,6 +4643,40 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BallLabelsOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  getBallTrackingFrames: {
+    parameters: {
+      query: {
+        start_frame: number;
+        end_frame: number;
+      };
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallTrackingFramesOut"];
         };
       };
       /** @description Validation Error */

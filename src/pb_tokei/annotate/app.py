@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field, JsonValue, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from pb_tokei.annotate.ball import BallTrackingFramesOut, BallTrackingService
 from pb_tokei.annotate.ball_labels import (
     BallLabelService,
     BallLabelsOut,
@@ -809,6 +810,7 @@ class _OpenRallyLog:
             ball_cache_dir=default_ball_cache_dir(db_file),
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
+        self.ball = BallTrackingService(self.players.ball_cache, self.motion.cache)
         self.ball_labels = BallLabelService(
             default_ball_labels_path(db_file), self.players.ball_cache, self.video_match_name
         )
@@ -2225,6 +2227,27 @@ def create_app(
                 i.calibrations,
                 i.anchors,
                 i.team_ends,
+                start_frame,
+                end_frame,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.get("/api/matches/{match_id}/ball-tracking/frames", operation_id="getBallTrackingFrames")
+    def get_ball_tracking_frames(
+        match_id: UUID,
+        rally_log: OpenLog,
+        start_frame: int = Query(ge=0),
+        end_frame: int = Query(ge=0),
+    ) -> BallTrackingFramesOut:
+        """Windowed Layer 2 ball tracks and court projections on Main View Play Segments."""
+        i = rally_log.motion_inputs(match_id)
+        try:
+            return rally_log.ball.frames(
+                i.video_path,
+                i.video_sha256,
+                i.segments,
+                i.calibrations,
                 start_frame,
                 end_frame,
             )
