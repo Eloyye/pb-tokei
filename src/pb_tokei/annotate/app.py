@@ -2254,6 +2254,17 @@ def create_app(
         """Adds a Label Clip inside one Main View Play Segment. 409 if it overlaps another."""
         return rally_log.ball_labels.add_clip(rally_log.ball_label_target(match_id), body)
 
+    @app.put(
+        "/api/matches/{match_id}/ball-labels/clips/{start_frame}", operation_id="resizeLabelClip"
+    )
+    def resize_label_clip(
+        match_id: UUID, start_frame: int, body: LabelClipIn, rally_log: OpenLog
+    ) -> LabelClipOut:
+        """Moves the edges of the Label Clip starting at `start_frame`, deleting its labels
+        outside the new range. 404 if no clip starts there, 409 if it would overlap another."""
+        target = rally_log.ball_label_target(match_id)
+        return rally_log.ball_labels.resize_clip(target, start_frame, body)
+
     @app.delete(
         "/api/matches/{match_id}/ball-labels/clips/{start_frame}",
         operation_id="deleteLabelClip",

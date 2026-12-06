@@ -170,6 +170,51 @@ def test_deleting_a_clip_deletes_its_labels_only(tmp_path: Path) -> None:
     assert clip.finished
 
 
+def test_resizing_a_clip_keeps_labels_inside_and_moves_its_tags(tmp_path: Path) -> None:
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        store.add_clip(SHA, LabelClip(10, 13))
+        store.add_clip(OTHER_SHA, LabelClip(10, 13))
+        store.put_labels(SHA, _labels())
+        store.put_labels(OTHER_SHA, _labels())
+        store.set_clip_tags(SHA, 10, [HardCase.SERVE])
+
+        store.resize_clip(SHA, 10, LabelClip(10, 15))
+        [grown] = store.clips(SHA)
+        store.resize_clip(SHA, 10, LabelClip(11, 12))
+        # Sending the same resize again changes nothing.
+        store.resize_clip(SHA, 10, LabelClip(11, 12))
+        [shrunk] = store.clips(SHA)
+        store.resize_clip(SHA, 11, LabelClip(10, 13))
+        [regrown] = store.clips(SHA)
+        [other] = store.clips(OTHER_SHA)
+
+    assert grown == LabelledClip(
+        LabelClip(10, 15), tuple(v for v in _labels().values() if v), frozenset({HardCase.SERVE})
+    )
+    assert not grown.finished
+    assert shrunk.clip == LabelClip(11, 12)
+    assert [label.frame for label in shrunk.labels] == [11, 12]
+    assert shrunk.tags == frozenset({HardCase.SERVE})
+    assert shrunk.finished
+    assert [label.frame for label in regrown.labels] == [11, 12]
+    assert other.finished
+
+
+def test_a_resize_onto_another_clip_or_of_a_missing_clip_is_refused(tmp_path: Path) -> None:
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        store.add_clip(SHA, LabelClip(10, 13))
+        store.add_clip(SHA, LabelClip(20, 25))
+        store.put_labels(SHA, _labels())
+        with pytest.raises(ClipOverlapError):
+            store.resize_clip(SHA, 10, LabelClip(12, 20))
+        with pytest.raises(ClipNotFoundError):
+            store.resize_clip(SHA, 11, LabelClip(11, 14))
+        clips = store.clips(SHA)
+
+    assert [c.clip for c in clips] == [LabelClip(10, 13), LabelClip(20, 25)]
+    assert len(clips[0].labels) == 4
+
+
 def test_illegal_labels_are_rejected_at_construction_and_by_the_file(tmp_path: Path) -> None:
     changed, confirmed = LabelSource.CHANGED, LabelSource.CONFIRMED
     visible, absent = LabelState.VISIBLE, LabelState.ABSENT
@@ -632,6 +677,7 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
         ("GET", "/proposals?start_frame=0&end_frame=3", None),
         ("POST", "/clips", {"start_frame": 0, "end_frame": 3}),
         ("DELETE", "/clips/0", None),
+        ("PUT", "/clips/0", {"start_frame": 0, "end_frame": 3}),
         ("PUT", "/frames", []),
         ("PUT", "/test-video", {"test": True}),
         ("PUT", "/clips/0/tags", {"tags": []}),
@@ -667,6 +713,33 @@ def test_http_tags_a_clip(tmp_path: Path) -> None:
     assert missing.status_code == 404
     assert unknown.status_code == 422
     assert clip["tags"] == ["fast", "serve"]
+
+
+def test_http_resizes_a_clip_inside_its_main_view_segment(tmp_path: Path) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    absent = {"state": "absent"}
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        client.post(f"{url}/clips", json={"start_frame": 8, "end_frame": 9})
+        client.put(f"{url}/clips/2/tags", json={"tags": ["serve"]})
+        client.put(f"{url}/frames", json=[{"frame": f, "label": absent} for f in (2, 3, 4)])
+
+        resized = client.put(f"{url}/clips/2", json={"start_frame": 3, "end_frame": 6})
+        outside = client.put(f"{url}/clips/3", json={"start_frame": 3, "end_frame": 18})
+        overlap = client.put(f"{url}/clips/3", json={"start_frame": 3, "end_frame": 8})
+        too_long = client.put(f"{url}/clips/3", json={"start_frame": 0, "end_frame": 3_600})
+        missing = client.put(f"{url}/clips/2", json={"start_frame": 2, "end_frame": 4})
+        clips = client.get(url).json()["clips"]
+
+    assert resized.status_code == 200
+    assert [label["frame"] for label in resized.json()["labels"]] == [3, 4]
+    assert resized.json()["tags"] == ["serve"]
+    assert resized.json()["split"] == split_of(sha256, LabelClip(3, 6), None)
+    assert outside.status_code == 422
+    assert "Main View Play Segment" in outside.json()["detail"]
+    assert (overlap.status_code, too_long.status_code, missing.status_code) == (409, 422, 404)
+    assert [(c["start_frame"], c["end_frame"]) for c in clips] == [(3, 6), (8, 9)]
 
 
 def test_the_test_video_hides_proposals_needs_no_tracking_and_holds_the_test_set(

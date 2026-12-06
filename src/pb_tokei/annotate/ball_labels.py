@@ -347,6 +347,30 @@ class BallLabelService:
         )
 
     def add_clip(self, target: BallLabelTarget, body: LabelClipIn) -> LabelClipOut:
+        return self._write_clip(target, body, BallLabelStore.add_clip)
+
+    def resize_clip(
+        self, target: BallLabelTarget, start_frame: int, body: LabelClipIn
+    ) -> LabelClipOut:
+        """Moves the edges of the Label Clip starting at `start_frame`, deleting its labels
+        outside the new range (404 if no clip starts there)."""
+
+        def resize(store: BallLabelStore, video_sha256: str, clip: LabelClip) -> None:
+            try:
+                store.resize_clip(video_sha256, start_frame, clip)
+            except ClipNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from None
+
+        return self._write_clip(target, body, resize)
+
+    def _write_clip(
+        self,
+        target: BallLabelTarget,
+        body: LabelClipIn,
+        write: Callable[[BallLabelStore, str, LabelClip], None],
+    ) -> LabelClipOut:
+        """Checks a Label Clip lies in one labellable Main View Play Segment and is at most
+        `MAX_LABEL_CLIP_FRAMES` long, then writes it (409 when it overlaps another)."""
         if body.end_frame < body.start_frame:
             raise HTTPException(status_code=422, detail="A Label Clip can't end before it starts")
         clip = LabelClip(body.start_frame, body.end_frame)
@@ -360,12 +384,12 @@ class BallLabelService:
             if not store.is_test_video(target.video_sha256):
                 self._tracked_proposals(target.video_sha256, segment)
             try:
-                store.add_clip(target.video_sha256, clip)
+                write(store, target.video_sha256, clip)
             except ClipOverlapError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
             labelled = store.clip(target.video_sha256, clip.start_frame)
             test_video = store.test_video()
-        assert labelled is not None  # Just added in this request.
+        assert labelled is not None  # Just written in this request.
         return LabelClipOut.from_domain(labelled, split_of(target.video_sha256, clip, test_video))
 
     def delete_clip(self, target: BallLabelTarget, start_frame: int) -> None:
