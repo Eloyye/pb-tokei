@@ -70,6 +70,7 @@ from pb_tokei.rally_log import (
     new_id,
     observed,
 )
+from pb_tokei.rally_log.rule_check_flags import RuleCheckFlag
 from pb_tokei.rally_log.schema import MATCH_CONTENT_TABLES
 from pb_tokei.roster import parse_roster, set_up_match
 
@@ -204,6 +205,14 @@ def _populate_full_match(db: Path, match_id: MatchId) -> dict[str, Any]:
             Adjustment(AdjustmentKind.SCORE_CORRECTION, team_b, 1, score=Score(1, 0, 1)),
         )
         log.replace_games(match_id, [Game(1, (rally_1, rally_2), adjustments=adjustments)])
+        assert log.set_rule_check_flag(
+            match_id,
+            RuleCheckFlag(
+                key="1:1:shot-2:missing_landing",
+                note=None,
+                evidence={"games/0/rallies/0/entries/1/landing/value": None},
+            ),
+        )
         log.replace_play_segments(
             match_id,
             [PlaySegment(90, 270, CameraView.MAIN), PlaySegment(290, 460, CameraView.SIDELINE)],

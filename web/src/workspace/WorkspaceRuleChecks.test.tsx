@@ -14,6 +14,7 @@ import type {
   PlayerTrackingOut,
   PlaySegment,
   ReorderTrackingIn,
+  RuleCheckFlag,
   TeamEnd,
   TrackCameraMotionIn,
 } from "../api/client";
@@ -32,6 +33,9 @@ const apiMocks = vi.hoisted(() => ({
   getTeamEnds: vi.fn<() => Promise<TeamEnd[]>>(),
   getGames: vi.fn<() => Promise<Game[]>>(),
   replaceGames: vi.fn<(id: string, games: Game[]) => Promise<Game[]>>(),
+  getRuleCheckFlags: vi.fn<() => Promise<RuleCheckFlag[]>>(),
+  setRuleCheckFlag: vi.fn<(id: string, flag: RuleCheckFlag) => Promise<void>>(),
+  deleteRuleCheckFlag: vi.fn<(id: string, key: string) => Promise<void>>(),
   getCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
   trackCameraMotion:
     vi.fn<(id: string, body?: Partial<TrackCameraMotionIn>) => Promise<CameraMotionOut>>(),
@@ -54,6 +58,9 @@ vi.mock("../api/client", async (importOriginal) => {
     getTeamEnds: apiMocks.getTeamEnds,
     getGames: apiMocks.getGames,
     replaceGames: apiMocks.replaceGames,
+    getRuleCheckFlags: apiMocks.getRuleCheckFlags,
+    setRuleCheckFlag: apiMocks.setRuleCheckFlag,
+    deleteRuleCheckFlag: apiMocks.deleteRuleCheckFlag,
     getCameraMotion: apiMocks.getCameraMotion,
     trackCameraMotion: apiMocks.trackCameraMotion,
     cancelCameraMotion: apiMocks.cancelCameraMotion,
@@ -170,6 +177,7 @@ beforeEach(() => {
   apiMocks.getCalibrations.mockResolvedValue([]);
   apiMocks.getPlayerAnchors.mockResolvedValue([]);
   apiMocks.getTeamEnds.mockResolvedValue([]);
+  apiMocks.getRuleCheckFlags.mockResolvedValue([]);
   const motion: CameraMotionOut = {
     status: "ready",
     progress: 0,
@@ -487,6 +495,50 @@ it("shows selectable, read-only Rally and Shot lanes in Calibrate without the Is
 });
 
 describe("Workspace live rule checks and F8 navigation", () => {
+  it("flags a Shot check in Annotate, skips it with F8, and unflags it in Review after reload", async () => {
+    const games = sampleGames();
+    const flags = new Map<string, RuleCheckFlag>();
+    apiMocks.getRuleCheckFlags.mockImplementation(async () => [...flags.values()]);
+    apiMocks.setRuleCheckFlag.mockImplementation(async (_id, flag) => {
+      flags.set(flag.key, flag);
+    });
+    apiMocks.deleteRuleCheckFlag.mockImplementation(async (_id, key) => {
+      flags.delete(key);
+    });
+    const room = renderWorkspace("annotate", games);
+    loadVideoMetadata(room.container);
+    await screen.findByRole("button", { name: /● 2\s*issues/ });
+    fireEvent.keyDown(window, { key: "F8" });
+    fireEvent.click(await screen.findByRole("button", { name: "Flag" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "False positive note (optional)" }), {
+      target: { value: "Foot was outside the kitchen" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save flag" }));
+    await screen.findByText("false positive");
+    expect(screen.getByText(/Foot was outside the kitchen/).closest(".badge")?.className).toContain(
+      "false-positive",
+    );
+    expect(screen.getByRole("button", { name: /● 1\s*issue$/ })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /Shot issue at frame 150: .*false positive/ }).className,
+    ).toContain("false-positive");
+    expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "F8" });
+    expect(screen.getByText(/Issue 1\/1 · G1 R2 · Score cannot be negative/)).toBeTruthy();
+    room.unmount();
+
+    const review = renderWorkspace("review", games);
+    loadVideoMetadata(review.container);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Shot issue at frame 150: .*false positive/ }),
+    );
+    expect(await screen.findByText(/Foot was outside the kitchen/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Unflag" }));
+    await screen.findByRole("button", { name: /● 2\s*issues/ });
+    expect(screen.queryByText("false positive")).toBeNull();
+  });
+
   it("cycles issues with F8 / Shift+F8 (including Unseen Rallies), updates live on edit & undo/redo, and never blocks Enter", async () => {
     const { container } = renderWorkspace("annotate", sampleGames());
     loadVideoMetadata(container);

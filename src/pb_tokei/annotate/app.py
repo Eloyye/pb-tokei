@@ -9,6 +9,7 @@ without restarting (`POST /api/rally-log`).
 from __future__ import annotations
 
 import datetime
+import json
 import math
 import shlex
 import threading
@@ -23,8 +24,9 @@ from uuid import UUID
 
 import duckdb
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import AwareDatetime, BaseModel, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, JsonValue, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from pb_tokei.annotate.ball_labels import (
@@ -171,6 +173,7 @@ from pb_tokei.rally_log import (
     TournamentId,
     resolve_video_path,
 )
+from pb_tokei.rally_log.rule_check_flags import RuleCheckFlag
 from pb_tokei.roster import (
     UNSET,
     ExactNameConflictError,
@@ -275,6 +278,37 @@ class OperatorSessionIn(BaseModel):
         if isinstance(value, float) and not math.isfinite(value):
             return str(value)
         return value
+
+
+RuleCheckFlagKey = Annotated[str, PathParam(min_length=1, max_length=128)]
+RuleCheckEvidencePath = Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class RuleCheckFlagIn(BaseModel):
+    note: str | None = Field(default=None, max_length=240)
+    evidence: dict[RuleCheckEvidencePath, JsonValue] = Field(min_length=1)
+
+    @field_validator("evidence")
+    @classmethod
+    def _evidence_value_size(
+        cls, evidence: dict[RuleCheckEvidencePath, JsonValue]
+    ) -> dict[RuleCheckEvidencePath, JsonValue]:
+        if any(len(json.dumps(value, separators=(",", ":"))) > 1024 for value in evidence.values()):
+            raise ValueError("A rule check evidence value cannot exceed 1 KiB of JSON")
+        return evidence
+
+    @field_validator("note")
+    @classmethod
+    def _one_line(cls, note: str | None) -> str | None:
+        if note is None:
+            return None
+        if note and note.splitlines() != [note]:
+            raise ValueError("Write the note on one line")
+        return note.strip() or None
+
+
+class RuleCheckFlagOut(RuleCheckFlagIn):
+    key: str
 
 
 class OperatorTimeOut(BaseModel):
@@ -1867,6 +1901,37 @@ def create_app(
             return games_from_domain(log.get_games(mid))
 
         return rally_log.run_match_write(change)
+
+    @app.get("/api/matches/{match_id}/rule-check-flags", operation_id="getRuleCheckFlags")
+    def get_rule_check_flags(match_id: UUID, rally_log: OpenLog) -> list[RuleCheckFlagOut]:
+        flags = rally_log.run(lambda log: log.get_rule_check_flags(MatchId(match_id)))
+        return [
+            RuleCheckFlagOut(key=flag.key, note=flag.note, evidence=flag.evidence) for flag in flags
+        ]
+
+    @app.put(
+        "/api/matches/{match_id}/rule-check-flags/{key}",
+        operation_id="setRuleCheckFlag",
+        status_code=204,
+    )
+    def set_rule_check_flag(
+        match_id: UUID, key: RuleCheckFlagKey, body: RuleCheckFlagIn, rally_log: OpenLog
+    ) -> None:
+        flag = RuleCheckFlag(key, body.note, body.evidence)
+        if not rally_log.run_match_write(
+            lambda log: log.set_rule_check_flag(MatchId(match_id), flag)
+        ):
+            raise HTTPException(
+                status_code=409, detail="The rule check's inputs changed. Reload to flag it."
+            )
+
+    @app.delete(
+        "/api/matches/{match_id}/rule-check-flags/{key}",
+        operation_id="deleteRuleCheckFlag",
+        status_code=204,
+    )
+    def delete_rule_check_flag(match_id: UUID, key: RuleCheckFlagKey, rally_log: OpenLog) -> None:
+        rally_log.run_match_write(lambda log: log.delete_rule_check_flag(MatchId(match_id), key))
 
     # --- Camera Motion -------------------------------------------------------------------
 

@@ -1307,6 +1307,13 @@ describe("ruleChecks: merging, counts, and chronological F8 cycling", () => {
       primaryIssue: expect.objectContaining({ code: "two_bounce_rule", severity: "red" }),
     });
     expect(markers.shots[0]!.tooltip.split("\n")).toHaveLength(2);
+    const flaggedRed = issues.map((issue) =>
+      issue.code === "two_bounce_rule" ? { ...issue, falsePositive: {} } : issue,
+    );
+    expect(timelineIssueMarkers(games, flaggedRed).shots[0]).toMatchObject({
+      severity: "amber",
+      primaryIssue: expect.objectContaining({ code: "kitchen_line_volley" }),
+    });
 
     // Rally markers: r1 framed [100, 400] (Red > Amber), r2 open-ended [500, 580], r3 Unseen omitted!
     expect(markers.rallies).toHaveLength(2);

@@ -85,6 +85,7 @@ vi.mock("../api/client", async (importOriginal) => {
     getTeamEnds: apiMocks.getTeamEnds,
     replaceTeamEnds: apiMocks.replaceTeamEnds,
     getGames: apiMocks.getGames,
+    getRuleCheckFlags: async () => [],
     markMatchReviewed: apiMocks.markMatchReviewed,
     replaceGames: apiMocks.replaceGames,
     getCameraMotion: apiMocks.getCameraMotion,

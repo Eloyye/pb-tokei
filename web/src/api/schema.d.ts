@@ -835,6 +835,41 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/rule-check-flags": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Rule Check Flags */
+    get: operations["getRuleCheckFlags"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/rule-check-flags/{key}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Set Rule Check Flag */
+    put: operations["setRuleCheckFlag"];
+    post?: never;
+    /** Delete Rule Check Flag */
+    delete: operations["deleteRuleCheckFlag"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/team-ends": {
     parameters: {
       query?: never;
@@ -1957,6 +1992,7 @@ export interface components {
       /** Y */
       y: number;
     };
+    JsonValue: unknown;
     /**
      * LabelClipIn
      * @description A Label Clip's frames, inclusive.
@@ -3017,6 +3053,26 @@ export interface components {
       };
       /** Tournaments */
       tournaments: components["schemas"]["Tournament"][];
+    };
+    /** RuleCheckFlagIn */
+    RuleCheckFlagIn: {
+      /** Evidence */
+      evidence: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      /** Note */
+      note?: string | null;
+    };
+    /** RuleCheckFlagOut */
+    RuleCheckFlagOut: {
+      /** Evidence */
+      evidence: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      /** Key */
+      key: string;
+      /** Note */
+      note?: string | null;
     };
     /**
      * RulebookRulesOut
@@ -5244,6 +5300,101 @@ export interface operations {
         "application/json": components["schemas"]["GameIO"][];
       };
     };
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  getRuleCheckFlags: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RuleCheckFlagOut"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  setRuleCheckFlag: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RuleCheckFlagIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  deleteRuleCheckFlag: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
     responses: {
       /** @description Successful Response */
       204: {

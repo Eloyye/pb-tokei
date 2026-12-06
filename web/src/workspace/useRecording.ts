@@ -85,6 +85,7 @@ export interface RecordingControls {
   /** Shows a hint in the status bar. */
   notify(message: string): void;
   retryCalibrationFits(): void;
+  settleGameSaves(): Promise<void>;
   undo(): void;
   redo(): void;
 }
@@ -408,6 +409,7 @@ export function useRecording(
       setFitRefreshError(null);
       setMessage((current) => (current === fitRefreshError ? null : current));
     },
+    settleGameSaves: () => queuesRef.current?.games.settled() ?? Promise.resolve(),
     undo: undoEdit,
     redo: redoEdit,
   };

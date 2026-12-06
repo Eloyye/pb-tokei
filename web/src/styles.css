@@ -5288,23 +5288,49 @@ fieldset.transport-group {
   color: var(--warn);
 }
 
+.badge.false-positive {
+  background: var(--hover);
+  color: var(--dim);
+}
+
+.badge-content {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.issue-flag-note {
+  display: block;
+}
+
+.issue-flag-action,
+.issue-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.issue-flag-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+
+.issue-flag-form input {
+  min-width: 5rem;
+  flex: 1;
+}
+
 .rally-shot-issues {
   display: grid;
   gap: 0.1875rem;
   padding: 0.125rem 0.625rem 0.5rem;
-}
-
-button.badge.clickable {
-  width: 100%;
-  margin: 0;
-  border: 1px solid transparent;
-  font: 0.6875rem/1.35 var(--ui);
-  text-align: left;
-  cursor: pointer;
-}
-
-button.badge.clickable:hover {
-  border-color: currentColor;
 }
 
 .r-row .r-meta {
@@ -5357,6 +5383,10 @@ button.badge.clickable:hover {
   background: var(--warn);
 }
 
+.issue-bar.false-positive {
+  background: var(--dim);
+}
+
 .issue-bar:hover {
   opacity: 1;
 }
@@ -5391,6 +5421,10 @@ button.badge.clickable:hover {
 
 .issue-tri.amber::before {
   border-bottom: 0.625rem solid var(--warn);
+}
+
+.issue-tri.false-positive::before {
+  border-bottom: 0.625rem solid var(--dim);
 }
 
 .issue-tri:hover::before {

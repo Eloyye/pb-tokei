@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import threading
 from collections import defaultdict
@@ -17,6 +18,7 @@ from typing import Any, Literal, Self
 from uuid import UUID
 
 import duckdb
+from pydantic import JsonValue
 
 from .model import (
     UNKNOWN,
@@ -91,6 +93,7 @@ from .model import (
     match_discipline,
     new_id,
 )
+from .rule_check_flags import RuleCheckFlag, evidence_matches, match_evidence
 from .schema import GAME_TABLES, MATCH_CONTENT_TABLES, ensure_schema
 
 Row = tuple[Any, ...]
@@ -562,15 +565,23 @@ class RallyLog:
     ) -> None:
         """Updates a Match's set-up columns without touching its Games or other annotations."""
         check_match_date(date)
-        self._require_match(match_id)
-        self._db.execute(
-            """
-            UPDATE matches
-            SET date = ?, tournament_id = ?, team_a_id = ?, team_b_id = ?, franchise_match_id = ?
-            WHERE id = ?
-            """,
-            [date, tournament_id, team_a_id, team_b_id, franchise_match_id, match_id],
-        )
+        with self.transaction():
+            previous_teams = self._db.execute(
+                "SELECT team_a_id, team_b_id FROM matches WHERE id = ?", [match_id]
+            ).fetchone()
+            if previous_teams is None:
+                raise MatchNotFound(match_id)
+            self._db.execute(
+                """
+                UPDATE matches
+                SET date = ?, tournament_id = ?, team_a_id = ?, team_b_id = ?,
+                    franchise_match_id = ?
+                WHERE id = ?
+                """,
+                [date, tournament_id, team_a_id, team_b_id, franchise_match_id, match_id],
+            )
+            if previous_teams != (team_a_id, team_b_id):
+                self._clear_changed_rule_check_flags(match_id)
 
     def count_matches_for_player(self, player_id: PlayerId) -> int:
         (count,) = self._one(
@@ -692,6 +703,7 @@ class RallyLog:
                 f"UPDATE matches SET {team_column} = ? WHERE id = ?",
                 [new_team.id, match_id],
             )
+            self._clear_changed_rule_check_flags(match_id)
             self._invalidate_review(match_id)
             return old_team_id
 
@@ -1337,7 +1349,83 @@ class RallyLog:
             for table in GAME_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE match_id = ?", [match_id])
             self._insert_games(match_id, games)
+            self._clear_changed_rule_check_flags(match_id, games)
             self._invalidate_review(match_id)
+
+    def get_rule_check_flags(self, match_id: MatchId) -> list[RuleCheckFlag]:
+        self._require_match(match_id)
+        return [
+            RuleCheckFlag(key, note, json.loads(evidence))
+            for key, note, evidence in self._db.execute(
+                "SELECT issue_key, note, evidence FROM rule_check_flags WHERE match_id = ?",
+                [match_id],
+            ).fetchall()
+        ]
+
+    def set_rule_check_flag(self, match_id: MatchId, flag: RuleCheckFlag) -> bool:
+        with self.transaction():
+            self._require_match(match_id)
+            games = self._load_games(match_id)
+            records = sum(
+                1
+                + len(game.adjustments)
+                + sum(1 + len(rally.entries) + len(rally.lets) for rally in game.rallies)
+                for game in games
+            )
+            budget_records = max(16, records)
+            if len(flag.evidence) > budget_records * 8:
+                raise ValueError("This rule check has too many evidence paths for this Match")
+            if not evidence_matches(flag.evidence, self._rule_check_evidence(match_id, games)):
+                return False
+            flag_count, existing_count = self._one(
+                "SELECT count(*), count(*) FILTER (WHERE issue_key = ?) "
+                "FROM rule_check_flags WHERE match_id = ?",
+                flag.key,
+                match_id,
+            )
+            if not existing_count and flag_count >= budget_records * 32:
+                raise ValueError("This Match has too many rule check flags")
+            self._db.execute(
+                """
+                INSERT INTO rule_check_flags (match_id, issue_key, note, evidence)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (match_id, issue_key) DO UPDATE SET
+                    note = excluded.note, evidence = excluded.evidence
+                """,
+                [match_id, flag.key, flag.note, json.dumps(flag.evidence)],
+            )
+            return True
+
+    def delete_rule_check_flag(self, match_id: MatchId, key: str) -> None:
+        self._require_match(match_id)
+        self._db.execute(
+            "DELETE FROM rule_check_flags WHERE match_id = ? AND issue_key = ?", [match_id, key]
+        )
+
+    def _rule_check_evidence(
+        self, match_id: MatchId, games: Sequence[Game] | None = None
+    ) -> JsonValue:
+        team_a, team_b = self._one(
+            "SELECT team_a_id, team_b_id FROM matches WHERE id = ?", match_id
+        )
+        return match_evidence(
+            self._load_games(match_id) if games is None else games, team_a, team_b
+        )
+
+    def _clear_changed_rule_check_flags(
+        self, match_id: MatchId, games: Sequence[Game] | None = None
+    ) -> None:
+        flags = self.get_rule_check_flags(match_id)
+        if not flags:
+            return
+        snapshot = self._rule_check_evidence(match_id, games)
+        keys = [flag.key for flag in flags if not evidence_matches(flag.evidence, snapshot)]
+        if keys:
+            self._db.execute(
+                "DELETE FROM rule_check_flags "
+                "WHERE match_id = ? AND issue_key IN (SELECT unnest(?))",
+                [match_id, keys],
+            )
 
     def get_calibrations(self, match_id: MatchId) -> tuple[Calibration, ...]:
         """A Match's Calibrations, by Camera View then effective-from frame."""
