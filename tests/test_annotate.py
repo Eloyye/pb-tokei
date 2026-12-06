@@ -1133,11 +1133,13 @@ def test_camera_motion_service_background_jobs_dedupe_supersede_and_report_error
     try:
         started_events.append(threading.Event())
         release_events.append(threading.Event())
-        first = service.trigger(match_id, video, segments, cal_a)
+        service.enqueue(match_id, video, segments, cal_a)
+        first = service.status(match_id, video, segments, cal_a)
         assert first.status is CameraMotionStatus.TRACKING
         assert started_events[0].wait(timeout=5.0)
 
-        second = service.trigger(match_id, video, segments, cal_a)
+        service.enqueue(match_id, video, segments, cal_a)
+        second = service.status(match_id, video, segments, cal_a)
         assert second.status is CameraMotionStatus.TRACKING
         assert second.progress == round(100.0 * 5 / 11, 1)
         assert second.spans[0].item_id == first.spans[0].item_id
@@ -1149,7 +1151,8 @@ def test_camera_motion_service_background_jobs_dedupe_supersede_and_report_error
 
         started_events.append(threading.Event())
         release_events.append(threading.Event())
-        third = service.trigger(match_id, video, segments, cal_b)
+        service.enqueue(match_id, video, segments, cal_b)
+        third = service.status(match_id, video, segments, cal_b)
         assert third.status is CameraMotionStatus.TRACKING
         assert cancel_events[0] is not None and cancel_events[0].is_set()
         release_events[0].set()
@@ -1167,7 +1170,8 @@ def test_camera_motion_service_background_jobs_dedupe_supersede_and_report_error
 
         def join_b() -> None:
             joiner_entered.set()
-            service.trigger(match_id, video, segments, cal_b, wait=True)
+            for ev in service.enqueue(match_id, video, segments, cal_b):
+                ev.wait()
             joiner_done.set()
 
         joiner = threading.Thread(target=join_b, daemon=True)
@@ -1183,7 +1187,9 @@ def test_camera_motion_service_background_jobs_dedupe_supersede_and_report_error
             raise RuntimeError("corrupt stream")
 
         monkeypatch.setattr(camera_motion, "track_span", failing_track_span)
-        errored = service.trigger(match_id, video, segments, cal_c, wait=True)
+        for ev in service.enqueue(match_id, video, segments, cal_c):
+            ev.wait()
+        errored = service.status(match_id, video, segments, cal_c)
         assert errored.status is CameraMotionStatus.ERROR
         assert errored.error == "corrupt stream"
         assert errored.spans[0].status == "error"
@@ -2064,6 +2070,243 @@ def test_camera_motion_match_delete_cancels_only_deleted_match_items(
         assert cached_a.spans == ()
 
 
+def test_camera_motion_partially_calibrated_segment_tracks_calibrated_tail_only(
+    db: Path, tmp_path: Path, static_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(db, static_dir=static_dir)
+    tracked_bounds: list[tuple[int, int]] = []
+
+    def fake_track_span(
+        _video: Path, span: camera_motion.CalibrationSpan, _base: object, **_kwargs: object
+    ) -> camera_motion.SpanMotion:
+        tracked_bounds.append((span.start_frame, span.end_frame))
+        return _fake_span_motion(span)
+
+    monkeypatch.setattr(camera_motion, "track_span", fake_track_span)
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        incomplete_cal = _calibration_payload(CameraView.MAIN, 0, 0)
+        incomplete_cal["landmarks"] = dict(list(incomplete_cal["landmarks"].items())[:2])
+        match_id = _setup_motion_match(
+            client,
+            db,
+            tmp_path,
+            [{"start_frame": 0, "end_frame": 39, "camera_view": "main"}],
+            main_cals=[incomplete_cal, _calibration_payload(CameraView.MAIN, 20, 20)],
+        )
+        url = f"/api/matches/{match_id}/camera-motion"
+        done = client.post(f"{url}/track", json={"wait": True}).json()
+        assert done["status"] == "ready"
+        assert done["tracked_spans"] == 1
+        assert tracked_bounds == [(20, 39)]
+        assert done["spans"][0]["calibrated"] is True
+        assert done["spans"][0]["tracked"] is True
+        assert done["spans"][0]["mapped_frames"] == 20
+        assert done["spans"][0]["unmapped_frames"] == 0
+
+        frames = client.get(f"{url}/frames", params={"start_frame": 0, "end_frame": 39}).json()
+        assert all(m is None for m in frames["court_to_image"][:20])
+        assert all(u is False for u in frames["unmapped"][:20])
+        assert all(m is not None for m in frames["court_to_image"][20:])
+        assert all(u is False for u in frames["unmapped"][20:])
+
+
+def test_camera_motion_multi_span_progress_and_cache_write_error(
+    db: Path, tmp_path: Path, static_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(db, static_dir=static_dir)
+    span1_mid = threading.Event()
+    span1_go = threading.Event()
+    span2_mid = threading.Event()
+    span2_go = threading.Event()
+
+    def staged_track_span(
+        _video: Path,
+        span: camera_motion.CalibrationSpan,
+        _base: object,
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+        **_kwargs: object,
+    ) -> camera_motion.SpanMotion:
+        if span.start_frame == 0:
+            if on_progress is not None:
+                on_progress(10, span.frame_count)
+            span1_mid.set()
+            span1_go.wait(timeout=5.0)
+        elif span.start_frame == 20:
+            if on_progress is not None:
+                on_progress(10, span.frame_count)
+            span2_mid.set()
+            span2_go.wait(timeout=5.0)
+        return _fake_span_motion(span)
+
+    monkeypatch.setattr(camera_motion, "track_span", staged_track_span)
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        match_id = _setup_motion_match(
+            client,
+            db,
+            tmp_path,
+            [
+                {"start_frame": 0, "end_frame": 39, "camera_view": "main"},
+                {"start_frame": 50, "end_frame": 69, "camera_view": "main"},
+            ],
+            main_cals=[
+                _calibration_payload(CameraView.MAIN, 0, 0),
+                _calibration_payload(CameraView.MAIN, 20, 20, shift_x=0.01),
+            ],
+        )
+        url = f"/api/matches/{match_id}/camera-motion"
+        try:
+            assert (
+                client.post(
+                    f"{url}/track",
+                    json={"segments": [{"start_frame": 0, "end_frame": 39, "camera_view": "main"}]},
+                ).status_code
+                == 200
+            )
+            assert span1_mid.wait(timeout=5.0)
+            assert client.get(url).json()["progress"] == 25.0
+            span1_go.set()
+
+            assert span2_mid.wait(timeout=5.0)
+            assert client.get(url).json()["progress"] == 75.0
+        finally:
+            span1_go.set()
+            span2_go.set()
+
+        done = client.post(
+            f"{url}/track",
+            json={
+                "segments": [{"start_frame": 0, "end_frame": 39, "camera_view": "main"}],
+                "wait": True,
+            },
+        ).json()
+        assert done["spans"][0]["status"] == "done"
+
+        service = app.state.rally_logs.current.motion
+        real_put = service.cache.put
+        fail_once = True
+
+        from pb_tokei.calibration import Homography
+
+        def flaky_put(
+            video_path: Path,
+            span: camera_motion.CalibrationSpan,
+            base: Homography,
+            motion: camera_motion.SpanMotion,
+        ) -> None:
+            nonlocal fail_once
+            if span.start_frame == 50 and fail_once:
+                fail_once = False
+                raise OSError("disk full")
+            real_put(video_path, span, base, motion)
+
+        monkeypatch.setattr(service.cache, "put", flaky_put)
+        assert (
+            client.put(
+                f"/api/matches/{match_id}/play-segments",
+                json=[
+                    {"start_frame": 0, "end_frame": 39, "camera_view": "main"},
+                    {"start_frame": 50, "end_frame": 69, "camera_view": "main"},
+                    {"start_frame": 80, "end_frame": 99, "camera_view": "main"},
+                ],
+            ).status_code
+            == 200
+        )
+        after_fail = client.post(f"{url}/track", json={"wait": True}).json()
+        assert [span["status"] for span in after_fail["spans"]] == ["done", "error", "done"]
+        assert after_fail["spans"][1]["error"] == "disk full"
+
+
+def test_camera_motion_status_recovers_from_torn_read_during_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import Mapping, Sequence
+
+    from pb_tokei.annotate.motion import CameraMotionOut, CameraMotionService, CameraMotionStatus
+    from pb_tokei.calibration import Matrix
+
+    video = tmp_path / "match.60fps.mp4"
+    video.write_bytes(b"video")
+    service = CameraMotionService(tmp_path / "cache")
+    match_id = MatchId(uuid4())
+    segments = [PlaySegment(0, 10, CameraView.MAIN)]
+    calibrations = [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]
+
+    track_started = threading.Event()
+    track_release = threading.Event()
+    status_loaded_miss = threading.Event()
+    allow_status_finish = threading.Event()
+    real_load_cached = service.cache.load_cached
+    paused_once = False
+    track_calls = 0
+
+    def slow_track_span(
+        _video: Path, span: camera_motion.CalibrationSpan, _base: object, **_kwargs: object
+    ) -> camera_motion.SpanMotion:
+        nonlocal track_calls
+        track_calls += 1
+        track_started.set()
+        track_release.wait(timeout=5.0)
+        return _fake_span_motion(span)
+
+    def paused_load_cached(
+        video_path: Path,
+        segs: Sequence[PlaySegment],
+        cals: Sequence[Calibration],
+        *,
+        landmark_frame_to_ref: Mapping[tuple[CameraView, int], dict[int, Matrix]] | None = None,
+    ):
+        nonlocal paused_once
+        result = real_load_cached(
+            video_path, segs, cals, landmark_frame_to_ref=landmark_frame_to_ref
+        )
+        if (
+            not paused_once
+            and threading.current_thread().name == "status-reader"
+            and not result[0].spans
+        ):
+            paused_once = True
+            status_loaded_miss.set()
+            allow_status_finish.wait(timeout=5.0)
+        return result
+
+    monkeypatch.setattr(camera_motion, "track_span", slow_track_span)
+    monkeypatch.setattr(service.cache, "load_cached", paused_load_cached)
+
+    try:
+        done_events = service.enqueue(match_id, video, segments, calibrations)
+        assert track_started.wait(timeout=5.0)
+
+        out: list[CameraMotionOut] = []
+
+        def read_status() -> None:
+            out.append(service.status(match_id, video, segments, calibrations))
+
+        reader = threading.Thread(target=read_status, name="status-reader", daemon=True)
+        reader.start()
+        assert status_loaded_miss.wait(timeout=5.0)
+
+        track_release.set()
+        assert done_events[0].wait(timeout=5.0)
+        allow_status_finish.set()
+        reader.join(timeout=5.0)
+
+        snapshot = out[0]
+        assert snapshot.status is CameraMotionStatus.READY
+        assert snapshot.tracked_spans == 1
+        assert snapshot.spans[0].tracked is True
+        assert snapshot.spans[0].status == "done"
+
+        assert service.enqueue(match_id, video, segments, calibrations) == []
+        assert track_calls == 1
+    finally:
+        track_release.set()
+        allow_status_finish.set()
+        service.close()
+
+
 # --- Switching Rally Log ----------------------------------------------------------------
 
 
@@ -2365,8 +2608,8 @@ def test_switching_cancels_camera_motion_jobs_of_the_old_rally_log(
         video = tmp_path / "footage" / "abc123.60fps.mp4"
         cached, _missing = old_service.cache.load_cached(video, old_segments, old_calibrations)
         assert cached.spans == ()
-        after = old_service.trigger(job.match_id, video, old_segments, old_calibrations)
-        assert after.status is not CameraMotionStatus.TRACKING
+        with pytest.raises(RuntimeError, match="closed"):
+            old_service.enqueue(job.match_id, video, old_segments, old_calibrations)
         assert len(job.cancels) == 1
         assert client.get(f"/api/matches/{other_match}/camera-motion").json()["queue"] == []
 

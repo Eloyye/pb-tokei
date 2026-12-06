@@ -712,6 +712,53 @@ describe("useCameraMotion", () => {
     expect(trackCameraMotion).toHaveBeenCalledExactlyOnceWith("match-1", { segments: [SEGMENT] });
   });
 
+  it("leaves uncalibrated frames inside a partially calibrated Play Segment undefined instead of unmapped", async () => {
+    const partialSegment: PlaySegment = { start_frame: 0, end_frame: 3, camera_view: "sideline" };
+    vi.mocked(getCameraMotion).mockResolvedValue({
+      status: "ready",
+      error: null,
+      progress: 100,
+      tracked_spans: 1,
+      total_spans: 1,
+      unmapped_ranges: [{ start_frame: 3, end_frame: 3, camera_view: "sideline" }],
+      spans: [
+        makeSpan(partialSegment, {
+          tracked: true,
+          status: "done",
+          mapped_frames: 1,
+          unmapped_frames: 1,
+          unmapped_ranges: [{ start_frame: 3, end_frame: 3, camera_view: "sideline" }],
+        }),
+      ],
+      queue: [],
+    });
+    vi.mocked(getCameraMotionFrames).mockResolvedValue({
+      start_frame: 0,
+      end_frame: 3,
+      court_to_image: [null, null, MATRIX_A, null],
+      lens: [null, null, LENS, null],
+      unmapped: [false, false, false, true],
+    });
+
+    const { result, rerender } = renderHook(
+      ({ frame }: { frame: number }) =>
+        useCameraMotion("match-1", true, SAVED, [partialSegment], CALIBRATIONS, frame),
+      { initialProps: { frame: 2 } },
+    );
+
+    await waitFor(() => expect(result.current.frameMatrix).toEqual(MATRIX_A));
+    expect(result.current.frameUnmapped).toBe(false);
+
+    rerender({ frame: 0 });
+    expect(result.current.frameMatrix).toBeUndefined();
+    expect(result.current.frameUnmapped).toBe(false);
+    expect(result.current.frameLoading).toBe(false);
+
+    rerender({ frame: 3 });
+    expect(result.current.frameMatrix).toBeNull();
+    expect(result.current.frameUnmapped).toBe(true);
+  });
+
   it("does nothing while disabled or while edits are still saving", () => {
     const disabled = renderHook(() =>
       useCameraMotion("match-1", false, SAVED, SEGMENTS, CALIBRATIONS, 100),

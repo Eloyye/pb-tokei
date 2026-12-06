@@ -305,10 +305,10 @@ export function useCameraMotion(
   let frameUnmapped = unmappedFromSummary;
   if (loadedWindow && frame >= loadedWindow.start_frame && frame <= loadedWindow.end_frame) {
     const idx = frame - loadedWindow.start_frame;
-    if (loadedWindow.unmapped[idx] || !loadedWindow.court_to_image[idx]) {
+    if (loadedWindow.unmapped[idx]) {
       frameMatrix = null;
       frameUnmapped = true;
-    } else {
+    } else if (loadedWindow.court_to_image[idx]) {
       frameMatrix = loadedWindow.court_to_image[idx];
       frameLens = loadedWindow.lens[idx] ?? null;
       frameUnmapped = false;

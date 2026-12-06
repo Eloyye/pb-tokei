@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -172,6 +172,20 @@ class _MotionItem:
     @property
     def label(self) -> str:
         return f"Camera motion ({self.segment.start_frame}-{self.segment.end_frame})"
+
+
+def _make_fits_court(
+    reg_map: Mapping[tuple[CameraView, int], dict[int, Matrix]],
+) -> Callable[[Calibration], bool]:
+    fits: dict[tuple[CameraView, int], bool] = {}
+
+    def fits_court(cal: Calibration) -> bool:
+        key = (cal.camera_view, cal.effective_from_frame)
+        if key not in fits:
+            fits[key] = assess(cal, frame_to_ref=reg_map.get(key)).homography is not None
+        return fits[key]
+
+    return fits_court
 
 
 def _segment_signature(
@@ -424,14 +438,7 @@ class CameraMotionService:
         reg_map = self._cache.landmark_frame_to_ref(
             video_path, segments, calibrations, cached_only=True
         )
-        fits: dict[tuple[CameraView, int], bool] = {}
-
-        def fits_court(cal: Calibration) -> bool:
-            key = (cal.camera_view, cal.effective_from_frame)
-            if key not in fits:
-                fits[key] = assess(cal, frame_to_ref=reg_map.get(key)).homography is not None
-            return fits[key]
-
+        fits_court = _make_fits_court(reg_map)
         mapped = set()
         for segment in segments:
             spans = calibration_spans([segment], calibrations)
@@ -446,17 +453,16 @@ class CameraMotionService:
         video_path: Path | None,
         segments: Sequence[PlaySegment],
         calibrations: Sequence[Calibration],
+        *,
+        landmark_frame_to_ref: Mapping[tuple[CameraView, int], dict[int, Matrix]] | None = None,
     ) -> set[PlaySegment]:
         """Play Segments with at least one complete Calibration span."""
-        reg_map = self._cache.landmark_frame_to_ref(video_path, segments, calibrations)
-        fits: dict[tuple[CameraView, int], bool] = {}
-
-        def fits_court(cal: Calibration) -> bool:
-            key = (cal.camera_view, cal.effective_from_frame)
-            if key not in fits:
-                fits[key] = assess(cal, frame_to_ref=reg_map.get(key)).homography is not None
-            return fits[key]
-
+        reg_map = (
+            self._cache.landmark_frame_to_ref(video_path, segments, calibrations)
+            if landmark_frame_to_ref is None
+            else landmark_frame_to_ref
+        )
+        fits_court = _make_fits_court(reg_map)
         calibrated: set[PlaySegment] = set()
         for segment in segments:
             spans = calibration_spans([segment], calibrations)
@@ -500,16 +506,8 @@ class CameraMotionService:
         )
         cached_by_bounds = {(s.start_frame, s.end_frame): s for s in cached.spans}
 
-        fits: dict[tuple[CameraView, int], bool] = {}
-
-        def fits_court(cal: Calibration) -> bool:
-            key = (cal.camera_view, cal.effective_from_frame)
-            if key not in fits:
-                fits[key] = assess(cal, frame_to_ref=reg_map.get(key)).homography is not None
-            return fits[key]
-
+        fits_court = _make_fits_court(reg_map)
         seg_facts: list[tuple[PlaySegment, str, bool, bool, int, int, list[UnmappedRangeOut]]] = []
-        all_unmapped: list[UnmappedRangeOut] = []
         for segment in ordered:
             sig = _segment_signature(segment, ordered, calibrations)
             complete_spans = [
@@ -531,7 +529,6 @@ class CameraMotionService:
                 for hit in present_hits
                 for r in hit.unmapped_ranges()
             ]
-            all_unmapped.extend(ranges)
             seg_facts.append(
                 (segment, sig, calibrated, tracked, mapped_frames, unmapped_frames, ranges)
             )
@@ -558,6 +555,24 @@ class CameraMotionService:
                     and raw_item.signature == sig
                     else None
                 )
+                if (
+                    calibrated
+                    and not tracked
+                    and item is not None
+                    and item.status is TrackingItemState.DONE
+                ):
+                    refreshed, refreshed_missing = self._cache.load_cached(
+                        video_path, [segment], calibrations, landmark_frame_to_ref=reg_map
+                    )
+                    if not refreshed_missing and refreshed.spans:
+                        tracked = True
+                        mapped_frames = sum(hit.mapped_count for hit in refreshed.spans)
+                        unmapped_frames = sum(hit.unmapped_count for hit in refreshed.spans)
+                        ranges = [
+                            UnmappedRangeOut.from_domain(r)
+                            for hit in refreshed.spans
+                            for r in hit.unmapped_ranges()
+                        ]
                 if calibrated and item is not None and item.status is TrackingItemState.RUNNING:
                     running_item = item
                 span_outs.append(
@@ -572,6 +587,8 @@ class CameraMotionService:
                     )
                 )
             running_progress = None if running_item is None else running_item.progress
+
+        all_unmapped = [r for span in span_outs for r in span.unmapped_ranges]
 
         tracked_count = sum(s.tracked for s in span_outs)
         total = len(span_outs)
@@ -612,6 +629,7 @@ class CameraMotionService:
         *,
         requested: Sequence[PlaySegment] | None = None,
         explicit: bool = False,
+        landmark_frame_to_ref: Mapping[tuple[CameraView, int], dict[int, Matrix]] | None = None,
     ) -> list[threading.Event]:
         """Queues calibrated, uncached Play Segments for Camera Motion tracking.
 
@@ -629,24 +647,35 @@ class CameraMotionService:
             segment: _segment_signature(segment, all_segments, all_calibrations)
             for segment in all_segments
         }
-        reg_map = self._cache.landmark_frame_to_ref(video_path, all_segments, all_calibrations)
-        _cached, missing = self._cache.load_cached(
-            video_path, all_segments, all_calibrations, landmark_frame_to_ref=reg_map
+        reg_map = (
+            self._cache.landmark_frame_to_ref(video_path, all_segments, all_calibrations)
+            if landmark_frame_to_ref is None
+            else landmark_frame_to_ref
         )
-        missing_bounds = {(span.start_frame, span.end_frame) for span, _ in missing}
-
-        seen: set[PlaySegment] = set()
-        candidates: list[PlaySegment] = []
         raw_requested = (
             sorted(all_segments, key=lambda s: s.start_frame) if requested is None else requested
         )
+        unique_requested: list[PlaySegment] = []
+        seen: set[PlaySegment] = set()
         for segment in raw_requested:
             if segment in seen or segment not in signatures:
                 continue
             seen.add(segment)
-            spans = calibration_spans([segment], all_calibrations)
-            if any((span.start_frame, span.end_frame) in missing_bounds for span in spans):
-                candidates.append(segment)
+            unique_requested.append(segment)
+
+        _cached, missing = self._cache.load_cached(
+            video_path, unique_requested, all_calibrations, landmark_frame_to_ref=reg_map
+        )
+        missing_bounds = {(span.start_frame, span.end_frame) for span, _ in missing}
+
+        candidates = [
+            segment
+            for segment in unique_requested
+            if any(
+                (span.start_frame, span.end_frame) in missing_bounds
+                for span in calibration_spans([segment], all_calibrations)
+            )
+        ]
 
         with self._lock:
             if self._closed:
@@ -666,6 +695,12 @@ class CameraMotionService:
                     if existing.status in _ACTIVE_STATES and not existing.cancel.is_set():
                         done.append(existing.done)
                         continue
+                    if existing.status is TrackingItemState.DONE:
+                        _, refreshed_missing = self._cache.load_cached(
+                            video_path, [segment], all_calibrations, landmark_frame_to_ref=reg_map
+                        )
+                        if not refreshed_missing:
+                            continue
                     if not explicit and (
                         existing.status in (TrackingItemState.CANCELLED, TrackingItemState.ERROR)
                         or (
@@ -692,35 +727,6 @@ class CameraMotionService:
                 self._worker = threading.Thread(target=self._run_queue, daemon=True)
                 self._worker.start()
             return done
-
-    def trigger(
-        self,
-        match_id: MatchId,
-        video_path: Path | None,
-        segments: Sequence[PlaySegment],
-        calibrations: Sequence[Calibration],
-        *,
-        wait: bool = False,
-        requested: Sequence[PlaySegment] | None = None,
-        explicit: bool = False,
-    ) -> CameraMotionOut:
-        if video_path is None or not video_path.is_file():
-            return self.status(match_id, video_path, segments, calibrations)
-        try:
-            events = self.enqueue(
-                match_id,
-                video_path,
-                segments,
-                calibrations,
-                requested=requested,
-                explicit=explicit,
-            )
-        except RuntimeError:
-            return self.status(match_id, video_path, segments, calibrations)
-        if wait:
-            for event in events:
-                event.wait()
-        return self.status(match_id, video_path, segments, calibrations)
 
     def _run_queue(self) -> None:
         while True:

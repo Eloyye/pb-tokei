@@ -1145,11 +1145,16 @@ def _resolve_camera_motion_segments(
     match_id: UUID,
     wanted: list[TrackingSegment] | None,
     priority_frame: int | None,
-) -> tuple[_MatchVideoInputs, Path, list[PlaySegment]]:
+) -> tuple[
+    _MatchVideoInputs, Path, list[PlaySegment], dict[tuple[CameraView, int], dict[int, Matrix]]
+]:
     i = rally_log.motion_inputs(match_id)
     if i.video_path is None:
         raise HTTPException(status_code=422, detail="Download and convert footage first")
-    calibrated = rally_log.motion.calibrated_segments(i.video_path, i.segments, i.calibrations)
+    reg_map = rally_log.motion.cache.landmark_frame_to_ref(i.video_path, i.segments, i.calibrations)
+    calibrated = rally_log.motion.calibrated_segments(
+        i.video_path, i.segments, i.calibrations, landmark_frame_to_ref=reg_map
+    )
     requested = _select_segments(
         i.segments,
         calibrated,
@@ -1157,7 +1162,7 @@ def _resolve_camera_motion_segments(
         priority_frame,
         "This Play Segment needs a working Calibration",
     )
-    return i, i.video_path, requested
+    return i, i.video_path, requested, reg_map
 
 
 def _resolve_tracking_segments(
@@ -1879,8 +1884,13 @@ def create_app(
     ) -> CameraMotionOut:
         """Queues Camera Motion tracking for the listed Play Segments or all calibrated ones."""
         opts = TrackCameraMotionIn() if body is None else body
+        pre = rally_log.motion_inputs(match_id)
+        if pre.video_path is not None:
+            rally_log.motion.cache.landmark_frame_to_ref(
+                pre.video_path, pre.segments, pre.calibrations
+            )
         with match_write_lock:
-            i, video_path, requested = _resolve_camera_motion_segments(
+            i, video_path, requested, reg_map = _resolve_camera_motion_segments(
                 rally_log, match_id, opts.segments, opts.priority_frame
             )
             try:
@@ -1891,6 +1901,7 @@ def create_app(
                     i.calibrations,
                     requested=requested,
                     explicit=opts.segments is not None,
+                    landmark_frame_to_ref=reg_map,
                 )
             except RuntimeError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
