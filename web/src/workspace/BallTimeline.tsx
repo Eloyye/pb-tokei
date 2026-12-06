@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import type { LabelSplit } from "../api/client";
-import type { ClipRange } from "../lib/ballLabels";
+import { type ClipRange, sameClip } from "../lib/ballLabels";
 import {
   binStates,
   type ClipEdge,
@@ -116,10 +116,6 @@ function spanStyle(view: FrameRange, range: ClipRange) {
     left: `${toPercent(view, range.start_frame)}%`,
     width: `${toPercent(view, range.end_frame + 1) - toPercent(view, range.start_frame)}%`,
   };
-}
-
-function sameRange(a: ClipRange, b: ClipRange): boolean {
-  return a.start_frame === b.start_frame && a.end_frame === b.end_frame;
 }
 
 /**
@@ -238,7 +234,7 @@ export function BallTimeline({
       guide: snapped.guideFrame,
     };
     activeDrag.current = next;
-    if (!drag.range || !sameRange(drag.range, range) || drag.guide !== next.guide) setPreview(next);
+    if (!drag.range || !sameClip(drag.range, range) || drag.guide !== next.guide) setPreview(next);
   };
 
   const moveDrag = (event: PointerEvent<HTMLElement>) => {
@@ -288,7 +284,7 @@ export function BallTimeline({
       case "resize": {
         setPreview(null);
         const original = clips.find((c) => c.start_frame === drag.clipStart);
-        if (commit && drag.range && original && !sameRange(original, drag.range)) {
+        if (commit && drag.range && original && !sameClip(original, drag.range)) {
           onResizeClip(original.start_frame, drag.range);
         }
         return;

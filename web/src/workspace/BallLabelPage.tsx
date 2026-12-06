@@ -41,6 +41,7 @@ import {
   deleteClip,
   type FrameLabel,
   fromServer,
+  inRange,
   isKeyframe,
   type LabelClip,
   type Labelling,
@@ -165,10 +166,6 @@ interface TestVideo {
 type Splits = ReadonlyMap<string, LabelSplit>;
 
 type SegmentCommand = { kind: "track" } | { kind: "fit" };
-
-function inRange(range: ClipRange, frame: number): boolean {
-  return range.start_frame <= frame && frame <= range.end_frame;
-}
 
 function rangeText(range: ClipRange): string {
   return `${range.start_frame}–${range.end_frame}`;

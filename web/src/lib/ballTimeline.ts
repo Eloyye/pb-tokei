@@ -6,16 +6,13 @@ import {
   type ClipRange,
   clipFrames,
   type FrameLabel,
+  inRange,
   type Labelling,
   MAX_CLIP_FRAMES,
 } from "./ballLabels";
 import type { SnapTarget } from "./timeline";
 
 export type ClipEdge = "start" | "end";
-
-function inRange(range: ClipRange, frame: number): boolean {
-  return range.start_frame <= frame && frame <= range.end_frame;
-}
 
 /**
  * The frames a Label Clip may take around `frame`: its Main View Play Segment between the clips

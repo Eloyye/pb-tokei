@@ -18,6 +18,7 @@ import type {
   TrackPlayersIn,
 } from "../api/client";
 import { FPS, timeToFrame } from "../lib/frames";
+import { fitRange } from "../lib/timeline";
 import { setComputeBackend } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import { BallLabelPage } from "./BallLabelPage";
@@ -769,4 +770,25 @@ it("deletes the playhead's Label Clip with Shift+Backspace after confirming its 
   expect(confirm).toHaveBeenCalledWith("Delete Label Clip 10–12 and its 1 label?");
   await waitFor(() => expect(api.deleteLabelClip).toHaveBeenCalledWith("match-ball", 10));
   expect(screen.queryByRole("button", { name: /^10–12/ })).toBeNull();
+});
+
+it("fits the timeline to the playhead's Label Clip with F, or to its Play Segment outside one", async () => {
+  renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(10));
+  const total = 20 * FPS;
+  const windowStyle = () => document.querySelector<HTMLElement>(".overview-window")!.style;
+  const expectView = (view: { start: number; end: number }) => {
+    expect(windowStyle().left).toBe(`${(view.start / total) * 100}%`);
+    expect(windowStyle().width).toBe(`${((view.end - view.start) / total) * 100}%`);
+  };
+
+  fireEvent.keyDown(window, { key: "f" });
+  expectView(fitRange(10, 12, total));
+
+  for (let i = 0; i < 3; i++) fireEvent.keyDown(window, { key: "ArrowRight" });
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(13));
+  fireEvent.keyDown(window, { key: "f" });
+  expectView(fitRange(0, 600, total));
 });

@@ -274,7 +274,8 @@ function overlaps(a: ClipRange, b: ClipRange): boolean {
   return a.start_frame <= b.end_frame && b.start_frame <= a.end_frame;
 }
 
-function inRange(range: ClipRange, frame: number): boolean {
+/** Whether `frame` lies in `range`, both ends included. */
+export function inRange(range: ClipRange, frame: number): boolean {
   return range.start_frame <= frame && frame <= range.end_frame;
 }
 
@@ -483,7 +484,8 @@ export interface SyncPlan {
   frames: FrameLabelIn[];
 }
 
-function sameClip(a: ClipRange, b: ClipRange): boolean {
+/** Whether two ranges have the same start and end. */
+export function sameClip(a: ClipRange, b: ClipRange): boolean {
   return a.start_frame === b.start_frame && a.end_frame === b.end_frame;
 }
 

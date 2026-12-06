@@ -200,6 +200,25 @@ def test_resizing_a_clip_keeps_labels_inside_and_moves_its_tags(tmp_path: Path) 
     assert other.finished
 
 
+def test_a_resize_to_a_disjoint_range_drops_every_old_label_and_keeps_the_tags(
+    tmp_path: Path,
+) -> None:
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        store.add_clip(SHA, LabelClip(10, 13))
+        store.put_labels(SHA, _labels())
+        store.set_clip_tags(SHA, 10, [HardCase.SERVE])
+
+        store.resize_clip(SHA, 10, LabelClip(20, 22))
+        [moved] = store.clips(SHA)
+        store.add_clip(SHA, LabelClip(10, 13))
+        [fresh, _] = store.clips(SHA)
+
+    assert moved == LabelledClip(LabelClip(20, 22), (), frozenset({HardCase.SERVE}))
+    assert not moved.finished
+    assert fresh.tags == frozenset()
+    assert fresh.labels == ()
+
+
 def test_a_resize_onto_another_clip_or_of_a_missing_clip_is_refused(tmp_path: Path) -> None:
     with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
         store.add_clip(SHA, LabelClip(10, 13))
@@ -730,6 +749,8 @@ def test_http_resizes_a_clip_inside_its_main_view_segment(tmp_path: Path) -> Non
         overlap = client.put(f"{url}/clips/3", json={"start_frame": 3, "end_frame": 8})
         too_long = client.put(f"{url}/clips/3", json={"start_frame": 0, "end_frame": 3_600})
         missing = client.put(f"{url}/clips/2", json={"start_frame": 2, "end_frame": 4})
+        backwards = client.put(f"{url}/clips/3", json={"start_frame": 6, "end_frame": 3})
+        backwards_add = client.post(f"{url}/clips", json={"start_frame": 14, "end_frame": 12})
         clips = client.get(url).json()["clips"]
 
     assert resized.status_code == 200
@@ -739,6 +760,7 @@ def test_http_resizes_a_clip_inside_its_main_view_segment(tmp_path: Path) -> Non
     assert outside.status_code == 422
     assert "Main View Play Segment" in outside.json()["detail"]
     assert (overlap.status_code, too_long.status_code, missing.status_code) == (409, 422, 404)
+    assert (backwards.status_code, backwards_add.status_code) == (422, 422)
     assert [(c["start_frame"], c["end_frame"]) for c in clips] == [(3, 6), (8, 9)]
 
 
