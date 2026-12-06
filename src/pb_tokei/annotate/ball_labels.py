@@ -305,10 +305,10 @@ class BallLabelService:
                 store.set_clip_tags(target.video_sha256, start_frame, body.tags)
             except ClipNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from None
-            labelled = next(
-                c for c in store.clips(target.video_sha256) if c.clip.start_frame == start_frame
-            )
+            labelled = store.clip(target.video_sha256, start_frame)
             test_video = store.test_video()
+        if labelled is None:
+            raise HTTPException(status_code=404, detail=f"No Label Clip starts at {start_frame}")
         return LabelClipOut.from_domain(
             labelled, split_of(target.video_sha256, labelled.clip, test_video)
         )
@@ -325,7 +325,7 @@ class BallLabelService:
             )
         segment = self._main_view_segment(target, start_frame, end_frame)
         with BallLabelStore.open(self._path) as store:
-            hidden = store.test_video() == target.video_sha256
+            hidden = store.is_test_video(target.video_sha256)
         if hidden:
             return BallProposalsOut(
                 start_frame=start_frame,
@@ -355,14 +355,15 @@ class BallLabelService:
             )
         segment = self._main_view_segment(target, clip.start_frame, clip.end_frame)
         with BallLabelStore.open(self._path) as store:
-            test_video = store.test_video()
-            if test_video != target.video_sha256:
+            if not store.is_test_video(target.video_sha256):
                 self._tracked_proposals(target.video_sha256, segment)
             try:
                 store.add_clip(target.video_sha256, clip)
             except ClipOverlapError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
-            labelled = next(c for c in store.clips(target.video_sha256) if c.clip == clip)
+            labelled = store.clip(target.video_sha256, clip.start_frame)
+            test_video = store.test_video()
+        assert labelled is not None  # Just added in this request.
         return LabelClipOut.from_domain(labelled, split_of(target.video_sha256, clip, test_video))
 
     def delete_clip(self, target: BallLabelTarget, start_frame: int) -> None:
@@ -394,7 +395,7 @@ class BallLabelService:
             return cached[segment][frame - segment.start_frame]
 
         with BallLabelStore.open(self._path) as store:
-            consulted = store.test_video() != target.video_sha256
+            consulted = not store.is_test_video(target.video_sha256)
             model = self._cache.models[BALL] if consulted else None
 
             def label_of(frame: int, body: BallLabelIn) -> BallLabel:

@@ -53,7 +53,9 @@ class LabelSource(StrEnum):
     """How a label was made. A Keyframe (placed by hand) is `confirmed` when it is the model's
     proposal unchanged: visible at the proposed point, or absent where the model found nothing.
     Any other Keyframe is `changed`. `interpolated` labels are filled in between Keyframes, and
-    `bulk_accepted` ones are proposals accepted in bulk; neither is a Keyframe."""
+    `bulk_accepted` ones are proposals accepted in bulk; neither is a Keyframe. Nothing writes
+    `bulk_accepted` yet: the review issue that follows #292 will. It is in schema v2 now so that
+    feature needs no `labels` rebuild."""
 
     CONFIRMED = "confirmed"
     CHANGED = "changed"
@@ -282,6 +284,10 @@ _UNIT = "BETWEEN 0 AND 1"
 
 _KEYFRAME = "('confirmed', 'changed')"
 
+_LABEL_COLUMNS = (
+    "frame, state, x, y, source, proposal_x, proposal_y, proposal_confidence, proposal_model, mark"
+)
+
 
 def _labels_table(name: str) -> str:
     return f"""
@@ -435,8 +441,7 @@ class BallLabelStore:
         labels = [
             _label_from_row(row)
             for row in self._db.execute(
-                "SELECT frame, state, x, y, source, proposal_x, proposal_y, proposal_confidence, "
-                "proposal_model, mark FROM labels WHERE video_sha256 = ? ORDER BY frame",
+                f"SELECT {_LABEL_COLUMNS} FROM labels WHERE video_sha256 = ? ORDER BY frame",
                 [video_sha256],
             )
         ]
@@ -454,10 +459,37 @@ class BallLabelStore:
             for clip in clips
         )
 
+    def clip(self, video_sha256: str, start_frame: int) -> LabelledClip | None:
+        """The Label Clip starting at `start_frame` with its labels and tags, if there is one."""
+        row = self._db.execute(
+            "SELECT end_frame FROM clips WHERE video_sha256 = ? AND start_frame = ?",
+            [video_sha256, start_frame],
+        ).fetchone()
+        if row is None:
+            return None
+        labels = self._db.execute(
+            f"SELECT {_LABEL_COLUMNS} FROM labels "
+            "WHERE video_sha256 = ? AND frame BETWEEN ? AND ? ORDER BY frame",
+            [video_sha256, start_frame, row[0]],
+        )
+        tags = self._db.execute(
+            "SELECT tag FROM clip_tags WHERE video_sha256 = ? AND start_frame = ?",
+            [video_sha256, start_frame],
+        )
+        return LabelledClip(
+            LabelClip(start_frame, row[0]),
+            tuple(_label_from_row(label) for label in labels),
+            frozenset(HardCase(tag) for (tag,) in tags),
+        )
+
     def test_video(self) -> str | None:
         """The test video's sha256, if one is flagged."""
         row = self._db.execute("SELECT video_sha256 FROM test_video").fetchone()
         return None if row is None else row[0]
+
+    def is_test_video(self, video_sha256: str) -> bool:
+        """Whether `video_sha256` is the test video, whose labels consult no ball model."""
+        return self.test_video() == video_sha256
 
     def set_test_video(self, video_sha256: str, on: bool) -> None:
         """Flags or unflags `video_sha256` as the test video. Raises `TestVideoTakenError` when
@@ -543,7 +575,7 @@ class BallLabelStore:
         `LabelOutsideClipError` for a label on a frame outside every Label Clip, and
         `ValueError` for a label on the test video made against a model's proposal."""
         with _transaction(self._db):
-            test_video = self.test_video() == video_sha256
+            test_video = self.is_test_video(video_sha256)
             for frame, label in changes.items():
                 if label is None:
                     self._db.execute(

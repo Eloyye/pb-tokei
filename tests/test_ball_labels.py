@@ -750,6 +750,28 @@ def test_export_writes_finished_clips_and_skips_unfinished_and_gold_set_ones(
     assert "empty or new directory" in capsys.readouterr().err
 
 
+def test_the_export_command_puts_the_test_videos_clips_in_test(tmp_path: Path) -> None:
+    db = tmp_path / "log.duckdb"
+    _match, _conv, sha256 = _add_match(db, "test", width=160, height=90)
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.set_test_video(sha256, on=True)
+        store.add_clip(sha256, LabelClip(0, 1))
+        store.put_labels(
+            sha256,
+            {
+                0: BallLabel(0, LabelState.VISIBLE, POINT, LabelSource.CHANGED, None, None),
+                1: BallLabel(1, LabelState.ABSENT, None, LabelSource.CHANGED, None, None),
+            },
+        )
+    out = tmp_path / "export"
+
+    assert main(["ball-labels", "export", str(out), "--db", str(db)]) == 0
+
+    rows = (out / "clips.csv").read_text().splitlines()
+    assert len(rows) == 2
+    assert rows[1].split(",")[7] == "test"
+
+
 def test_export_puts_the_test_video_in_test_and_other_clips_in_their_hashed_split(
     tmp_path: Path,
 ) -> None:
