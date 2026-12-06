@@ -296,6 +296,10 @@ it("requires slow playback of every frame before bulk accept, then saves and und
   expect(timeToFrame(video.currentTime)).toBe(12);
   expect(screen.getByText("Suspect Frame")).toBeTruthy();
   expect(container.querySelectorAll(".ball-suspect-marker")).toHaveLength(3);
+  // Frames 13 and 14 are after the playhead, so their trail and diamonds are dimmed.
+  expect(container.querySelectorAll(".ball-suspect-marker.ahead")).toHaveLength(2);
+  expect(container.querySelectorAll(".ball-proposal-path:not(.ahead)")).toHaveLength(1);
+  expect(container.querySelectorAll(".ball-proposal-path.ahead")).toHaveLength(1);
 
   for (let frame = 12; frame < 17; frame++) {
     present(frame);
