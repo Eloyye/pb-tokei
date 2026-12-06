@@ -2347,6 +2347,24 @@ fieldset.transport-group {
   stroke-dasharray: 3 2;
 }
 
+.ball-bounce-ring-halo {
+  fill: none;
+  stroke: var(--media-halo);
+  stroke-width: 4;
+}
+
+.ball-bounce-ring {
+  fill: none;
+  stroke: var(--media-ok);
+  stroke-width: 2;
+}
+
+.ball-bounce-center {
+  fill: var(--media-ok);
+  stroke: var(--media-halo);
+  stroke-width: 1.5;
+}
+
 .player-box {
   position: absolute;
   padding: 0;
@@ -3295,8 +3313,13 @@ fieldset.transport-group {
   user-select: none;
 }
 
+.timeline-body.with-ball,
 .timeline-body.with-issues {
   grid-template-rows: 1rem 1.375rem repeat(5, auto) 1fr;
+}
+
+.timeline-body.with-issues.with-ball {
+  grid-template-rows: 1rem 1.375rem repeat(6, auto) 1fr;
 }
 
 .timeline-timecode {
@@ -3545,6 +3568,96 @@ fieldset.transport-group {
 
 .lane.shots {
   height: 2.125rem;
+}
+
+.lane.ball {
+  height: 1.375rem;
+}
+
+.ball-legend {
+  display: flex;
+  gap: 0.125rem;
+  margin-left: auto;
+}
+
+.ball-swatch {
+  width: 0.875rem;
+  border: 1px solid currentColor;
+  border-radius: 0.125rem;
+  font: 0.6875rem/0.875rem var(--mono);
+  text-align: center;
+}
+
+.ball-swatch.contact {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.ball-swatch.bounce {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.ball-swatch.net-crossing {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ball-tick {
+  position: absolute;
+  bottom: 0.125rem;
+  z-index: 3;
+  width: 0.375rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+
+.ball-tick::before {
+  content: "";
+  position: absolute;
+  inset: 0 0.125rem;
+  border-radius: 0.0625rem;
+}
+
+.ball-tick.contact {
+  height: 1.125rem;
+}
+
+.ball-tick.contact::before {
+  background: var(--warn);
+}
+
+.ball-tick.bounce {
+  height: 0.875rem;
+}
+
+.ball-tick.bounce::before {
+  background: var(--ok);
+}
+
+.ball-tick.net-crossing {
+  height: 0.625rem;
+}
+
+.ball-tick.net-crossing::before {
+  background: var(--accent);
+}
+
+.ball-tick:is(:hover, :focus-visible) {
+  z-index: 4;
+}
+
+.ball-tick:is(:hover, :focus-visible)::before {
+  inset: 0 0.0625rem;
+  filter: brightness(1.2);
+}
+
+.ball-tick:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
 }
 
 .lane.issues {

@@ -1,11 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  type BallEventOut,
   type BallTrackingFrameOut,
   type BallTrackingFramesOut,
   type Calibration,
+  getBallTrackingEvents,
   getBallTrackingFrames,
   isRetryable,
+  type Layer2SolveState,
+  type PlayerAnchor,
+  type PlayerTrackingSpanOut,
   type PlaySegment,
+  type TeamEnd,
   type TrackingSpanOut,
 } from "../api/client";
 import type { SaveStatus } from "../lib/saveQueue";
@@ -34,6 +40,18 @@ export interface BallTrackingState {
 }
 
 const EMPTY_TRAIL: readonly BallTrackingFrameOut[] = [];
+const EMPTY_EVENTS: readonly BallEventOut[] = [];
+
+function trackedSpansKey(
+  spans: readonly { start_frame: number; end_frame: number; tracked: boolean }[] | undefined,
+): string {
+  if (!spans) return "";
+  return spans
+    .filter((span) => span.tracked)
+    .toSorted((a, b) => a.start_frame - b.start_frame || a.end_frame - b.end_frame)
+    .map((span) => `${span.start_frame}-${span.end_frame}`)
+    .join(",");
+}
 
 /**
  * Fetches and caches windowed Layer 2 ball points for tracked Main View Play Segments, returning
@@ -66,14 +84,7 @@ export function useBallTracking(
     activeMainSegment !== undefined &&
     Boolean(ballSpans?.some((span) => span.tracked && sameSegment(span, activeMainSegment)));
 
-  const trackedBallKey = useMemo(() => {
-    if (!ballSpans) return "";
-    return ballSpans
-      .filter((span) => span.tracked)
-      .toSorted((a, b) => a.start_frame - b.start_frame || a.end_frame - b.end_frame)
-      .map((span) => `${span.start_frame}-${span.end_frame}`)
-      .join(",");
-  }, [ballSpans]);
+  const trackedBallKey = useMemo(() => trackedSpansKey(ballSpans), [ballSpans]);
 
   const saved = saveStatus.state === "saved";
   const scope = useMemo(
@@ -193,4 +204,113 @@ export function useBallTracking(
     if (point !== undefined) trail.push(point);
   }
   return { currentPoint, trail };
+}
+
+/**
+ * Fetches detected ball contacts, bounces, and net crossings across tracked Main View segments.
+ * Refetches when tracking inputs or player Layer 2 solve state change, and polls while the
+ * server reports `player_solve === "solving"` so hitter attribution appears once ready.
+ */
+export function useBallEvents(
+  matchId: string,
+  enabled: boolean,
+  saveStatus: SaveStatus,
+  segments: PlaySegment[] | null,
+  calibrations: Calibration[],
+  anchors: PlayerAnchor[],
+  teamEnds: TeamEnd[],
+  trackedMotionSpans: number,
+  playerSpans: readonly PlayerTrackingSpanOut[] | undefined,
+  playerSolveState: Layer2SolveState | null,
+  ballSpans: readonly TrackingSpanOut[] | undefined,
+): readonly BallEventOut[] {
+  const [loaded, setLoaded] = useState<{
+    scope: string;
+    events: readonly BallEventOut[];
+  } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const trackedBallKey = useMemo(() => trackedSpansKey(ballSpans), [ballSpans]);
+  const trackedPlayerKey = useMemo(() => trackedSpansKey(playerSpans), [playerSpans]);
+  const saved = saveStatus.state === "saved";
+  const hasTrackedBallSpans = trackedBallKey !== "";
+
+  const scope = useMemo(
+    () =>
+      enabled && saved && segments !== null && hasTrackedBallSpans
+        ? `${matchId}:${trackedMotionSpans}:${trackedBallKey}:${trackedPlayerKey}:${playerSolveState ?? ""}:${JSON.stringify(
+            {
+              segments,
+              calibrations,
+              anchors,
+              teamEnds,
+            },
+          )}`
+        : null,
+    [
+      matchId,
+      enabled,
+      saved,
+      segments,
+      calibrations,
+      anchors,
+      teamEnds,
+      trackedMotionSpans,
+      trackedBallKey,
+      trackedPlayerKey,
+      playerSolveState,
+      hasTrackedBallSpans,
+    ],
+  );
+  const scopeRef = useRef(scope);
+  useLayoutEffect(() => {
+    scopeRef.current = scope;
+  }, [scope]);
+
+  useEffect(() => {
+    if (scope === null) return;
+    const requestScope = scope;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const load = () => {
+      void getBallTrackingEvents(matchId).then(
+        (data) => {
+          if (cancelled || !mountedRef.current || scopeRef.current !== requestScope) return;
+          setLoaded({ scope: requestScope, events: data.events });
+          if (data.player_solve === "solving") {
+            retryTimer = setTimeout(load, BALL_RETRY_MS);
+          }
+        },
+        (cause: unknown) => {
+          if (
+            !cancelled &&
+            mountedRef.current &&
+            scopeRef.current === requestScope &&
+            isRetryable(cause)
+          ) {
+            retryTimer = setTimeout(load, BALL_RETRY_MS);
+          }
+        },
+      );
+    };
+
+    load();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+    };
+  }, [matchId, scope]);
+
+  if (scope === null || loaded?.scope !== scope) {
+    return EMPTY_EVENTS;
+  }
+  return loaded.events;
 }
