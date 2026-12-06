@@ -1,26 +1,48 @@
 /**
  * Ball labelling's client model: Label Clips and one label per frame, edited by pure functions
- * so each edit is one undo step (docs/annotation-ui.md, "Label ball").
+ * so each edit, with the fill-in it causes, is one undo step (docs/annotation-ui.md, "Label ball").
+ *
+ * The operator places Keyframes by hand. Every edit refits the edited clip's filled frames
+ * (`interpolated`) between its Keyframes.
  */
 import type {
   BallLabels,
   BallLabelState,
+  BallMark,
   BallProposal,
   FrameLabelIn,
+  HardCase,
   LabelPoint,
   LabelSource,
 } from "../api/client";
 
-export interface LabelClip {
+/** A Label Clip's frames, inclusive. */
+export interface ClipRange {
   start_frame: number;
   end_frame: number;
 }
 
+export interface LabelClip extends ClipRange {
+  /** The clip's hard-case tags, sorted. */
+  tags: readonly HardCase[];
+}
+
 export interface FrameLabel {
   state: BallLabelState;
-  /** Required when visible, an estimate when occluded, null when absent. */
+  /** Required when visible or filled, an estimate when occluded, null when absent. */
   point: LabelPoint | null;
   source: LabelSource;
+  /** A contact or bounce on a Keyframe, where fill-in stops. */
+  mark: BallMark | null;
+}
+
+/**
+ * What the ball model says about a frame: its detection (`proposal`, null where it found none),
+ * and whether it was consulted at all. On the test video it isn't, so every Keyframe is `changed`.
+ */
+export interface ModelView {
+  consulted: boolean;
+  proposal: BallProposal | null;
 }
 
 /** The longest Label Clip the server takes (a minute of video). */
@@ -35,25 +57,34 @@ export interface Labelling {
 export function fromServer(out: BallLabels): Labelling {
   const labels = new Map<number, FrameLabel>();
   for (const clip of out.clips) {
-    for (const { frame, state, point, source } of clip.labels) {
-      labels.set(frame, { state, point, source });
+    for (const { frame, state, point, source, mark } of clip.labels) {
+      labels.set(frame, { state, point, source, mark });
     }
   }
   return {
-    clips: out.clips.map(({ start_frame, end_frame }) => ({ start_frame, end_frame })),
+    clips: out.clips.map(({ start_frame, end_frame, tags }) => ({
+      start_frame,
+      end_frame,
+      tags: [...tags].toSorted(),
+    })),
     labels,
   };
+}
+
+/** Whether the operator placed the label by hand: filled and bulk-accepted labels are not. */
+export function isKeyframe(label: FrameLabel): boolean {
+  return label.source === "confirmed" || label.source === "changed";
 }
 
 export function clipAt(labelling: Labelling, frame: number): LabelClip | undefined {
   return labelling.clips.find((c) => c.start_frame <= frame && frame <= c.end_frame);
 }
 
-export function clipFrames(clip: LabelClip): number {
+export function clipFrames(clip: ClipRange): number {
   return clip.end_frame - clip.start_frame + 1;
 }
 
-export function labelledCount(labelling: Labelling, clip: LabelClip): number {
+export function labelledCount(labelling: Labelling, clip: ClipRange): number {
   let count = 0;
   for (let frame = clip.start_frame; frame <= clip.end_frame; frame++) {
     if (labelling.labels.has(frame)) count++;
@@ -61,7 +92,7 @@ export function labelledCount(labelling: Labelling, clip: LabelClip): number {
   return count;
 }
 
-export function isFinished(labelling: Labelling, clip: LabelClip): boolean {
+export function isFinished(labelling: Labelling, clip: ClipRange): boolean {
   return labelledCount(labelling, clip) === clipFrames(clip);
 }
 
@@ -70,14 +101,16 @@ function samePoint(a: LabelPoint | null, b: LabelPoint | null): boolean {
 }
 
 /**
- * `confirmed` when the label is the proposal unchanged: visible at the proposed point, or absent
- * where the model found nothing. Anything else is `changed`.
+ * A Keyframe's source: `confirmed` when the model was consulted and the label is its proposal
+ * unchanged (visible at the proposed point, or absent where it found nothing), else `changed`.
  */
 export function sourceOf(
   state: BallLabelState,
   point: LabelPoint | null,
-  proposal: BallProposal | null,
+  model: ModelView,
 ): LabelSource {
+  if (!model.consulted) return "changed";
+  const { proposal } = model;
   const confirmed =
     proposal === null
       ? state === "absent"
@@ -95,84 +128,135 @@ export function shownPoint(
   return label ? label.point : (proposal?.point ?? null);
 }
 
-/** Sets or clears one frame's label. Frames outside every clip, and no-ops, return `labelling`. */
+/**
+ * Sets or clears one frame's label and refits its clip's filled frames. Frames outside every
+ * clip, and no-ops, return `labelling`.
+ */
 function withLabel(labelling: Labelling, frame: number, label: FrameLabel | null): Labelling {
-  if (!clipAt(labelling, frame)) return labelling;
+  const clip = clipAt(labelling, frame);
+  if (!clip) return labelling;
   const current = labelling.labels.get(frame);
   if (label === null ? current === undefined : sameLabel(current, label)) return labelling;
   const labels = new Map(labelling.labels);
   if (label === null) labels.delete(frame);
   else labels.set(frame, label);
-  return { ...labelling, labels };
+  return refill({ ...labelling, labels }, clip);
 }
 
+/** Whether two labels save the same: state, point, mark and whether each is a Keyframe. */
 function sameLabel(a: FrameLabel | undefined, b: FrameLabel): boolean {
-  return a !== undefined && a.state === b.state && samePoint(a.point, b.point);
+  return (
+    a !== undefined &&
+    a.state === b.state &&
+    samePoint(a.point, b.point) &&
+    a.mark === b.mark &&
+    isKeyframe(a) === isKeyframe(b)
+  );
 }
 
-function labelled(
-  state: BallLabelState,
-  point: LabelPoint | null,
-  proposal: BallProposal | null,
-): FrameLabel {
-  return { state, point, source: sourceOf(state, point, proposal) };
-}
-
-/** Accepts what is shown: an existing label stays; otherwise the proposal, or absent without one. */
-export function accept(
+/** A Keyframe on `frame`, keeping the mark of the Keyframe it replaces unless the ball is absent. */
+function keyframe(
   labelling: Labelling,
   frame: number,
-  proposal: BallProposal | null,
-): Labelling {
-  if (labelling.labels.has(frame)) return labelling;
+  state: BallLabelState,
+  point: LabelPoint | null,
+  model: ModelView,
+): FrameLabel {
+  const current = labelling.labels.get(frame);
+  const kept = current && isKeyframe(current) && state !== "absent" ? current.mark : null;
+  return { state, point, source: sourceOf(state, point, model), mark: kept };
+}
+
+/**
+ * Accepts what is shown. A Keyframe stays; a filled frame becomes a Keyframe where it is;
+ * otherwise the proposal, or absent without one.
+ */
+export function accept(labelling: Labelling, frame: number, model: ModelView): Labelling {
+  const current = labelling.labels.get(frame);
+  if (current?.source === "interpolated") {
+    return withLabel(
+      labelling,
+      frame,
+      keyframe(labelling, frame, current.state, current.point, model),
+    );
+  }
+  if (current) return labelling;
+  const { proposal } = model;
   return proposal
-    ? withLabel(labelling, frame, labelled("visible", proposal.point, proposal))
-    : withLabel(labelling, frame, labelled("absent", null, null));
+    ? withLabel(labelling, frame, keyframe(labelling, frame, "visible", proposal.point, model))
+    : withLabel(labelling, frame, keyframe(labelling, frame, "absent", null, model));
 }
 
 export function placePoint(
   labelling: Labelling,
   frame: number,
   point: LabelPoint,
-  proposal: BallProposal | null,
+  model: ModelView,
 ): Labelling {
-  return withLabel(labelling, frame, labelled("visible", point, proposal));
+  return withLabel(labelling, frame, keyframe(labelling, frame, "visible", point, model));
 }
 
 /** Marks the ball occluded, keeping the point on screen as the estimate. */
-export function markOccluded(
-  labelling: Labelling,
-  frame: number,
-  proposal: BallProposal | null,
-): Labelling {
-  const point = shownPoint(labelling, frame, proposal);
-  return withLabel(labelling, frame, labelled("occluded", point, proposal));
+export function markOccluded(labelling: Labelling, frame: number, model: ModelView): Labelling {
+  const point = shownPoint(labelling, frame, model.proposal);
+  return withLabel(labelling, frame, keyframe(labelling, frame, "occluded", point, model));
 }
 
-export function markAbsent(
-  labelling: Labelling,
-  frame: number,
-  proposal: BallProposal | null,
-): Labelling {
-  return withLabel(labelling, frame, labelled("absent", null, proposal));
+export function markAbsent(labelling: Labelling, frame: number, model: ModelView): Labelling {
+  return withLabel(labelling, frame, keyframe(labelling, frame, "absent", null, model));
 }
 
+/** Clears a frame's label. A filled frame stays as it is: its fill would only come back. */
 export function clearLabel(labelling: Labelling, frame: number): Labelling {
+  if (labelling.labels.get(frame)?.source === "interpolated") return labelling;
   return withLabel(labelling, frame, null);
 }
 
-/** Adds a clip, or explains why it can't be added. */
-export function addClip(labelling: Labelling, clip: LabelClip): Labelling | string {
-  if (clip.end_frame < clip.start_frame) return "A Label Clip can't end before it starts";
-  if (clipFrames(clip) > MAX_CLIP_FRAMES) {
+/** Toggles a contact or bounce mark on a Keyframe (the other mark is replaced), or says why not. */
+export function toggleMark(
+  labelling: Labelling,
+  frame: number,
+  mark: BallMark,
+): Labelling | string {
+  const label = labelling.labels.get(frame);
+  if (!label || !isKeyframe(label)) return "Marks go on Keyframes: label this frame by hand first";
+  if (label.state === "absent") return "An absent ball can't be a contact or a bounce";
+  return withLabel(labelling, frame, { ...label, mark: label.mark === mark ? null : mark });
+}
+
+/** Toggles a hard-case tag on a clip. */
+export function toggleTag(labelling: Labelling, clip: LabelClip, tag: HardCase): Labelling {
+  const tags = clip.tags.includes(tag)
+    ? clip.tags.filter((t) => t !== tag)
+    : [...clip.tags, tag].toSorted();
+  return withTags(labelling, clip.start_frame, tags);
+}
+
+/** Sets the tags of the clip starting at `startFrame`. */
+export function withTags(
+  labelling: Labelling,
+  startFrame: number,
+  tags: readonly HardCase[],
+): Labelling {
+  return {
+    ...labelling,
+    clips: labelling.clips.map((c) => (c.start_frame === startFrame ? { ...c, tags } : c)),
+  };
+}
+
+/** Adds a clip, with no tags, or explains why it can't be added. */
+export function addClip(labelling: Labelling, range: ClipRange): Labelling | string {
+  if (range.end_frame < range.start_frame) return "A Label Clip can't end before it starts";
+  if (clipFrames(range) > MAX_CLIP_FRAMES) {
     return `A Label Clip is at most ${MAX_CLIP_FRAMES} frames long`;
   }
   const overlap = labelling.clips.find(
-    (c) => c.start_frame <= clip.end_frame && clip.start_frame <= c.end_frame,
+    (c) => c.start_frame <= range.end_frame && range.start_frame <= c.end_frame,
   );
   if (overlap) {
-    return `Frames ${clip.start_frame}–${clip.end_frame} overlap the Label Clip ${overlap.start_frame}–${overlap.end_frame}`;
+    return `Frames ${range.start_frame}–${range.end_frame} overlap the Label Clip ${overlap.start_frame}–${overlap.end_frame}`;
   }
+  const clip: LabelClip = { start_frame: range.start_frame, end_frame: range.end_frame, tags: [] };
   const clips = [...labelling.clips, clip].toSorted((a, b) => a.start_frame - b.start_frame);
   return { ...labelling, clips };
 }
@@ -187,14 +271,14 @@ export function deleteClip(labelling: Labelling, startFrame: number): Labelling 
 }
 
 /** The frame after `frame`, staying on the clip's last frame. */
-export function advance(clip: LabelClip, frame: number): number {
+export function advance(clip: ClipRange, frame: number): number {
   return Math.min(frame + 1, clip.end_frame);
 }
 
 /** The next unlabelled frame in the clip after `frame`, wrapping to its start; null if none. */
 export function nextUnlabelled(
   labelling: Labelling,
-  clip: LabelClip,
+  clip: ClipRange,
   frame: number,
 ): number | null {
   const count = clipFrames(clip);
@@ -206,20 +290,123 @@ export function nextUnlabelled(
   return null;
 }
 
+// --- Fill-in --------------------------------------------------------------------------------
+
+interface Anchor {
+  frame: number;
+  label: FrameLabel;
+}
+
+/** A Keyframe the path can pass through: in play, with a point. */
+interface PathAnchor extends Anchor {
+  label: FrameLabel & { point: LabelPoint };
+}
+
+function onPath(anchor: Anchor | undefined): anchor is PathAnchor {
+  return anchor !== undefined && anchor.label.state !== "absent" && anchor.label.point !== null;
+}
+
+/** The quadratic through three (t, value) samples, at `t`. */
+function quadratic(samples: [number, number][], t: number): number {
+  let sum = 0;
+  for (const [i, [ti, vi]] of samples.entries()) {
+    let weight = 1;
+    for (const [j, [tj]] of samples.entries()) {
+      if (j !== i) weight *= (t - tj) / (ti - tj);
+    }
+    sum += vi * weight;
+  }
+  return sum;
+}
+
+function clamp(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+/**
+ * The fill-in path between Keyframes `a` and `b` at frame `t`, x and y fitted separately with
+ * the frame number as parameter. A neighbouring Keyframe bends the path into a quadratic: with
+ * both, the quadratics through (p, a, b) and (a, b, n) blend from left to right; with neither,
+ * the path is a line.
+ */
+function pathAt(
+  p: PathAnchor | null,
+  a: PathAnchor,
+  b: PathAnchor,
+  n: PathAnchor | null,
+  t: number,
+): LabelPoint {
+  const along = (axis: "x" | "y"): number => {
+    const at = (anchor: PathAnchor): [number, number] => [anchor.frame, anchor.label.point[axis]];
+    const left = p ? quadratic([at(p), at(a), at(b)], t) : null;
+    const right = n ? quadratic([at(a), at(b), at(n)], t) : null;
+    const w = (t - a.frame) / (b.frame - a.frame);
+    if (left !== null && right !== null) return (1 - w) * left + w * right;
+    if (left !== null) return left;
+    if (right !== null) return right;
+    return (1 - w) * a.label.point[axis] + w * b.label.point[axis];
+  };
+  return { x: clamp(along("x")), y: clamp(along("y")) };
+}
+
+/**
+ * Drops the clip's filled frames and fills them again from its Keyframes. Only unlabelled frames
+ * between two Keyframes with points are filled, never next to an absent one, and no fit crosses
+ * a contact or bounce mark. A filled frame is occluded when both Keyframes are, else visible.
+ */
+export function refill(labelling: Labelling, clip: ClipRange): Labelling {
+  const labels = new Map(labelling.labels);
+  const keyframes: Anchor[] = [];
+  for (let frame = clip.start_frame; frame <= clip.end_frame; frame++) {
+    const label = labels.get(frame);
+    if (label?.source === "interpolated") labels.delete(frame);
+    else if (label && isKeyframe(label)) keyframes.push({ frame, label });
+  }
+  for (const [i, a] of keyframes.entries()) {
+    const b = keyframes[i + 1];
+    if (!b || b.frame - a.frame <= 1 || !onPath(a) || !onPath(b)) continue;
+    const before = keyframes[i - 1];
+    const after = keyframes[i + 2];
+    const p = a.label.mark === null && onPath(before) ? before : null;
+    const n = b.label.mark === null && onPath(after) ? after : null;
+    const state =
+      a.label.state === "occluded" && b.label.state === "occluded" ? "occluded" : "visible";
+    for (let t = a.frame + 1; t < b.frame; t++) {
+      if (labels.has(t)) continue;
+      labels.set(t, { state, point: pathAt(p, a, b, n, t), source: "interpolated", mark: null });
+    }
+  }
+  return { ...labelling, labels };
+}
+
+// --- Syncing --------------------------------------------------------------------------------
+
 /** The requests that take the server from `saved` to `next`, in the order to send them. */
 export interface SyncPlan {
   deleteClips: number[];
-  addClips: LabelClip[];
+  addClips: ClipRange[];
+  clipTags: { start_frame: number; tags: HardCase[] }[];
   frames: FrameLabelIn[];
 }
 
-function sameClip(a: LabelClip, b: LabelClip): boolean {
+function sameClip(a: ClipRange, b: ClipRange): boolean {
   return a.start_frame === b.start_frame && a.end_frame === b.end_frame;
+}
+
+function sameTags(a: readonly HardCase[], b: readonly HardCase[]): boolean {
+  return a.length === b.length && a.every((tag, i) => tag === b[i]);
 }
 
 export function syncPlan(saved: Labelling, next: Labelling): SyncPlan {
   const deleted = saved.clips.filter((c) => !next.clips.some((n) => sameClip(c, n)));
   const added = next.clips.filter((c) => !saved.clips.some((s) => sameClip(c, s)));
+  // A clip comes back from the server with no tags.
+  const clipTags = next.clips.flatMap((clip) => {
+    const before = added.includes(clip) ? undefined : saved.clips.find((s) => sameClip(s, clip));
+    return sameTags(before?.tags ?? [], clip.tags)
+      ? []
+      : [{ start_frame: clip.start_frame, tags: [...clip.tags] }];
+  });
   // Deleting a clip deletes its labels on the server too.
   const inDeleted = (frame: number) =>
     deleted.some((c) => c.start_frame <= frame && frame <= c.end_frame);
@@ -231,16 +418,45 @@ export function syncPlan(saved: Labelling, next: Labelling): SyncPlan {
     if (after === undefined) {
       if (before !== undefined) frames.push({ frame, label: null });
     } else if (!sameLabel(before, after)) {
-      frames.push({ frame, label: { state: after.state, point: after.point } });
+      frames.push({
+        frame,
+        label: {
+          state: after.state,
+          point: after.point,
+          kind: after.source === "interpolated" ? "interpolated" : "keyframe",
+          mark: after.mark,
+        },
+      });
     }
   }
   return {
     deleteClips: deleted.map((c) => c.start_frame),
-    addClips: added,
+    addClips: added.map(({ start_frame, end_frame }) => ({ start_frame, end_frame })),
+    clipTags,
     frames,
   };
 }
 
+/** `saved` with the given frames' labels taken from `next`: a sent chunk of a sync plan. */
+export function withFramesFrom(
+  saved: Labelling,
+  next: Labelling,
+  frames: readonly number[],
+): Labelling {
+  const labels = new Map(saved.labels);
+  for (const frame of frames) {
+    const label = next.labels.get(frame);
+    if (label === undefined) labels.delete(frame);
+    else labels.set(frame, label);
+  }
+  return { ...saved, labels };
+}
+
 export function isEmptyPlan(plan: SyncPlan): boolean {
-  return plan.deleteClips.length === 0 && plan.addClips.length === 0 && plan.frames.length === 0;
+  return (
+    plan.deleteClips.length === 0 &&
+    plan.addClips.length === 0 &&
+    plan.clipTags.length === 0 &&
+    plan.frames.length === 0
+  );
 }

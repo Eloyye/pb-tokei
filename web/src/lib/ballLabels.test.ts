@@ -1,70 +1,275 @@
 import { describe, expect, it } from "vitest";
-import type { BallProposal } from "../api/client";
+import type { BallProposal, LabelPoint } from "../api/client";
 import {
   accept,
   addClip,
   advance,
   clearLabel,
   deleteClip,
+  type FrameLabel,
   fromServer,
   isFinished,
+  isKeyframe,
   type Labelling,
   labelledCount,
   markAbsent,
   markOccluded,
+  type ModelView,
   nextUnlabelled,
   placePoint,
   syncPlan,
+  toggleMark,
+  toggleTag,
+  withFramesFrom,
 } from "./ballLabels";
+import { commit, redo, startHistory, undo } from "./history";
 
 const PROPOSAL: BallProposal = { point: { x: 0.5, y: 0.25 }, confidence: 0.9 };
-const CLIP = { start_frame: 10, end_frame: 13 };
+const SEEN: ModelView = { consulted: true, proposal: PROPOSAL };
+const NOTHING: ModelView = { consulted: true, proposal: null };
+const HIDDEN: ModelView = { consulted: false, proposal: null };
+const CLIP = { start_frame: 10, end_frame: 13, tags: [] };
+const LONG = { start_frame: 0, end_frame: 40, tags: [] };
 
-function withClip(): Labelling {
-  const result = addClip({ clips: [], labels: new Map() }, CLIP);
+function withClip(clip = CLIP): Labelling {
+  const result = addClip({ clips: [], labels: new Map() }, clip);
+  if (typeof result === "string") throw new Error(result);
+  return result;
+}
+
+function place(labelling: Labelling, points: [number, number, number][]): Labelling {
+  return points.reduce(
+    (current, [frame, x, y]) => placePoint(current, frame, { x, y }, NOTHING),
+    labelling,
+  );
+}
+
+function pointAt(labelling: Labelling, frame: number): LabelPoint | null | undefined {
+  return labelling.labels.get(frame)?.point;
+}
+
+function filled(labelling: Labelling): number[] {
+  return [...labelling.labels]
+    .filter(([, label]) => label.source === "interpolated")
+    .map(([frame]) => frame)
+    .toSorted((a, b) => a - b);
+}
+
+function mustMark(result: Labelling | string): Labelling {
   if (typeof result === "string") throw new Error(result);
   return result;
 }
 
 describe("labelling a frame", () => {
   it("accepts the proposal as a confirmed visible point, or absent without a detection", () => {
-    const labelling = accept(accept(withClip(), 10, PROPOSAL), 11, null);
+    const labelling = accept(accept(withClip(), 10, SEEN), 11, NOTHING);
     expect(labelling.labels.get(10)).toEqual({
       state: "visible",
       point: PROPOSAL.point,
       source: "confirmed",
+      mark: null,
     });
-    expect(labelling.labels.get(11)).toEqual({ state: "absent", point: null, source: "confirmed" });
+    expect(labelling.labels.get(11)).toEqual({
+      state: "absent",
+      point: null,
+      source: "confirmed",
+      mark: null,
+    });
   });
 
-  it("keeps an existing label when accepting, so A only moves on", () => {
-    const placed = placePoint(withClip(), 10, { x: 0.1, y: 0.2 }, PROPOSAL);
-    expect(accept(placed, 10, PROPOSAL)).toBe(placed);
+  it("makes every Keyframe changed where no model is consulted", () => {
+    const labelling = accept(markAbsent(withClip(), 11, HIDDEN), 10, HIDDEN);
+    expect(labelling.labels.get(10)?.source).toBe("changed");
+    expect(labelling.labels.get(11)?.source).toBe("changed");
+  });
+
+  it("keeps an existing Keyframe when accepting, so A only moves on", () => {
+    const placed = placePoint(withClip(), 10, { x: 0.1, y: 0.2 }, SEEN);
+    expect(accept(placed, 10, SEEN)).toBe(placed);
     expect(placed.labels.get(10)?.source).toBe("changed");
   });
 
   it("marks occluded with the shown point as the estimate, and absent with no point", () => {
-    const occluded = markOccluded(withClip(), 10, PROPOSAL);
+    const occluded = markOccluded(withClip(), 10, SEEN);
     expect(occluded.labels.get(10)).toEqual({
       state: "occluded",
       point: PROPOSAL.point,
       source: "changed",
+      mark: null,
     });
-    const moved = markOccluded(placePoint(withClip(), 11, { x: 0.3, y: 0.3 }, null), 11, null);
+    const moved = markOccluded(
+      placePoint(withClip(), 11, { x: 0.3, y: 0.3 }, NOTHING),
+      11,
+      NOTHING,
+    );
     expect(moved.labels.get(11)?.point).toEqual({ x: 0.3, y: 0.3 });
-    expect(markAbsent(withClip(), 12, PROPOSAL).labels.get(12)).toEqual({
+    expect(markAbsent(withClip(), 12, SEEN).labels.get(12)).toEqual({
       state: "absent",
       point: null,
       source: "changed",
+      mark: null,
     });
   });
 
   it("ignores frames outside every clip and clears labels", () => {
     const labelling = withClip();
-    expect(accept(labelling, 20, PROPOSAL)).toBe(labelling);
-    const cleared = clearLabel(accept(labelling, 10, PROPOSAL), 10);
+    expect(accept(labelling, 20, SEEN)).toBe(labelling);
+    const cleared = clearLabel(accept(labelling, 10, SEEN), 10);
     expect(cleared.labels.size).toBe(0);
     expect(clearLabel(cleared, 10)).toBe(cleared);
+  });
+});
+
+/** An exact parabola, as a ball in flight traces in image coordinates. */
+function parabolaX(t: number): number {
+  return 0.1 + 0.01 * t;
+}
+
+function parabolaY(t: number): number {
+  return 0.9 - 0.002 * (t - 12) ** 2;
+}
+
+describe("fill-in", () => {
+  it("fills the frames between two Keyframes along a line", () => {
+    const labelling = place(withClip(LONG), [
+      [0, 0.1, 0.2],
+      [4, 0.5, 0.6],
+    ]);
+    expect(filled(labelling)).toEqual([1, 2, 3]);
+    expect(labelling.labels.get(2)).toEqual({
+      state: "visible",
+      point: { x: expect.closeTo(0.3), y: expect.closeTo(0.4) },
+      source: "interpolated",
+      mark: null,
+    });
+    expect(labelledCount(labelling, LONG)).toBe(5);
+  });
+
+  it("follows a parabola through the neighbouring Keyframes", () => {
+    const labelling = place(
+      withClip(LONG),
+      [0, 6, 12, 18, 24].map((t): [number, number, number] => [t, parabolaX(t), parabolaY(t)]),
+    );
+    for (const t of [3, 9, 14, 21]) {
+      expect(pointAt(labelling, t)?.x).toBeCloseTo(parabolaX(t), 10);
+      expect(pointAt(labelling, t)?.y).toBeCloseTo(parabolaY(t), 10);
+    }
+  });
+
+  it("never fits across a contact or bounce mark", () => {
+    // A bounce at frame 10: down to it, back up after it.
+    const keys: [number, number, number][] = [
+      [0, 0.5, 0.1],
+      [5, 0.5, 0.5],
+      [10, 0.5, 0.9],
+      [15, 0.5, 0.5],
+      [20, 0.5, 0.1],
+    ];
+    const smooth = place(withClip(LONG), keys);
+    const bounced = mustMark(toggleMark(smooth, 10, "bounce"));
+    // Without the mark the curve through 5, 10 and 15 overshoots the bounce; with it each side
+    // is fitted on its own and stays on its straight line.
+    expect(pointAt(smooth, 8)?.y).toBeGreaterThan(0.75);
+    expect(pointAt(bounced, 8)?.y).toBeCloseTo(0.5 + (0.4 * 3) / 5, 10);
+    expect(pointAt(bounced, 12)?.y).toBeCloseTo(0.9 - (0.4 * 2) / 5, 10);
+    expect(bounced.labels.get(10)?.mark).toBe("bounce");
+  });
+
+  it("fills nothing next to an absent Keyframe", () => {
+    const labelling = markAbsent(
+      place(withClip(LONG), [
+        [0, 0.1, 0.1],
+        [8, 0.3, 0.3],
+      ]),
+      4,
+      NOTHING,
+    );
+    expect(filled(labelling)).toEqual([]);
+    const occludedNoPoint = markOccluded(place(withClip(LONG), [[0, 0.1, 0.1]]), 6, NOTHING);
+    expect(occludedNoPoint.labels.get(6)?.point).toBeNull();
+    expect(filled(occludedNoPoint)).toEqual([]);
+  });
+
+  it("fills occluded only between two occluded Keyframes", () => {
+    let labelling = place(withClip(LONG), [
+      [0, 0.1, 0.1],
+      [4, 0.2, 0.2],
+      [8, 0.3, 0.3],
+    ]);
+    labelling = markOccluded(labelling, 4, NOTHING);
+    expect(labelling.labels.get(2)?.state).toBe("visible");
+    labelling = markOccluded(labelling, 8, NOTHING);
+    expect(labelling.labels.get(2)?.state).toBe("visible");
+    expect(labelling.labels.get(6)?.state).toBe("occluded");
+  });
+
+  it("refits when a Keyframe moves and when one is deleted", () => {
+    const start = place(withClip(LONG), [
+      [0, 0.1, 0.1],
+      [4, 0.5, 0.5],
+    ]);
+    const moved = placePoint(start, 4, { x: 0.9, y: 0.1 }, NOTHING);
+    expect(pointAt(moved, 2)).toEqual({ x: expect.closeTo(0.5), y: expect.closeTo(0.1) });
+
+    const extended = placePoint(moved, 8, { x: 0.9, y: 0.9 }, NOTHING);
+    const deleted = clearLabel(extended, 4);
+    expect(filled(deleted)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(pointAt(deleted, 4)).toEqual({ x: expect.closeTo(0.5), y: expect.closeTo(0.5) });
+    expect(filled(clearLabel(deleted, 8))).toEqual([]);
+  });
+
+  it("turns a filled frame into a Keyframe when labelled, and Backspace leaves it be", () => {
+    const labelling = place(withClip(LONG), [
+      [0, 0.1, 0.1],
+      [4, 0.5, 0.5],
+    ]);
+    const shown = labelling.labels.get(2) as FrameLabel;
+    const accepted = accept(labelling, 2, NOTHING);
+    expect(accepted.labels.get(2)).toEqual({ ...shown, source: "changed" });
+    expect(isKeyframe(accepted.labels.get(2) as FrameLabel)).toBe(true);
+    expect(filled(accepted)).toEqual([1, 3]);
+
+    const placed = placePoint(labelling, 3, { x: 0.2, y: 0.9 }, NOTHING);
+    expect(placed.labels.get(3)?.source).toBe("changed");
+    expect(clearLabel(labelling, 2)).toBe(labelling);
+  });
+
+  it("undoes an edit and its fill in one step", () => {
+    let history = startHistory(place(withClip(LONG), [[0, 0.1, 0.1]]));
+    const before = history.present;
+    history = commit(history, placePoint(history.present, 4, { x: 0.5, y: 0.5 }, NOTHING));
+    expect(filled(history.present)).toEqual([1, 2, 3]);
+    history = undo(history);
+    expect(history.present).toBe(before);
+    expect(filled(history.present)).toEqual([]);
+    expect(filled(redo(history).present)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("marks and tags", () => {
+  it("toggles a mark on a Keyframe, replaces the other one, and refuses elsewhere", () => {
+    const labelling = place(withClip(LONG), [
+      [0, 0.1, 0.1],
+      [4, 0.5, 0.5],
+    ]);
+    const contact = mustMark(toggleMark(labelling, 4, "contact"));
+    expect(contact.labels.get(4)?.mark).toBe("contact");
+    expect(mustMark(toggleMark(contact, 4, "bounce")).labels.get(4)?.mark).toBe("bounce");
+    expect(mustMark(toggleMark(contact, 4, "contact")).labels.get(4)?.mark).toBeNull();
+    expect(toggleMark(labelling, 2, "contact")).toMatch(/Keyframes/);
+    expect(toggleMark(labelling, 9, "contact")).toMatch(/Keyframes/);
+    expect(toggleMark(markAbsent(labelling, 9, NOTHING), 9, "contact")).toMatch(/absent/);
+    // Moving a marked Keyframe keeps its mark; marking it absent drops it.
+    expect(placePoint(contact, 4, { x: 0.6, y: 0.6 }, NOTHING).labels.get(4)?.mark).toBe("contact");
+    expect(markAbsent(contact, 4, NOTHING).labels.get(4)?.mark).toBeNull();
+  });
+
+  it("toggles a clip's tags, kept sorted", () => {
+    const labelling = withClip();
+    const serve = toggleTag(labelling, labelling.clips[0]!, "serve");
+    const both = toggleTag(serve, serve.clips[0]!, "fast");
+    expect(both.clips[0]?.tags).toEqual(["fast", "serve"]);
+    expect(toggleTag(both, both.clips[0]!, "serve").clips[0]?.tags).toEqual(["fast"]);
   });
 });
 
@@ -76,71 +281,164 @@ describe("clips", () => {
     expect(addClip(labelling, { start_frame: 100, end_frame: 4000 })).toMatch(/at most/);
     const added = addClip(labelling, { start_frame: 0, end_frame: 2 });
     expect(typeof added === "string" ? added : added.clips).toEqual([
-      { start_frame: 0, end_frame: 2 },
+      { start_frame: 0, end_frame: 2, tags: [] },
       CLIP,
     ]);
   });
 
   it("counts labelled frames, finishes when all are labelled, and deletes labels with a clip", () => {
     let labelling = withClip();
-    for (const frame of [10, 11, 12]) labelling = accept(labelling, frame, null);
+    for (const frame of [10, 11, 12]) labelling = accept(labelling, frame, NOTHING);
     expect(labelledCount(labelling, CLIP)).toBe(3);
     expect(isFinished(labelling, CLIP)).toBe(false);
-    expect(isFinished(accept(labelling, 13, null), CLIP)).toBe(true);
+    expect(isFinished(accept(labelling, 13, NOTHING), CLIP)).toBe(true);
     expect(deleteClip(labelling, 10)).toEqual({ clips: [], labels: new Map() });
   });
 
   it("advances within the clip and finds the next unlabelled frame, wrapping", () => {
-    const labelling = accept(accept(withClip(), 10, null), 12, null);
+    const labelling = accept(accept(withClip(), 10, NOTHING), 12, NOTHING);
     expect(advance(CLIP, 12)).toBe(13);
     expect(advance(CLIP, 13)).toBe(13);
     expect(nextUnlabelled(labelling, CLIP, 10)).toBe(11);
     expect(nextUnlabelled(labelling, CLIP, 13)).toBe(11);
     expect(nextUnlabelled(labelling, CLIP, 0)).toBe(11);
-    expect(nextUnlabelled(accept(accept(labelling, 11, null), 13, null), CLIP, 10)).toBeNull();
+    expect(
+      nextUnlabelled(accept(accept(labelling, 11, NOTHING), 13, NOTHING), CLIP, 10),
+    ).toBeNull();
   });
 });
 
 describe("syncing to the server", () => {
   it("sends only changed frames, and clip changes first", () => {
-    const saved = accept(withClip(), 10, PROPOSAL);
-    const next = clearLabel(markAbsent(saved, 11, null), 10);
+    const saved = accept(withClip(), 10, SEEN);
+    const next = clearLabel(markAbsent(saved, 11, NOTHING), 10);
     expect(syncPlan(saved, next)).toEqual({
       deleteClips: [],
       addClips: [],
+      clipTags: [],
       frames: [
         { frame: 10, label: null },
-        { frame: 11, label: { state: "absent", point: null } },
+        { frame: 11, label: { state: "absent", point: null, kind: "keyframe", mark: null } },
       ],
     });
-    expect(syncPlan(next, next)).toEqual({ deleteClips: [], addClips: [], frames: [] });
+    expect(syncPlan(next, next)).toEqual({
+      deleteClips: [],
+      addClips: [],
+      clipTags: [],
+      frames: [],
+    });
+  });
+
+  it("sends filled frames as interpolated, marks, and promotions to Keyframes", () => {
+    const saved = place(withClip(LONG), [[0, 0.1, 0.1]]);
+    const next = mustMark(
+      toggleMark(placePoint(saved, 2, { x: 0.3, y: 0.3 }, NOTHING), 2, "contact"),
+    );
+    expect(syncPlan(saved, next).frames).toEqual([
+      {
+        frame: 1,
+        label: {
+          state: "visible",
+          point: { x: expect.closeTo(0.2), y: expect.closeTo(0.2) },
+          kind: "interpolated",
+          mark: null,
+        },
+      },
+      {
+        frame: 2,
+        label: { state: "visible", point: { x: 0.3, y: 0.3 }, kind: "keyframe", mark: "contact" },
+      },
+    ]);
+    const promoted = accept(next, 1, NOTHING);
+    expect(syncPlan(next, promoted).frames).toEqual([
+      { frame: 1, label: expect.objectContaining({ kind: "keyframe" }) },
+    ]);
+  });
+
+  it("sends changed tags, including a new clip's, after adding it", () => {
+    const saved = withClip();
+    const tagged = toggleTag(saved, saved.clips[0]!, "lob_top");
+    expect(syncPlan(saved, tagged).clipTags).toEqual([{ start_frame: 10, tags: ["lob_top"] }]);
+    const deleted = deleteClip(tagged, 10);
+    expect(syncPlan(deleted, tagged)).toEqual({
+      deleteClips: [],
+      addClips: [{ start_frame: 10, end_frame: 13 }],
+      clipTags: [{ start_frame: 10, tags: ["lob_top"] }],
+      frames: [],
+    });
   });
 
   it("lets a deleted clip's labels go with it, and re-sends them when it comes back", () => {
-    const saved = accept(withClip(), 10, PROPOSAL);
+    const saved = accept(withClip(), 10, SEEN);
     const deleted = deleteClip(saved, 10);
-    expect(syncPlan(saved, deleted)).toEqual({ deleteClips: [10], addClips: [], frames: [] });
+    expect(syncPlan(saved, deleted)).toEqual({
+      deleteClips: [10],
+      addClips: [],
+      clipTags: [],
+      frames: [],
+    });
     expect(syncPlan(deleted, saved)).toEqual({
       deleteClips: [],
-      addClips: [CLIP],
-      frames: [{ frame: 10, label: { state: "visible", point: PROPOSAL.point } }],
+      addClips: [{ start_frame: 10, end_frame: 13 }],
+      clipTags: [],
+      frames: [
+        {
+          frame: 10,
+          label: { state: "visible", point: PROPOSAL.point, kind: "keyframe", mark: null },
+        },
+      ],
     });
   });
 
-  it("reads the server's clips and labels", () => {
+  it("moves the baseline on by the frames a request saved", () => {
+    const saved = withClip();
+    const next = markAbsent(accept(saved, 10, SEEN), 11, NOTHING);
+    const half = withFramesFrom(saved, next, [10]);
+    expect(syncPlan(half, next).frames.map((f) => f.frame)).toEqual([11]);
+  });
+
+  it("reads the server's clips, labels and tags", () => {
     const labelling = fromServer({
       segments: [],
+      test_video: "none",
+      test_video_match: null,
       clips: [
         {
-          ...CLIP,
+          start_frame: 10,
+          end_frame: 13,
           finished: false,
+          tags: ["serve", "fast"],
+          split: "train",
           labels: [
-            { frame: 10, state: "absent", point: null, source: "confirmed", proposal: null },
+            {
+              frame: 10,
+              state: "visible",
+              point: { x: 0.1, y: 0.1 },
+              source: "confirmed",
+              proposal: null,
+              proposal_model: "m",
+              mark: "contact",
+            },
+            {
+              frame: 11,
+              state: "visible",
+              point: { x: 0.2, y: 0.2 },
+              source: "interpolated",
+              proposal: null,
+              proposal_model: "m",
+              mark: null,
+            },
           ],
         },
       ],
     });
-    expect(labelling.clips).toEqual([CLIP]);
-    expect(labelling.labels.get(10)).toEqual({ state: "absent", point: null, source: "confirmed" });
+    expect(labelling.clips).toEqual([{ ...CLIP, tags: ["fast", "serve"] }]);
+    expect(labelling.labels.get(10)).toEqual({
+      state: "visible",
+      point: { x: 0.1, y: 0.1 },
+      source: "confirmed",
+      mark: "contact",
+    });
+    expect(labelling.labels.get(11)?.source).toBe("interpolated");
   });
 });

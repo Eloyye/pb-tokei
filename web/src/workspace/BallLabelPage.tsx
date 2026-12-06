@@ -10,18 +10,27 @@ import {
 import {
   addLabelClip,
   type BallLabelSegment,
+  type BallLabels,
+  type BallMark,
   type BallProposal,
   type ComputeBackend,
   deleteLabelClip,
   getBallLabels,
   getBallProposals,
   getPlayerTracking,
+  type HardCase,
   isRetryable,
+  type LabelClipOut,
   type LabelPoint,
+  type LabelSource,
+  type LabelSplit,
   type MatchDetail,
   matchVideoUrl,
   type PlaySegment,
   putBallLabels,
+  setBallTestVideo,
+  setLabelClipTags,
+  type TestVideoState,
   trackPlayers,
   type TrackingSpanOut,
 } from "../api/client";
@@ -29,19 +38,28 @@ import {
   accept,
   addClip,
   advance,
+  type ClipRange,
   clearLabel,
   clipAt,
   clipFrames,
   deleteClip,
   type FrameLabel,
   fromServer,
+  isKeyframe,
+  type LabelClip,
   type Labelling,
   labelledCount,
+  MAX_CLIP_FRAMES,
   markAbsent,
   markOccluded,
+  type ModelView,
   nextUnlabelled,
   placePoint,
   syncPlan,
+  toggleMark,
+  toggleTag,
+  withFramesFrom,
+  withTags,
 } from "../lib/ballLabels";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
@@ -71,22 +89,75 @@ const STATE_LABELS: Record<FrameLabel["state"], string> = {
   absent: "Absent",
 };
 
+const SOURCE_LABELS: Record<LabelSource, string> = {
+  confirmed: "Confirmed",
+  changed: "Changed",
+  interpolated: "Filled",
+  bulk_accepted: "Accepted in bulk",
+};
+
+const MARK_LABELS: Record<BallMark, string> = { contact: "Contact", bounce: "Bounce" };
+
+/** The hard-case tag each digit key toggles, in key order. */
+const TAG_KEYS: [string, HardCase][] = [
+  ["1", "fast"],
+  ["2", "lob_top"],
+  ["3", "in_front_of_player"],
+  ["4", "serve"],
+  ["5", "net_dink"],
+];
+
+const TAG_LABELS: Record<HardCase, string> = {
+  fast: "Fast",
+  lob_top: "Lob top",
+  in_front_of_player: "In front of player",
+  serve: "Serve",
+  net_dink: "Net dink",
+};
+
 const KEYS: [string, string][] = [
   ["⇧I / ⇧O", "Clip start / end at the playhead"],
-  ["A", "Accept what's shown, next frame"],
-  ["Click", "Place the ball here (visible)"],
+  ["A", "Accept what's shown as a Keyframe, next frame"],
+  ["Click", "Place the ball here (visible Keyframe)"],
   ["O", "Occluded (keeps the point as an estimate), next"],
   ["X", "Absent, next"],
+  ["C / B", "Contact / bounce mark on this Keyframe"],
+  ...TAG_KEYS.map(([key, tag]): [string, string] => [key, `${TAG_LABELS[tag]} tag on this clip`]),
   ["Backspace", "Clear this frame's label"],
   ["N", "Next unlabelled frame in the clip"],
   ["← / →", "One frame back / forward"],
   ["⌘Z / ⇧⌘Z", "Undo / redo"],
 ];
 
+/** Frames either side of the playhead whose path is drawn. */
+const PATH_FRAMES = 30;
+
 const START_HINT = "Mark a Label Clip on a Main View Play Segment: ⇧I at its start, ⇧O at its end";
 const UNTRACKED_HINT =
   "Track the ball on this Play Segment first: Track ball on its row in Main View Play Segments";
 const POLL_MS = 1000;
+
+/** The test video flag as this Match's video sees it. */
+interface TestVideo {
+  state: TestVideoState;
+  /** A Match using the flagged video, when it is another video. */
+  match: string | null;
+}
+
+/** Each saved Label Clip's split, by `clipKey`: it comes from the server, which computes it. */
+type Splits = ReadonlyMap<string, LabelSplit>;
+
+function clipKey(clip: ClipRange): string {
+  return `${clip.start_frame}-${clip.end_frame}`;
+}
+
+function splitsOf(clips: LabelClipOut[]): Splits {
+  return new Map(clips.map((c) => [clipKey(c), c.split]));
+}
+
+function testVideoOf(out: BallLabels): TestVideo {
+  return { state: out.test_video, match: out.test_video_match };
+}
 
 function playSegment(segment: BallLabelSegment): PlaySegment {
   return { start_frame: segment.start_frame, end_frame: segment.end_frame, camera_view: "main" };
@@ -178,6 +249,8 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
       match={match}
       segments={overview.data.segments}
       initial={fromServer(overview.data)}
+      initialSplits={splitsOf(overview.data.clips)}
+      initialTestVideo={testVideoOf(overview.data)}
     />
   );
 }
@@ -185,10 +258,13 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
 /**
  * Saves each Labelling by sending the server what changed since the last one it took. The
  * baseline moves on with each request that lands, so a save cut short resumes where it stopped.
+ * Frames go in requests of at most `MAX_CLIP_FRAMES`. Each clip the server returns updates
+ * `setSplits`.
  */
 function useLabelSync(
   matchId: string,
   initial: Labelling,
+  setSplits: (update: (current: Splits) => Splits) => void,
 ): [SaveStatus, (next: Labelling) => void] {
   const [status, setStatus] = useState<SaveStatus>({ state: "saved" });
   const initialRef = useRef(initial);
@@ -197,6 +273,8 @@ function useLabelSync(
     let cancelled = false;
     const owner = {};
     let saved = initialRef.current;
+    const clipSaved = (out: LabelClipOut) =>
+      setSplits((current) => new Map(current).set(clipKey(out), out.split));
     const queue = createSaveQueue<Labelling>(
       async (next) => {
         const plan = syncPlan(saved, next);
@@ -205,11 +283,23 @@ function useLabelSync(
           saved = deleteClip(saved, start);
         }
         for (const clip of plan.addClips) {
-          await addLabelClip(matchId, clip);
+          clipSaved(await addLabelClip(matchId, clip));
           const added = addClip(saved, clip);
           if (typeof added !== "string") saved = added;
         }
-        if (plan.frames.length > 0) await putBallLabels(matchId, plan.frames);
+        for (const { start_frame, tags } of plan.clipTags) {
+          clipSaved(await setLabelClipTags(matchId, start_frame, tags));
+          saved = withTags(saved, start_frame, tags);
+        }
+        for (let i = 0; i < plan.frames.length; i += MAX_CLIP_FRAMES) {
+          const chunk = plan.frames.slice(i, i + MAX_CLIP_FRAMES);
+          await putBallLabels(matchId, chunk);
+          saved = withFramesFrom(
+            saved,
+            next,
+            chunk.map((f) => f.frame),
+          );
+        }
         saved = next;
       },
       {
@@ -227,7 +317,7 @@ function useLabelSync(
       if (queue.status().state !== "saved") reportSaveStatus(owner, { state: "saving" });
       void queue.settled().then(() => reportSaveStatus(owner, null));
     };
-  }, [matchId]);
+  }, [matchId, setSplits]);
   return [status, (next) => queueRef.current?.push(next)];
 }
 
@@ -235,16 +325,25 @@ function BallLabeller({
   match,
   segments,
   initial,
+  initialSplits,
+  initialTestVideo,
 }: {
   match: MatchDetail;
   segments: BallLabelSegment[];
   initial: Labelling;
+  initialSplits: Splits;
+  initialTestVideo: TestVideo;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [state, controls] = usePlayer(videoRef, match.video_frames);
   const { frame, speed } = state;
   const [history, setHistory] = useState<History<Labelling>>(() => startHistory(initial));
-  const [saveStatus, save] = useLabelSync(match.id, initial);
+  const [splits, setSplits] = useState<Splits>(initialSplits);
+  const [testVideo, setTestVideo] = useState<TestVideo>(initialTestVideo);
+  const [testBusy, setTestBusy] = useState(false);
+  const [saveStatus, save] = useLabelSync(match.id, initial, setSplits);
+  /** On the test video the model is never shown, and no Play Segment needs ball tracking. */
+  const isTest = testVideo.state === "this";
   const [pendingStart, setPendingStart] = useState<number | null>(null);
   const [message, setMessage] = useState(START_HINT);
   const [gotoOpen, setGotoOpen] = useState(false);
@@ -259,6 +358,7 @@ function BallLabeller({
     ballTracking.spans?.find((span) => sameSegment(span, playSegment(s)));
   /** The live ball tracking status once it loads, before that the overview's. */
   const ballTracked = (s: BallLabelSegment) => ballSpan(s)?.tracked ?? s.ball_tracked;
+  const labellable = (s: BallLabelSegment) => isTest || ballTracked(s);
   const trackBall = (s: BallLabelSegment) => {
     const segment = playSegment(s);
     if (computeBackend === "cloud") {
@@ -275,16 +375,21 @@ function BallLabeller({
   const clip = clipAt(labelling, frame);
   const proposals = useQuery({
     queryKey: ["ball-proposals", match.id, clip?.start_frame, clip?.end_frame],
-    queryFn: clip
-      ? ({ signal }) => getBallProposals(match.id, clip.start_frame, clip.end_frame, signal)
-      : skipToken,
+    queryFn:
+      clip && !isTest
+        ? ({ signal }) => getBallProposals(match.id, clip.start_frame, clip.end_frame, signal)
+        : skipToken,
     staleTime: Infinity,
   });
-  // Undefined while the clip's proposals load; null where the model found no ball.
-  const proposal: BallProposal | null | undefined =
-    clip && proposals.data
-      ? (proposals.data.proposals[frame - clip.start_frame] ?? null)
-      : undefined;
+  // Undefined while the clip's proposals load; null where the model found no ball, and always
+  // on the test video.
+  const proposal: BallProposal | null | undefined = !clip
+    ? undefined
+    : isTest
+      ? null
+      : proposals.data
+        ? (proposals.data.proposals[frame - clip.start_frame] ?? null)
+        : undefined;
   const label = labelling.labels.get(frame);
   const segment = segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
 
@@ -304,7 +409,7 @@ function BallLabeller({
 
   /** Runs a label edit on the playhead frame, or says why it can't. */
   const labelFrame = (
-    change: (current: Labelling, proposal: BallProposal | null) => Labelling,
+    change: (current: Labelling, model: ModelView) => Labelling,
     moveOn: boolean,
   ) => {
     if (!clip) return setMessage(START_HINT);
@@ -313,14 +418,53 @@ function BallLabeller({
         proposals.isError ? proposals.error.message : "Loading the ball model's proposals…",
       );
     }
-    const labelled = edit((current) => change(current, proposal)).labels.get(frame);
+    const model: ModelView = { consulted: !isTest, proposal };
+    const labelled = edit((current) => change(current, model)).labels.get(frame);
     setMessage(`Frame ${frame}: ${labelled ? labelText(labelled) : "unlabelled"}`);
     if (moveOn) goTo(advance(clip, frame));
   };
 
+  const markFrame = (mark: BallMark) => {
+    if (!clip) return setMessage(START_HINT);
+    const result = toggleMark(labelling, frame, mark);
+    if (typeof result === "string") return setMessage(result);
+    record(commit(history, result));
+    const on = result.labels.get(frame)?.mark === mark;
+    setMessage(`Frame ${frame}: ${MARK_LABELS[mark].toLowerCase()} mark ${on ? "on" : "off"}`);
+  };
+
+  const tagClip = (tag: HardCase) => {
+    if (!clip) return setMessage(START_HINT);
+    record(commit(history, toggleTag(labelling, clip, tag)));
+    const on = !clip.tags.includes(tag);
+    setMessage(
+      `Label Clip ${clip.start_frame}–${clip.end_frame}: ${TAG_LABELS[tag]} tag ${on ? "on" : "off"}`,
+    );
+  };
+
+  const changeTestVideo = (test: boolean) => {
+    setTestBusy(true);
+    setBallTestVideo(match.id, test).then(
+      (out) => {
+        setTestVideo(testVideoOf(out));
+        setSplits(splitsOf(out.clips));
+        setTestBusy(false);
+        setMessage(
+          test
+            ? "This video is the test video: proposals are hidden and its Label Clips are the test set"
+            : "This video is no longer the test video",
+        );
+      },
+      (cause: unknown) => {
+        setTestBusy(false);
+        setMessage(cause instanceof Error ? cause.message : "Could not change the test video");
+      },
+    );
+  };
+
   const markStart = () => {
     if (!segment) return setMessage("The playhead is not on a Main View Play Segment");
-    if (!ballTracked(segment)) return setMessage(UNTRACKED_HINT);
+    if (!labellable(segment)) return setMessage(UNTRACKED_HINT);
     setPendingStart(frame);
     setMessage(`Label Clip starts at frame ${frame}: ⇧O at its end`);
   };
@@ -334,7 +478,7 @@ function BallLabeller({
       (s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame,
     );
     if (!inside) return setMessage("A Label Clip must lie inside one Main View Play Segment");
-    if (!ballTracked(inside)) return setMessage(UNTRACKED_HINT);
+    if (!labellable(inside)) return setMessage(UNTRACKED_HINT);
     const added = addClip(labelling, range);
     if (typeof added === "string") return setMessage(added);
     record(commit(history, added));
@@ -386,6 +530,17 @@ function BallLabeller({
             if (next === null) return setMessage("Every frame in this Label Clip is labelled");
             return goTo(next);
           }
+          case "c":
+          case "b":
+            event.preventDefault();
+            if (!event.repeat) markFrame(key === "c" ? "contact" : "bounce");
+            return;
+        }
+        const tag = TAG_KEYS.find(([tagKey]) => tagKey === key)?.[1];
+        if (tag) {
+          event.preventDefault();
+          if (!event.repeat) tagClip(tag);
+          return;
         }
       }
     }
@@ -432,7 +587,8 @@ function BallLabeller({
               videoRef={videoRef}
               proposal={clip ? (proposal ?? null) : null}
               label={label ?? null}
-              onPlace={(point) => labelFrame((l, p) => placePoint(l, frame, point, p), false)}
+              path={clip ? pathAround(labelling, clip, frame) : []}
+              onPlace={(point) => labelFrame((l, m) => placePoint(l, frame, point, m), false)}
             />
           }
         />
@@ -447,11 +603,17 @@ function BallLabeller({
               <h3 id="ball-frame-heading">Frame {frame.toLocaleString("en-US")}</h3>
               <dl className="ball-frame-facts">
                 <dt>Proposal</dt>
-                <dd>{proposalText(clip !== undefined, proposal)}</dd>
+                <dd>
+                  {isTest && clip
+                    ? "Hidden on the test video"
+                    : proposalText(clip !== undefined, proposal)}
+                </dd>
                 <dt>Label</dt>
                 <dd>{label ? labelText(label) : clip ? "Unlabelled" : "Not in a Label Clip"}</dd>
                 <dt>Source</dt>
-                <dd>{label ? (label.source === "confirmed" ? "Confirmed" : "Changed") : "—"}</dd>
+                <dd>{label ? SOURCE_LABELS[label.source] : "—"}</dd>
+                <dt>Mark</dt>
+                <dd>{label?.mark ? MARK_LABELS[label.mark] : "—"}</dd>
               </dl>
               {pendingStart !== null && (
                 <p className="ball-pending">Clip start at {pendingStart}: ⇧O at its end</p>
@@ -466,6 +628,7 @@ function BallLabeller({
                   {labelling.clips.map((c) => {
                     const done = labelledCount(labelling, c);
                     const total = clipFrames(c);
+                    const split = splits.get(clipKey(c));
                     return (
                       <li key={c.start_frame} className={c === clip ? "current" : undefined}>
                         <button
@@ -480,6 +643,12 @@ function BallLabeller({
                             {done}/{total}
                           </span>
                           {done === total && <span className="ball-finished">✓ finished</span>}
+                          {split && <span className="ball-split">{split}</span>}
+                          {c.tags.length > 0 && (
+                            <span className="ball-tags">
+                              {c.tags.map((t) => TAG_LABELS[t]).join(", ")}
+                            </span>
+                          )}
                         </button>
                         <button
                           type="button"
@@ -499,6 +668,23 @@ function BallLabeller({
                 </ul>
               )}
             </section>
+            <section aria-labelledby="ball-test-heading">
+              <h3 id="ball-test-heading">Test set</h3>
+              <label className="ball-test-video">
+                <input
+                  type="checkbox"
+                  checked={isTest}
+                  disabled={testBusy || testVideo.state === "other"}
+                  onChange={(event) => changeTestVideo(event.currentTarget.checked)}
+                />
+                Test video
+              </label>
+              <p className="ball-hint">
+                {testVideo.state === "other"
+                  ? `Test video is ${testVideo.match ?? "another video"}`
+                  : "Proposals are hidden here, and this video's Label Clips are the test set."}
+              </p>
+            </section>
             <section aria-labelledby="ball-segments-heading">
               <h3 id="ball-segments-heading">Main View Play Segments</h3>
               {segments.length === 0 ? (
@@ -508,6 +694,7 @@ function BallLabeller({
                   {segments.map((s) => {
                     const span = ballSpan(s);
                     const tracked = ballTracked(s);
+                    // On the test video ball tracking is never needed, so it isn't offered.
                     const trackLabel = `Track ball${ON_BACKEND[computeBackend]}`;
                     return (
                       <li key={s.start_frame} className={s === segment ? "current" : undefined}>
@@ -526,7 +713,7 @@ function BallLabeller({
                             {tracked ? "Ball tracked" : untrackedStatus(span)}
                           </span>
                         </button>
-                        {!tracked && (!span || untracked(span)) && (
+                        {!tracked && !isTest && (!span || untracked(span)) && (
                           <button
                             type="button"
                             className="button"
@@ -595,6 +782,36 @@ function labelText(label: FrameLabel): string {
     : STATE_LABELS[label.state];
 }
 
+/** A labelled frame on the drawn path. */
+interface PathPoint {
+  frame: number;
+  point: LabelPoint;
+  keyframe: boolean;
+  mark: BallMark | null;
+}
+
+/**
+ * The clip's labelled points within `PATH_FRAMES` of the playhead, in runs of consecutive frames:
+ * an absent or unlabelled frame breaks the path.
+ */
+function pathAround(labelling: Labelling, clip: LabelClip, frame: number): PathPoint[][] {
+  const runs: PathPoint[][] = [];
+  let run: PathPoint[] = [];
+  const first = Math.max(clip.start_frame, frame - PATH_FRAMES);
+  const last = Math.min(clip.end_frame, frame + PATH_FRAMES);
+  for (let f = first; f <= last; f++) {
+    const label = labelling.labels.get(f);
+    if (label?.point && label.state !== "absent") {
+      run.push({ frame: f, point: label.point, keyframe: isKeyframe(label), mark: label.mark });
+    } else if (run.length > 0) {
+      runs.push(run);
+      run = [];
+    }
+  }
+  if (run.length > 0) runs.push(run);
+  return runs;
+}
+
 function at(point: LabelPoint) {
   return { left: `${point.x * 100}%`, top: `${point.y * 100}%` };
 }
@@ -605,21 +822,27 @@ function pointText(point: LabelPoint): string {
 
 /**
  * The ball over the Monitor: the model's proposal as a hollow ring and the frame's label as a
- * solid marker coloured by state (an occluded estimate is dashed). A click places the ball.
+ * solid marker coloured by state (an occluded estimate is dashed, a filled frame a small dotted
+ * ring). The clip's path near the playhead is drawn as a line with solid dots at Keyframes and
+ * hollow ones at filled frames; marked Keyframes are tagged C or B. A click places the ball.
  */
 function BallOverlay({
   videoRef,
   proposal,
   label,
+  path,
   onPlace,
 }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   proposal: BallProposal | null;
   label: FrameLabel | null;
+  path: PathPoint[][];
   onPlace: (point: LabelPoint) => void;
 }) {
   const rect = usePictureRect(videoRef);
   if (!rect) return null;
+  const px = (point: LabelPoint) => ({ x: point.x * rect.width, y: point.y * rect.height });
+  const filled = label?.source === "interpolated";
   return (
     <div
       className="ball-label-layer"
@@ -632,14 +855,48 @@ function BallOverlay({
         });
       }}
     >
+      {path.length > 0 && (
+        <svg
+          className="ball-path"
+          width={rect.width}
+          height={rect.height}
+          viewBox={`0 0 ${rect.width} ${rect.height}`}
+          aria-hidden="true"
+        >
+          {path.map((run) => (
+            <polyline
+              key={run[0]?.frame}
+              points={run.map((p) => `${px(p.point).x},${px(p.point).y}`).join(" ")}
+            />
+          ))}
+          {path.flat().map((p) => {
+            const { x, y } = px(p.point);
+            return (
+              <g key={p.frame}>
+                <circle
+                  className={p.keyframe ? "keyframe" : "filled"}
+                  cx={x}
+                  cy={y}
+                  r={p.keyframe ? 2.5 : 2}
+                />
+                {p.mark && (
+                  <text x={x + 6} y={y - 6}>
+                    {p.mark === "contact" ? "C" : "B"}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      )}
       {proposal && (
         <span className="ball-proposal" style={at(proposal.point)} title="Ball model proposal" />
       )}
       {label?.point && (
         <span
-          className={`ball-marker ${label.state}`}
+          className={`ball-marker ${filled ? "filled" : label.state}`}
           style={at(label.point)}
-          title={labelText(label)}
+          title={`${labelText(label)}${filled ? " (filled)" : ""}`}
         />
       )}
       {label?.state === "absent" && <output className="ball-absent">NO BALL</output>}
