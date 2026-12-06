@@ -2124,7 +2124,9 @@ export interface components {
      * @description How a label was made. A Keyframe (placed by hand) is `confirmed` when it is the model's
      *     proposal unchanged: visible at the proposed point, or absent where the model found nothing.
      *     Any other Keyframe is `changed`. `interpolated` labels are filled in between Keyframes, and
-     *     `bulk_accepted` ones are proposals accepted in bulk; neither is a Keyframe.
+     *     `bulk_accepted` ones are proposals accepted in bulk; neither is a Keyframe. Nothing writes
+     *     `bulk_accepted` yet: the review issue that follows #292 will. It is in schema v2 now so that
+     *     feature needs no `labels` rebuild.
      * @enum {string}
      */
     LabelSource: "confirmed" | "changed" | "interpolated" | "bulk_accepted";
