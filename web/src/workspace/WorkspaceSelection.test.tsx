@@ -15,9 +15,11 @@ import type {
   PlayerTrackingFramesOut,
   PlayerTrackingOut,
   PlaySegment,
+  ReorderTrackingIn,
   Shot,
   ShotPosition,
   TeamEnd,
+  TrackCameraMotionIn,
   TrackPlayersIn,
 } from "../api/client";
 import { unproject } from "../lib/calibrations";
@@ -50,7 +52,11 @@ const apiMocks = vi.hoisted(() => ({
   markMatchReviewed: vi.fn<(id: string, games: Game[], rallyLog: string | null) => Promise<void>>(),
   replaceGames: vi.fn<(id: string, games: Game[]) => Promise<Game[]>>(),
   getCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
-  trackCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
+  trackCameraMotion:
+    vi.fn<(id: string, body?: Partial<TrackCameraMotionIn>) => Promise<CameraMotionOut>>(),
+  cancelCameraMotion: vi.fn<(id: string, itemId: string) => Promise<CameraMotionOut>>(),
+  reorderCameraMotion:
+    vi.fn<(id: string, itemId: string, order: ReorderTrackingIn) => Promise<CameraMotionOut>>(),
   getCameraMotionFrames: vi.fn<() => Promise<CameraMotionFramesOut>>(),
   getPlayerTracking: vi.fn<() => Promise<PlayerTrackingOut>>(),
   getPlayerTrackingFrames: vi.fn<() => Promise<PlayerTrackingFramesOut>>(),
@@ -83,6 +89,8 @@ vi.mock("../api/client", async (importOriginal) => {
     replaceGames: apiMocks.replaceGames,
     getCameraMotion: apiMocks.getCameraMotion,
     trackCameraMotion: apiMocks.trackCameraMotion,
+    cancelCameraMotion: apiMocks.cancelCameraMotion,
+    reorderCameraMotion: apiMocks.reorderCameraMotion,
     getCameraMotionFrames: apiMocks.getCameraMotionFrames,
     getPlayerTracking: apiMocks.getPlayerTracking,
     getPlayerTrackingFrames: apiMocks.getPlayerTrackingFrames,
@@ -315,14 +323,18 @@ beforeEach(() => {
   apiMocks.getTeamEnds.mockResolvedValue([]);
   const motion: CameraMotionOut = {
     status: "ready",
+    progress: 100,
     total_spans: 1,
     tracked_spans: 1,
     unmapped_ranges: [],
     spans: [],
+    queue: [],
     error: null,
   };
   apiMocks.getCameraMotion.mockResolvedValue(motion);
   apiMocks.trackCameraMotion.mockResolvedValue(motion);
+  apiMocks.cancelCameraMotion.mockResolvedValue(motion);
+  apiMocks.reorderCameraMotion.mockResolvedValue(motion);
   apiMocks.getCameraMotionFrames.mockResolvedValue({
     start_frame: 0,
     end_frame: 0,
@@ -713,10 +725,12 @@ describe("Court Player Tracking banner", () => {
     apiMocks.getPlayerTracking.mockResolvedValue(nextUp);
     apiMocks.getCameraMotion.mockResolvedValue({
       status: "idle",
+      progress: 0,
       total_spans: 1,
       tracked_spans: 0,
       unmapped_ranges: [],
       spans: [],
+      queue: [],
       error: null,
     });
     const frames = liveTrackingFrames();
@@ -1710,6 +1724,7 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
     apiMocks.getCalibrations.mockResolvedValue([mappedCalibration(CONTACT_MATRIX, "sideline")]);
     apiMocks.getCameraMotion.mockResolvedValue({
       status: "ready",
+      progress: 100,
       total_spans: 1,
       tracked_spans: 1,
       unmapped_ranges: [],
@@ -1718,14 +1733,18 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
           start_frame: 0,
           end_frame: 600,
           camera_view: "sideline",
-          calibration_effective_from: 0,
-          calibration_reference_frame: 0,
+          calibrated: true,
           tracked: true,
+          status: "done",
+          item_id: null,
+          cancelling: false,
+          error: null,
           mapped_frames: 601,
           unmapped_frames: 0,
           unmapped_ranges: [],
         },
       ],
+      queue: [],
       error: null,
     });
     apiMocks.getCameraMotionFrames.mockResolvedValue({
@@ -1808,6 +1827,7 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
     apiMocks.getCalibrations.mockResolvedValue([mappedCalibration(CONTACT_MATRIX, "main")]);
     apiMocks.getCameraMotion.mockResolvedValue({
       status: "ready",
+      progress: 100,
       total_spans: 1,
       tracked_spans: 1,
       unmapped_ranges: [{ start_frame: 120, end_frame: 120, camera_view: "main" }],
@@ -1816,14 +1836,18 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
           start_frame: 0,
           end_frame: 600,
           camera_view: "main",
-          calibration_effective_from: 0,
-          calibration_reference_frame: 0,
+          calibrated: true,
           tracked: true,
+          status: "done",
+          item_id: null,
+          cancelling: false,
+          error: null,
           mapped_frames: 600,
           unmapped_frames: 1,
           unmapped_ranges: [{ start_frame: 120, end_frame: 120, camera_view: "main" }],
         },
       ],
+      queue: [],
       error: null,
     });
     apiMocks.getCameraMotionFrames.mockReturnValueOnce(pendingFrames);
@@ -1898,10 +1922,12 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
     apiMocks.getCalibrations.mockResolvedValue([]);
     apiMocks.getCameraMotion.mockResolvedValue({
       status: "ready",
+      progress: 0,
       total_spans: 0,
       tracked_spans: 0,
       unmapped_ranges: [],
       spans: [],
+      queue: [],
       error: null,
     });
     const noCal = renderWorkspace("annotate");

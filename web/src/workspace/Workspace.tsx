@@ -437,6 +437,7 @@ export function Workspace({
     calibrations,
     frame,
     calibrating,
+    calibrating && calibrateTab === "landmarks",
   );
   const playerTracking = usePlayerTracking(
     match.id,
@@ -1608,6 +1609,7 @@ export function Workspace({
           />
           {calibrating ? (
             <CalibrationPanel
+              matchId={match.id}
               focused={focused === "calibration"}
               frame={frame}
               segment={segment}
@@ -1615,6 +1617,8 @@ export function Workspace({
               calibrations={calibrations}
               fits={recordingState.fits}
               motion={cameraMotion.motion}
+              motionBusy={cameraMotion.queueBusy}
+              motionError={cameraMotion.queueError}
               unmappedRange={unmappedHere}
               selected={selected}
               onSelect={select}
@@ -1641,7 +1645,9 @@ export function Workspace({
               }}
               onConfirmLandmark={confirmOne}
               onConfirmAll={confirmAllHere}
-              onRetrack={cameraMotion.retrack}
+              onCancelMotion={cameraMotion.cancelMotion}
+              onReorderMotion={cameraMotion.reorderMotion}
+              onRetryMotion={cameraMotion.retryMotion}
               activeTab={calibrateTab}
               onTabChange={setCalibrateTab}
               trackingBanner={calibrateTab === "ball" ? ballBanner : trackingBanner}

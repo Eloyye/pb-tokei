@@ -2371,7 +2371,7 @@ fieldset.transport-group {
   border-color: var(--media-text);
 }
 
-.players-panel .players-badges {
+.cal-view .players-badges {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -2401,7 +2401,7 @@ fieldset.transport-group {
   margin-top: 0.375rem;
 }
 
-.players-status .players-spans {
+.cal-view .players-spans {
   gap: 0.25rem;
   margin-top: 0.375rem;
 }
@@ -2482,6 +2482,11 @@ fieldset.transport-group {
 
 .players-spans .span-status.pending {
   color: var(--faint);
+}
+
+.players-spans .span-status.flagged,
+.players-spans .span-status.error {
+  color: var(--warn);
 }
 
 .players-swap-bar {
@@ -2927,6 +2932,19 @@ fieldset.transport-group {
   justify-self: start;
   color: var(--text);
   font-size: 0.6875rem;
+}
+
+.cal-motion .motion-unmapped {
+  margin-top: 0.5rem;
+  padding-top: 0.375rem;
+  border-top: 1px solid var(--line);
+}
+
+.cal-motion .motion-unmapped h4 {
+  margin: 0 0 0.25rem;
+  color: var(--dim);
+  font-size: 0.6875rem;
+  font-weight: 600;
 }
 
 .unmapped-banner,

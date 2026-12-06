@@ -447,9 +447,49 @@ export interface paths {
     put?: never;
     /**
      * Track Camera Motion
-     * @description Tracks and caches Camera Motion for any uncached Calibration spans of the Match.
+     * @description Queues Camera Motion tracking for the listed Play Segments or all calibrated ones.
      */
     post: operations["trackCameraMotion"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/camera-motion/{item_id}/cancel": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel Camera Motion
+     * @description Cancels one waiting or running Camera Motion queue item.
+     */
+    post: operations["cancelCameraMotion"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/camera-motion/{item_id}/reorder": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reorder Camera Motion
+     * @description Moves one waiting Camera Motion item relative to the server-wide queue.
+     */
+    post: operations["reorderCameraMotion"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1193,12 +1233,41 @@ export interface components {
       unmapped: boolean[];
     };
     /**
+     * CameraMotionItemOut
+     * @description One active or waiting item in the server-wide Camera Motion queue.
+     */
+    CameraMotionItemOut: {
+      camera_view: components["schemas"]["CameraView"];
+      /** End Frame */
+      end_frame: number;
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string;
+      /**
+       * Match Id
+       * Format: uuid
+       */
+      match_id: string;
+      /** Start Frame */
+      start_frame: number;
+      status: components["schemas"]["TrackingItemState"];
+    };
+    /**
      * CameraMotionOut
-     * @description Camera Motion tracking status and unmapped ranges across a Match.
+     * @description Camera Motion tracking status, progress %, per-segment summaries, and queue.
      */
     CameraMotionOut: {
       /** Error */
       error: string | null;
+      /**
+       * Progress
+       * @description Percent of frames processed for this Match's running item, or percent of its Play Segments tracked when it has no running item.
+       */
+      progress: number;
+      /** Queue */
+      queue: components["schemas"]["CameraMotionItemOut"][];
       /** Spans */
       spans: components["schemas"]["CameraMotionSpanOut"][];
       status: components["schemas"]["CameraMotionStatus"];
@@ -1211,20 +1280,26 @@ export interface components {
     };
     /**
      * CameraMotionSpanOut
-     * @description Tracking summary for one Calibration span inside a Play Segment.
+     * @description Camera Motion tracking status and registration summary for one Play Segment.
      */
     CameraMotionSpanOut: {
-      /** Calibration Effective From */
-      calibration_effective_from: number;
-      /** Calibration Reference Frame */
-      calibration_reference_frame: number;
+      /** Calibrated */
+      calibrated: boolean;
       camera_view: components["schemas"]["CameraView"];
+      /** Cancelling */
+      cancelling: boolean;
       /** End Frame */
       end_frame: number;
+      /** Error */
+      error: string | null;
+      /** Item Id */
+      item_id: string | null;
       /** Mapped Frames */
       mapped_frames: number;
       /** Start Frame */
       start_frame: number;
+      /** Status */
+      status: components["schemas"]["TrackingItemState"] | "pending";
       /** Tracked */
       tracked: boolean;
       /** Unmapped Frames */
@@ -2696,8 +2771,8 @@ export interface components {
     RefereeCall: "point" | "second_server" | "side_out";
     /**
      * ReorderTrackingIn
-     * @description Places a waiting item before or after another waiting item of the same Compute Backend,
-     *     or at the front of that backend's waiting items.
+     * @description Places a waiting item before or after another waiting item, or at the front of the
+     *     waiting queue.
      */
     ReorderTrackingIn: {
       /**
@@ -3144,6 +3219,21 @@ export interface components {
       /** Dry Run */
       dry_run: boolean;
       tournament: components["schemas"]["Tournament"];
+    };
+    /**
+     * TrackCameraMotionIn
+     * @description Enqueues Camera Motion tracking for the listed Play Segments, or all calibrated ones.
+     */
+    TrackCameraMotionIn: {
+      /** Priority Frame */
+      priority_frame?: number | null;
+      /** Segments */
+      segments?: components["schemas"]["TrackingSegment"][] | null;
+      /**
+       * Wait
+       * @default false
+       */
+      wait: boolean;
     };
     /**
      * TrackPlayersIn
@@ -4393,7 +4483,79 @@ export interface operations {
       };
       cookie?: never;
     };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["TrackCameraMotionIn"] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CameraMotionOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  cancelCameraMotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        item_id: string;
+      };
+      cookie?: never;
+    };
     requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CameraMotionOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  reorderCameraMotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReorderTrackingIn"];
+      };
+    };
     responses: {
       /** @description Successful Response */
       200: {

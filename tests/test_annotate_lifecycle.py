@@ -17,17 +17,27 @@ from collections.abc import Sequence
 from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from test_calibration import MAIN
 
+from pb_tokei import camera_motion as camera_motion_mod
 from pb_tokei.annotate import players as players_mod
 from pb_tokei.annotate.app import create_app
-from pb_tokei.camera_motion import CameraMotion, TrackingCancelledError
+from pb_tokei.camera_motion import CalibrationSpan, SpanMotion, TrackingCancelledError
 from pb_tokei.cli import build_parser
 from pb_tokei.footage import DEFAULT_FOOTAGE_DIR, CommandCancelledError
 from pb_tokei.player_vision import DeviceKind, RawDetection
 from pb_tokei.process import LineCallback, stream_subprocess
-from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog, SourceVideo
+from pb_tokei.rally_log import (
+    Calibration,
+    CameraView,
+    MatchId,
+    PlaySegment,
+    RallyLog,
+    SourceVideo,
+)
 from pb_tokei.roster import parse_roster, set_up_match
 
 LOCAL = "http://127.0.0.1"
@@ -222,125 +232,147 @@ def test_list_jobs_reports_running_and_queued_across_all_services(
         player_backend_factory=lambda _pref: _FakeBackend(),
     )
 
-    motion_lock = threading.Lock()
-    motion_active_count = 0
+    motion_started = threading.Event()
     motion_release = threading.Event()
+
+    def fake_track_span(
+        _video: Path,
+        span: CalibrationSpan,
+        _base: object,
+        *,
+        cancel: threading.Event | None = None,
+        on_progress: object = None,
+    ) -> SpanMotion:
+        motion_started.set()
+        while not motion_release.is_set():
+            if cancel is not None and cancel.is_set():
+                raise TrackingCancelledError("cancelled")
+            time.sleep(0.01)
+        n = span.frame_count
+        return SpanMotion(
+            start_frame=span.start_frame,
+            end_frame=span.end_frame,
+            camera_view=span.camera_view,
+            calibration_effective_from=span.calibration.effective_from_frame,
+            calibration_reference_frame=span.calibration.reference_frame,
+            mapped=np.ones(n, dtype=bool),
+            matrices=np.tile(np.eye(3, dtype=np.float64), (n, 1, 1)),
+            line_error_ft=np.zeros(n, dtype=np.float32),
+        )
+
+    monkeypatch.setattr(camera_motion_mod, "track_span", fake_track_span)
 
     with TestClient(app, base_url=LOCAL) as client:
         current = app.state.rally_logs.current
         assert current is not None
 
-        def fake_load_cached(
-            *_args: object, **_kwargs: object
-        ) -> tuple[CameraMotion, list[object]]:
-            return CameraMotion(()), [object()]
+        try:
+            r1 = client.post(
+                f"/api/matches/{m1}/footage/fetch",
+                json={"url": URL_A},
+                headers={"Origin": LOCAL},
+            )
+            assert r1.status_code == 200
+            assert footage_started.wait(timeout=5.0)
+            r2 = client.post(
+                f"/api/matches/{m2}/footage/fetch",
+                json={"url": URL_B},
+                headers={"Origin": LOCAL},
+            )
+            assert r2.status_code == 200
 
-        def fake_track_match(
-            *_args: object, cancel: threading.Event | None = None, **_kwargs: object
-        ) -> None:
-            nonlocal motion_active_count
-            with motion_lock:
-                motion_active_count += 1
-            while not motion_release.is_set():
-                if cancel is not None and cancel.is_set():
-                    raise TrackingCancelledError("cancelled")
-                time.sleep(0.01)
+            cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+            m_seg1 = PlaySegment(0, 20, CameraView.MAIN)
+            m_seg2 = PlaySegment(25, 45, CameraView.MAIN)
+            m_seg3 = PlaySegment(50, 70, CameraView.MAIN)
+            motion_events = current.motion.enqueue(m1, video_path, [m_seg1], [cal])
+            assert motion_started.wait(timeout=5.0)
+            motion_events.extend(current.motion.enqueue(m2, video_path, [m_seg2], [cal]))
+            motion_events.extend(current.motion.enqueue(m3, video_path, [m_seg3], [cal]))
 
-        monkeypatch.setattr(current.motion.cache, "load_cached", fake_load_cached)
-        monkeypatch.setattr(current.motion.cache, "track_match", fake_track_match)
+            seg1 = PlaySegment(0, 30, CameraView.MAIN)
+            seg2 = PlaySegment(40, 70, CameraView.MAIN)
+            player_events = current.players.enqueue(
+                m1, video_path, None, [seg1, seg2], device="cpu"
+            )
+            assert player_started.wait(timeout=5.0)
 
-        # 1. Footage: 1 running (downloading), 1 queued.
-        r1 = client.post(
-            f"/api/matches/{m1}/footage/fetch",
-            json={"url": URL_A},
-            headers={"Origin": LOCAL},
-        )
-        assert r1.status_code == 200
-        assert footage_started.wait(timeout=5.0)
-        r2 = client.post(
-            f"/api/matches/{m2}/footage/fetch",
-            json={"url": URL_B},
-            headers={"Origin": LOCAL},
-        )
-        assert r2.status_code == 200
+            resp = client.get("/api/jobs")
+            assert resp.status_code == 200
+            assert resp.headers["cache-control"] == "no-store"
+            jobs = resp.json()
 
-        # 2. Camera motion: 2 running (MAX_CONCURRENT_JOBS=2), 1 queued.
-        current.motion.trigger(m1, video_path, (), ())
-        current.motion.trigger(m2, video_path, (), ())
-        current.motion.trigger(m3, video_path, (), ())
-        _wait_until(
-            lambda: (
-                motion_active_count == 2
-                and len(current.motion.active_jobs()) == 3
-                and sum(1 for job in current.motion.active_jobs() if job.state == "running") == 2
-            ),
-            message="2 running and 1 queued camera motion jobs",
-        )
+            footage_jobs = [j for j in jobs if j["kind"] == "footage"]
+            assert footage_jobs == [
+                {
+                    "kind": "footage",
+                    "match_id": str(m1),
+                    "label": "Downloading footage",
+                    "state": "running",
+                },
+                {
+                    "kind": "footage",
+                    "match_id": str(m2),
+                    "label": "Download footage",
+                    "state": "queued",
+                },
+            ]
 
-        # 3. Player tracking: 1 running, 1 queued.
-        seg1 = PlaySegment(0, 30, CameraView.MAIN)
-        seg2 = PlaySegment(40, 70, CameraView.MAIN)
-        player_events = current.players.enqueue(m1, video_path, None, [seg1, seg2], device="cpu")
-        assert player_started.wait(timeout=5.0)
+            motion_jobs = [j for j in jobs if j["kind"] == "camera_motion"]
+            assert motion_jobs == [
+                {
+                    "kind": "camera_motion",
+                    "match_id": str(m1),
+                    "label": "Camera motion (0-20)",
+                    "state": "running",
+                },
+                {
+                    "kind": "camera_motion",
+                    "match_id": str(m2),
+                    "label": "Camera motion (25-45)",
+                    "state": "queued",
+                },
+                {
+                    "kind": "camera_motion",
+                    "match_id": str(m3),
+                    "label": "Camera motion (50-70)",
+                    "state": "queued",
+                },
+            ]
 
-        resp = client.get("/api/jobs")
-        assert resp.status_code == 200
-        assert resp.headers["cache-control"] == "no-store"
-        jobs = resp.json()
+            player_jobs = [j for j in jobs if j["kind"] == "player_tracking"]
+            assert player_jobs == [
+                {
+                    "kind": "player_tracking",
+                    "match_id": str(m1),
+                    "label": "Player tracking (0-30)",
+                    "state": "running",
+                },
+                {
+                    "kind": "player_tracking",
+                    "match_id": str(m1),
+                    "label": "Player tracking (40-70)",
+                    "state": "queued",
+                },
+            ]
 
-        footage_jobs = [j for j in jobs if j["kind"] == "footage"]
-        assert footage_jobs == [
-            {
-                "kind": "footage",
-                "match_id": str(m1),
-                "label": "Downloading footage",
-                "state": "running",
-            },
-            {
-                "kind": "footage",
-                "match_id": str(m2),
-                "label": "Download footage",
-                "state": "queued",
-            },
-        ]
+            client.post(f"/api/matches/{m2}/footage/cancel", headers={"Origin": LOCAL})
+            footage_release.set()
+            assert current.footage.wait_for(m1, timeout=5.0)
 
-        motion_jobs = [j for j in jobs if j["kind"] == "camera_motion"]
-        assert len(motion_jobs) == 3
-        assert {j["match_id"] for j in motion_jobs} == {str(m1), str(m2), str(m3)}
-        assert all(j["label"] == "Camera motion" for j in motion_jobs)
-        assert sorted(j["state"] for j in motion_jobs) == ["queued", "running", "running"]
+            motion_release.set()
+            for ev in motion_events:
+                assert ev.wait(timeout=5.0)
 
-        player_jobs = [j for j in jobs if j["kind"] == "player_tracking"]
-        assert player_jobs == [
-            {
-                "kind": "player_tracking",
-                "match_id": str(m1),
-                "label": "Player tracking (0-30)",
-                "state": "running",
-            },
-            {
-                "kind": "player_tracking",
-                "match_id": str(m1),
-                "label": "Player tracking (40-70)",
-                "state": "queued",
-            },
-        ]
+            player_release.set()
+            for ev in player_events:
+                assert ev.wait(timeout=5.0)
 
-        # Finish/cancel all jobs and confirm GET /api/jobs returns [].
-        client.post(f"/api/matches/{m2}/footage/cancel", headers={"Origin": LOCAL})
-        footage_release.set()
-        assert current.footage.wait_for(m1, timeout=5.0)
-
-        motion_release.set()
-        _wait_until(
-            lambda: not current.motion.active_jobs(), message="camera motion jobs to finish"
-        )
-
-        player_release.set()
-        for ev in player_events:
-            assert ev.wait(timeout=5.0)
-
-        assert client.get("/api/jobs").json() == []
+            assert client.get("/api/jobs").json() == []
+        finally:
+            footage_release.set()
+            motion_release.set()
+            player_release.set()
 
 
 # --- pb-tokei annotate --exit-with-parent -----------------------------------------------
