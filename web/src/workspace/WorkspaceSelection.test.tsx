@@ -2101,8 +2101,10 @@ describe("Monitor Player box actions", () => {
   };
 
   function trackingAtStart(playerId: string | null): PlayerTrackingFramesOut {
-    const tracked = liveTrackingFrames().frames[0]!;
+    const tracking = liveTrackingFrames();
+    const tracked = tracking.frames[0]!;
     return {
+      ...tracking,
       start_frame: 0,
       end_frame: 0,
       frames: [
