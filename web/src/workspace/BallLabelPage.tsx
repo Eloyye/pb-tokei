@@ -1141,9 +1141,15 @@ interface TrailPoint {
   point: LabelPoint;
 }
 
+/** `ahead` marks frames after the playhead, drawn dimmed: the ball hasn't got there yet. */
+interface TrailRun {
+  ahead: boolean;
+  points: TrailPoint[];
+}
+
 interface ProposalTrail {
-  runs: TrailPoint[][];
-  suspects: TrailPoint[];
+  runs: TrailRun[];
+  suspects: (TrailPoint & { ahead: boolean })[];
 }
 
 function proposalTrailAround(
@@ -1151,26 +1157,28 @@ function proposalTrailAround(
   clip: LabelClip,
   frame: number,
 ): ProposalTrail {
-  const runs: TrailPoint[][] = [];
-  const suspects: TrailPoint[] = [];
-  let run: TrailPoint[] | null = null;
+  const runs: TrailRun[] = [];
+  const suspects: ProposalTrail["suspects"] = [];
+  let run: TrailRun | null = null;
   const first = Math.max(0, frame - clip.start_frame - PATH_FRAMES);
   const last = Math.min(proposals.length - 1, frame - clip.start_frame + PATH_FRAMES);
   for (let index = first; index <= last; index++) {
     const proposalFrame = clip.start_frame + index;
     const point = proposals[index]?.point;
+    const ahead = proposalFrame > frame;
     if (point) {
-      if (run === null) {
-        run = [];
+      if (run === null || run.ahead !== ahead) {
+        // A run split at the playhead repeats its last point so the line stays joined.
+        run = { ahead, points: run ? run.points.slice(-1) : [] };
         runs.push(run);
       }
-      run.push({ frame: proposalFrame, point });
+      run.points.push({ frame: proposalFrame, point });
     } else {
       run = null;
     }
     if (suspectIndices.has(index)) {
       const nearby = point ?? proposals[index - 1]?.point ?? proposals[index + 1]?.point;
-      if (nearby) suspects.push({ frame: proposalFrame, point: nearby });
+      if (nearby) suspects.push({ frame: proposalFrame, point: nearby, ahead });
     }
   }
   return { runs, suspects };
@@ -1188,8 +1196,9 @@ function pointText(point: LabelPoint): string {
  * The ball over the Monitor: the model's proposal as a hollow ring and the frame's label as a
  * solid marker coloured by state (an occluded estimate is dashed, a filled frame a small dotted
  * ring). The clip's path near the playhead is drawn as a line with solid dots at Keyframes and
- * hollow ones at filled frames; marked Keyframes are tagged C or B. A click places the ball.
- * While `magnify` is on, a 4× magnifier of the bare video follows the pointer, and while
+ * hollow ones at filled frames; marked Keyframes are tagged C or B. The model's trail and
+ * Suspect Frame diamonds after the playhead are dimmed. A click places the ball. While
+ * `magnify` is on, a 4× magnifier of the bare video follows the pointer, and while
  * `markersHidden` is on every marker is left off so nothing covers the ball.
  */
 function BallOverlay({
@@ -1237,9 +1246,9 @@ function BallOverlay({
         >
           {trail?.runs.map((run) => (
             <polyline
-              className="ball-proposal-path"
-              key={run[0]?.frame}
-              points={run.map(({ point }) => `${px(point).x},${px(point).y}`).join(" ")}
+              className={run.ahead ? "ball-proposal-path ahead" : "ball-proposal-path"}
+              key={`${run.ahead}-${run.points[0]?.frame}`}
+              points={run.points.map(({ point }) => `${px(point).x},${px(point).y}`).join(" ")}
             />
           ))}
           {path.map((run) => (
@@ -1270,7 +1279,7 @@ function BallOverlay({
             const { x, y } = px(p.point);
             return (
               <rect
-                className="ball-suspect-marker"
+                className={p.ahead ? "ball-suspect-marker ahead" : "ball-suspect-marker"}
                 key={p.frame}
                 x={x - 3}
                 y={y - 3}
