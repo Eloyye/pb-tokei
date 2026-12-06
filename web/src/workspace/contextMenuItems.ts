@@ -22,9 +22,9 @@ export type MenuCommand =
   | { kind: "fitRally" }
   | { kind: "fitVideo" };
 
-export interface MenuItem {
+export interface MenuItem<Command = MenuCommand> {
   label: string;
-  command: MenuCommand;
+  command: Command;
   /** Space-separated ARIA key shortcuts. */
   shortcut?: string;
   disabledReason?: string;
