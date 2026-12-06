@@ -132,7 +132,7 @@ import {
 } from "../lib/players";
 import { isShot, positionsFromTracking, rosterOf, shotsOf, teamKey } from "../lib/rallyLog";
 import { attachRuleCheckFlags, ruleCheckFlag, ruleCheckFlagKey } from "../lib/ruleCheckFlags";
-import { updateSettings, useSettings } from "../lib/settings";
+import { toggleBallOverlay, updateSettings, useSettings } from "../lib/settings";
 import { findResumeRally } from "../lib/rallyProgress";
 import {
   adjustmentRallySelection,
@@ -163,6 +163,7 @@ import { MatchReviewAction } from "./MatchReviewAction";
 import { RuleIssueAction } from "./RuleIssueBadge";
 import { Monitor } from "./Monitor";
 import type { PanelId } from "./Panel";
+import { BallOverlay } from "./BallOverlay";
 import { BallPanel } from "./BallPanel";
 import { CalibrationOverlay } from "./CalibrationOverlay";
 import { type CalibrateTab, CalibrationPanel } from "./CalibrationPanel";
@@ -185,6 +186,7 @@ import { CourtPanel } from "./SidePanels";
 import { Splitter } from "./Splitter";
 import { StatusBar } from "./StatusBar";
 import { Timeline } from "./Timeline";
+import { useBallTracking } from "./useBallTracking";
 import { type CameraMotionState, useCameraMotion } from "./useCameraMotion";
 import { usePlayerTracking } from "./usePlayerTracking";
 import { useActionQueue } from "./useActionQueue";
@@ -311,7 +313,7 @@ export function Workspace({
   const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
   const [panningTimeline, setPanningTimeline] = useState(false);
   const [previousPosition, setPreviousPosition] = useState({ frame, totalFrames });
-  const { panelSizes: sizes, courtLayout, uiScale } = useSettings();
+  const { panelSizes: sizes, courtLayout, uiScale, showBallOverlay } = useSettings();
   const scale = uiScale / 100;
   const [focused, setFocused] = useState<PanelId>("monitor");
   const gridRef = useRef<HTMLDivElement>(null);
@@ -477,6 +479,16 @@ export function Workspace({
     cameraMotion.motion?.tracked_spans ?? 0,
     frame,
     showingTrackingQueue,
+  );
+  const ballTracking = useBallTracking(
+    match.id,
+    videoReady && showBallOverlay,
+    recordingState.trackingSaveStatus,
+    segments,
+    calibrations,
+    cameraMotion.motion?.tracked_spans ?? 0,
+    playerTracking.status?.ball_spans,
+    frame,
   );
   const {
     status: playheadTracking,
@@ -1510,6 +1522,58 @@ export function Workspace({
     </button>
   );
 
+  const interactiveOverlay =
+    calibrating && calibrateTab === "landmarks" && segments ? (
+      <CalibrationOverlay
+        videoRef={videoRef}
+        frame={frame}
+        calibration={calibration}
+        fit={activeFit}
+        lastFit={calibration && recordingState.fits.get(fitKey(calibration))}
+        frameMatrix={cameraMotion.frameMatrix}
+        frameLens={cameraMotion.frameLens}
+        unmapped={cameraMotion.frameUnmapped}
+        selected={selected}
+        editable={Boolean(segment)}
+        onPlace={place}
+        onSelect={select}
+        onBlocked={recording.notify}
+      />
+    ) : (calibrating && calibrateTab === "players") ||
+      (annotating && (showPlayerOverlay || Boolean(currentShot))) ? (
+      <PlayerOverlay
+        key={workspace}
+        videoRef={videoRef}
+        players={match.players}
+        frameData={playerTracking.frameData}
+        selectedPlayerId={selectedPlayerId}
+        editable={Boolean(segment)}
+        showPlayers={calibrating || showPlayerOverlay}
+        clickEmptyPlaces={calibrating && calibrateTab === "players"}
+        landing={monitorLanding}
+        landingMapped={frameMapping.ok}
+        onSetLanding={annotating && currentShot ? setLandingFromMonitor : undefined}
+        onSelectPlayer={setSelectedPlayerId}
+        onDeselectPlayer={deselectPlayer}
+        onAssignDetection={assignPlayerDetection}
+        onMovePlayer={movePlayerOnMonitor}
+        anchors={anchors}
+        onUnassignPlayer={removePlayerAnchor}
+        onHideDetection={hidePlayerDetection}
+        onOpenBoxMenu={controls.pause}
+        onBackgroundClick={annotating ? togglePlayAnnotate : undefined}
+      />
+    ) : null;
+  const ballOverlay =
+    showBallOverlay && segment?.camera_view === "main" ? (
+      <BallOverlay
+        videoRef={videoRef}
+        frame={frame}
+        currentPoint={ballTracking.currentPoint}
+        trail={ballTracking.trail}
+      />
+    ) : null;
+
   const content = (
     <div className="match-frame">
       <div
@@ -1553,86 +1617,65 @@ export function Workspace({
             swapButton={swapButton}
             cameraView={segments ? (monitorSegment?.camera_view ?? "none") : null}
             headerTools={
-              annotating &&
               src && (
                 <div className="monitor-player-tools">
+                  {annotating && (
+                    <button
+                      type="button"
+                      className={`icon-button ${showPlayerOverlay ? "active" : ""}`}
+                      aria-pressed={showPlayerOverlay}
+                      title="Toggle Player overlay on the Monitor"
+                      onClick={() => setShowPlayerOverlay((v) => !v)}
+                    >
+                      Players
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className={`icon-button ${showPlayerOverlay ? "active" : ""}`}
-                    aria-pressed={showPlayerOverlay}
-                    title="Toggle Player overlay on the Monitor"
-                    onClick={() => setShowPlayerOverlay((v) => !v)}
+                    className={`icon-button ${showBallOverlay ? "active" : ""}`}
+                    aria-pressed={showBallOverlay}
+                    title="Toggle Ball overlay on the Monitor"
+                    onClick={toggleBallOverlay}
                   >
-                    Players
+                    Ball
                   </button>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title="Swap Team A partners from the playhead forward"
-                    onClick={() => swapTeam("a")}
-                  >
-                    Swap A
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title="Swap Team B partners from the playhead forward"
-                    onClick={() => swapTeam("b")}
-                  >
-                    Swap B
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title="Swap near and far Team ends from the playhead forward"
-                    onClick={swapEnds}
-                  >
-                    Swap ends
-                  </button>
+                  {annotating && (
+                    <>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title="Swap Team A partners from the playhead forward"
+                        onClick={() => swapTeam("a")}
+                      >
+                        Swap A
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title="Swap Team B partners from the playhead forward"
+                        onClick={() => swapTeam("b")}
+                      >
+                        Swap B
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title="Swap near and far Team ends from the playhead forward"
+                        onClick={swapEnds}
+                      >
+                        Swap ends
+                      </button>
+                    </>
+                  )}
                 </div>
               )
             }
             overlay={
-              calibrating && calibrateTab === "landmarks" && segments ? (
-                <CalibrationOverlay
-                  videoRef={videoRef}
-                  frame={frame}
-                  calibration={calibration}
-                  fit={activeFit}
-                  lastFit={calibration && recordingState.fits.get(fitKey(calibration))}
-                  frameMatrix={cameraMotion.frameMatrix}
-                  frameLens={cameraMotion.frameLens}
-                  unmapped={cameraMotion.frameUnmapped}
-                  selected={selected}
-                  editable={Boolean(segment)}
-                  onPlace={place}
-                  onSelect={select}
-                  onBlocked={recording.notify}
-                />
-              ) : (calibrating && calibrateTab === "players") ||
-                (annotating && (showPlayerOverlay || Boolean(currentShot))) ? (
-                <PlayerOverlay
-                  key={workspace}
-                  videoRef={videoRef}
-                  players={match.players}
-                  frameData={playerTracking.frameData}
-                  selectedPlayerId={selectedPlayerId}
-                  editable={Boolean(segment)}
-                  showPlayers={calibrating || showPlayerOverlay}
-                  clickEmptyPlaces={calibrating && calibrateTab === "players"}
-                  landing={monitorLanding}
-                  landingMapped={frameMapping.ok}
-                  onSetLanding={annotating && currentShot ? setLandingFromMonitor : undefined}
-                  onSelectPlayer={setSelectedPlayerId}
-                  onDeselectPlayer={deselectPlayer}
-                  onAssignDetection={assignPlayerDetection}
-                  onMovePlayer={movePlayerOnMonitor}
-                  anchors={anchors}
-                  onUnassignPlayer={removePlayerAnchor}
-                  onHideDetection={hidePlayerDetection}
-                  onOpenBoxMenu={controls.pause}
-                  onBackgroundClick={annotating ? togglePlayAnnotate : undefined}
-                />
+              interactiveOverlay || ballOverlay ? (
+                <>
+                  {ballOverlay}
+                  {interactiveOverlay}
+                </>
               ) : undefined
             }
           />

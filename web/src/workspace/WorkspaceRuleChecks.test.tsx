@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  BallTrackingFramesOut,
   CalibrationOut,
   CameraMotionFramesOut,
   CameraMotionOut,
@@ -45,6 +46,7 @@ const apiMocks = vi.hoisted(() => ({
   getCameraMotionFrames: vi.fn<() => Promise<CameraMotionFramesOut>>(),
   getPlayerTracking: vi.fn<() => Promise<PlayerTrackingOut>>(),
   getPlayerTrackingFrames: vi.fn<() => Promise<PlayerTrackingFramesOut>>(),
+  getBallTrackingFrames: vi.fn<() => Promise<BallTrackingFramesOut>>(),
 }));
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -68,6 +70,7 @@ vi.mock("../api/client", async (importOriginal) => {
     getCameraMotionFrames: apiMocks.getCameraMotionFrames,
     getPlayerTracking: apiMocks.getPlayerTracking,
     getPlayerTrackingFrames: apiMocks.getPlayerTrackingFrames,
+    getBallTrackingFrames: apiMocks.getBallTrackingFrames,
     upsertOperatorSession: vi.fn<() => Promise<OperatorTime>>(async () => ({
       active_seconds: 0,
       calibrate_seconds: 0,
@@ -216,6 +219,11 @@ beforeEach(() => {
     start_frame: 0,
     end_frame: 0,
     solve: "idle",
+    frames: [],
+  });
+  apiMocks.getBallTrackingFrames.mockResolvedValue({
+    start_frame: 0,
+    end_frame: 0,
     frames: [],
   });
 });

@@ -2295,6 +2295,58 @@ fieldset.transport-group {
   stroke: var(--media-text);
 }
 
+.ball-track-layer {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.ball-track-svg {
+  display: block;
+  overflow: visible;
+}
+
+.ball-trail-halo {
+  fill: none;
+  stroke: var(--media-halo);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.ball-trail-segment {
+  fill: none;
+  stroke: var(--media-warn);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+}
+
+.ball-trail-segment.detected {
+  stroke-dasharray: none;
+}
+
+.ball-trail-segment.interpolated {
+  stroke-dasharray: 4 3;
+}
+
+.ball-track-dot-halo {
+  fill: none;
+  stroke: var(--media-halo);
+  stroke-width: 4;
+}
+
+.ball-track-dot.detected {
+  fill: var(--media-warn);
+  stroke: var(--media-dot-ink);
+  stroke-width: 1.5;
+}
+
+.ball-track-dot.interpolated {
+  fill: none;
+  stroke: var(--media-warn);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+
 .player-box {
   position: absolute;
   padding: 0;

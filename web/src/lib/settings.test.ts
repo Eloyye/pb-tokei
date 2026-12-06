@@ -34,6 +34,7 @@ describe("Settings parsing", () => {
         courtLayout: { swapped: false, orientation: { main: "horizontal", side: "vertical" } },
         computeBackend: "local",
         audio: { volume: 1, muted: false },
+        showBallOverlay: true,
         collapsedCalibrateSections: [],
       });
     },
@@ -64,6 +65,7 @@ describe("Settings parsing", () => {
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "vertical" } },
       computeBackend: "cloud",
       audio: { volume: 1, muted: false },
+      showBallOverlay: true,
       collapsedCalibrateSections: ["anchors", "ball-tracking"],
     });
   });
@@ -253,6 +255,55 @@ describe("Settings parsing", () => {
     });
     expect(result.current.audio).toEqual({ volume: 0.25, muted: true });
   });
+
+  it("parses, toggles, persists, and syncs showBallOverlay", async () => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, showBallOverlay: false }));
+    const initial = await import("./settings");
+    expect(renderHook(initial.useSettings).result.current.showBallOverlay).toBe(false);
+
+    for (const invalid of [undefined, null, "false", 0, 1]) {
+      vi.resetModules();
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, showBallOverlay: invalid }));
+      const mod = await import("./settings");
+      expect(renderHook(mod.useSettings).result.current.showBallOverlay).toBe(true);
+    }
+
+    vi.resetModules();
+    localStorage.clear();
+    const { setShowBallOverlay, toggleBallOverlay, useSettings } = await import("./settings");
+    const { result } = renderHook(useSettings);
+    expect(result.current.showBallOverlay).toBe(true);
+
+    act(() => toggleBallOverlay());
+    expect(result.current.showBallOverlay).toBe(false);
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").showBallOverlay).toBe(false);
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const before = result.current;
+    act(() => setShowBallOverlay(false));
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(result.current).toBe(before);
+    setItemSpy.mockRestore();
+
+    // Persists across reload.
+    vi.resetModules();
+    const reloaded = await import("./settings");
+    const { result: reloadedResult } = renderHook(reloaded.useSettings);
+    expect(reloadedResult.current.showBallOverlay).toBe(false);
+
+    act(() => reloaded.setShowBallOverlay(true));
+    expect(reloadedResult.current.showBallOverlay).toBe(true);
+    act(() => reloaded.toggleBallOverlay());
+    expect(reloadedResult.current.showBallOverlay).toBe(false);
+
+    // Cross-tab storage event updates showBallOverlay.
+    const incoming = JSON.stringify({ ...reloadedResult.current, showBallOverlay: true });
+    act(() => {
+      localStorage.setItem(SETTINGS_KEY, incoming);
+      signalStorageChange(SETTINGS_KEY, incoming);
+    });
+    expect(reloadedResult.current.showBallOverlay).toBe(true);
+  });
 });
 
 describe("Layout migration", () => {
@@ -275,6 +326,7 @@ describe("Layout migration", () => {
       courtLayout: { swapped: true, orientation: { main: "vertical", side: "horizontal" } },
       computeBackend: "local",
       audio: { volume: 1, muted: false },
+      showBallOverlay: true,
     };
 
     expect(result.current).toEqual(migrated);

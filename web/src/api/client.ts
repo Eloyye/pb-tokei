@@ -492,6 +492,8 @@ export type TrackedPlayerOut = Schemas["TrackedPlayerOut"];
 export type FrameDetectionOut = Schemas["FrameDetectionOut"];
 export type PlayerTrackingFrameOut = Schemas["PlayerTrackingFrameOut"];
 export type PlayerTrackingFramesOut = Schemas["PlayerTrackingFramesOut"];
+export type BallTrackingFrameOut = Schemas["BallTrackingFrameOut"];
+export type BallTrackingFramesOut = Schemas["BallTrackingFramesOut"];
 export type Game = Schemas["GameIO"];
 export type RuleCheckFlag = Schemas["RuleCheckFlagOut"];
 export type GameProgress = Schemas["GameProgress"];
@@ -988,6 +990,21 @@ export async function getPlayerTrackingFrames(
       },
     },
   );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function getBallTrackingFrames(
+  matchId: string,
+  startFrame: number,
+  endFrame: number,
+): Promise<BallTrackingFramesOut> {
+  const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-tracking/frames", {
+    params: {
+      path: { match_id: matchId },
+      query: { start_frame: startFrame, end_frame: endFrame },
+    },
+  });
   if (data === undefined) throw apiError(response, error);
   return data;
 }
