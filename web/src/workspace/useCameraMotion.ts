@@ -59,7 +59,7 @@ export interface CameraMotionState {
   /** Moves one waiting Camera Motion item relative to the server-wide queue. */
   reorderMotion: (itemId: string, order: ReorderTrackingIn) => void;
   /** Explicitly enqueues Camera Motion for one Play Segment (e.g. Retry or Track). */
-  retryMotion: (segment: PlaySegment) => void;
+  retryMotion: (...segments: PlaySegment[]) => void;
   /** True while a queue mutation is in flight for the current scope. */
   queueBusy: boolean;
   /** Error message from the most recent failed queue mutation for the current scope. */
@@ -288,8 +288,8 @@ export function useCameraMotion(
     [matchId, mutateQueue],
   );
   const retryMotion = useCallback(
-    (segment: PlaySegment) => {
-      void mutateQueue(() => trackCameraMotion(matchId, { segments: [segment] }));
+    (...failed: PlaySegment[]) => {
+      void mutateQueue(() => trackCameraMotion(matchId, { segments: failed }));
     },
     [matchId, mutateQueue],
   );

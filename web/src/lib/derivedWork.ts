@@ -1,4 +1,9 @@
-import type { CameraMotionOut, PlayerTrackingFramesOut, PlayerTrackingOut } from "../api/client";
+import type {
+  CameraMotionOut,
+  PlayerTrackingFramesOut,
+  PlayerTrackingOut,
+  PlaySegment,
+} from "../api/client";
 
 export type DerivedJobKind = "calibration-fits" | "camera-motion" | "positions";
 
@@ -14,7 +19,10 @@ export const DERIVED_JOB_LABELS: Record<DerivedJobKind, string> = {
 
 export interface DerivedWorkInputs {
   fits: { refreshing: boolean; error: string | null; retry: () => void };
-  cameraMotion: { motion: CameraMotionOut | null; retrack: () => void };
+  cameraMotion: {
+    motion: CameraMotionOut | null;
+    retryMotion: (...segments: PlaySegment[]) => void;
+  };
   playerTracking: {
     status: PlayerTrackingOut | null;
     windowSolve: PlayerTrackingFramesOut["solve"] | null;
@@ -48,11 +56,14 @@ export function derivedJobs({
       progress: { done: motion.tracked_spans, total: motion.total_spans },
     });
   } else if (motion?.status === "error") {
+    const failed = motion.spans
+      .filter((span) => span.status === "error")
+      .map(({ start_frame, end_frame, camera_view }) => ({ start_frame, end_frame, camera_view }));
     jobs.push({
       kind: "camera-motion",
       state: "failed",
       error: motion.error ?? "Camera Motion failed",
-      onRetry: cameraMotion.retrack,
+      onRetry: () => cameraMotion.retryMotion(...failed),
     });
   }
 

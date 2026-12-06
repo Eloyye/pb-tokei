@@ -122,6 +122,8 @@ describe("derived work in the StatusBar", () => {
   const MOTION: CameraMotionOut = {
     status: "ready",
     error: null,
+    progress: 100,
+    queue: [],
     spans: [],
     total_spans: 4,
     tracked_spans: 4,
@@ -151,7 +153,7 @@ describe("derived work in the StatusBar", () => {
   }) =>
     derivedJobs({
       fits: { refreshing: false, error: null, retry: () => {} },
-      cameraMotion: { motion: { ...MOTION, ...motion }, retrack: () => {} },
+      cameraMotion: { motion: { ...MOTION, ...motion }, retryMotion: () => {} },
       playerTracking: {
         status: { ...STATUS, solve: { ...STATUS.solve, ...solve } },
         windowSolve,

@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CameraMotionOut, PlayerTrackingOut } from "../api/client";
+import type { CameraMotionOut, PlayerTrackingOut, PlaySegment } from "../api/client";
 import { type DerivedWorkInputs, derivedJobs } from "./derivedWork";
 
 const MOTION: CameraMotionOut = {
   status: "ready",
   error: null,
+  progress: 100,
+  queue: [],
   spans: [],
   total_spans: 4,
   tracked_spans: 4,
@@ -25,8 +27,25 @@ const STATUS: PlayerTrackingOut = {
   queue: [],
 };
 
+function motionSpan(start: number, status: "done" | "error"): CameraMotionOut["spans"][number] {
+  return {
+    start_frame: start,
+    end_frame: start + 99,
+    camera_view: "main",
+    status,
+    error: status === "error" ? "registration failed" : null,
+    calibrated: true,
+    cancelling: false,
+    item_id: null,
+    tracked: status === "done",
+    mapped_frames: 0,
+    unmapped_frames: 0,
+    unmapped_ranges: [],
+  };
+}
+
 const retryFits = vi.fn<() => void>();
-const retrack = vi.fn<() => void>();
+const retryMotion = vi.fn<(...segments: PlaySegment[]) => void>();
 const retrySolve = vi.fn<() => void>();
 
 function inputs({
@@ -42,7 +61,7 @@ function inputs({
 } = {}): DerivedWorkInputs {
   return {
     fits: { refreshing: false, error: null, retry: retryFits, ...fits },
-    cameraMotion: { motion: { ...MOTION, ...motion }, retrack },
+    cameraMotion: { motion: { ...MOTION, ...motion }, retryMotion },
     playerTracking: {
       status: { ...STATUS, solve: { ...STATUS.solve, ...solve } },
       windowSolve,
@@ -57,7 +76,7 @@ describe("derivedJobs", () => {
     expect(
       derivedJobs({
         ...inputs(),
-        cameraMotion: { motion: null, retrack },
+        cameraMotion: { motion: null, retryMotion },
         playerTracking: { status: null, windowSolve: null, retrySolve },
       }),
     ).toEqual([]);
@@ -97,16 +116,38 @@ describe("derivedJobs", () => {
           solve: { state: "error", error: "court solve failed" },
         }),
       ),
-    ).toEqual([
+    ).toMatchObject([
       {
         kind: "calibration-fits",
         state: "failed",
         error: "Couldn't refresh Calibration fits (offline)",
         onRetry: retryFits,
       },
-      { kind: "camera-motion", state: "failed", error: "Camera Motion failed", onRetry: retrack },
+      { kind: "camera-motion", state: "failed", error: "Camera Motion failed" },
       { kind: "positions", state: "failed", error: "court solve failed", onRetry: retrySolve },
     ]);
+  });
+
+  it("retries only the Play Segments whose Camera Motion failed", () => {
+    const [job] = derivedJobs(
+      inputs({
+        motion: {
+          status: "error",
+          error: "registration failed",
+          spans: [motionSpan(0, "done"), motionSpan(100, "error"), motionSpan(200, "error")],
+        },
+      }),
+    );
+    expect(job).toMatchObject({
+      kind: "camera-motion",
+      state: "failed",
+      error: "registration failed",
+    });
+    if (job?.state === "failed") job.onRetry();
+    expect(retryMotion).toHaveBeenCalledWith(
+      { start_frame: 100, end_frame: 199, camera_view: "main" },
+      { start_frame: 200, end_frame: 299, camera_view: "main" },
+    );
   });
 
   it("reports a failed window solve, and a running solve over an older failure", () => {
