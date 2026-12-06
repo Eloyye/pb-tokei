@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import math
+import threading
 from collections.abc import Sequence, Set
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from pb_tokei.camera_motion import (
     CameraMotionCache,
     FrameRange,
     SpanMotion,
+    TrackingCancelledError,
     calibration_spans,
     span_cache_key,
     track_span,
@@ -366,6 +369,115 @@ def test_tracks_panning_and_zooming_camera_within_half_a_foot_and_flags_cuts(
     for f in range(25, 32):
         assert mapping.at(f) is None, f"Cut frame {f} should be unmapped"
     assert span_motion.unmapped_ranges() == [FrameRange(25, 31, CameraView.SIDELINE)]
+
+
+def test_track_span_reports_monotonic_progress_and_aborts_on_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cameras: list[Camera | None] = [_panning_camera((f - 5) / 25.0) for f in range(20)]
+    video = tmp_path / "progress.mp4"
+    write_synthetic_video(video, cameras)
+
+    ref_cam = cameras[5]
+    assert ref_cam is not None
+    cal = Calibration(CameraView.SIDELINE, 0, 5, ref_cam.placed(5))
+    seg = PlaySegment(0, 19, CameraView.SIDELINE)
+    base = assess(cal).homography
+    assert base is not None
+    span = calibration_spans([seg], [cal])[0]
+
+    updates: list[tuple[int, int]] = []
+    motion = track_span(
+        video,
+        span,
+        base,
+        keyframe_stride=4,
+        on_progress=lambda done, total: updates.append((done, total)),
+    )
+    assert motion.mapped_count == span.frame_count
+    assert updates
+    assert all(total == span.frame_count and 0 < done <= total for done, total in updates)
+    dones = [done for done, _ in updates]
+    assert all(prev <= curr for prev, curr in itertools.pairwise(dones))
+    assert any(done < span.frame_count for done in dones)
+    assert updates[-1] == (span.frame_count, span.frame_count)
+
+    cancel = threading.Event()
+    aborted: list[tuple[int, int]] = []
+
+    def cancel_mid_span(done: int, total: int) -> None:
+        aborted.append((done, total))
+        cancel.set()
+
+    with pytest.raises(TrackingCancelledError):
+        track_span(video, span, base, keyframe_stride=4, cancel=cancel, on_progress=cancel_mid_span)
+    assert aborted and aborted[-1][0] < span.frame_count
+
+    cache = CameraMotionCache(tmp_path / "cache")
+    cancel.clear()
+    with pytest.raises(TrackingCancelledError):
+        cache.get_or_track(video, span, base, cancel=cancel, on_progress=cancel_mid_span)
+    assert cache.get(video, span, base) is None
+
+    cache.put(video, span, base, motion)
+    cached_updates: list[tuple[int, int]] = []
+
+    def fail_track(*_args: object, **_kwargs: object) -> SpanMotion:
+        raise AssertionError("track_span should not run on a cache hit")
+
+    monkeypatch.setattr("pb_tokei.camera_motion.track_span", fail_track)
+    cached = cache.get_or_track(
+        video, span, base, on_progress=lambda done, total: cached_updates.append((done, total))
+    )
+    assert cached.mapped_count == span.frame_count
+    assert cached_updates == [(span.frame_count, span.frame_count)]
+
+
+def test_track_span_progress_handles_cuts_boundary_intervals_and_pass2_cancel(
+    tmp_path: Path,
+) -> None:
+    cameras: list[Camera | None] = [
+        None if 10 <= f <= 25 else _panning_camera((f - 2) / 40.0) for f in range(36)
+    ]
+    video = tmp_path / "cut_progress.mp4"
+    write_synthetic_video(video, cameras)
+
+    ref_cam = cameras[2]
+    assert ref_cam is not None
+    cal = Calibration(CameraView.SIDELINE, 0, 2, ref_cam.placed(2))
+    seg = PlaySegment(6, 35, CameraView.SIDELINE)
+    base = assess(cal).homography
+    assert base is not None
+    span = calibration_spans([seg], [cal])[0]
+
+    updates: list[tuple[int, int]] = []
+    motion = track_span(
+        video,
+        span,
+        base,
+        keyframe_stride=4,
+        on_progress=lambda done, total: updates.append((done, total)),
+    )
+    assert motion.unmapped_count >= 14
+    assert motion.mapped_count > 0
+    dones = [done for done, _ in updates]
+    assert all(total == span.frame_count and 0 < done <= total for done, total in updates)
+    assert all(prev <= curr for prev, curr in itertools.pairwise(dones))
+    assert updates[-1] == (span.frame_count, span.frame_count)
+
+    keyframe_count = len(set(range(span.start_frame, span.end_frame + 1, 4)) | {span.end_frame})
+    cancel = threading.Event()
+    aborted: list[tuple[int, int]] = []
+
+    def cancel_in_pass2(done: int, total: int) -> None:
+        aborted.append((done, total))
+        if done > keyframe_count:
+            cancel.set()
+
+    with pytest.raises(TrackingCancelledError):
+        track_span(video, span, base, keyframe_stride=4, cancel=cancel, on_progress=cancel_in_pass2)
+    assert aborted
+    assert keyframe_count < aborted[-1][0] < span.frame_count
 
 
 @pytest.mark.parametrize(

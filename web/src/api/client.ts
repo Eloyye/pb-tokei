@@ -461,8 +461,10 @@ export type CalibrationOut = Schemas["CalibrationOut"];
 export type LandmarkErrorOut = Schemas["LandmarkErrorOut"];
 export type CameraMotionOut = Schemas["CameraMotionOut"];
 export type CameraMotionSpanOut = Schemas["CameraMotionSpanOut"];
+export type CameraMotionItemOut = Schemas["CameraMotionItemOut"];
 export type CameraMotionStatus = Schemas["CameraMotionStatus"];
 export type CameraMotionFramesOut = Schemas["CameraMotionFramesOut"];
+export type TrackCameraMotionIn = Schemas["TrackCameraMotionIn"];
 export type Lens = Schemas["LensOut"];
 export type UnmappedRangeOut = Schemas["UnmappedRangeOut"];
 export type FootageJobOut = Schemas["FootageJobOut"];
@@ -632,10 +634,51 @@ export async function getCameraMotion(matchId: string): Promise<CameraMotionOut>
   return data;
 }
 
-export async function trackCameraMotion(matchId: string): Promise<CameraMotionOut> {
+export async function trackCameraMotion(
+  matchId: string,
+  body?: Partial<TrackCameraMotionIn>,
+): Promise<CameraMotionOut> {
+  const payload: TrackCameraMotionIn | undefined = body
+    ? {
+        segments: body.segments ?? null,
+        priority_frame: body.priority_frame ?? null,
+        wait: body.wait ?? false,
+      }
+    : undefined;
   const { data, error, response } = await api.POST("/api/matches/{match_id}/camera-motion/track", {
     params: { path: { match_id: matchId } },
+    ...(payload ? { body: payload } : {}),
   });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function cancelCameraMotion(
+  matchId: string,
+  itemId: string,
+): Promise<CameraMotionOut> {
+  const { data, error, response } = await api.POST(
+    "/api/matches/{match_id}/camera-motion/{item_id}/cancel",
+    {
+      params: { path: { match_id: matchId, item_id: itemId } },
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function reorderCameraMotion(
+  matchId: string,
+  itemId: string,
+  order: ReorderTrackingIn,
+): Promise<CameraMotionOut> {
+  const { data, error, response } = await api.POST(
+    "/api/matches/{match_id}/camera-motion/{item_id}/reorder",
+    {
+      params: { path: { match_id: matchId, item_id: itemId } },
+      body: order,
+    },
+  );
   if (data === undefined) throw apiError(response, error);
   return data;
 }

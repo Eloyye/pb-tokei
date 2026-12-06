@@ -2257,7 +2257,9 @@ fieldset.transport-group {
 }
 
 .player-layer.placing,
-.player-layer.landing-click {
+.player-layer.landing-click,
+.player-layer.moving-feet,
+.moving-feet .player-dot {
   cursor: crosshair;
 }
 
@@ -2295,10 +2297,50 @@ fieldset.transport-group {
 
 .player-box {
   position: absolute;
+  padding: 0;
   border: 1.5px dashed var(--media-box-border);
   border-radius: 0.125rem;
   background: var(--media-box-fill);
+  cursor: inherit;
+}
+
+.player-layer:not(.moving-feet) .player-box:is(:hover, :focus-visible) {
+  outline: 2px solid var(--media-text);
+  box-shadow: 0 0 0 0.25rem var(--media-halo);
+}
+
+.player-box-tooltip,
+.player-move-hint {
+  position: absolute;
+  z-index: 1;
+  padding: 0.1875rem 0.375rem;
+  border-radius: 0.125rem;
+  color: var(--media-text);
+  background: var(--media-scrim);
+  font: 600 0.75rem/1.25 var(--ui);
+  white-space: nowrap;
   pointer-events: none;
+}
+
+.player-box-tooltip {
+  top: 0;
+  left: 0;
+  visibility: hidden;
+}
+
+.player-box.tooltip-left .player-box-tooltip {
+  right: 0;
+  left: auto;
+}
+
+.player-layer:not(.moving-feet) .player-box:is(:hover, :focus-visible) .player-box-tooltip {
+  visibility: visible;
+}
+
+.player-move-hint {
+  top: 0.5rem;
+  left: 50%;
+  translate: -50% 0;
 }
 
 .player-box.team-a {
@@ -2329,6 +2371,7 @@ fieldset.transport-group {
   margin: -0.1875rem 0 0 -0.1875rem;
   border-radius: 50%;
   background: var(--media-foot);
+  pointer-events: none;
 }
 
 .player-dot {
@@ -2371,7 +2414,7 @@ fieldset.transport-group {
   border-color: var(--media-text);
 }
 
-.players-panel .players-badges {
+.cal-view .players-badges {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -2401,7 +2444,7 @@ fieldset.transport-group {
   margin-top: 0.375rem;
 }
 
-.players-status .players-spans {
+.cal-view .players-spans {
   gap: 0.25rem;
   margin-top: 0.375rem;
 }
@@ -2482,6 +2525,11 @@ fieldset.transport-group {
 
 .players-spans .span-status.pending {
   color: var(--faint);
+}
+
+.players-spans .span-status.flagged,
+.players-spans .span-status.error {
+  color: var(--warn);
 }
 
 .players-swap-bar {
@@ -2927,6 +2975,19 @@ fieldset.transport-group {
   justify-self: start;
   color: var(--text);
   font-size: 0.6875rem;
+}
+
+.cal-motion .motion-unmapped {
+  margin-top: 0.5rem;
+  padding-top: 0.375rem;
+  border-top: 1px solid var(--line);
+}
+
+.cal-motion .motion-unmapped h4 {
+  margin: 0 0 0.25rem;
+  color: var(--dim);
+  font-size: 0.6875rem;
+  font-weight: 600;
 }
 
 .unmapped-banner,

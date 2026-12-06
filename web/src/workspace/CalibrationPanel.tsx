@@ -8,6 +8,7 @@ import type {
   Landmark,
   LandmarkErrorOut,
   PlaySegment,
+  ReorderTrackingIn,
   UnmappedRangeOut,
 } from "../api/client";
 import {
@@ -22,6 +23,7 @@ import {
 } from "../lib/calibrations";
 import { VIEW_LABELS } from "../lib/segments";
 import { Panel, PanelTitle } from "./Panel";
+import { spanSegment, TrackingSpanList } from "./TrackingSpanList";
 
 const CALIBRATE_TABS = ["landmarks", "players", "ball"] as const;
 export type CalibrateTab = (typeof CALIBRATE_TABS)[number];
@@ -38,6 +40,7 @@ const TAB_LABELS = {
  * `Players` and `Ball`, renders that tab's tracking panel.
  */
 export function CalibrationPanel({
+  matchId,
   focused,
   frame,
   segment,
@@ -45,6 +48,8 @@ export function CalibrationPanel({
   calibrations,
   fits,
   motion,
+  motionBusy = false,
+  motionError = null,
   unmappedRange,
   selected,
   onSelect,
@@ -56,13 +61,16 @@ export function CalibrationPanel({
   onClearLandmark,
   onConfirmLandmark,
   onConfirmAll,
-  onRetrack,
+  onCancelMotion,
+  onReorderMotion,
+  onRetryMotion,
   activeTab = "landmarks",
   onTabChange,
   playersPanel,
   ballPanel,
   trackingBanner,
 }: {
+  matchId: string;
   focused: boolean;
   frame: number;
   /** The Play Segment under the playhead. */
@@ -72,6 +80,8 @@ export function CalibrationPanel({
   calibrations: Calibration[];
   fits: Map<string, CalibrationOut>;
   motion: CameraMotionOut | null;
+  motionBusy?: boolean;
+  motionError?: string | null;
   /** The unmapped Camera Motion range at the playhead, if any. */
   unmappedRange: UnmappedRangeOut | undefined;
   selected: Landmark | null;
@@ -90,8 +100,12 @@ export function CalibrationPanel({
   onConfirmLandmark: (landmark: Landmark) => void;
   /** Confirms all off-frame Landmarks onto the playhead frame. */
   onConfirmAll: () => void;
-  /** Retries Camera Motion tracking after an error. */
-  onRetrack: () => void;
+  /** Cancels one waiting or running Camera Motion queue item. */
+  onCancelMotion: (itemId: string) => void;
+  /** Reorders one waiting Camera Motion queue item. */
+  onReorderMotion: (itemId: string, order: ReorderTrackingIn) => void;
+  /** Retries or tracks Camera Motion for one Play Segment. */
+  onRetryMotion: (segment: PlaySegment) => void;
   /** Active tab in the Calibrate right panel. */
   activeTab?: CalibrateTab;
   onTabChange?: (tab: CalibrateTab) => void;
@@ -326,7 +340,16 @@ export function CalibrationPanel({
             Go to a Play Segment to calibrate its Camera View. Mark one with Shift+I and Shift+O.
           </p>
         )}
-        <CameraMotionSection motion={motion} onSeek={onSeek} onRetrack={onRetrack} />
+        <CameraMotionSection
+          matchId={matchId}
+          motion={motion}
+          busy={motionBusy}
+          error={motionError}
+          onCancel={onCancelMotion}
+          onReorder={onReorderMotion}
+          onRetry={onRetryMotion}
+          onSeek={onSeek}
+        />
         {(["main", "sideline"] as const).map((view) => (
           <CalibrationList
             key={view}
@@ -491,66 +514,136 @@ function CalibrationList({
 }
 
 function CameraMotionSection({
+  matchId,
   motion,
+  busy,
+  error,
+  onCancel,
+  onReorder,
+  onRetry,
   onSeek,
-  onRetrack,
 }: {
+  matchId: string;
   motion: CameraMotionOut | null;
+  busy: boolean;
+  error: string | null;
+  onCancel: (itemId: string) => void;
+  onReorder: (itemId: string, order: ReorderTrackingIn) => void;
+  onRetry: (segment: PlaySegment) => void;
   onSeek: (frame: number) => void;
-  onRetrack: () => void;
 }) {
-  if (!motion || motion.status === "no_video" || motion.total_spans === 0) return null;
+  if (
+    !motion ||
+    motion.status === "no_video" ||
+    (motion.spans.length === 0 && motion.queue.length === 0)
+  ) {
+    return null;
+  }
   const unmappedCount = motion.unmapped_ranges.reduce(
     (sum, r) => sum + (r.end_frame - r.start_frame + 1),
     0,
   );
+  const runningHere = motion.spans.some((span) => span.status === "running");
+
   return (
     <CalibrateSection
       section="camera-motion"
       title="Camera Motion"
       badge={
-        <span className={unmappedCount > 0 || motion.status === "error" ? "flagged" : ""}>
-          {motion.status === "tracking"
-            ? `tracking ${motion.tracked_spans}/${motion.total_spans}…`
-            : motion.status === "error"
-              ? "failed"
-              : motion.status === "idle"
-                ? "needs tracking"
-                : unmappedCount > 0
-                  ? `${unmappedCount} unmapped`
-                  : "all mapped"}
+        <span className="players-badges">
+          {unmappedCount > 0 && <span className="flagged">{unmappedCount} unmapped</span>}
+          <span>
+            {motion.tracked_spans}/{motion.total_spans} tracked
+          </span>
         </span>
       }
       className="cal-motion"
     >
-      {motion.status === "error" && (
-        <p className="fit-summary flagged">
-          {motion.error ?? "Camera Motion tracking failed."}{" "}
-          <button type="button" className="icon-button" onClick={onRetrack}>
-            Retry
-          </button>
+      {runningHere && (
+        <progress
+          aria-label="Running Play Segment progress"
+          className="fetch-bar"
+          value={motion.progress}
+          max={100}
+        />
+      )}
+      {error && (
+        <p className="fit-summary flagged" role="alert">
+          {error}
         </p>
       )}
-      {motion.unmapped_ranges.length > 0 && (
-        <ul>
-          {motion.unmapped_ranges.map((range) => {
-            const count = range.end_frame - range.start_frame + 1;
+      <TrackingSpanList
+        label="Camera Motion Play Segments"
+        matchId={matchId}
+        spans={motion.spans}
+        queue={motion.queue}
+        busy={busy}
+        onCancel={onCancel}
+        onReorder={onReorder}
+        onSeek={onSeek}
+        statusLabel={(span) => {
+          if (span.status === "done" && span.unmapped_frames > 0) {
+            return { text: `${span.unmapped_frames} unmapped`, className: "flagged" };
+          }
+          if (span.status === "running" && !span.cancelling) {
+            return { text: `Running ${Math.round(motion.progress)}%` };
+          }
+          return undefined;
+        }}
+        renderActions={(span, rowLabel) => {
+          if (span.status === "error" && span.calibrated) {
             return (
-              <li key={`${range.camera_view}:${range.start_frame}-${range.end_frame}`}>
-                <button
-                  type="button"
-                  title={`Go to unmapped ${VIEW_LABELS[range.camera_view]} frames ${range.start_frame}–${range.end_frame}`}
-                  onClick={() => onSeek(range.start_frame)}
-                >
-                  <span>
-                    {VIEW_LABELS[range.camera_view]} · {range.start_frame}–{range.end_frame}
-                  </span>
-                  <span className="flagged">{count}f</span>
-                </button>
-              </li>
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                aria-label={`Retry ${rowLabel}`}
+                onClick={() => onRetry(spanSegment(span))}
+              >
+                Retry
+              </button>
             );
-          })}
-        </ul>
+          }
+          if (span.status === "cancelled" && span.calibrated) {
+            return (
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                aria-label={`Track ${rowLabel}`}
+                onClick={() => onRetry(spanSegment(span))}
+              >
+                Track
+              </button>
+            );
+          }
+          return undefined;
+        }}
+        note={(span) => (!span.calibrated ? "Needs a working Calibration" : undefined)}
+      />
+      {motion.unmapped_ranges.length > 0 && (
+        <div className="motion-unmapped">
+          <h4>Unmapped ranges</h4>
+          <ul aria-label="Unmapped ranges">
+            {motion.unmapped_ranges.map((range) => {
+              const count = range.end_frame - range.start_frame + 1;
+              return (
+                <li key={`${range.camera_view}:${range.start_frame}-${range.end_frame}`}>
+                  <button
+                    type="button"
+                    title={`Go to unmapped ${VIEW_LABELS[range.camera_view]} frames ${range.start_frame}–${range.end_frame}`}
+                    onClick={() => onSeek(range.start_frame)}
+                  >
+                    <span>
+                      {VIEW_LABELS[range.camera_view]} · {range.start_frame}–{range.end_frame}
+                    </span>
+                    <span className="flagged">{count}f</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
     </CalibrateSection>
   );

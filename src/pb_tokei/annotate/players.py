@@ -28,7 +28,19 @@ from pb_tokei.annotate.cloud_tracking import (
     TaskCache,
     default_cloud_services,
 )
-from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
+from pb_tokei.annotate.jobs import (
+    ActiveJob,
+    BackgroundJobState,
+)
+from pb_tokei.annotate.jobs import (
+    ReorderTrackingIn as ReorderTrackingIn,
+)
+from pb_tokei.annotate.jobs import (
+    TrackingItemState as TrackingItemState,
+)
+from pb_tokei.annotate.jobs import (
+    TrackingSegment as TrackingSegment,
+)
 from pb_tokei.annotate.layer2 import Layer2SolveOut, Layer2Solver, Layer2SolveState
 from pb_tokei.ball_tracking import BALL_CACHE_DIR_NAME, BallTrackingCache
 from pb_tokei.calibration import CourtMapping
@@ -137,12 +149,6 @@ class TeamEndIO(BaseModel):
         )
 
 
-class TrackingSegment(BaseModel):
-    start_frame: int = Field(ge=0)
-    end_frame: int = Field(ge=0)
-    camera_view: CameraView
-
-
 _TASK_KIND_FIELD = Field(
     default=TaskKind.PLAYER_LAYER1,
     description=(
@@ -184,22 +190,6 @@ class TrackPlayersIn(BaseModel):
         description="The Compute Backend the new items run on. Cloud is never the default.",
     )
     wait: bool = False
-
-
-class ReorderTrackingIn(BaseModel):
-    """Places a waiting item before or after another waiting item of the same Compute Backend,
-    or at the front of that backend's waiting items."""
-
-    relative_to: UUID | None = None
-    placement: Literal["before", "after"] = "before"
-
-
-class TrackingItemState(StrEnum):
-    QUEUED = "queued"
-    RUNNING = "running"
-    DONE = "done"
-    ERROR = "error"
-    CANCELLED = "cancelled"
 
 
 _ACTIVE_STATES = (TrackingItemState.QUEUED, TrackingItemState.RUNNING)

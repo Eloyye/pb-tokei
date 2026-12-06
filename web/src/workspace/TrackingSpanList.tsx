@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from "react";
 import type {
+  CloudPhase,
   ComputeBackend,
   ReorderTrackingIn,
   TrackingItemOut,
@@ -9,6 +10,18 @@ import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { segmentKey, VIEW_LABELS } from "../lib/segments";
 import { COMPUTE_BACKEND_OPTIONS, setComputeBackend, useSettings } from "../lib/settings";
 
+/** Minimal span shape shared by Player Tracking, Ball Tracking, and Camera Motion rows. */
+export interface QueueSpan extends Omit<TrackingSpanOut, "backend" | "phase"> {
+  backend?: ComputeBackend | null;
+  phase?: CloudPhase | null;
+}
+
+/** Minimal queue-item shape shared by local-only and cloud-capable tracking queues. */
+export interface QueueItem extends Omit<TrackingItemOut, "backend" | "phase" | "task_kind"> {
+  backend?: ComputeBackend | null;
+  phase?: CloudPhase | null;
+}
+
 const STATUS_LABELS = {
   pending: "Untracked",
   queued: "Queued",
@@ -16,7 +29,7 @@ const STATUS_LABELS = {
   done: "Done",
   error: "Error",
   cancelled: "Cancelled",
-} satisfies Record<TrackingSpanOut["status"], string>;
+} satisfies Record<QueueSpan["status"], string>;
 
 export const ON_BACKEND = { local: "", cloud: " on cloud" } satisfies Record<
   ComputeBackend,
@@ -24,7 +37,7 @@ export const ON_BACKEND = { local: "", cloud: " on cloud" } satisfies Record<
 >;
 
 /** A span with no item waiting or running for it, so it can be tracked (again). */
-export function untracked(span: TrackingSpanOut): boolean {
+export function untracked(span: QueueSpan): boolean {
   return (
     span.status === "pending" ||
     span.status === "error" ||
@@ -39,7 +52,7 @@ export function untracked(span: TrackingSpanOut): boolean {
  * comes back untracked returns unticked. A null status is a reload in flight and leaves the
  * selection alone.
  */
-export function useSpanSelection<S extends TrackingSpanOut>(
+export function useSpanSelection<S extends QueueSpan>(
   loaded: object | null,
   spans: S[],
   selectable: (span: S) => boolean,
@@ -65,7 +78,7 @@ export function useSpanSelection<S extends TrackingSpanOut>(
   };
 }
 
-export function spanSegment(span: TrackingSpanOut) {
+export function spanSegment(span: QueueSpan) {
   return {
     start_frame: span.start_frame,
     end_frame: span.end_frame,
@@ -73,7 +86,7 @@ export function spanSegment(span: TrackingSpanOut) {
   };
 }
 
-export function spanLabel(span: TrackingSpanOut): string {
+export function spanLabel(span: QueueSpan): string {
   return `${VIEW_LABELS[span.camera_view]} · ${span.start_frame}–${span.end_frame}`;
 }
 
@@ -99,8 +112,8 @@ export function RunOnSelect() {
 }
 
 /** Items from other Matches ahead of this Match's first item on each Compute Backend. */
-function otherMatchesAhead(queue: TrackingItemOut[], matchId: string, backend: ComputeBackend) {
-  const items = queue.filter((item) => item.backend === backend);
+function otherMatchesAhead(queue: QueueItem[], matchId: string, backend: ComputeBackend) {
+  const items = queue.filter((item) => (item.backend ?? "local") === backend);
   const first = items.findIndex((item) => item.match_id === matchId);
   return first === -1 ? items.length : first;
 }
@@ -111,10 +124,10 @@ function aheadNote(count: number, backend: ComputeBackend) {
 }
 
 /**
- * One Task Kind's Play Segments in queue order: status, Cancel, and reordering of waiting items
- * among the shared queue's items on the same Compute Backend.
+ * One tracking queue's Play Segments in queue order: status, Cancel, and reordering of waiting
+ * items among the shared queue's items on the same Compute Backend.
  */
-export function TrackingSpanList<S extends TrackingSpanOut>({
+export function TrackingSpanList<S extends QueueSpan>({
   label,
   matchId,
   spans,
@@ -124,18 +137,24 @@ export function TrackingSpanList<S extends TrackingSpanOut>({
   onReorder,
   onSeek,
   renderLeading,
+  renderActions,
+  statusLabel,
   note,
 }: {
   label: string;
   matchId: string;
   spans: S[];
-  queue: TrackingItemOut[];
+  queue: QueueItem[];
   busy: boolean;
   onCancel: (id: string) => void;
   onReorder: (id: string, order: ReorderTrackingIn) => void;
   onSeek: (frame: number) => void;
   /** Before the row's seek button. */
   renderLeading?: (span: S, label: string) => ReactNode;
+  /** Rendered inside the row's actions bar alongside Cancel and reorder controls. */
+  renderActions?: (span: S, label: string) => ReactNode;
+  /** Overrides the non-cancelling status text and appends an optional extra className. */
+  statusLabel?: (span: S) => { text: string; className?: string } | undefined;
   note?: (span: S) => string | undefined;
 }) {
   const [dragging, setDragging] = useState<string | null>(null);
@@ -144,7 +163,7 @@ export function TrackingSpanList<S extends TrackingSpanOut>({
   // Each Compute Backend keeps its own waiting order.
   const waitingOn = (backend: ComputeBackend) =>
     queue
-      .filter((item) => item.status === "queued" && item.backend === backend)
+      .filter((item) => item.status === "queued" && (item.backend ?? "local") === backend)
       .map((item) => item.id);
   const waitingBy = { local: waitingOn("local"), cloud: waitingOn("cloud") };
   const ordered = spans.toSorted(
@@ -181,6 +200,18 @@ export function TrackingSpanList<S extends TrackingSpanOut>({
               movable && dragging !== null && dragging !== id && waiting.includes(dragging);
             const rowLabel = spanLabel(span);
             const rowNote = note?.(span);
+            const customStatus = span.cancelling ? undefined : statusLabel?.(span);
+            const statusText = span.cancelling
+              ? "Cancelling"
+              : (customStatus?.text ??
+                (span.phase ? CLOUD_PHASE_LABELS[span.phase] : STATUS_LABELS[span.status]));
+            const statusClass = customStatus?.className
+              ? `span-status ${span.status} ${customStatus.className}`
+              : `span-status ${span.status}`;
+            const extraActions = renderActions?.(span, rowLabel);
+            const hasActions =
+              (id !== null && (active || position >= 0)) ||
+              (extraActions !== undefined && extraActions !== null && extraActions !== false);
             return (
               <li
                 key={span.start_frame}
@@ -231,67 +262,72 @@ export function TrackingSpanList<S extends TrackingSpanOut>({
                           {COMPUTE_BACKEND_OPTIONS[span.backend]}
                         </span>
                       )}
-                      <span className={`span-status ${span.status}`}>
-                        {span.cancelling
-                          ? "Cancelling"
-                          : span.phase
-                            ? CLOUD_PHASE_LABELS[span.phase]
-                            : STATUS_LABELS[span.status]}
+                      <span className={statusClass}>
+                        {statusText}
                         {position >= 0 && ` #${position + 1}`}
                       </span>
                     </span>
                   </button>
                 </div>
-                <div className="tracking-segment-actions">
-                  {id !== null && active && (
-                    <button
-                      type="button"
-                      className="button"
-                      disabled={busy || span.cancelling}
-                      aria-label={`Cancel ${rowLabel}`}
-                      onClick={() => onCancel(id)}
-                    >
-                      × Cancel
-                    </button>
-                  )}
-                  {id !== null && position >= 0 && (
-                    <>
+                {hasActions && (
+                  <div className="tracking-segment-actions">
+                    {id !== null && active && (
                       <button
                         type="button"
                         className="button"
-                        disabled={busy || position === 0}
-                        aria-label={`Move ${rowLabel} up`}
-                        title="Move up"
-                        onClick={() =>
-                          onReorder(id, { relative_to: waiting[position - 1], placement: "before" })
-                        }
+                        disabled={busy || span.cancelling}
+                        aria-label={`Cancel ${rowLabel}`}
+                        onClick={() => onCancel(id)}
                       >
-                        ↑
+                        × Cancel
                       </button>
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={busy || position === waiting.length - 1}
-                        aria-label={`Move ${rowLabel} down`}
-                        title="Move down"
-                        onClick={() =>
-                          onReorder(id, { relative_to: waiting[position + 1], placement: "after" })
-                        }
-                      >
-                        ↓
-                      </button>
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={busy || position === 0}
-                        aria-label={`Move ${rowLabel} to front`}
-                        onClick={() => onReorder(id, { relative_to: null, placement: "before" })}
-                      >
-                        Move to front
-                      </button>
-                    </>
-                  )}
-                </div>
+                    )}
+                    {id !== null && position >= 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={busy || position === 0}
+                          aria-label={`Move ${rowLabel} up`}
+                          title="Move up"
+                          onClick={() =>
+                            onReorder(id, {
+                              relative_to: waiting[position - 1],
+                              placement: "before",
+                            })
+                          }
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={busy || position === waiting.length - 1}
+                          aria-label={`Move ${rowLabel} down`}
+                          title="Move down"
+                          onClick={() =>
+                            onReorder(id, {
+                              relative_to: waiting[position + 1],
+                              placement: "after",
+                            })
+                          }
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={busy || position === 0}
+                          aria-label={`Move ${rowLabel} to front`}
+                          onClick={() => onReorder(id, { relative_to: null, placement: "before" })}
+                        >
+                          Move to front
+                        </button>
+                      </>
+                    )}
+                    {extraActions}
+                  </div>
+                )}
                 {span.error && <p className="fit-summary flagged">{span.error}</p>}
                 {rowNote && <p className="fit-summary">{rowNote}</p>}
               </li>

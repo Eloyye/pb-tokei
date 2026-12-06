@@ -438,6 +438,7 @@ export function Workspace({
     calibrations,
     frame,
     calibrating,
+    calibrating && calibrateTab === "landmarks",
   );
   const playerTracking = usePlayerTracking(
     match.id,
@@ -582,6 +583,13 @@ export function Workspace({
       ),
     );
     if (!calibrating) setAnnotateSelectedPlayerId(null);
+  };
+
+  const removePlayerAnchor = (anchorFrame: number, playerId: string) => {
+    const name = match.players.find((p) => p.id === playerId)?.name;
+    recording.editPlayers((curAnchors, curEnds) =>
+      deletePlayerAnchor(curAnchors, curEnds, anchorFrame, playerId, name),
+    );
   };
 
   const movePlayerOnCourt = (playerId: string, courtPoint: Point) => {
@@ -1577,6 +1585,7 @@ export function Workspace({
               ) : (calibrating && calibrateTab === "players") ||
                 (annotating && (showPlayerOverlay || Boolean(currentShot))) ? (
                 <PlayerOverlay
+                  key={workspace}
                   videoRef={videoRef}
                   players={match.players}
                   frameData={playerTracking.frameData}
@@ -1591,6 +1600,9 @@ export function Workspace({
                   onDeselectPlayer={deselectPlayer}
                   onAssignDetection={assignPlayerDetection}
                   onMovePlayer={movePlayerOnMonitor}
+                  anchors={anchors}
+                  onUnassignPlayer={removePlayerAnchor}
+                  onOpenBoxMenu={controls.pause}
                   onBackgroundClick={annotating ? togglePlayAnnotate : undefined}
                 />
               ) : undefined
@@ -1609,6 +1621,7 @@ export function Workspace({
           />
           {calibrating ? (
             <CalibrationPanel
+              matchId={match.id}
               focused={focused === "calibration"}
               frame={frame}
               segment={segment}
@@ -1616,6 +1629,8 @@ export function Workspace({
               calibrations={calibrations}
               fits={recordingState.fits}
               motion={cameraMotion.motion}
+              motionBusy={cameraMotion.queueBusy}
+              motionError={cameraMotion.queueError}
               unmappedRange={unmappedHere}
               selected={selected}
               onSelect={select}
@@ -1642,7 +1657,9 @@ export function Workspace({
               }}
               onConfirmLandmark={confirmOne}
               onConfirmAll={confirmAllHere}
-              onRetrack={cameraMotion.retrack}
+              onCancelMotion={cameraMotion.cancelMotion}
+              onReorderMotion={cameraMotion.reorderMotion}
+              onRetryMotion={cameraMotion.retryMotion}
               activeTab={calibrateTab}
               onTabChange={setCalibrateTab}
               trackingBanner={calibrateTab === "ball" ? ballBanner : trackingBanner}
@@ -1691,12 +1708,7 @@ export function Workspace({
                   onPlacePlayerOnCourt={placeSelectedOnCourt}
                   courtNavigation={courtNavigation}
                   onSeek={controls.seek}
-                  onDeleteAnchor={(anchorFrame, playerId) => {
-                    const name = match.players.find((p) => p.id === playerId)?.name;
-                    recording.editPlayers((curAnchors, curEnds) =>
-                      deletePlayerAnchor(curAnchors, curEnds, anchorFrame, playerId, name),
-                    );
-                  }}
+                  onDeleteAnchor={removePlayerAnchor}
                   onDeleteTeamEnd={(effectiveFrom) =>
                     recording.editPlayers((curAnchors, curEnds) =>
                       deleteTeamEnd(curAnchors, curEnds, effectiveFrom),
