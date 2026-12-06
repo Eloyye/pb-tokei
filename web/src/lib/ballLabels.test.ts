@@ -13,11 +13,13 @@ import {
   isKeyframe,
   type Labelling,
   labelledCount,
+  labelsOutside,
   markAbsent,
   markOccluded,
   type ModelView,
   nextUnlabelled,
   placePoint,
+  resizeClip,
   syncPlan,
   toggleMark,
   toggleTag,
@@ -351,6 +353,30 @@ describe("clips", () => {
     expect(deleteClip(labelling, 10)).toEqual({ clips: [], labels: new Map() });
   });
 
+  it("resizes a clip, keeping its tags and dropping the labels left outside", () => {
+    const tagged = toggleTag(withClip(LONG), LONG, "serve");
+    const labelling = place(tagged, [
+      [2, 0.1, 0.1],
+      [6, 0.5, 0.5],
+    ]);
+    const shrunk = { start_frame: 0, end_frame: 4 };
+    expect(labelsOutside(labelling, LONG, shrunk)).toBe(2);
+    const resized = mustMark(resizeClip(labelling, 0, shrunk));
+    expect(resized.clips).toEqual([{ ...shrunk, tags: ["serve"] }]);
+    expect([...resized.labels.keys()].toSorted((a, b) => a - b)).toEqual([2]);
+    const grown = mustMark(resizeClip(resized, 0, { start_frame: 0, end_frame: 3599 }));
+    expect(grown.clips[0]?.end_frame).toBe(3599);
+    expect(grown.labels).toEqual(resized.labels);
+  });
+
+  it("refuses a resize onto another clip, past the longest clip, or of a missing clip", () => {
+    const labelling = mustMark(addClip(withClip(), { start_frame: 20, end_frame: 25 }));
+    expect(resizeClip(labelling, 10, { start_frame: 10, end_frame: 20 })).toMatch(/overlap/);
+    expect(resizeClip(labelling, 10, { start_frame: 10, end_frame: 3610 })).toMatch(/at most/);
+    expect(resizeClip(labelling, 11, { start_frame: 11, end_frame: 12 })).toMatch(/No Label Clip/);
+    expect(resizeClip(labelling, 10, { start_frame: 10, end_frame: 13 })).toBe(labelling);
+  });
+
   it("advances within the clip and finds the next unlabelled frame, wrapping", () => {
     const labelling = accept(accept(withClip(), 10, NOTHING), 12, NOTHING);
     expect(advance(CLIP, 12)).toBe(13);
@@ -370,6 +396,7 @@ describe("syncing to the server", () => {
     const next = clearLabel(markAbsent(saved, 11, NOTHING), 10);
     expect(syncPlan(saved, next)).toEqual({
       deleteClips: [],
+      resizeClips: [],
       addClips: [],
       clipTags: [],
       frames: [
@@ -379,6 +406,7 @@ describe("syncing to the server", () => {
     });
     expect(syncPlan(next, next)).toEqual({
       deleteClips: [],
+      resizeClips: [],
       addClips: [],
       clipTags: [],
       frames: [],
@@ -418,6 +446,7 @@ describe("syncing to the server", () => {
     const deleted = deleteClip(tagged, 10);
     expect(syncPlan(deleted, tagged)).toEqual({
       deleteClips: [],
+      resizeClips: [],
       addClips: [{ start_frame: 10, end_frame: 13 }],
       clipTags: [{ start_frame: 10, tags: ["lob_top"] }],
       frames: [],
@@ -429,12 +458,14 @@ describe("syncing to the server", () => {
     const deleted = deleteClip(saved, 10);
     expect(syncPlan(saved, deleted)).toEqual({
       deleteClips: [10],
+      resizeClips: [],
       addClips: [],
       clipTags: [],
       frames: [],
     });
     expect(syncPlan(deleted, saved)).toEqual({
       deleteClips: [],
+      resizeClips: [],
       addClips: [{ start_frame: 10, end_frame: 13 }],
       clipTags: [],
       frames: [
@@ -444,6 +475,70 @@ describe("syncing to the server", () => {
         },
       ],
     });
+  });
+
+  it("sends a resize, letting labels outside go with it and restoring them on undo", () => {
+    const saved = place(withClip(LONG), [
+      [2, 0.1, 0.1],
+      [30, 0.5, 0.5],
+    ]);
+    const history = commit(
+      startHistory(saved),
+      mustMark(resizeClip(saved, 0, { start_frame: 0, end_frame: 9 })),
+    );
+    // Frames 10 to 30 go with the resize on the server; the fill left without Keyframe 30 is
+    // cleared like any other.
+    expect(syncPlan(saved, history.present)).toEqual({
+      deleteClips: [],
+      resizeClips: [{ from_start: 0, clip: { start_frame: 0, end_frame: 9 } }],
+      addClips: [],
+      clipTags: [],
+      frames: [3, 4, 5, 6, 7, 8, 9].map((frame) => ({ frame, label: null })),
+    });
+    const restored = syncPlan(history.present, undo(history).present);
+    expect(restored.resizeClips).toEqual([
+      { from_start: 0, clip: { start_frame: 0, end_frame: 40 } },
+    ]);
+    expect(restored.frames.map((f) => f.frame)).toEqual([...Array(28).keys()].map((i) => i + 3));
+  });
+
+  it("keeps a resized clip's tags, and sends a grow onto a neighbour's old frames as re-adds", () => {
+    const saved = mustMark(
+      addClip(toggleTag(withClip(), CLIP, "fast"), { start_frame: 20, end_frame: 30 }),
+    );
+    const moved = mustMark(resizeClip(saved, 10, { start_frame: 12, end_frame: 15 }));
+    expect(syncPlan(saved, moved)).toMatchObject({
+      resizeClips: [{ from_start: 10, clip: { start_frame: 12, end_frame: 15 } }],
+      clipTags: [],
+    });
+    const shrunk = mustMark(resizeClip(saved, 20, { start_frame: 25, end_frame: 30 }));
+    const next = mustMark(resizeClip(shrunk, 10, { start_frame: 10, end_frame: 22 }));
+    expect(syncPlan(saved, next)).toMatchObject({
+      deleteClips: [10, 20],
+      resizeClips: [],
+      addClips: [
+        { start_frame: 10, end_frame: 22 },
+        { start_frame: 25, end_frame: 30 },
+      ],
+      clipTags: [{ start_frame: 10, tags: ["fast"] }],
+    });
+  });
+
+  it("sends a clip replaced by two as a delete and two adds", () => {
+    const saved = withClip(LONG);
+    const next = mustMark(
+      addClip(withClip({ start_frame: 0, end_frame: 10, tags: [] }), {
+        start_frame: 20,
+        end_frame: 30,
+      }),
+    );
+    const plan = syncPlan(saved, next);
+    expect(plan.deleteClips).toEqual([0]);
+    expect(plan.resizeClips).toEqual([]);
+    expect(plan.addClips).toEqual([
+      { start_frame: 0, end_frame: 10 },
+      { start_frame: 20, end_frame: 30 },
+    ]);
   });
 
   it("moves the baseline on by the frames a request saved", () => {

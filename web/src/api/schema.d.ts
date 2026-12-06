@@ -310,7 +310,12 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    put?: never;
+    /**
+     * Resize Label Clip
+     * @description Moves the edges of the Label Clip starting at `start_frame`, deleting its labels
+     *     outside the new range. 404 if no clip starts there, 409 if it would overlap another.
+     */
+    put: operations["resizeLabelClip"];
     post?: never;
     /**
      * Delete Label Clip
@@ -4405,6 +4410,42 @@ export interface operations {
       header?: never;
       path: {
         match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LabelClipIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LabelClipOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  resizeLabelClip: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        start_frame: number;
       };
       cookie?: never;
     };

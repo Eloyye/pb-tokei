@@ -556,6 +556,48 @@ class BallLabelStore:
                 [video_sha256, clip.start_frame, clip.end_frame],
             )
 
+    def resize_clip(self, video_sha256: str, start_frame: int, clip: LabelClip) -> None:
+        """Moves the edges of the Label Clip starting at `start_frame` to `clip`'s, deleting its
+        labels outside `clip` and keeping its tags. Raises `ClipNotFoundError` if no clip starts
+        there (unless `clip` is already in the file) and `ClipOverlapError` if `clip` overlaps
+        another one."""
+        with _transaction(self._db):
+            row = self._db.execute(
+                "SELECT end_frame FROM clips WHERE video_sha256 = ? AND start_frame = ?",
+                [video_sha256, start_frame],
+            ).fetchone()
+            if row is None:
+                done = self._db.execute(
+                    "SELECT 1 FROM clips WHERE video_sha256 = ? AND start_frame = ? "
+                    "AND end_frame = ?",
+                    [video_sha256, clip.start_frame, clip.end_frame],
+                ).fetchone()
+                if done is not None:
+                    return
+                raise ClipNotFoundError(start_frame)
+            old = LabelClip(start_frame, row[0])
+            for start, end in self._db.execute(
+                "SELECT start_frame, end_frame FROM clips "
+                "WHERE video_sha256 = ? AND start_frame <> ? AND start_frame <= ? "
+                "AND end_frame >= ?",
+                [video_sha256, start_frame, clip.end_frame, clip.start_frame],
+            ).fetchall():
+                raise ClipOverlapError(clip, LabelClip(start, end))
+            self._db.execute(
+                "DELETE FROM labels WHERE video_sha256 = ? AND frame BETWEEN ? AND ? "
+                "AND frame NOT BETWEEN ? AND ?",
+                [video_sha256, old.start_frame, old.end_frame, clip.start_frame, clip.end_frame],
+            )
+            self._db.execute(
+                "UPDATE clips SET start_frame = ?, end_frame = ? "
+                "WHERE video_sha256 = ? AND start_frame = ?",
+                [clip.start_frame, clip.end_frame, video_sha256, start_frame],
+            )
+            self._db.execute(
+                "UPDATE clip_tags SET start_frame = ? WHERE video_sha256 = ? AND start_frame = ?",
+                [clip.start_frame, video_sha256, start_frame],
+            )
+
     def delete_clip(self, video_sha256: str, start_frame: int) -> None:
         """Deletes the Label Clip starting at `start_frame`, its labels and its tags, if there
         is one."""

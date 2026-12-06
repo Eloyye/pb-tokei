@@ -22,6 +22,7 @@ import {
   matchVideoUrl,
   type PlaySegment,
   putBallLabels,
+  resizeLabelClip,
   setBallTestVideo,
   setLabelClipTags,
   type TestVideoState,
@@ -40,10 +41,12 @@ import {
   deleteClip,
   type FrameLabel,
   fromServer,
+  inRange,
   isKeyframe,
   type LabelClip,
   type Labelling,
   labelledCount,
+  labelsOutside,
   MAX_CLIP_FRAMES,
   markAbsent,
   markOccluded,
@@ -51,23 +54,36 @@ import {
   nextUnlabelled,
   placePoint,
   type ProposalReview,
+  resizeClip,
   syncPlan,
   toggleMark,
   toggleTag,
   withFramesFrom,
+  withResize,
   withTags,
 } from "../lib/ballLabels";
 import { suspectFrameIndices } from "../lib/ballSuspects";
+import { frameStates } from "../lib/ballTimeline";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
+import { baseSizeToRem } from "../lib/layout";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { createSaveQueue, type SaveQueue, type SaveStatus } from "../lib/saveQueue";
 import { sameSegment } from "../lib/segments";
 import { useSettings } from "../lib/settings";
+import { fitRange, type FrameRange, fullView, reconcileView } from "../lib/timeline";
 import { reportSaveStatus } from "../lib/unsavedChanges";
 import { usePlayer } from "../player/usePlayer";
 import { useOpenSettings } from "../shell/settings";
+import {
+  type BallTimelineMenuTarget,
+  BallTimeline,
+  type TimelineClip,
+  type TimelineSegment,
+} from "./BallTimeline";
 import { CloudTrackConfirmDialog, type CloudTrackTarget } from "./CloudTrackConfirmDialog";
+import { ContextMenu } from "./ContextMenu";
+import { CONTEXT_MENU_LABELS, type MenuItem, type OpenContextMenu } from "./contextMenuItems";
 import { Monitor } from "./Monitor";
 import { Panel, PanelTitle } from "./Panel";
 import { ON_BACKEND, untracked } from "./TrackingSpanList";
@@ -122,6 +138,8 @@ const KEYS: [string, string][] = [
   ["C / B", "Contact / bounce mark on this Keyframe"],
   ...TAG_KEYS.map(([key, tag]): [string, string] => [key, `${TAG_LABELS[tag]} tag on this clip`]),
   ["Backspace", "Clear this frame's label"],
+  ["⇧⌫", "Delete this Label Clip"],
+  ["F", "Fit the timeline to this Label Clip, or its Play Segment"],
   ["N", "Next unlabelled frame, Suspect Frames first"],
   ["← / →", "One frame back / forward"],
   ["⌘Z / ⇧⌘Z", "Undo / redo"],
@@ -134,7 +152,7 @@ const WATCH_HINT = `Watch every frame at ${MAX_WATCH_RATE}× or slower before ac
 
 const START_HINT = "Mark a Label Clip on a Main View Play Segment: ⇧I at its start, ⇧O at its end";
 const UNTRACKED_HINT =
-  "Track the ball on this Play Segment first: Track ball on its row in Main View Play Segments";
+  "Track the ball on this Play Segment first: Track ball on its bar in the timeline";
 const POLL_MS = 1000;
 
 /** The test video flag as this Match's video sees it. */
@@ -146,6 +164,16 @@ interface TestVideo {
 
 /** Each saved Label Clip's split, by `clipKey`: it comes from the server, which computes it. */
 type Splits = ReadonlyMap<string, LabelSplit>;
+
+type SegmentCommand = { kind: "track" } | { kind: "fit" };
+
+function rangeText(range: ClipRange): string {
+  return `${range.start_frame}–${range.end_frame}`;
+}
+
+function labelsText(count: number): string {
+  return `${count} label${count === 1 ? "" : "s"}`;
+}
 
 function clipKey(clip: ClipRange): string {
   return `${clip.start_frame}-${clip.end_frame}`;
@@ -286,6 +314,16 @@ function useLabelSync(
           await deleteLabelClip(matchId, start);
           saved = deleteClip(saved, start);
         }
+        for (const { from_start, clip } of plan.resizeClips) {
+          const out = await resizeLabelClip(matchId, from_start, clip);
+          const from = saved.clips.find((c) => c.start_frame === from_start);
+          setSplits((current) => {
+            const moved = new Map(current);
+            if (from) moved.delete(clipKey(from));
+            return moved.set(clipKey(out), out.split);
+          });
+          saved = withResize(saved, from_start, clip);
+        }
         for (const clip of plan.addClips) {
           clipSaved(await addLabelClip(matchId, clip));
           const added = addClip(saved, clip);
@@ -345,7 +383,7 @@ function BallLabeller({
     () => new Map(),
   );
   const [state, controls] = usePlayer(videoRef, match.video_frames, watchFrame);
-  const { frame, speed } = state;
+  const { frame, speed, totalFrames, playing } = state;
   const [history, setHistory] = useState<History<Labelling>>(() => startHistory(initial));
   const [splits, setSplits] = useState<Splits>(initialSplits);
   const [testVideo, setTestVideo] = useState<TestVideo>(initialTestVideo);
@@ -358,10 +396,39 @@ function BallLabeller({
   const [gotoOpen, setGotoOpen] = useState(false);
   const [cloudTarget, setCloudTarget] = useState<CloudTrackTarget | null>(null);
   const [trackBusy, setTrackBusy] = useState(false);
-  const { computeBackend } = useSettings();
+  const { computeBackend, panelSizes } = useSettings();
   const openSettings = useOpenSettings();
   const ballTracking = useBallTracking(match.id);
   const labelling = history.present;
+  const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
+  const [previousPosition, setPreviousPosition] = useState({ frame, totalFrames });
+  const [panning, setPanning] = useState(false);
+  const [menu, setMenu] = useState<{
+    segment: BallLabelSegment;
+    position: { x: number; y: number };
+  } | null>(null);
+  /** A resized clip waiting for the server's split, and the split it had before. */
+  const [splitWatch, setSplitWatch] = useState<{
+    range: ClipRange;
+    was: LabelSplit;
+  } | null>(null);
+
+  // Reconciled while rendering so duration and playhead updates use one view, as in Annotate.
+  if (previousPosition.totalFrames !== totalFrames || previousPosition.frame !== frame) {
+    const position = { frame, totalFrames };
+    const nextView = reconcileView(view, previousPosition, position, !panning);
+    setPreviousPosition(position);
+    if (nextView !== view) setView(nextView);
+  }
+  const watchedSplit = splitWatch && splits.get(clipKey(splitWatch.range));
+  if (splitWatch && watchedSplit) {
+    setSplitWatch(null);
+    if (watchedSplit !== splitWatch.was) {
+      setMessage(
+        `Label Clip ${rangeText(splitWatch.range)} now ${watchedSplit} (was ${splitWatch.was})`,
+      );
+    }
+  }
 
   const ballSpan = (s: BallLabelSegment) =>
     ballTracking.spans?.find((span) => sameSegment(span, playSegment(s)));
@@ -529,23 +596,162 @@ function BallLabeller({
     setPendingStart(frame);
     setMessage(`Label Clip starts at frame ${frame}: ⇧O at its end`);
   };
+  /** The labellable Main View Play Segment holding `range`, or why there is none. */
+  const segmentFor = (range: ClipRange): BallLabelSegment | string => {
+    const inside = segments.find(
+      (s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame,
+    );
+    if (!inside) return "A Label Clip must lie inside one Main View Play Segment";
+    return labellable(inside) ? inside : UNTRACKED_HINT;
+  };
+
+  /** Adds a Label Clip on `range` and seeks to its start, or says why it can't. */
+  const addClipAt = (range: ClipRange): boolean => {
+    const inside = segmentFor(range);
+    const added = typeof inside === "string" ? inside : addClip(labelling, range);
+    if (typeof added === "string") {
+      setMessage(added);
+      return false;
+    }
+    record(commit(history, added));
+    setMessage(`Added Label Clip ${rangeText(range)}`);
+    goTo(range.start_frame);
+    return true;
+  };
   const markEnd = () => {
     if (pendingStart === null) return setMessage("Set the Label Clip's start first (⇧I)");
     const range = {
       start_frame: Math.min(pendingStart, frame),
       end_frame: Math.max(pendingStart, frame),
     };
-    const inside = segments.find(
-      (s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame,
+    if (addClipAt(range)) setPendingStart(null);
+  };
+
+  /**
+   * Moves a clip's edges to `range`, asking first when labels outside it would be deleted. Its
+   * watch pass keeps the frames still inside, and the status bar says if its split changes.
+   */
+  const resizeClipTo = (startFrame: number, range: ClipRange) => {
+    const from = labelling.clips.find((c) => c.start_frame === startFrame);
+    if (!from) return;
+    const inside = segmentFor(range);
+    const resized = typeof inside === "string" ? inside : resizeClip(labelling, startFrame, range);
+    if (typeof resized === "string") return setMessage(resized);
+    const lost = labelsOutside(labelling, from, range);
+    const question = `Resize Label Clip ${rangeText(from)} to ${rangeText(range)}? Its ${labelsText(lost)} outside the new range will be deleted.`;
+    if (lost > 0 && !window.confirm(question)) return;
+    record(commit(history, resized));
+    setWatchPasses((passes) => {
+      const seen = passes.get(clipKey(from));
+      if (!seen) return passes;
+      const next = new Map(passes);
+      next.delete(clipKey(from));
+      const kept = new Set([...seen].filter((f) => inRange(range, f)));
+      return kept.size > 0 ? next.set(clipKey(range), kept) : next;
+    });
+    const was = splits.get(clipKey(from));
+    if (was) setSplitWatch({ range, was });
+    setMessage(
+      `Resized Label Clip ${rangeText(from)} to ${rangeText(range)}${lost > 0 ? `, deleting ${labelsText(lost)}` : ""}`,
     );
-    if (!inside) return setMessage("A Label Clip must lie inside one Main View Play Segment");
-    if (!labellable(inside)) return setMessage(UNTRACKED_HINT);
-    const added = addClip(labelling, range);
-    if (typeof added === "string") return setMessage(added);
-    record(commit(history, added));
-    setPendingStart(null);
-    setMessage(`Added Label Clip ${range.start_frame}–${range.end_frame}`);
-    goTo(range.start_frame);
+  };
+
+  /** Deletes a clip, asking first when it has labels. */
+  const removeClip = (target: LabelClip) => {
+    const count = labelledCount(labelling, target);
+    const question = `Delete Label Clip ${rangeText(target)} and its ${labelsText(count)}?`;
+    if (count > 0 && !window.confirm(question)) return;
+    edit((current) => deleteClip(current, target.start_frame));
+    setWatchPasses((passes) => {
+      const next = new Map(passes);
+      next.delete(clipKey(target));
+      return next;
+    });
+    setMessage(`Deleted Label Clip ${rangeText(target)}`);
+  };
+
+  const fitView = () => {
+    const target = clip ?? segment;
+    if (!target) return setMessage("The playhead is not on a Main View Play Segment");
+    setView(fitRange(target.start_frame, target.end_frame, totalFrames));
+  };
+
+  const trackLabel = `Track ball${ON_BACKEND[computeBackend]}`;
+  /** Why the ball on `s` can't be tracked now, or null when it can. On the test video it never needs to be. */
+  const trackBlocker = (s: BallLabelSegment): string | null => {
+    const span = ballSpan(s);
+    if (isTest) return "The test video needs no ball tracking";
+    if (ballTracked(s)) return "The ball is already tracked here";
+    if (span && !untracked(span)) return `Ball tracking is ${untrackedStatus(span).toLowerCase()}`;
+    if (!span) return "Loading ball tracking…";
+    return trackBusy ? "Starting ball tracking…" : null;
+  };
+  const timelineSegments = segments.map((s): TimelineSegment => {
+    const span = ballSpan(s);
+    const tracked = ballTracked(s);
+    const blocker = trackBlocker(s);
+    const offered = !tracked && !isTest && (!span || untracked(span));
+    return {
+      start_frame: s.start_frame,
+      end_frame: s.end_frame,
+      tracked,
+      status: tracked ? "Ball tracked" : untrackedStatus(span),
+      error: span?.error ?? null,
+      track: offered ? { label: trackLabel, disabled: blocker !== null } : null,
+    };
+  });
+  const segmentOf = (range: ClipRange) => segments.find((s) => s.start_frame === range.start_frame);
+  const timelineClips = labelling.clips.map((c): TimelineClip => ({
+    start_frame: c.start_frame,
+    end_frame: c.end_frame,
+    done: labelledCount(labelling, c),
+    total: clipFrames(c),
+    split: splits.get(clipKey(c)),
+    entry: nextUnlabelled(labelling, c, c.start_frame - 1) ?? c.start_frame,
+  }));
+  // Suspect Frames come from the playhead clip's review, and from other clips whose proposals are
+  // already cached.
+  const strips = useMemo(() => {
+    const picture =
+      sourceWidth && sourceHeight ? { width: sourceWidth, height: sourceHeight } : null;
+    const suspectsOf = (c: LabelClip) => {
+      if (c === clip) return review?.suspectIndices;
+      if (isTest || !picture) return undefined;
+      const cached = queryClient.getQueryData<BallProposals>(proposalsKey(match.id, c, true));
+      return cached?.proposals.length === clipFrames(c)
+        ? suspectFrameIndices(cached.proposals, picture)
+        : undefined;
+    };
+    return new Map(
+      labelling.clips.map((c) => [c.start_frame, frameStates(labelling, c, suspectsOf(c))]),
+    );
+  }, [labelling, clip, review, isTest, sourceWidth, sourceHeight, queryClient, match.id]);
+
+  const openSegmentMenu: OpenContextMenu<BallTimelineMenuTarget> = (event, target) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const s = segmentOf(target.segment);
+    if (s) setMenu({ segment: s, position: { x: event.clientX, y: event.clientY } });
+  };
+  const segmentMenuItems = (s: BallLabelSegment): MenuItem<SegmentCommand>[] => {
+    const fit: MenuItem<SegmentCommand> = {
+      label: "Fit the timeline to this Play Segment",
+      command: { kind: "fit" },
+    };
+    if (isTest) return [fit];
+    const track: MenuItem<SegmentCommand> = {
+      label: trackLabel,
+      command: { kind: "track" },
+      disabledReason: trackBlocker(s) ?? undefined,
+    };
+    return [track, fit];
+  };
+  const runSegmentCommand = (command: SegmentCommand) => {
+    if (!menu) return;
+    setMenu(null);
+    const s = menu.segment;
+    if (command.kind === "track") trackBall(s);
+    else setView(fitRange(s.start_frame, s.end_frame, totalFrames));
   };
 
   const step = (direction: "undo" | "redo") => {
@@ -556,7 +762,14 @@ function BallLabeller({
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || cloudTarget !== null || isTextEntry(event.target)) return;
+    if (
+      event.defaultPrevented ||
+      cloudTarget !== null ||
+      menu !== null ||
+      isTextEntry(event.target)
+    ) {
+      return;
+    }
     const historyAction = historyKeyAction(event);
     if (historyAction) {
       event.preventDefault();
@@ -569,6 +782,11 @@ function BallLabeller({
         event.preventDefault();
         if (!event.repeat) acceptReviewed();
         return;
+      }
+      if (event.shiftKey && key === "backspace") {
+        event.preventDefault();
+        if (event.repeat) return;
+        return clip ? removeClip(clip) : setMessage("The playhead is not in a Label Clip");
       }
       if (event.shiftKey && (key === "i" || key === "o")) {
         event.preventDefault();
@@ -597,6 +815,9 @@ function BallLabeller({
             if (next === null) return setMessage("Every frame in this Label Clip is labelled");
             return goTo(next);
           }
+          case "f":
+            event.preventDefault();
+            return fitView();
           case "c":
           case "b":
             event.preventDefault();
@@ -637,7 +858,10 @@ function BallLabeller({
 
   return (
     <div className="match-frame">
-      <div className="ball-label-workspace">
+      <div
+        className="ball-label-workspace"
+        style={{ "--h-bottom": baseSizeToRem(panelSizes.bottom) } as React.CSSProperties}
+      >
         <Monitor
           match={match}
           src={src}
@@ -744,15 +968,7 @@ function BallLabeller({
                           className="icon-button"
                           aria-label={`Delete Label Clip ${c.start_frame}–${c.end_frame}`}
                           title="Delete this Label Clip and its labels"
-                          onClick={() => {
-                            edit((current) => deleteClip(current, c.start_frame));
-                            setWatchPasses((passes) => {
-                              const next = new Map(passes);
-                              next.delete(clipKey(c));
-                              return next;
-                            });
-                            setMessage(`Deleted Label Clip ${c.start_frame}–${c.end_frame}`);
-                          }}
+                          onClick={() => removeClip(c)}
                         >
                           ×
                         </button>
@@ -779,51 +995,6 @@ function BallLabeller({
                   : "Proposals are hidden here, and this video's Label Clips are the test set."}
               </p>
             </section>
-            <section aria-labelledby="ball-segments-heading">
-              <h3 id="ball-segments-heading">Main View Play Segments</h3>
-              {segments.length === 0 ? (
-                <p className="ball-empty">None. Mark Play Segments in Calibrate.</p>
-              ) : (
-                <ul className="ball-list">
-                  {segments.map((s) => {
-                    const span = ballSpan(s);
-                    const tracked = ballTracked(s);
-                    // On the test video ball tracking is never needed, so it isn't offered.
-                    const trackLabel = `Track ball${ON_BACKEND[computeBackend]}`;
-                    return (
-                      <li key={s.start_frame} className={s === segment ? "current" : undefined}>
-                        <button
-                          type="button"
-                          className="ball-seek"
-                          onClick={() => goTo(s.start_frame)}
-                        >
-                          <span className="mono">
-                            {s.start_frame}–{s.end_frame}
-                          </span>
-                          <span
-                            className={tracked ? "ball-tracked" : "ball-untracked"}
-                            title={span?.error ?? undefined}
-                          >
-                            {tracked ? "Ball tracked" : untrackedStatus(span)}
-                          </span>
-                        </button>
-                        {!tracked && !isTest && (!span || untracked(span)) && (
-                          <button
-                            type="button"
-                            className="button"
-                            disabled={trackBusy || !span}
-                            aria-label={`${trackLabel} (${s.start_frame}–${s.end_frame})`}
-                            onClick={() => trackBall(s)}
-                          >
-                            {trackLabel}
-                          </button>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
             <section aria-labelledby="ball-keys-heading">
               <h3 id="ball-keys-heading">Keys</h3>
               <dl className="ball-keys">
@@ -839,6 +1010,27 @@ function BallLabeller({
             </section>
           </div>
         </Panel>
+        <BallTimeline
+          view={view}
+          onViewChange={setView}
+          onPanningChange={setPanning}
+          frame={frame}
+          totalFrames={totalFrames}
+          playing={playing}
+          segments={timelineSegments}
+          clips={timelineClips}
+          pendingStart={pendingStart}
+          frameStates={(c) => strips.get(c.start_frame) ?? frameStates(labelling, c)}
+          onSeek={controls.seek}
+          onFit={fitView}
+          onDrawClip={addClipAt}
+          onResizeClip={resizeClipTo}
+          onTrackSegment={(target) => {
+            const s = segmentOf(target);
+            if (s) trackBall(s);
+          }}
+          onContextMenu={openSegmentMenu}
+        />
       </div>
       <footer className="statusbar">
         <span
@@ -850,6 +1042,15 @@ function BallLabeller({
         </span>
         <span className="message">{message}</span>
       </footer>
+      {menu && (
+        <ContextMenu
+          label={CONTEXT_MENU_LABELS.segment}
+          position={menu.position}
+          items={segmentMenuItems(menu.segment)}
+          onRun={runSegmentCommand}
+          onClose={() => setMenu(null)}
+        />
+      )}
       {cloudTarget !== null && (
         <CloudTrackConfirmDialog
           matchId={match.id}

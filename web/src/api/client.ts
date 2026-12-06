@@ -913,6 +913,23 @@ export async function addLabelClip(matchId: string, clip: LabelClipIn): Promise<
   return data;
 }
 
+/**
+ * Moves the edges of the Label Clip starting at `startFrame`, deleting its labels outside the new
+ * range; 404 if no clip starts there, 409 if it would overlap another.
+ */
+export async function resizeLabelClip(
+  matchId: string,
+  startFrame: number,
+  clip: LabelClipIn,
+): Promise<LabelClipOut> {
+  const { data, error, response } = await api.PUT(
+    "/api/matches/{match_id}/ball-labels/clips/{start_frame}",
+    { params: { path: { match_id: matchId, start_frame: startFrame } }, body: clip },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
 export async function deleteLabelClip(matchId: string, startFrame: number): Promise<void> {
   const { error, response } = await api.DELETE(
     "/api/matches/{match_id}/ball-labels/clips/{start_frame}",
