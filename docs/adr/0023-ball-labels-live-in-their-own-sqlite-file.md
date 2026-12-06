@@ -8,6 +8,7 @@ Ball labels are training and test data for the ball model, not Match facts. They
 - **The Gold Set is per video too.** A video that any Gold Set Match uses is never labelled, through whichever Match it is opened, and never exported. `RallyLog.gold_set_videos()` is the one source of that rule for the API and the export.
 - **SQLite, not DuckDB.** Each key press upserts one row, and the export command reads the file while the annotation server may have it open. SQLite in WAL mode allows both. DuckDB lets only one process open a file read-write.
 - **Schema version.** A `meta` row holds `schema_version`. A file from a newer pb-tokei is refused. Bumping the version means migrating older files on open.
+- **Schema v2** (#292). Each label records its `source` (`confirmed`, `changed`, `interpolated` or `bulk_accepted`), the model its proposal came from (null when none was consulted) and an optional `contact` or `bounce` mark. Label Clips have hard-case tags, and a `test_video` table flags at most one video as the test set. Splits are computed from the clip id, never stored. Opening a v1 file migrates it in the open transaction: SQLite can't change a CHECK, so the labels table is rebuilt. Every v1 label keeps its source and records `wasb-sbdt/tennis` as its model. That is a literal, not the current default model: it records what v1 used and must not follow a later default. Each version's migration is one step in a table, so v3 adds one entry.
 
 ## Considered Options
 

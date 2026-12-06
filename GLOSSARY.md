@@ -330,6 +330,9 @@ The fixed group of Gold-Annotated Matches used only to measure the system, never
 A run of consecutive Main View frames on which the operator labels the ball as visible, occluded or absent, to train and test the ball model. It counts once every frame in it is labelled.
 _Avoid_: clip on its own (a Play Segment is not a clip)
 
+**Keyframe**:
+A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark.
+
 **Assisted Annotation**:
 Annotation in which the system pre-fills the Rally Log and an operator confirms or fixes it.
 
