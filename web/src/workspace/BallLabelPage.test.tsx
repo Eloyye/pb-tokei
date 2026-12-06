@@ -772,13 +772,16 @@ it("deletes the playhead's Label Clip with Shift+Backspace after confirming its 
   expect(screen.queryByRole("button", { name: /^10–12/ })).toBeNull();
 });
 
+function windowStyle() {
+  return document.querySelector<HTMLElement>(".overview-window")!.style;
+}
+
 it("fits the timeline to the playhead's Label Clip with F, or to its Play Segment outside one", async () => {
   renderPage();
   const video = await openVideo();
   fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
   await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(10));
   const total = 20 * FPS;
-  const windowStyle = () => document.querySelector<HTMLElement>(".overview-window")!.style;
   const expectView = (view: { start: number; end: number }) => {
     expect(windowStyle().left).toBe(`${(view.start / total) * 100}%`);
     expect(windowStyle().width).toBe(`${((view.end - view.start) / total) * 100}%`);
