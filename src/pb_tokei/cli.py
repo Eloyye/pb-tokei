@@ -769,6 +769,7 @@ def _ball_labels_export(args: argparse.Namespace) -> int:
             gold_set_videos = log.gold_set_videos()
         with BallLabelStore.open(labels_path) as store:
             clips = {sha256: store.clips(sha256) for sha256 in store.videos()}
+            test_video = store.test_video()
     except (duckdb.Error, sqlite3.Error, NewerBallLabelsError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -779,7 +780,7 @@ def _ball_labels_export(args: argparse.Namespace) -> int:
         summary = footage.get(sha256)
         return None if summary is None else _export_video(summary, db_path)
 
-    plan = plan_export(clips, gold_set_videos, video_for)
+    plan = plan_export(clips, gold_set_videos, video_for, test_video)
     for skipped, why in (
         (plan.gold_set, "it belongs to a Gold Set Match"),
         (plan.no_video, "no Match has it as converted footage"),

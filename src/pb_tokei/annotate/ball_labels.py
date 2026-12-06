@@ -25,10 +25,11 @@ from pb_tokei.ball_labels import (
     LabelSource,
     LabelState,
     Proposal,
+    keyframe_source,
 )
 from pb_tokei.ball_tracking import BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
-from pb_tokei.vision_tasks.ball import BallPoint
+from pb_tokei.vision_tasks.ball import BALL, BallPoint
 
 MAX_LABEL_CLIP_FRAMES = 3_600
 """The longest Label Clip, and the most proposals one request returns: a minute of video."""
@@ -275,16 +276,17 @@ class BallLabelService:
                 cached[segment] = self._tracked_proposals(target.video_sha256, segment)
             return cached[segment][frame - segment.start_frame]
 
+        model = self._cache.models[BALL]
+
+        def label_of(frame: int, body: BallLabelIn) -> BallLabel:
+            point = None if body.point is None else body.point.to_domain()
+            proposal = proposal_at(frame)
+            source = keyframe_source(body.state, point, proposal, model)
+            return BallLabel(frame, body.state, point, source, proposal, model)
+
         try:
             changes = {
-                item.frame: None
-                if item.label is None
-                else BallLabel(
-                    item.frame,
-                    item.label.state,
-                    None if item.label.point is None else item.label.point.to_domain(),
-                    proposal_at(item.frame),
-                )
+                item.frame: None if item.label is None else label_of(item.frame, item.label)
                 for item in body
             }
         except ValueError as exc:

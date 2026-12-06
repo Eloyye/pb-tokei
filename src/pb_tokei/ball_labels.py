@@ -8,12 +8,15 @@ never touches them.
 
 A Label Clip is a range of consecutive frames the operator labels. It is finished once every
 frame in it has a label, and only finished clips are exported: the ball model trains on runs of
-consecutive frames.
+consecutive frames. The operator places Keyframes by hand; Label ball fills the frames between
+them (`interpolated`). At most one video is the test video, whose clips are the test set and are
+labelled without model proposals. Every other clip's split is computed from its id.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import math
 import sqlite3
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -24,8 +27,12 @@ from pathlib import Path
 
 BALL_LABELS_FILE_NAME = "ball_labels.sqlite"
 
-SCHEMA_VERSION = 1
-"""Bump when the tables change, and migrate older files in `BallLabelStore.open`."""
+SCHEMA_VERSION = 2
+"""Bump when the tables change, and add a step to `_MIGRATIONS` for the previous version."""
+
+V1_PROPOSAL_MODEL = "wasb-sbdt/tennis"
+"""The ball model every schema v1 label was made against. A literal, not the current default
+model: it records what v1 used and must not follow a later default."""
 
 
 def default_ball_labels_path(db_path: Path) -> Path:
@@ -43,11 +50,43 @@ class LabelState(StrEnum):
 
 
 class LabelSource(StrEnum):
-    """`confirmed` when the label is the model's proposal unchanged: visible at the proposed
-    point, or absent where the model found nothing. Anything else is `changed`."""
+    """How a label was made. A Keyframe (placed by hand) is `confirmed` when it is the model's
+    proposal unchanged: visible at the proposed point, or absent where the model found nothing.
+    Any other Keyframe is `changed`. `interpolated` labels are filled in between Keyframes, and
+    `bulk_accepted` ones are proposals accepted in bulk; neither is a Keyframe."""
 
     CONFIRMED = "confirmed"
     CHANGED = "changed"
+    INTERPOLATED = "interpolated"
+    BULK_ACCEPTED = "bulk_accepted"
+
+
+KEYFRAME_SOURCES = frozenset({LabelSource.CONFIRMED, LabelSource.CHANGED})
+
+
+class BallMark(StrEnum):
+    """A ball event on a Keyframe, where fill-in stops: the path is fitted on each side."""
+
+    CONTACT = "contact"
+    BOUNCE = "bounce"
+
+
+class HardCase(StrEnum):
+    """A hard case a Label Clip holds, tagged by the operator."""
+
+    FAST = "fast"
+    LOB_TOP = "lob_top"
+    IN_FRONT_OF_PLAYER = "in_front_of_player"
+    SERVE = "serve"
+    NET_DINK = "net_dink"
+
+
+class Split(StrEnum):
+    """Which part of the data a Label Clip is: computed by `split_of`, never stored."""
+
+    TRAIN = "train"
+    VAL = "val"
+    TEST = "test"
 
 
 def _check_unit(name: str, value: float) -> None:
@@ -81,12 +120,20 @@ class Proposal:
 
 @dataclass(frozen=True)
 class BallLabel:
-    """One frame's label, with the model's proposal at labelling time (None: no detection)."""
+    """One frame's label and how it was made.
+
+    `proposal_model` is the ball model whose output the label was made against, None when no
+    model was consulted (the test video). `proposal` is that model's detection on the frame at
+    labelling time, None where it found nothing. `mark` is a ball event on a Keyframe.
+    """
 
     frame: int
     state: LabelState
     point: ImagePoint | None
+    source: LabelSource
     proposal: Proposal | None
+    proposal_model: str | None
+    mark: BallMark | None = None
 
     def __post_init__(self) -> None:
         if self.frame < 0:
@@ -95,14 +142,39 @@ class BallLabel:
             raise ValueError("A visible ball needs a point")
         if self.state is LabelState.ABSENT and self.point is not None:
             raise ValueError("An absent ball has no point")
+        if self.proposal_model is None and self.proposal is not None:
+            raise ValueError("A proposal needs the model that made it")
+        if self.source is LabelSource.CONFIRMED and self.proposal_model is None:
+            raise ValueError("A label can only confirm a model's proposal")
+        if self.mark is not None and not self.is_keyframe:
+            raise ValueError("Only a Keyframe can carry a contact or bounce mark")
+        if self.mark is not None and self.state is LabelState.ABSENT:
+            raise ValueError("An absent ball can't carry a contact or bounce mark")
+        if self.source is LabelSource.INTERPOLATED and self.point is None:
+            raise ValueError("A filled-in label is visible or occluded, with a point")
 
     @property
-    def source(self) -> LabelSource:
-        if self.proposal is None:
-            confirmed = self.state is LabelState.ABSENT
-        else:
-            confirmed = self.state is LabelState.VISIBLE and self.point == self.proposal.point
-        return LabelSource.CONFIRMED if confirmed else LabelSource.CHANGED
+    def is_keyframe(self) -> bool:
+        """Whether the operator placed this label by hand."""
+        return self.source in KEYFRAME_SOURCES
+
+
+def keyframe_source(
+    state: LabelState,
+    point: ImagePoint | None,
+    proposal: Proposal | None,
+    proposal_model: str | None,
+) -> LabelSource:
+    """A Keyframe's source: `confirmed` iff a model was consulted and the label is its proposal
+    unchanged (visible at the proposed point, or absent where it found nothing), else `changed`.
+    A Keyframe on the test video is always `changed`."""
+    if proposal_model is None:
+        return LabelSource.CHANGED
+    if proposal is None:
+        confirmed = state is LabelState.ABSENT
+    else:
+        confirmed = state is LabelState.VISIBLE and point == proposal.point
+    return LabelSource.CONFIRMED if confirmed else LabelSource.CHANGED
 
 
 @dataclass(frozen=True)
@@ -131,10 +203,11 @@ class LabelClip:
 
 @dataclass(frozen=True)
 class LabelledClip:
-    """A Label Clip with its labels in frame order."""
+    """A Label Clip with its labels in frame order and its hard-case tags."""
 
     clip: LabelClip
     labels: tuple[BallLabel, ...]
+    tags: frozenset[HardCase] = frozenset()
 
     @property
     def finished(self) -> bool:
@@ -158,17 +231,108 @@ class LabelOutsideClipError(ValueError):
         super().__init__(f"Frame {frame} is not in a Label Clip")
 
 
+class ClipNotFoundError(LookupError):
+    """No Label Clip starts at the frame."""
+
+    def __init__(self, start_frame: int) -> None:
+        super().__init__(f"No Label Clip starts at frame {start_frame}")
+
+
+class TestVideoTakenError(ValueError):
+    """Another video is already the test video."""
+
+    __test__ = False  # Not a pytest test class.
+
+    def __init__(self, video_sha256: str) -> None:
+        super().__init__(f"Video {video_sha256[:12]} is already the test video")
+        self.video_sha256 = video_sha256
+
+
+class TestVideoHasProposalsError(ValueError):
+    """The video has labels made against model proposals, so it can't be the test video."""
+
+    __test__ = False  # Not a pytest test class.
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This video has labels made against the ball model's proposals, so it can't be the "
+            "test video: delete its Label Clips first"
+        )
+
+
 class NewerBallLabelsError(RuntimeError):
     """The file was written by a newer pb-tokei."""
+
+
+VAL_FRACTION = 0.1
+"""The share of Label Clips off the test video that are validation data."""
+
+
+def split_of(video_sha256: str, clip: LabelClip, test_video: str | None) -> Split:
+    """`test` on the test video. Elsewhere `val` when a hash of the clip's id falls in the lowest
+    `VAL_FRACTION`, else `train`: computed, never stored, so it can't drift."""
+    if video_sha256 == test_video:
+        return Split.TEST
+    digest = hashlib.sha256(clip_id(video_sha256, clip).encode()).digest()
+    return Split.VAL if int.from_bytes(digest[:8], "big") < VAL_FRACTION * 2**64 else Split.TRAIN
 
 
 _SHA256 = "length(video_sha256) = 64 AND video_sha256 NOT GLOB '*[^0-9a-f]*'"
 _UNIT = "BETWEEN 0 AND 1"
 
-_STATEMENTS = (
-    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT",
+_KEYFRAME = "('confirmed', 'changed')"
+
+
+def _labels_table(name: str) -> str:
+    return f"""
+    CREATE TABLE {name} (
+        video_sha256 TEXT NOT NULL CHECK ({_SHA256}),
+        frame INTEGER NOT NULL CHECK (frame >= 0),
+        state TEXT NOT NULL CHECK (state IN ('visible', 'occluded', 'absent')),
+        x REAL CHECK (x {_UNIT}),
+        y REAL CHECK (y {_UNIT}),
+        source TEXT NOT NULL
+            CHECK (source IN ('confirmed', 'changed', 'interpolated', 'bulk_accepted')),
+        proposal_x REAL CHECK (proposal_x {_UNIT}),
+        proposal_y REAL CHECK (proposal_y {_UNIT}),
+        proposal_confidence REAL CHECK (proposal_confidence {_UNIT}),
+        proposal_model TEXT,
+        mark TEXT CHECK (mark IN ('contact', 'bounce')),
+        PRIMARY KEY (video_sha256, frame),
+        CHECK ((x IS NULL) = (y IS NULL)),
+        CHECK (state <> 'visible' OR x IS NOT NULL),
+        CHECK (state <> 'absent' OR x IS NULL),
+        CHECK ((proposal_x IS NULL) = (proposal_y IS NULL)),
+        CHECK ((proposal_x IS NULL) = (proposal_confidence IS NULL)),
+        CHECK (proposal_model IS NOT NULL OR proposal_x IS NULL),
+        CHECK (source <> 'confirmed' OR proposal_model IS NOT NULL),
+        CHECK (mark IS NULL OR (source IN {_KEYFRAME} AND state <> 'absent')),
+        CHECK (source <> 'interpolated' OR x IS NOT NULL)
+    ) STRICT
+    """
+
+
+_TAGS = ", ".join(f"'{tag.value}'" for tag in HardCase)
+
+_CLIP_TAGS = f"""
+    CREATE TABLE clip_tags (
+        video_sha256 TEXT NOT NULL CHECK ({_SHA256}),
+        start_frame INTEGER NOT NULL,
+        tag TEXT NOT NULL CHECK (tag IN ({_TAGS})),
+        PRIMARY KEY (video_sha256, start_frame, tag)
+    ) STRICT
+    """
+
+_TEST_VIDEO = f"""
+    CREATE TABLE test_video (
+        id INTEGER PRIMARY KEY CHECK (id = 0),
+        video_sha256 TEXT NOT NULL CHECK ({_SHA256})
+    ) STRICT
+    """
+
+_SCHEMA = (
     f"""
-    CREATE TABLE IF NOT EXISTS clips (
+    CREATE TABLE clips (
         video_sha256 TEXT NOT NULL CHECK ({_SHA256}),
         start_frame INTEGER NOT NULL CHECK (start_frame >= 0),
         end_frame INTEGER NOT NULL,
@@ -176,26 +340,38 @@ _STATEMENTS = (
         CHECK (end_frame >= start_frame)
     ) STRICT
     """,
-    f"""
-    CREATE TABLE IF NOT EXISTS labels (
-        video_sha256 TEXT NOT NULL CHECK ({_SHA256}),
-        frame INTEGER NOT NULL CHECK (frame >= 0),
-        state TEXT NOT NULL CHECK (state IN ('visible', 'occluded', 'absent')),
-        x REAL CHECK (x {_UNIT}),
-        y REAL CHECK (y {_UNIT}),
-        source TEXT NOT NULL CHECK (source IN ('confirmed', 'changed')),
-        proposal_x REAL CHECK (proposal_x {_UNIT}),
-        proposal_y REAL CHECK (proposal_y {_UNIT}),
-        proposal_confidence REAL CHECK (proposal_confidence {_UNIT}),
-        PRIMARY KEY (video_sha256, frame),
-        CHECK ((x IS NULL) = (y IS NULL)),
-        CHECK (state <> 'visible' OR x IS NOT NULL),
-        CHECK (state <> 'absent' OR x IS NULL),
-        CHECK ((proposal_x IS NULL) = (proposal_y IS NULL)),
-        CHECK ((proposal_x IS NULL) = (proposal_confidence IS NULL))
-    ) STRICT
-    """,
+    _labels_table("labels"),
+    _CLIP_TAGS,
+    _TEST_VIDEO,
 )
+"""The current schema, for a new file."""
+
+
+def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
+    """Adds each label's proposal model and mark, the two new sources, clip tags and the test
+    video. SQLite can't change a CHECK, so the labels table is rebuilt. Every v1 label was made
+    against `V1_PROPOSAL_MODEL` and keeps its source."""
+    db.execute(_labels_table("labels_v2"))
+    db.execute(
+        """
+        INSERT INTO labels_v2 (
+            video_sha256, frame, state, x, y, source,
+            proposal_x, proposal_y, proposal_confidence, proposal_model, mark
+        )
+        SELECT video_sha256, frame, state, x, y, source,
+            proposal_x, proposal_y, proposal_confidence, ?, NULL
+        FROM labels
+        """,
+        [V1_PROPOSAL_MODEL],
+    )
+    db.execute("DROP TABLE labels")
+    db.execute("ALTER TABLE labels_v2 RENAME TO labels")
+    db.execute(_CLIP_TAGS)
+    db.execute(_TEST_VIDEO)
+
+
+_MIGRATIONS: Mapping[int, Callable[[sqlite3.Connection], None]] = {1: _migrate_v1_to_v2}
+"""The step that takes a file from each older schema version to the next."""
 
 
 class BallLabelStore:
@@ -214,17 +390,28 @@ class BallLabelStore:
         try:
             db.execute("PRAGMA journal_mode = WAL")
             with _transaction(db):
-                for statement in _STATEMENTS:
-                    db.execute(statement)
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS meta "
+                    "(key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT"
+                )
                 row = db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
                 if row is None:
+                    for statement in _SCHEMA:
+                        db.execute(statement)
                     db.execute(
                         "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
                         [SCHEMA_VERSION],
                     )
-                elif row[0] > SCHEMA_VERSION:
-                    raise NewerBallLabelsError(
-                        f"{path} was written by a newer pb-tokei (schema {row[0]}); update"
+                else:
+                    version = row[0]
+                    if version > SCHEMA_VERSION:
+                        raise NewerBallLabelsError(
+                            f"{path} was written by a newer pb-tokei (schema {version}); update"
+                        )
+                    for step in range(version, SCHEMA_VERSION):
+                        _MIGRATIONS[step](db)
+                    db.execute(
+                        "UPDATE meta SET value = ? WHERE key = 'schema_version'", [SCHEMA_VERSION]
                     )
             yield cls(db)
         finally:
@@ -236,7 +423,7 @@ class BallLabelStore:
         return tuple(sha256 for (sha256,) in rows)
 
     def clips(self, video_sha256: str) -> tuple[LabelledClip, ...]:
-        """A video's Label Clips in frame order, each with its labels."""
+        """A video's Label Clips in frame order, each with its labels and tags."""
         clips = [
             LabelClip(start, end)
             for start, end in self._db.execute(
@@ -248,15 +435,73 @@ class BallLabelStore:
         labels = [
             _label_from_row(row)
             for row in self._db.execute(
-                "SELECT frame, state, x, y, proposal_x, proposal_y, proposal_confidence "
-                "FROM labels WHERE video_sha256 = ? ORDER BY frame",
+                "SELECT frame, state, x, y, source, proposal_x, proposal_y, proposal_confidence, "
+                "proposal_model, mark FROM labels WHERE video_sha256 = ? ORDER BY frame",
                 [video_sha256],
             )
         ]
+        tags: dict[int, set[HardCase]] = {}
+        for start, tag in self._db.execute(
+            "SELECT start_frame, tag FROM clip_tags WHERE video_sha256 = ?", [video_sha256]
+        ):
+            tags.setdefault(start, set()).add(HardCase(tag))
         return tuple(
-            LabelledClip(clip, tuple(label for label in labels if clip.contains(label.frame)))
+            LabelledClip(
+                clip,
+                tuple(label for label in labels if clip.contains(label.frame)),
+                frozenset(tags.get(clip.start_frame, ())),
+            )
             for clip in clips
         )
+
+    def test_video(self) -> str | None:
+        """The test video's sha256, if one is flagged."""
+        row = self._db.execute("SELECT video_sha256 FROM test_video").fetchone()
+        return None if row is None else row[0]
+
+    def set_test_video(self, video_sha256: str, on: bool) -> None:
+        """Flags or unflags `video_sha256` as the test video. Raises `TestVideoTakenError` when
+        another video is flagged and `TestVideoHasProposalsError` when this one has a label made
+        against a model's proposal."""
+        with _transaction(self._db):
+            current = self.test_video()
+            if not on:
+                if current == video_sha256:
+                    self._db.execute("DELETE FROM test_video")
+                return
+            if current == video_sha256:
+                return
+            if current is not None:
+                raise TestVideoTakenError(current)
+            consulted = self._db.execute(
+                "SELECT 1 FROM labels WHERE video_sha256 = ? AND proposal_model IS NOT NULL "
+                "LIMIT 1",
+                [video_sha256],
+            ).fetchone()
+            if consulted is not None:
+                raise TestVideoHasProposalsError()
+            self._db.execute(
+                "INSERT INTO test_video (id, video_sha256) VALUES (0, ?)", [video_sha256]
+            )
+
+    def set_clip_tags(self, video_sha256: str, start_frame: int, tags: Iterable[HardCase]) -> None:
+        """Replaces the hard-case tags of the Label Clip starting at `start_frame`. Raises
+        `ClipNotFoundError` if no clip starts there."""
+        with _transaction(self._db):
+            clip = self._db.execute(
+                "SELECT 1 FROM clips WHERE video_sha256 = ? AND start_frame = ?",
+                [video_sha256, start_frame],
+            ).fetchone()
+            if clip is None:
+                raise ClipNotFoundError(start_frame)
+            self._db.execute(
+                "DELETE FROM clip_tags WHERE video_sha256 = ? AND start_frame = ?",
+                [video_sha256, start_frame],
+            )
+            self._db.executemany(
+                "INSERT INTO clip_tags (video_sha256, start_frame, tag) VALUES (?, ?, ?)",
+                [(video_sha256, start_frame, tag.value) for tag in sorted(set(tags))],
+            )
 
     def add_clip(self, video_sha256: str, clip: LabelClip) -> None:
         """Adds a Label Clip. Raises `ClipOverlapError` if it overlaps another one."""
@@ -276,7 +521,8 @@ class BallLabelStore:
             )
 
     def delete_clip(self, video_sha256: str, start_frame: int) -> None:
-        """Deletes the Label Clip starting at `start_frame` and its labels, if there is one."""
+        """Deletes the Label Clip starting at `start_frame`, its labels and its tags, if there
+        is one."""
         with _transaction(self._db):
             row = self._db.execute(
                 "DELETE FROM clips WHERE video_sha256 = ? AND start_frame = ? RETURNING end_frame",
@@ -287,11 +533,17 @@ class BallLabelStore:
                     "DELETE FROM labels WHERE video_sha256 = ? AND frame BETWEEN ? AND ?",
                     [video_sha256, start_frame, row[0]],
                 )
+                self._db.execute(
+                    "DELETE FROM clip_tags WHERE video_sha256 = ? AND start_frame = ?",
+                    [video_sha256, start_frame],
+                )
 
     def put_labels(self, video_sha256: str, changes: Mapping[int, BallLabel | None]) -> None:
         """Sets or (with None) clears each frame's label, all or none. Raises
-        `LabelOutsideClipError` for a label on a frame outside every Label Clip."""
+        `LabelOutsideClipError` for a label on a frame outside every Label Clip, and
+        `ValueError` for a label on the test video made against a model's proposal."""
         with _transaction(self._db):
+            test_video = self.test_video() == video_sha256
             for frame, label in changes.items():
                 if label is None:
                     self._db.execute(
@@ -308,13 +560,15 @@ class BallLabelStore:
                 ).fetchone()
                 if in_clip is None:
                     raise LabelOutsideClipError(frame)
+                if test_video and label.proposal_model is not None:
+                    raise ValueError(f"Frame {frame} is on the test video: it records no proposal")
                 point, proposal = label.point, label.proposal
                 self._db.execute(
                     """
                     INSERT OR REPLACE INTO labels (
                         video_sha256, frame, state, x, y, source,
-                        proposal_x, proposal_y, proposal_confidence
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        proposal_x, proposal_y, proposal_confidence, proposal_model, mark
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         video_sha256,
@@ -326,6 +580,8 @@ class BallLabelStore:
                         None if proposal is None else proposal.point.x,
                         None if proposal is None else proposal.point.y,
                         None if proposal is None else proposal.confidence,
+                        label.proposal_model,
+                        None if label.mark is None else label.mark.value,
                     ],
                 )
 
@@ -342,16 +598,30 @@ def _transaction(db: sqlite3.Connection) -> Generator[None]:
 
 
 def _label_from_row(
-    row: tuple[int, str, float | None, float | None, float | None, float | None, float | None],
+    row: tuple[
+        int,
+        str,
+        float | None,
+        float | None,
+        str,
+        float | None,
+        float | None,
+        float | None,
+        str | None,
+        str | None,
+    ],
 ) -> BallLabel:
-    frame, state, x, y, px, py, confidence = row
+    frame, state, x, y, source, px, py, confidence, model, mark = row
     return BallLabel(
         frame,
         LabelState(state),
         None if x is None or y is None else ImagePoint(x, y),
+        LabelSource(source),
         None
         if px is None or py is None or confidence is None
         else Proposal(ImagePoint(px, py), confidence),
+        model,
+        None if mark is None else BallMark(mark),
     )
 
 
@@ -374,11 +644,21 @@ class ExportVideo:
 
 
 @dataclass(frozen=True)
+class ExportClip:
+    """A finished Label Clip to export, with its video and split."""
+
+    video_sha256: str
+    video: ExportVideo
+    labelled: LabelledClip
+    split: Split
+
+
+@dataclass(frozen=True)
 class ExportPlan:
     """Which finished Label Clips to export, and what was skipped and why. Skipped counts are
     finished clips per video sha256."""
 
-    clips: tuple[tuple[str, ExportVideo, LabelledClip], ...]
+    clips: tuple[ExportClip, ...]
     unfinished: int
     gold_set: Mapping[str, int]
     no_video: Mapping[str, int]
@@ -388,10 +668,12 @@ def plan_export(
     clips_by_video: Mapping[str, Sequence[LabelledClip]],
     gold_set_videos: frozenset[str],
     video_for: Callable[[str], ExportVideo | None],
+    test_video: str | None,
 ) -> ExportPlan:
-    """Selects the finished Label Clips, skipping every video a Gold Set Match uses and every
-    video no Match has as readable converted footage."""
-    selected: list[tuple[str, ExportVideo, LabelledClip]] = []
+    """Selects the finished Label Clips with their splits (`test` on `test_video`), skipping
+    every video a Gold Set Match uses and every video no Match has as readable converted
+    footage."""
+    selected: list[ExportClip] = []
     unfinished = 0
     gold_set: dict[str, int] = {}
     no_video: dict[str, int] = {}
@@ -407,7 +689,10 @@ def plan_export(
         if video is None:
             no_video[sha256] = len(finished)
             continue
-        selected.extend((sha256, video, clip) for clip in finished)
+        selected.extend(
+            ExportClip(sha256, video, clip, split_of(sha256, clip.clip, test_video))
+            for clip in finished
+        )
     return ExportPlan(tuple(selected), unfinished, gold_set, no_video)
 
 
@@ -420,17 +705,18 @@ def frame_file_name(frame: int) -> str:
     return f"{frame:07d}.jpg"
 
 
-def export_clips(
-    out_dir: Path, clips: Iterable[tuple[str, ExportVideo, LabelledClip]]
-) -> tuple[str, ...]:
+def export_clips(out_dir: Path, clips: Iterable[ExportClip]) -> tuple[str, ...]:
     """Writes finished Label Clips in TrackNet's CSV layout and returns their ids.
 
     `<out_dir>/clips.csv` lists each clip: `clip,video_sha256,video_path,start_frame,end_frame,
-    width,height`. `<out_dir>/<clip>/Label.csv` has one row per frame: `file name,visibility,
-    x-coordinate,y-coordinate`. The file name references the absolute video frame (frame 12345
-    is `0012345.jpg`): frames are not extracted. Visibility is 1 visible, 3 occluded and 0 absent.
+    width,height,split,tags`. `split` is `train`, `val` or `test`; `tags` are the clip's
+    hard-case tags, sorted and joined by `;` (empty for none). `<out_dir>/<clip>/Label.csv` has
+    one row per frame: `file name,visibility,x-coordinate,y-coordinate,source,mark`, TrackNet's
+    four columns first. The file name references the absolute video frame (frame 12345 is
+    `0012345.jpg`): frames are not extracted. Visibility is 1 visible, 3 occluded and 0 absent.
     Coordinates are pixels of the original frame with the top-left pixel's centre at (0, 0), as
-    OpenCV has it, and are `0,0` when there is no point. Unfinished clips are skipped.
+    OpenCV has it, and are `0,0` when there is no point. `source` is how the label was made and
+    `mark` is `contact`, `bounce` or empty. Unfinished clips are skipped.
 
     Refuses an `out_dir` that isn't empty: a clip folder left by an earlier export would
     otherwise sit beside the new `clips.csv`, and a loader globbing `*/Label.csv` would read it.
@@ -439,7 +725,8 @@ def export_clips(
         raise FileExistsError(f"Export into an empty or new directory, not {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     rows: list[Sequence[object]] = []
-    for video_sha256, video, labelled in clips:
+    for item in clips:
+        video_sha256, video, labelled = item.video_sha256, item.video, item.labelled
         if not labelled.finished:
             continue
         clip = labelled.clip
@@ -453,20 +740,40 @@ def export_clips(
                 clip.end_frame,
                 video.width,
                 video.height,
+                item.split.value,
+                ";".join(sorted(tag.value for tag in labelled.tags)),
             )
         )
         (out_dir / name).mkdir(exist_ok=True)
         with (out_dir / name / LABEL_CSV).open("w", newline="", encoding="utf-8") as file:
             writer = csv.writer(file, lineterminator="\n")
-            writer.writerow(("file name", "visibility", "x-coordinate", "y-coordinate"))
+            writer.writerow(
+                ("file name", "visibility", "x-coordinate", "y-coordinate", "source", "mark")
+            )
             for label in labelled.labels:
                 writer.writerow(
-                    (frame_file_name(label.frame), VISIBILITY[label.state], *_pixels(label, video))
+                    (
+                        frame_file_name(label.frame),
+                        VISIBILITY[label.state],
+                        *_pixels(label, video),
+                        label.source.value,
+                        "" if label.mark is None else label.mark.value,
+                    )
                 )
     with (out_dir / CLIPS_CSV).open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(
-            ("clip", "video_sha256", "video_path", "start_frame", "end_frame", "width", "height")
+            (
+                "clip",
+                "video_sha256",
+                "video_path",
+                "start_frame",
+                "end_frame",
+                "width",
+                "height",
+                "split",
+                "tags",
+            )
         )
         writer.writerows(rows)
     return tuple(str(row[0]) for row in rows)
