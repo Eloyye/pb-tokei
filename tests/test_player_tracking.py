@@ -36,6 +36,7 @@ from pb_tokei.player_tracking import (
     MatchPlayerTracking,
     PlayerTrackingCache,
     default_player_cache_dir,
+    layer2_cache_key,
     positions_at,
     solve_match_tracking,
 )
@@ -581,6 +582,99 @@ def test_piecewise_anchor_override_and_manual_position_anchor() -> None:
     assert p36.anchor_kind is AnchorKind.POSITION
 
 
+@pytest.mark.parametrize("ignore_frame", [0, 16])
+def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
+    ignore_frame: int,
+) -> None:
+    _, _, _, roster = _make_roster()
+    a1 = roster.team_a_players[0].id
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    seg = PlaySegment(0, 100, CameraView.MAIN)
+    mapping = CourtMapping([seg], [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))])
+    samples = sample_frames_for_segment(0, 100, stride=4)
+
+    # Three Players plus a line judge standing inside the court lines on the near half. The
+    # detector loses the judge for longer than the linking gap, so it comes back as a new track.
+    judge = CourtPoint(5.0, -18.0)
+    lost = range(45, 80)
+    dets = {
+        f: (
+            _det_at_court(h, -5.0, -10.0, emb=_unit_emb(0)),
+            _det_at_court(h, -5.0, 10.0, emb=_unit_emb(2)),
+            _det_at_court(h, 5.0, 10.0, emb=_unit_emb(3)),
+            *(() if f in lost else (_det_at_court(h, judge.x, judge.y, emb=_unit_emb(7)),)),
+        )
+        for f in samples
+    }
+    img_a1 = h.to_image(CourtPoint(-5.0, -10.0))
+    img_judge = h.to_image(judge)
+    assert img_a1 is not None and img_judge is not None
+    anchors = [
+        PlayerAnchor(0, a1, AnchorKind.IDENTITY, img_a1.x, max(0.0, img_a1.y - 0.05)),
+        PlayerAnchor(ignore_frame, None, AnchorKind.IGNORE, img_judge.x, img_judge.y - 0.05),
+    ]
+
+    def solve(player_anchors: Sequence[PlayerAnchor]) -> MatchPlayerTracking:
+        return solve_match_tracking(
+            roster=roster,
+            segments=[seg],
+            layer1_by_segment={
+                (0, 100): SegmentDetections(0, 100, 4, "d", "p", samples, dets, DeviceKind.CPU)
+            },
+            court_mapping=mapping,
+            player_anchors=player_anchors,
+        )
+
+    def near_judge(x: float | None, y: float | None) -> bool:
+        return x is not None and y is not None and abs(x - judge.x) < 1.0 and abs(y - judge.y) < 1.0
+
+    def judge_shown(tracking: MatchPlayerTracking, frame: int) -> bool:
+        state = tracking.frame_state(frame)
+        boxes = any(near_judge(d.court_x, d.court_y) for d in state.detections)
+        players = any(
+            p.position.value is not None and near_judge(p.position.value.x, p.position.value.y)
+            for p in positions_at(tracking, frame).values()
+        )
+        return boxes or players
+
+    tracking = solve(anchors)
+    assert all(judge_shown(tracking, f) for f in samples if f < ignore_frame)
+    for f in range(0, 101):
+        assert not (f >= ignore_frame and judge_shown(tracking, f)), f
+        a1_at = positions_at(tracking, f)[a1].position
+        assert a1_at.certainty is Certainty.OBSERVED
+        assert a1_at.value is not None and a1_at.value.x == pytest.approx(-5.0, abs=0.2)
+
+    # Deleting the ignore anchor brings the box back, before and after the detector lost it.
+    without = solve(anchors[:1])
+    assert judge_shown(without, 30) and judge_shown(without, 90)
+
+    # An ignore anchor on empty court hides nothing.
+    empty = PlayerAnchor(ignore_frame, None, AnchorKind.IGNORE, 0.02, 0.02)
+    missed = solve([anchors[0], empty])
+    for f in range(0, 101):
+        assert missed.frame_state(f).detections == without.frame_state(f).detections, f
+        assert positions_at(missed, f) == positions_at(without, f), f
+
+
+def test_layer2_cache_key_follows_ignore_anchors_not_their_order() -> None:
+    _, _, _, roster = _make_roster()
+    a1 = roster.team_a_players[0].id
+    seg = PlaySegment(0, 40, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+
+    def key(anchors: Sequence[PlayerAnchor]) -> str:
+        return layer2_cache_key(roster, [seg], {(0, 40): "l1"}, [cal], None, anchors, [])
+
+    identity = PlayerAnchor(8, a1, AnchorKind.IDENTITY, 0.3, 0.6)
+    left = PlayerAnchor(8, None, AnchorKind.IGNORE, 0.1, 0.5)
+    right = PlayerAnchor(8, None, AnchorKind.IGNORE, 0.9, 0.5)
+    assert key([identity, left]) != key([identity])
+    assert key([identity, left]) != key([identity, right])
+    assert key([right, identity, left]) == key([left, right, identity])
+
+
 # --- Settled velocity rules ---------------------------------------------------------------
 
 
@@ -939,6 +1033,34 @@ def test_player_tracking_http_api_round_trip_priority_and_security(tmp_path: Pat
         params={"start_frame": 0, "end_frame": 5000},
     )
     assert too_wide.status_code == 422
+
+
+def test_player_anchors_api_round_trips_ignore_anchors(tmp_path: Path) -> None:
+    db, match_id, roster, _conv = _setup_api_match(tmp_path)
+    a1 = roster.team_a_players[0].id
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html>")
+    client = TestClient(
+        create_app(db, static_dir=static), base_url=LOCAL, headers={"Origin": LOCAL}
+    )
+    url = f"/api/matches/{match_id}/player-anchors"
+
+    identity = {
+        "frame": 4,
+        "player_id": str(a1),
+        "kind": "identity",
+        "image_x": 0.3,
+        "image_y": 0.6,
+    }
+    ignore = {"frame": 4, "player_id": None, "kind": "ignore", "image_x": 0.1, "image_y": 0.5}
+    other_ignore = {**ignore, "image_x": 0.8}
+    assert client.put(url, json=[other_ignore, ignore, identity]).status_code == 200
+    assert client.get(url).json() == [identity, ignore, other_ignore]
+
+    assert client.put(url, json=[{**ignore, "player_id": str(a1)}]).status_code == 422
+    assert client.put(url, json=[{**identity, "player_id": None}]).status_code == 422
+    assert client.get(url).json() == [identity, ignore, other_ignore]
 
 
 def test_split_segments_retrack_without_serving_the_original_caches(

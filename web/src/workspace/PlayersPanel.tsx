@@ -11,7 +11,14 @@ import type {
   TeamEnd,
 } from "../api/client";
 import type { Point } from "../lib/calibrations";
-import { nearTeamKeyFor, playerInitialsMap, settledLabel, zoneShortLabel } from "../lib/players";
+import {
+  anchorKey,
+  anchorLabel,
+  nearTeamKeyFor,
+  playerInitialsMap,
+  settledLabel,
+  zoneShortLabel,
+} from "../lib/players";
 import { CourtDiagram, type CourtNavigation, type CourtPlayerDot } from "./CourtDiagram";
 import { CourtViewControls } from "./CourtViewControls";
 import { PlayerTrackingQueue } from "./PlayerTrackingQueue";
@@ -61,7 +68,7 @@ export function PlayersPanel({
   onMovePlayerOnCourt: (playerId: string, courtPoint: Point) => void;
   onPlacePlayerOnCourt: (courtPoint: Point) => void;
   onSeek: (frame: number) => void;
-  onDeleteAnchor: (frame: number, playerId: string) => void;
+  onDeleteAnchor: (anchor: PlayerAnchor) => void;
   onDeleteTeamEnd: (effectiveFromFrame: number) => void;
   courtNavigation?: CourtNavigation;
 }) {
@@ -69,7 +76,6 @@ export function PlayersPanel({
   // JSX below into one cache block, so every frame rebuilds all of it.
   const initials = useMemo(() => playerInitialsMap(match.players), [match.players]);
   // Not memoized: the compiler already caches this one on match.players.
-  const playerById = new Map(match.players.map((p) => [p.id, p]));
   // Kept for the same reason as initials.
   const trackedById = useMemo(
     () => new Map((frameData?.players ?? []).map((p) => [p.player_id, p])),
@@ -208,25 +214,25 @@ export function PlayersPanel({
         ) : (
           <ul>
             {anchors.map((a) => {
-              const player = playerById.get(a.player_id);
+              const label = anchorLabel(a, match.players);
               return (
-                <li key={`${a.frame}:${a.player_id}`}>
+                <li key={anchorKey(a)}>
                   <button
                     type="button"
                     title={`Go to frame ${a.frame}`}
                     onClick={() => onSeek(a.frame)}
                   >
                     <span>
-                      f{a.frame} · {player?.name ?? a.player_id.slice(0, 8)}
+                      f{a.frame} · {label}
                     </span>
                     <span className="anchor-kind-tag">{a.kind}</span>
                   </button>
                   <button
                     type="button"
                     className="icon-button"
-                    aria-label={`Delete ${player?.name ?? "Player"} anchor on frame ${a.frame}`}
+                    aria-label={`Delete ${label} anchor on frame ${a.frame}`}
                     title="Delete this anchor"
-                    onClick={() => onDeleteAnchor(a.frame, a.player_id)}
+                    onClick={() => onDeleteAnchor(a)}
                   >
                     ×
                   </button>

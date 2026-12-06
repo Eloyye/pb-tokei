@@ -1,6 +1,6 @@
 # Operator-edited Player anchors, two-layer Player Tracking cache, and Settled on shot_positions
 
-_Extends [ADR 0001](0001-rally-log-is-the-seam.md), [ADR 0003](0003-judgments-are-derived-by-rule.md), [ADR 0005](0005-operators-edit-calibration-and-play-segments.md), [ADR 0006](0006-calibration-anchors-a-moving-camera.md), and [ADR 0011](0011-camera-motion-carries-the-lens.md). Amended by [ADR 0019](0019-vision-tasks-may-run-on-a-serverless-gpu.md): the Layer 1 key uses a content hash of the converted video and leaves out the device. Amended by [ADR 0022](0022-the-ball-model-may-be-mit.md): the ball model may be MIT-licensed._
+_Extends [ADR 0001](0001-rally-log-is-the-seam.md), [ADR 0003](0003-judgments-are-derived-by-rule.md), [ADR 0005](0005-operators-edit-calibration-and-play-segments.md), [ADR 0006](0006-calibration-anchors-a-moving-camera.md), and [ADR 0011](0011-camera-motion-carries-the-lens.md). Amended by [ADR 0019](0019-vision-tasks-may-run-on-a-serverless-gpu.md): the Layer 1 key uses a content hash of the converted video and leaves out the device. Amended by [ADR 0022](0022-the-ball-model-may-be-mit.md): the ball model may be MIT-licensed. Amended by issue #281: `player_anchors` gains an `ignore` kind._
 
 Player Tracking derives all four Players' court positions, Zones, and `Settled` facts across calibrated Play Segments from broadcast footage using person detection, ankle pose estimation, and each frame's `CourtMapping`. Three storage decisions keep Tracking fast to iterate on while preserving the Rally Log seam.
 
@@ -10,7 +10,7 @@ Player Tracking derives all four Players' court positions, Zones, and `Settled` 
 
 Operator identity and position fixes (`player_anchors`) and near-end Team records (`team_ends`) are stored inside the Rally Log database, under the Match (included in `MATCH_CONTENT_TABLES`), extending ADR 0005. Event Processing never reads them.
 
-- `player_anchors (match_id, frame, player_id, kind, image_x, image_y)` stores normalised image coordinates `[0, 1]^2` and `kind IN ('identity', 'position')`, never ephemeral tracker IDs. Mirroring `PlacedLandmark`, bumping `METHOD_VERSION` or changing detector/pose models preserves all operator work.
+- `player_anchors (match_id, frame, player_id, kind, image_x, image_y)` stores normalised image coordinates `[0, 1]^2` and `kind IN ('identity', 'position', 'ignore')`, never ephemeral tracker IDs. An `ignore` anchor marks the detection under its point as not a Player, so Layer 2 drops that track from its frame to the end of its Play Segment or the next camera cut; its `player_id` is NULL. Mirroring `PlacedLandmark`, bumping `METHOD_VERSION` or changing detector/pose models preserves all operator work.
 - Partial anchors (1–4 Players on a frame) are allowed so Sideline View frames with off-screen Players work naturally.
 - `team_ends (match_id, effective_from_frame, near_team_id)` records which Team plays at the near end (`y < 0`, Main View camera end) with the same effective-from semantics as `Calibration`. It enables explicit Swap ends even on frames with missing detections, drives `CourtPanel`'s near/far labels, and narrows cross-gap partner matching without ever inferring identity from serve/receive court boxes (because pros stack).
 

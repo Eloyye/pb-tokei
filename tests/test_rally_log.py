@@ -204,6 +204,7 @@ def small_match() -> Match:
         calibrations=(MAIN_CALIBRATION, Calibration(CameraView.SIDELINE, 880, 900)),
         player_anchors=(
             PlayerAnchor(120, P1.id, AnchorKind.IDENTITY, 0.35, 0.78),
+            PlayerAnchor(150, None, AnchorKind.IGNORE, 0.9, 0.5),
             PlayerAnchor(178, P4.id, AnchorKind.POSITION, 0.62, 0.31),
         ),
         team_ends=(TeamEnd(0, SERVERS.id), TeamEnd(900, RECEIVERS.id)),
@@ -1104,6 +1105,61 @@ def test_player_anchors_and_team_ends_can_be_replaced_independently(log: RallyLo
     log.replace_team_ends(match.id, ends)
     assert log.get_team_ends(match.id) == (ends[1], ends[0])
     assert log.load_match(match.id).games == match.games
+
+
+def test_ignore_anchors_round_trip_several_on_one_frame(log: RallyLog) -> None:
+    match = small_match()
+    log.save_match(match)
+    anchors = [
+        PlayerAnchor(50, None, AnchorKind.IGNORE, 0.7, 0.4),
+        PlayerAnchor(50, P1.id, AnchorKind.IDENTITY, 0.2, 0.8),
+        PlayerAnchor(50, None, AnchorKind.IGNORE, 0.1, 0.4),
+    ]
+    log.replace_player_anchors(match.id, anchors)
+    assert log.get_player_anchors(match.id) == (anchors[1], anchors[2], anchors[0])
+
+    with pytest.raises(ValueError, match="two ignore anchors"):
+        log.replace_player_anchors(match.id, [anchors[0], anchors[0]])
+
+
+def test_anchor_kind_must_match_whether_it_names_a_player() -> None:
+    with pytest.raises(ValueError, match="must not name a Player"):
+        PlayerAnchor(10, P1.id, AnchorKind.IGNORE, 0.5, 0.5)
+    with pytest.raises(ValueError, match="must name a Player"):
+        PlayerAnchor(10, None, AnchorKind.IDENTITY, 0.5, 0.5)
+
+
+def test_opening_a_database_with_keyed_player_anchors_accepts_ignore_anchors(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "legacy_player_anchors.duckdb"
+    match = small_match()
+    kept = PlayerAnchor(100, P1.id, AnchorKind.IDENTITY, 0.2, 0.8)
+    with RallyLog.open(path) as log:
+        save_roster(log)
+        log.save_match(match)
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("DROP TABLE player_anchors")
+        conn.execute(
+            "CREATE TABLE player_anchors ("
+            "match_id UUID NOT NULL, frame INTEGER NOT NULL CHECK (frame >= 0), "
+            "player_id UUID NOT NULL, "
+            "kind VARCHAR NOT NULL CHECK (kind IN ('identity', 'position')), "
+            "image_x DOUBLE NOT NULL CHECK (image_x BETWEEN 0 AND 1), "
+            "image_y DOUBLE NOT NULL CHECK (image_y BETWEEN 0 AND 1), "
+            "PRIMARY KEY (match_id, frame, player_id))"
+        )
+        conn.execute(
+            "INSERT INTO player_anchors VALUES (?, 100, ?, 'identity', 0.2, 0.8)",
+            [match.id, P1.id],
+        )
+
+    ignored = PlayerAnchor(100, None, AnchorKind.IGNORE, 0.6, 0.5)
+    with RallyLog.open(path) as log:
+        assert log.get_player_anchors(match.id) == (kept,)
+        log.replace_player_anchors(match.id, [kept, ignored])
+    with RallyLog.open(path) as log:
+        assert log.get_player_anchors(match.id) == (kept, ignored)
 
 
 def test_player_anchors_and_team_ends_validate_bounds_and_membership(log: RallyLog) -> None:

@@ -144,6 +144,9 @@ _MAX_HUMAN_SPEED_FT_S = 22.0
 _MIN_COURT_GATE_FT = 3.0
 _MAX_ASSOC_COST = 1.15
 _RELINK_MAX_APPEARANCE_DIST = 0.65
+# A box an `ignore` anchor hid that the detector finds again starts this close to where it ended.
+# A Player's full box over a duplicate partial box overlaps it far less (about 0.4).
+_IGNORE_FOLLOW_MIN_IOU = 0.6
 _SAME_PERSON_COURT_DIST_FT = 1.8
 _NET_CROSS_MARGIN_FT = 1.5
 _ANCHOR_BOX_MARGIN = 0.04
@@ -251,7 +254,7 @@ class MatchPlayerTracking:
         self._players = roster.players
         self._segments = tuple(sorted(segments, key=lambda s: s.start_frame))
         self._anchors_by_key: dict[tuple[int, PlayerId], AnchorKind] = {
-            (a.frame, a.player_id): a.kind for a in anchors
+            (a.frame, a.player_id): a.kind for a in anchors if a.player_id is not None
         }
         self._team_ends = tuple(sorted(effective_team_ends, key=lambda te: te.effective_from_frame))
 
@@ -483,6 +486,11 @@ def _slice_dets_by_track(
 # --- Layer 1 extraction & disk cache ------------------------------------------------------
 
 
+def _anchor_order(a: PlayerAnchor) -> tuple[int, str, float, float]:
+    """Total order over anchors: several `ignore` anchors can share a frame."""
+    return (a.frame, str(a.player_id or ""), a.image_x, a.image_y)
+
+
 def layer2_cache_key(
     roster: MatchRoster,
     segments: Sequence[PlaySegment],
@@ -547,8 +555,14 @@ def layer2_cache_key(
         ],
         "camera_motion": motion_sig,
         "anchors": [
-            [a.frame, str(a.player_id), a.kind.value, a.image_x, a.image_y]
-            for a in sorted(player_anchors, key=lambda x: (x.frame, str(x.player_id)))
+            [
+                a.frame,
+                None if a.player_id is None else str(a.player_id),
+                a.kind.value,
+                a.image_x,
+                a.image_y,
+            ]
+            for a in sorted(player_anchors, key=_anchor_order)
         ],
         "team_ends": [
             [te.effective_from_frame, str(te.near_team_id)]
@@ -1057,6 +1071,7 @@ class _Tracklet:
 @dataclass(frozen=True)
 class _BoundAnchor:
     anchor: PlayerAnchor
+    player_id: PlayerId
     tracklet_id: int | None
     court_pt: CourtPoint | None
 
@@ -1092,7 +1107,7 @@ def solve_match_tracking(
     ordered_segments = sorted(segments, key=lambda s: s.start_frame)
     total = len(ordered_segments)
     anchors_by_seg: dict[tuple[int, int], list[PlayerAnchor]] = defaultdict(list)
-    for anchor in sorted(player_anchors, key=lambda a: (a.frame, str(a.player_id))):
+    for anchor in sorted(player_anchors, key=_anchor_order):
         for seg in ordered_segments:
             if seg.contains(anchor.frame):
                 anchors_by_seg[(seg.start_frame, seg.end_frame)].append(anchor)
@@ -1230,6 +1245,7 @@ def _prepare_segment(
         dets_by_frame[f] = _suppress_court_duplicates(kept)
 
     tracklets = _build_segment_tracklets(sample_frames, dets_by_frame)
+    _drop_ignored_tracks(seg_anchors, sample_frames, tracklets, dets_by_frame, stride)
     bound_anchors = _bind_segment_anchors(
         seg_anchors, sample_frames, tracklets, court_mapping, stride
     )
@@ -1251,6 +1267,7 @@ def _prepare_segment(
     cleaned_anchors = [
         _BoundAnchor(
             anchor=ba.anchor,
+            player_id=ba.player_id,
             tracklet_id=ba.tracklet_id if ba.tracklet_id in kept_ids else None,
             court_pt=ba.court_pt,
         )
@@ -1266,6 +1283,53 @@ def _prepare_segment(
         anchors=cleaned_anchors,
         assignments={},
     )
+
+
+def _drop_ignored_tracks(
+    seg_anchors: Sequence[PlayerAnchor],
+    sample_frames: tuple[int, ...],
+    tracklets: dict[int, _Tracklet],
+    dets_by_frame: dict[int, list[_ProjectedDet]],
+    stride: int,
+) -> None:
+    """Drops the tracklet under each `ignore` anchor from the anchor's frame on, plus each later
+    tracklet that re-detects the same box after the detector lost it for longer than the linking
+    gap: it starts where the last dropped one ended (`_IGNORE_FOLLOW_MIN_IOU`) and looks the same.
+
+    Tracklets never cross a Play Segment and break at camera cuts, so the box stays hidden to the
+    end of its Play Segment or the next cut. Earlier observations are kept.
+    """
+    for anchor in seg_anchors:
+        if anchor.kind is not AnchorKind.IGNORE:
+            continue
+        tid = _hit_test_tracklet(anchor, sample_frames, tracklets, stride)
+        if tid is None:
+            continue
+        hidden = tracklets[tid]
+        cuts = {tid: anchor.frame}
+        for other in sorted(tracklets.values(), key=lambda t: t.first_frame):
+            last = hidden.observations[hidden.last_frame]
+            first = other.observations[other.first_frame]
+            if (
+                other.first_frame > hidden.last_frame
+                and _iou_boxes(
+                    (last.x1, last.y1, last.x2, last.y2), (first.x1, first.y1, first.x2, first.y2)
+                )
+                >= _IGNORE_FOLLOW_MIN_IOU
+                and _appearance_distance(hidden.ema_appearance, other.ema_appearance)
+                <= _RELINK_MAX_APPEARANCE_DIST
+            ):
+                cuts[other.tracklet_id] = max(other.first_frame, anchor.frame)
+                hidden = other
+        for cut_id, cut_frame in cuts.items():
+            tr = tracklets[cut_id]
+            tr.frames = [f for f in tr.frames if f < cut_frame]
+            tr.observations = {f: d for f, d in tr.observations.items() if f < cut_frame}
+            if not tr.frames:
+                del tracklets[cut_id]
+            for f in sample_frames:
+                if f >= cut_frame:
+                    dets_by_frame[f] = [d for d in dets_by_frame[f] if d.tracklet_id != cut_id]
 
 
 def _box_contains_or_near(det: RawDetection, anchor: PlayerAnchor) -> bool:
@@ -1461,9 +1525,15 @@ def _bind_segment_anchors(
     court_mapping: CourtMapping,
     stride: int,
 ) -> list[_BoundAnchor]:
-    """Resolves each operator anchor in a segment to its bound tracklet and/or court point."""
+    """Resolves each Player anchor in a segment to its bound tracklet and/or court point.
+
+    `ignore` anchors name no Player and never bind; `_drop_ignored_tracks` handles them.
+    """
     bound: list[_BoundAnchor] = []
     for anchor in seg_anchors:
+        pid = anchor.player_id
+        if pid is None:
+            continue
         homography = court_mapping.at(anchor.frame)
         if anchor.kind is AnchorKind.IDENTITY:
             tid = _hit_test_tracklet(anchor, sample_frames, tracklets, stride)
@@ -1472,7 +1542,9 @@ def _bind_segment_anchors(
                 court_pt = _tracklet_court_near(tracklets[tid], anchor.frame)
             if court_pt is None and homography is not None:
                 court_pt = homography.to_court(anchor.point)
-            bound.append(_BoundAnchor(anchor=anchor, tracklet_id=tid, court_pt=court_pt))
+            bound.append(
+                _BoundAnchor(anchor=anchor, player_id=pid, tracklet_id=tid, court_pt=court_pt)
+            )
         else:
             # `position` anchor overrides the foot position directly and re-attaches nearby track.
             court_pt = None if homography is None else homography.to_court(anchor.point)
@@ -1481,7 +1553,9 @@ def _bind_segment_anchors(
                 if court_pt is not None
                 else None
             )
-            bound.append(_BoundAnchor(anchor=anchor, tracklet_id=tid, court_pt=court_pt))
+            bound.append(
+                _BoundAnchor(anchor=anchor, player_id=pid, tracklet_id=tid, court_pt=court_pt)
+            )
     return bound
 
 
@@ -1627,7 +1701,7 @@ def _resolve_effective_team_ends(
     }
     all_anchors = sorted(
         (ba for w in works for ba in w.anchors),
-        key=lambda ba: (ba.anchor.frame, str(ba.anchor.player_id)),
+        key=lambda ba: (ba.anchor.frame, str(ba.player_id)),
     )
 
     # Seed `team_ends` when none is set yet, using the earliest anchor with clear side of net.
@@ -1635,7 +1709,7 @@ def _resolve_effective_team_ends(
         for ba in all_anchors:
             if ba.court_pt is None or abs(ba.court_pt.y) < 0.5:
                 continue
-            p_team = roster.team_id_for(ba.anchor.player_id)
+            p_team = roster.team_id_for(ba.player_id)
             near_team = p_team if ba.court_pt.y < 0.0 else roster.other_team_id(p_team)
             ends[0] = near_team
             break
@@ -1648,7 +1722,7 @@ def _resolve_effective_team_ends(
         frame = ba.anchor.frame
         if frame in explicit_frames:
             continue
-        p_team = roster.team_id_for(ba.anchor.player_id)
+        p_team = roster.team_id_for(ba.player_id)
         implied_near = p_team if ba.court_pt.y < 0.0 else roster.other_team_id(p_team)
         current_list = [TeamEnd(ef, tid) for ef, tid in sorted(ends.items())]
         active = team_end_at(current_list, frame)
@@ -1666,7 +1740,7 @@ def _harvest_player_prototypes(
     anchored_players: set[PlayerId] = set()
     for work in works:
         for ba in work.anchors:
-            pid = ba.anchor.player_id
+            pid = ba.player_id
             anchored_players.add(pid)
             if ba.tracklet_id is None or ba.tracklet_id not in work.tracklets:
                 continue
@@ -1982,7 +2056,7 @@ def _assign_segment_identities(
     anchors_by_player: dict[PlayerId, list[_BoundAnchor]] = defaultdict(list)
     for ba in sorted(work.anchors, key=lambda b: b.anchor.frame):
         if ba.tracklet_id is not None:
-            anchors_by_player[ba.anchor.player_id].append(ba)
+            anchors_by_player[ba.player_id].append(ba)
 
     # First-anchor backward seed: for each player anchored in this segment, trace their FIRST
     # anchor backward to segment start so `[seg.start, first_anchor]` follows that anchor.
@@ -2011,7 +2085,7 @@ def _assign_segment_identities(
     # Prepare forward anchor events sorted by frame.
     forward_events = sorted(
         (ba for ba in work.anchors if ba.tracklet_id is not None),
-        key=lambda ba: (ba.anchor.frame, str(ba.anchor.player_id)),
+        key=lambda ba: (ba.anchor.frame, str(ba.player_id)),
     )
     event_idx = 0
     last_near_team: TeamId | None = None
@@ -2041,7 +2115,7 @@ def _assign_segment_identities(
                 ba = forward_events[event_idx]
                 event_idx += 1
                 if ba.tracklet_id is not None:
-                    applied_here[ba.anchor.player_id] = ba.tracklet_id
+                    applied_here[ba.player_id] = ba.tracklet_id
             if applied_here:
                 _apply_anchor_overrides(current, applied_here, work, f, roster)
                 explicitly_anchored.update(applied_here)
@@ -2359,7 +2433,7 @@ def _materialize_segment(
     pos_anchors_by_player: dict[PlayerId, dict[int, PlayerAnchor]] = defaultdict(dict)
     for ba in work.anchors:
         if ba.anchor.kind is AnchorKind.POSITION:
-            pos_anchors_by_player[ba.anchor.player_id][ba.anchor.frame] = ba.anchor
+            pos_anchors_by_player[ba.player_id][ba.anchor.frame] = ba.anchor
 
     # Build sparse direct observations per Player: frame -> (court_pt, img_pt, bbox_or_none).
     for p_idx, player in enumerate(players):

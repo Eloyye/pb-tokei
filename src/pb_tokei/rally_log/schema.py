@@ -525,6 +525,7 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_rally_chips(db)
     _migrate_rally_status(db)
     _migrate_drop_foreign_keys(db)
+    _migrate_player_anchors_ignore(db)
     _migrate_match_video_sha256(db)
     _migrate_shot_faults(db)
     _migrate_players(db)
@@ -650,11 +651,13 @@ def player_anchors_table(name: str) -> str:
 CREATE TABLE IF NOT EXISTS {name} (
     match_id UUID NOT NULL,
     frame INTEGER NOT NULL CHECK (frame >= 0),
-    player_id UUID NOT NULL,
+    player_id UUID,
     kind VARCHAR NOT NULL {_one_of("kind", AnchorKind)},
     image_x DOUBLE NOT NULL CHECK (image_x BETWEEN 0 AND 1),
     image_y DOUBLE NOT NULL CHECK (image_y BETWEEN 0 AND 1),
-    PRIMARY KEY (match_id, frame, player_id)
+    CHECK ((kind = 'ignore') = (player_id IS NULL)),
+    -- NULLs are distinct here, so `check_player_anchors` keeps ignore anchors unique.
+    UNIQUE (match_id, frame, player_id)
 )"""
 
 
@@ -760,6 +763,17 @@ def _migrate_drop_foreign_keys(db: duckdb.DuckDBPyConnection) -> None:
     for table, ddl in parent_tables:
         if table in fk_tables:
             _rebuild_table(db, table, ddl)
+
+
+def _migrate_player_anchors_ignore(db: duckdb.DuckDBPyConnection) -> None:
+    """Makes `player_id` nullable for `ignore` anchors (issue #281). A primary-key column can't be
+    NULL, so the old primary key becomes a UNIQUE constraint, which treats NULLs as distinct."""
+    has_primary_key = db.execute(
+        "SELECT 1 FROM duckdb_constraints() WHERE table_name = 'player_anchors' "
+        "AND constraint_type = 'PRIMARY KEY'"
+    ).fetchone()
+    if has_primary_key is not None:
+        _rebuild_table(db, "player_anchors", player_anchors_table)
 
 
 def _migrate_match_video_sha256(db: duckdb.DuckDBPyConnection) -> None:

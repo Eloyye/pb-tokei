@@ -207,15 +207,17 @@ def zone_for_point(point: CourtPoint) -> Zone:
 
 
 class AnchorKind(StrEnum):
-    """How an operator anchored a Player on a frame.
+    """How an operator anchored a frame.
 
     `identity` binds the Player to the detected person box containing the click and uses its
     detected foot point; `position` overrides the Player's foot position directly without snapping
-    back to a detection box.
+    back to a detection box; `ignore` marks the detected box under the click as not a Player, so
+    Layer 2 drops its track from that frame on. An `ignore` anchor has no Player.
     """
 
     IDENTITY = "identity"
     POSITION = "position"
+    IGNORE = "ignore"
 
 
 class ShotClass(StrEnum):
@@ -930,10 +932,14 @@ class OperatorTimeSummary:
 
 @dataclass(frozen=True)
 class PlayerAnchor:
-    """An operator-placed anchor for one Player on one frame, in normalised image coordinates."""
+    """An operator-placed anchor on one frame, in normalised image coordinates.
+
+    A Player anchor names its Player; an `ignore` anchor has `player_id` None and is identified by
+    its frame and point.
+    """
 
     frame: int
-    player_id: PlayerId
+    player_id: PlayerId | None
     kind: AnchorKind
     image_x: float
     image_y: float
@@ -941,6 +947,11 @@ class PlayerAnchor:
     def __post_init__(self) -> None:
         if self.frame < 0:
             raise ValueError(f"Player anchor frame cannot be negative: {self.frame}")
+        if (self.kind is AnchorKind.IGNORE) != (self.player_id is None):
+            raise ValueError(
+                f"a {self.kind} anchor must {'not ' if self.kind is AnchorKind.IGNORE else ''}"
+                "name a Player"
+            )
         if not (
             math.isfinite(self.image_x)
             and math.isfinite(self.image_y)
@@ -956,12 +967,22 @@ class PlayerAnchor:
         return ImagePoint(self.image_x, self.image_y)
 
 
+def anchor_identity(anchor: PlayerAnchor) -> tuple[int, PlayerId] | tuple[int, float, float]:
+    """What makes an anchor unique in a Match: its frame and Player, or for an `ignore` anchor
+    (no Player) its frame and point. `anchorKey` in `web/src/lib/players.ts` mirrors this."""
+    if anchor.player_id is None:
+        return (anchor.frame, anchor.image_x, anchor.image_y)
+    return (anchor.frame, anchor.player_id)
+
+
 def check_player_anchors(anchors: Iterable[PlayerAnchor]) -> None:
-    """Raises ValueError if two anchors target the same Player on the same frame."""
-    seen: set[tuple[int, PlayerId]] = set()
+    """Raises ValueError if two anchors on one frame target the same Player or ignore one point."""
+    seen: set[tuple[int, PlayerId] | tuple[int, float, float]] = set()
     for anchor in anchors:
-        key = (anchor.frame, anchor.player_id)
+        key = anchor_identity(anchor)
         if key in seen:
+            if anchor.player_id is None:
+                raise ValueError(f"two ignore anchors at one point on frame {anchor.frame}")
             raise ValueError(f"two anchors for Player {anchor.player_id} on frame {anchor.frame}")
         seen.add(key)
 

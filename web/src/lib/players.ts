@@ -164,7 +164,7 @@ export function setPlayerAnchor(
   const nextAnchors = [
     ...anchors.filter((a) => !(a.frame === frame && a.player_id === playerId)),
     updated,
-  ].toSorted((a, b) => a.frame - b.frame || a.player_id.localeCompare(b.player_id));
+  ].toSorted(compareAnchors);
 
   let nextTeamEnds = teamEnds;
   if (courtY !== null && courtY !== undefined && Number.isFinite(courtY)) {
@@ -196,21 +196,72 @@ export function setPlayerAnchor(
   };
 }
 
-export function deletePlayerAnchor(
+/**
+ * Identifies an anchor: a Player anchor by frame and Player, an `ignore` anchor (no Player) by
+ * frame and image point.
+ */
+export function anchorKey(anchor: PlayerAnchor): string {
+  return anchor.player_id === null
+    ? `${anchor.frame}:ignore:${anchor.image_x}:${anchor.image_y}`
+    : `${anchor.frame}:${anchor.player_id}`;
+}
+
+/** What an anchor is about, for lists and messages: its Player's name, or "Not a player". */
+export function anchorLabel(anchor: PlayerAnchor, players: readonly MatchPlayer[]): string {
+  if (anchor.player_id === null) return "Not a player";
+  return players.find((p) => p.id === anchor.player_id)?.name ?? "Player";
+}
+
+/** Orders anchors like the Rally Log: frame, then Player (`ignore` anchors last), then point. */
+function compareAnchors(a: PlayerAnchor, b: PlayerAnchor): number {
+  return (
+    a.frame - b.frame ||
+    Number(a.player_id === null) - Number(b.player_id === null) ||
+    (a.player_id ?? "").localeCompare(b.player_id ?? "") ||
+    a.image_x - b.image_x ||
+    a.image_y - b.image_y
+  );
+}
+
+/** Marks the detection under `point` on `frame` as not a Player, so tracking hides its track. */
+export function hideDetection(
   anchors: PlayerAnchor[],
   teamEnds: TeamEnd[],
   frame: number,
-  playerId: string,
-  playerName?: string,
+  point: Point,
 ): PlayerEdit {
-  const nextAnchors = anchors.filter((a) => !(a.frame === frame && a.player_id === playerId));
+  const hidden: PlayerAnchor = {
+    frame,
+    player_id: null,
+    kind: "ignore",
+    image_x: clamp01(point.x),
+    image_y: clamp01(point.y),
+  };
+  if (anchors.some((a) => anchorKey(a) === anchorKey(hidden))) {
+    return { anchors, teamEnds, message: "Box already hidden" };
+  }
+  return {
+    anchors: [...anchors, hidden].toSorted(compareAnchors),
+    teamEnds,
+    message: `Hid a non-Player box on frame ${frame}`,
+  };
+}
+
+export function deletePlayerAnchor(
+  anchors: PlayerAnchor[],
+  teamEnds: TeamEnd[],
+  anchor: PlayerAnchor,
+  players: readonly MatchPlayer[],
+): PlayerEdit {
+  const key = anchorKey(anchor);
+  const nextAnchors = anchors.filter((a) => anchorKey(a) !== key);
   if (nextAnchors.length === anchors.length) {
     return { anchors, teamEnds, message: "Anchor already removed" };
   }
   return {
     anchors: nextAnchors,
     teamEnds,
-    message: `Removed ${playerName ?? "Player"} anchor on frame ${frame}`,
+    message: `Removed ${anchorLabel(anchor, players)} anchor on frame ${anchor.frame}`,
   };
 }
 
@@ -250,7 +301,7 @@ export function swapTeamPartners(
     ),
     { frame, player_id: p1.id, kind: kindFor1, image_x: pt2.x, image_y: pt2.y },
     { frame, player_id: p2.id, kind: kindFor2, image_x: pt1.x, image_y: pt1.y },
-  ].toSorted((a, b) => a.frame - b.frame || a.player_id.localeCompare(b.player_id));
+  ].toSorted(compareAnchors);
 
   return {
     anchors: nextAnchors,

@@ -11,6 +11,7 @@ import {
   deletePlayerAnchor,
   deleteTeamEnd,
   findDetectionAtPoint,
+  hideDetection,
   imagePointToCourt,
   nearTeamKeyFor,
   playerInitialsMap,
@@ -167,10 +168,39 @@ describe("players helpers", () => {
       { effective_from_frame: 600, near_team_id: "team-b" },
     ]);
 
-    const removed = deletePlayerAnchor(flipped.anchors, flipped.teamEnds, 120, "p-a1");
+    const removed = deletePlayerAnchor(
+      flipped.anchors,
+      flipped.teamEnds,
+      first.anchors[0]!,
+      MATCH.players,
+    );
     expect(removed.anchors).toHaveLength(1);
     const removedEnd = deleteTeamEnd(removed.anchors, removed.teamEnds, 600);
     expect(removedEnd.teamEnds).toHaveLength(1);
+  });
+
+  it("hides non-Player boxes with ignore anchors that delete one at a time", () => {
+    const ends: TeamEnd[] = [{ effective_from_frame: 0, near_team_id: "team-a" }];
+    const anchored = setPlayerAnchor([], ends, MATCH, 90, "p-a1", "identity", { x: 0.3, y: 0.7 });
+    const left = hideDetection(anchored.anchors, ends, 90, { x: 0.1, y: 0.5 });
+    const right = hideDetection(left.anchors, left.teamEnds, 90, { x: 0.8, y: 0.5 });
+    expect(left.message).toBe("Hid a non-Player box on frame 90");
+    expect(right.teamEnds).toBe(ends);
+    expect(right.anchors).toEqual([
+      { frame: 90, player_id: "p-a1", kind: "identity", image_x: 0.3, image_y: 0.7 },
+      { frame: 90, player_id: null, kind: "ignore", image_x: 0.1, image_y: 0.5 },
+      { frame: 90, player_id: null, kind: "ignore", image_x: 0.8, image_y: 0.5 },
+    ]);
+    expect(hideDetection(right.anchors, ends, 90, { x: 0.8, y: 0.5 }).anchors).toBe(right.anchors);
+
+    const shown = deletePlayerAnchor(right.anchors, ends, right.anchors[2]!, MATCH.players);
+    expect(shown.message).toBe("Removed Not a player anchor on frame 90");
+    expect(shown.anchors).toEqual(left.anchors);
+    // Player helpers skip ignore anchors: the anchored Player still counts, the rest are free.
+    expect(
+      setPlayerAnchor(shown.anchors, ends, MATCH, 90, "p-a2", "identity", { x: 0.6, y: 0.7 })
+        .nextSelected,
+    ).toBe("p-b1");
   });
 
   it("swaps Team partners and Team ends from playhead forward", () => {

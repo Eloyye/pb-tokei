@@ -1115,14 +1115,15 @@ export interface components {
     AdjustmentKind: "technical_foul" | "score_correction" | "retirement" | "forfeit";
     /**
      * AnchorKind
-     * @description How an operator anchored a Player on a frame.
+     * @description How an operator anchored a frame.
      *
      *     `identity` binds the Player to the detected person box containing the click and uses its
      *     detected foot point; `position` overrides the Player's foot position directly without snapping
-     *     back to a detection box.
+     *     back to a detection box; `ignore` marks the detected box under the click as not a Player, so
+     *     Layer 2 drops its track from that frame on. An `ignore` anchor has no Player.
      * @enum {string}
      */
-    AnchorKind: "identity" | "position";
+    AnchorKind: "identity" | "position" | "ignore";
     /**
      * AnnotationMode
      * @enum {string}
@@ -2541,7 +2542,9 @@ export interface components {
     };
     /**
      * PlayerAnchorIO
-     * @description One operator-placed Player anchor on a frame, in normalised image coordinates (0 to 1).
+     * @description One operator-placed anchor on a frame, in normalised image coordinates (0 to 1).
+     *
+     *     `player_id` is null for an `ignore` anchor and set for every other kind.
      */
     PlayerAnchorIO: {
       /** Frame */
@@ -2551,11 +2554,8 @@ export interface components {
       /** Image Y */
       image_y: number;
       kind: components["schemas"]["AnchorKind"];
-      /**
-       * Player Id
-       * Format: uuid
-       */
-      player_id: string;
+      /** Player Id */
+      player_id: string | null;
     };
     /** PlayerComparison */
     PlayerComparison: {
