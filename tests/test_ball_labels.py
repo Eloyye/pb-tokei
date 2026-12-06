@@ -17,9 +17,16 @@ from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.ball_labels import BallLabelService, BallLabelTarget
 from pb_tokei.ball_labels import (
     BALL_LABELS_FILE_NAME,
+    SCHEMA_VERSION,
+    VAL_FRACTION,
     BallLabel,
     BallLabelStore,
+    BallMark,
+    ClipNotFoundError,
     ClipOverlapError,
+    ExportClip,
+    ExportVideo,
+    HardCase,
     ImagePoint,
     LabelClip,
     LabelledClip,
@@ -28,7 +35,15 @@ from pb_tokei.ball_labels import (
     LabelState,
     NewerBallLabelsError,
     Proposal,
+    Split,
+    TestVideoHasProposalsError,
+    TestVideoTakenError,
+    clip_id,
     default_ball_labels_path,
+    export_clips,
+    keyframe_source,
+    plan_export,
+    split_of,
 )
 from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
@@ -54,14 +69,32 @@ SHA = "a" * 64
 OTHER_SHA = "b" * 64
 POINT = ImagePoint(0.5, 0.25)
 PROPOSAL = Proposal(POINT, 0.75)
+MODEL = "wasb-sbdt/tennis"
+
+
+def _keyframe(
+    frame: int,
+    state: LabelState,
+    point: ImagePoint | None,
+    proposal: Proposal | None,
+    model: str | None = MODEL,
+    mark: BallMark | None = None,
+) -> BallLabel:
+    """A label placed by hand, with the source the server would give it."""
+    source = keyframe_source(state, point, proposal, model)
+    return BallLabel(frame, state, point, source, proposal, model, mark)
+
+
+def _filled(frame: int, point: ImagePoint, model: str | None = MODEL) -> BallLabel:
+    return BallLabel(frame, LabelState.VISIBLE, point, LabelSource.INTERPOLATED, None, model)
 
 
 def _labels() -> dict[int, BallLabel | None]:
     return {
-        10: BallLabel(10, LabelState.VISIBLE, POINT, PROPOSAL),
-        11: BallLabel(11, LabelState.VISIBLE, ImagePoint(0.4, 0.3), PROPOSAL),
-        12: BallLabel(12, LabelState.OCCLUDED, None, None),
-        13: BallLabel(13, LabelState.ABSENT, None, None),
+        10: _keyframe(10, LabelState.VISIBLE, POINT, PROPOSAL, mark=BallMark.CONTACT),
+        11: _keyframe(11, LabelState.VISIBLE, ImagePoint(0.4, 0.3), PROPOSAL),
+        12: _keyframe(12, LabelState.OCCLUDED, None, None),
+        13: _keyframe(13, LabelState.ABSENT, None, None),
     }
 
 
@@ -114,7 +147,7 @@ def test_overlapping_clips_and_labels_outside_every_clip_are_refused(tmp_path: P
         store.add_clip(SHA, LabelClip(14, 20))
         store.add_clip(OTHER_SHA, LabelClip(10, 13))
 
-        outside = BallLabel(30, LabelState.ABSENT, None, None)
+        outside = _keyframe(30, LabelState.ABSENT, None, None)
         with pytest.raises(LabelOutsideClipError):
             store.put_labels(SHA, {10: _labels()[10], 30: outside})
         # All or nothing: frame 10 wasn't written either.
@@ -125,7 +158,7 @@ def test_deleting_a_clip_deletes_its_labels_only(tmp_path: Path) -> None:
     with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
         store.add_clip(SHA, LabelClip(10, 13))
         store.add_clip(SHA, LabelClip(14, 14))
-        store.put_labels(SHA, {**_labels(), 14: BallLabel(14, LabelState.ABSENT, None, None)})
+        store.put_labels(SHA, {**_labels(), 14: _keyframe(14, LabelState.ABSENT, None, None)})
 
         store.delete_clip(SHA, 10)
         store.delete_clip(SHA, 10)
@@ -138,24 +171,182 @@ def test_deleting_a_clip_deletes_its_labels_only(tmp_path: Path) -> None:
 
 
 def test_illegal_labels_are_rejected_at_construction_and_by_the_file(tmp_path: Path) -> None:
+    changed, confirmed = LabelSource.CHANGED, LabelSource.CONFIRMED
+    visible, absent = LabelState.VISIBLE, LabelState.ABSENT
     with pytest.raises(ValueError, match="needs a point"):
-        BallLabel(1, LabelState.VISIBLE, None, None)
+        BallLabel(1, visible, None, changed, None, MODEL)
     with pytest.raises(ValueError, match="no point"):
-        BallLabel(1, LabelState.ABSENT, POINT, None)
+        BallLabel(1, absent, POINT, changed, None, MODEL)
     with pytest.raises(ValueError, match="between 0 and 1"):
         ImagePoint(1.5, 0.5)
     with pytest.raises(ValueError):
         LabelClip(5, 4)
+    with pytest.raises(ValueError, match="model that made it"):
+        BallLabel(1, visible, POINT, changed, PROPOSAL, None)
+    with pytest.raises(ValueError, match="confirm"):
+        BallLabel(1, absent, None, confirmed, None, None)
+    with pytest.raises(ValueError, match="Only a Keyframe"):
+        BallLabel(1, visible, POINT, LabelSource.INTERPOLATED, None, MODEL, BallMark.BOUNCE)
+    with pytest.raises(ValueError, match="absent ball can't"):
+        BallLabel(1, absent, None, changed, None, MODEL, BallMark.CONTACT)
+    with pytest.raises(ValueError, match="filled-in"):
+        BallLabel(1, LabelState.OCCLUDED, None, LabelSource.INTERPOLATED, None, MODEL)
 
     path = tmp_path / BALL_LABELS_FILE_NAME
     with BallLabelStore.open(path):
         pass
-    with sqlite3.connect(path) as db, pytest.raises(sqlite3.IntegrityError):
-        db.execute(
-            "INSERT INTO labels (video_sha256, frame, state, source) "
-            "VALUES (?, 1, 'visible', 'changed')",
-            [SHA],
+    columns = "video_sha256, frame, state, x, y, source, proposal_x, proposal_y, "
+    columns += "proposal_confidence, proposal_model, mark"
+    for row in (
+        ("visible", None, None, "changed", None, None, None, MODEL, None),
+        ("visible", 0.5, 0.5, "changed", 0.5, 0.5, 0.5, None, None),
+        ("absent", None, None, "confirmed", None, None, None, None, None),
+        ("visible", 0.5, 0.5, "interpolated", None, None, None, MODEL, "contact"),
+        ("absent", None, None, "changed", None, None, None, MODEL, "bounce"),
+        ("occluded", None, None, "interpolated", None, None, None, MODEL, None),
+        ("visible", 0.5, 0.5, "guessed", None, None, None, MODEL, None),
+        ("visible", 0.5, 0.5, "changed", None, None, None, MODEL, "serve"),
+    ):
+        with sqlite3.connect(path) as db, pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                f"INSERT INTO labels ({columns}) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [SHA, *row],
+            )
+
+
+_V1_SCHEMA = (
+    "CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT",
+    """
+    CREATE TABLE clips (
+        video_sha256 TEXT NOT NULL,
+        start_frame INTEGER NOT NULL CHECK (start_frame >= 0),
+        end_frame INTEGER NOT NULL,
+        PRIMARY KEY (video_sha256, start_frame)
+    ) STRICT
+    """,
+    """
+    CREATE TABLE labels (
+        video_sha256 TEXT NOT NULL,
+        frame INTEGER NOT NULL CHECK (frame >= 0),
+        state TEXT NOT NULL CHECK (state IN ('visible', 'occluded', 'absent')),
+        x REAL,
+        y REAL,
+        source TEXT NOT NULL CHECK (source IN ('confirmed', 'changed')),
+        proposal_x REAL,
+        proposal_y REAL,
+        proposal_confidence REAL,
+        PRIMARY KEY (video_sha256, frame)
+    ) STRICT
+    """,
+    "INSERT INTO meta VALUES ('schema_version', 1)",
+)
+
+
+def test_a_v1_file_migrates_to_v2_keeping_sources_and_recording_the_v1_model(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / BALL_LABELS_FILE_NAME
+    with sqlite3.connect(path) as db:
+        for statement in _V1_SCHEMA:
+            db.execute(statement)
+        db.execute("INSERT INTO clips VALUES (?, 10, 13)", [SHA])
+        db.executemany(
+            "INSERT INTO labels VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (SHA, 10, "visible", 0.5, 0.25, "confirmed", 0.5, 0.25, 0.75),
+                (SHA, 11, "visible", 0.4, 0.3, "changed", 0.5, 0.25, 0.75),
+                (SHA, 12, "occluded", None, None, "changed", None, None, None),
+                (SHA, 13, "absent", None, None, "confirmed", None, None, None),
+            ],
         )
+    db.close()
+    expected = {frame: label for frame, label in _labels().items() if label is not None}
+    expected[10] = _keyframe(10, LabelState.VISIBLE, POINT, PROPOSAL)
+
+    with BallLabelStore.open(path) as store:
+        [migrated] = store.clips(SHA)
+        store.set_clip_tags(SHA, 10, {HardCase.SERVE})
+    with BallLabelStore.open(path) as store:
+        [reopened] = store.clips(SHA)
+        assert store.test_video() is None
+    with sqlite3.connect(path) as db:
+        [(version,)] = db.execute("SELECT value FROM meta WHERE key = 'schema_version'")
+    db.close()
+
+    assert migrated == LabelledClip(LabelClip(10, 13), tuple(expected.values()))
+    assert [label.source for label in migrated.labels] == [
+        LabelSource.CONFIRMED,
+        LabelSource.CHANGED,
+        LabelSource.CHANGED,
+        LabelSource.CONFIRMED,
+    ]
+    assert {label.proposal_model for label in migrated.labels} == {"wasb-sbdt/tennis"}
+    assert reopened == LabelledClip(migrated.clip, migrated.labels, frozenset({HardCase.SERVE}))
+    assert version == SCHEMA_VERSION == 2
+
+
+def test_tags_round_trip_and_go_with_their_clip(tmp_path: Path) -> None:
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        store.add_clip(SHA, LabelClip(10, 13))
+        store.add_clip(SHA, LabelClip(20, 21))
+        store.set_clip_tags(SHA, 10, [HardCase.LOB_TOP, HardCase.FAST, HardCase.FAST])
+        store.set_clip_tags(SHA, 20, [HardCase.NET_DINK])
+        with pytest.raises(ClipNotFoundError):
+            store.set_clip_tags(SHA, 11, [HardCase.SERVE])
+        tagged = [c.tags for c in store.clips(SHA)]
+        store.set_clip_tags(SHA, 20, [])
+        store.delete_clip(SHA, 10)
+        store.add_clip(SHA, LabelClip(10, 13))
+        after = [c.tags for c in store.clips(SHA)]
+
+    assert tagged == [frozenset({HardCase.FAST, HardCase.LOB_TOP}), frozenset({HardCase.NET_DINK})]
+    assert after == [frozenset(), frozenset()]
+
+
+def test_at_most_one_video_is_the_test_video_and_it_records_no_proposals(tmp_path: Path) -> None:
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        store.add_clip(SHA, LabelClip(10, 13))
+        store.add_clip(OTHER_SHA, LabelClip(0, 1))
+        store.put_labels(OTHER_SHA, {0: _keyframe(0, LabelState.ABSENT, None, None)})
+        store.set_test_video(SHA, on=True)
+        store.set_test_video(SHA, on=True)
+        with pytest.raises(TestVideoTakenError) as taken:
+            store.set_test_video(OTHER_SHA, on=True)
+        store.set_test_video(OTHER_SHA, on=False)
+        flagged = store.test_video()
+        with pytest.raises(ValueError, match="test video"):
+            store.put_labels(SHA, {10: _keyframe(10, LabelState.ABSENT, None, None)})
+        store.put_labels(
+            SHA,
+            {
+                10: _keyframe(10, LabelState.ABSENT, None, None, model=None),
+                11: _filled(11, POINT, model=None),
+            },
+        )
+
+        store.set_test_video(SHA, on=False)
+        with pytest.raises(TestVideoHasProposalsError):
+            store.set_test_video(OTHER_SHA, on=True)
+        unflagged = store.test_video()
+        [clip] = store.clips(SHA)
+
+    assert taken.value.video_sha256 == SHA
+    assert flagged == SHA
+    assert unflagged is None
+    assert [(label.source, label.proposal_model) for label in clip.labels] == [
+        (LabelSource.CHANGED, None),
+        (LabelSource.INTERPOLATED, None),
+    ]
+
+
+def test_the_split_is_computed_from_the_clip_id_and_the_test_video() -> None:
+    clips = [LabelClip(start, start + 9) for start in range(0, 100_000, 10)]
+    splits = [split_of(SHA, clip, OTHER_SHA) for clip in clips]
+
+    assert splits == [split_of(SHA, clip, None) for clip in clips]
+    assert set(splits) == {Split.TRAIN, Split.VAL}
+    assert splits.count(Split.VAL) / len(splits) == pytest.approx(VAL_FRACTION, abs=0.01)
+    assert {split_of(SHA, clip, SHA) for clip in clips[:50]} == {Split.TEST}
 
 
 def test_a_file_from_a_newer_pb_tokei_is_refused(tmp_path: Path) -> None:
@@ -200,13 +391,16 @@ def _client(db: Path, tmp_path: Path) -> TestClient:
 
 
 def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -> None:
-    db, match_id, _sha256 = _labelling_match(tmp_path)
+    db, match_id, sha256 = _labelling_match(tmp_path)
     url = f"/api/matches/{match_id}/ball-labels"
+    split = split_of(sha256, LabelClip(2, 4), None).value
 
     with _client(db, tmp_path) as client:
         assert client.get(url).json() == {
             "segments": [{"start_frame": 0, "end_frame": 16, "ball_tracked": True}],
             "clips": [],
+            "test_video": "none",
+            "test_video_match": None,
         }
         proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 5})
         assert proposals.json()["proposals"] == [PROPOSED, None, PROPOSED, None]
@@ -216,20 +410,52 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
             assert refused.status_code == 422
             assert "Main View Play Segment" in refused.json()["detail"]
         added = client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
-        assert added.json() == {"start_frame": 2, "end_frame": 4, "finished": False, "labels": []}
+        assert added.json() == {
+            "start_frame": 2,
+            "end_frame": 4,
+            "finished": False,
+            "labels": [],
+            "tags": [],
+            "split": split,
+        }
         overlap = client.post(f"{url}/clips", json={"start_frame": 4, "end_frame": 6})
         assert overlap.status_code == 409
 
         saved = client.put(
             f"{url}/frames",
             json=[
-                {"frame": 2, "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}}},
+                {
+                    "frame": 2,
+                    "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}, "mark": "bounce"},
+                },
                 {"frame": 3, "label": {"state": "absent"}},
-                {"frame": 4, "label": {"state": "occluded", "point": {"x": 0.5, "y": 0.25}}},
+                {
+                    "frame": 4,
+                    "label": {
+                        "state": "occluded",
+                        "point": {"x": 0.5, "y": 0.25},
+                        "kind": "interpolated",
+                    },
+                },
             ],
         )
         assert saved.status_code == 204
         [clip] = client.get(url).json()["clips"]
+        marked_fill = client.put(
+            f"{url}/frames",
+            json=[
+                {
+                    "frame": 4,
+                    "label": {
+                        "state": "visible",
+                        "point": {"x": 0.5, "y": 0.25},
+                        "kind": "interpolated",
+                        "mark": "contact",
+                    },
+                }
+            ],
+        )
+        assert marked_fill.status_code == 422
 
         outside = client.put(f"{url}/frames", json=[{"frame": 9, "label": {"state": "absent"}}])
         no_point = client.put(f"{url}/frames", json=[{"frame": 2, "label": {"state": "visible"}}])
@@ -249,16 +475,30 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
                 "point": {"x": 0.5, "y": 0.25},
                 "source": "confirmed",
                 "proposal": PROPOSED,
+                "proposal_model": DEFAULT_BALL_MODEL_ID,
+                "mark": "bounce",
             },
-            {"frame": 3, "state": "absent", "point": None, "source": "confirmed", "proposal": None},
+            {
+                "frame": 3,
+                "state": "absent",
+                "point": None,
+                "source": "confirmed",
+                "proposal": None,
+                "proposal_model": DEFAULT_BALL_MODEL_ID,
+                "mark": None,
+            },
             {
                 "frame": 4,
                 "state": "occluded",
                 "point": {"x": 0.5, "y": 0.25},
-                "source": "changed",
+                "source": "interpolated",
                 "proposal": PROPOSED,
+                "proposal_model": DEFAULT_BALL_MODEL_ID,
+                "mark": None,
             },
         ],
+        "tags": [],
+        "split": split,
     }
     assert (db.parent / BALL_LABELS_FILE_NAME).is_file()
     assert not (db.parent / DEFAULT_CACHE_DIR_NAME / BALL_LABELS_FILE_NAME).exists()
@@ -316,6 +556,8 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
         ("POST", "/clips", {"start_frame": 0, "end_frame": 3}),
         ("DELETE", "/clips/0", None),
         ("PUT", "/frames", []),
+        ("PUT", "/test-video", {"test": True}),
+        ("PUT", "/clips/0/tags", {"tags": []}),
     ],
 )
 def test_every_ball_label_endpoint_refuses_a_gold_set_match(
@@ -331,6 +573,83 @@ def test_every_ball_label_endpoint_refuses_a_gold_set_match(
     assert flagged.json()["gold_set"] is True
     assert refused.status_code == 409
     assert "Gold Set" in refused.json()["detail"]
+
+
+def test_http_tags_a_clip(tmp_path: Path) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        tagged = client.put(f"{url}/clips/2/tags", json={"tags": ["serve", "fast"]})
+        missing = client.put(f"{url}/clips/3/tags", json={"tags": ["serve"]})
+        unknown = client.put(f"{url}/clips/2/tags", json={"tags": ["spin"]})
+        [clip] = client.get(url).json()["clips"]
+
+    assert tagged.json()["tags"] == ["fast", "serve"]
+    assert tagged.json()["split"] == split_of(sha256, LabelClip(2, 4), None)
+    assert missing.status_code == 404
+    assert unknown.status_code == 422
+    assert clip["tags"] == ["fast", "serve"]
+
+
+def test_the_test_video_hides_proposals_needs_no_tracking_and_holds_the_test_set(
+    tmp_path: Path,
+) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    other, _conv, other_sha256 = _add_match(db, "other", width=64, height=48)
+    url = f"/api/matches/{match_id}/ball-labels"
+    other_url = f"/api/matches/{other}/ball-labels"
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.add_clip(other_sha256, LabelClip(0, 1))
+        store.put_labels(other_sha256, {0: _keyframe(0, LabelState.ABSENT, None, None)})
+
+    with _client(db, tmp_path) as client:
+        flagged = client.put(f"{url}/test-video", json={"test": True})
+        proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 4})
+        shutil.rmtree(default_ball_cache_dir(db))
+        added = client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        saved = client.put(
+            f"{url}/frames",
+            json=[
+                {"frame": 2, "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}}},
+                {"frame": 3, "label": {"state": "absent"}},
+                {
+                    "frame": 4,
+                    "label": {
+                        "state": "visible",
+                        "point": {"x": 0.5, "y": 0.5},
+                        "kind": "interpolated",
+                    },
+                },
+            ],
+        )
+        [clip] = client.get(url).json()["clips"]
+        seen_elsewhere = client.get(other_url).json()
+        taken = client.put(f"{other_url}/test-video", json={"test": True})
+        cleared = client.put(f"{url}/test-video", json={"test": False})
+        with_proposals = client.put(f"{other_url}/test-video", json={"test": True})
+
+    assert flagged.status_code == 200
+    assert (flagged.json()["test_video"], flagged.json()["test_video_match"]) == ("this", None)
+    assert proposals.json()["proposals"] == [None, None, None]
+    assert added.status_code == 200
+    assert added.json()["split"] == "test"
+    assert saved.status_code == 204
+    assert clip["split"] == "test"
+    assert [
+        (label["source"], label["proposal"], label["proposal_model"]) for label in clip["labels"]
+    ] == [("changed", None, None), ("changed", None, None), ("interpolated", None, None)]
+    assert seen_elsewhere["test_video"] == "other"
+    assert (
+        seen_elsewhere["test_video_match"]
+        == "Alice One / Bob Two vs Cara Three / Dan Four (Test Open)"
+    )
+    assert taken.status_code == 409
+    assert seen_elsewhere["test_video_match"] in taken.json()["detail"]
+    assert cleared.json()["test_video"] == "none"
+    assert cleared.json()["clips"][0]["split"] == split_of(sha256, LabelClip(2, 4), None)
+    assert with_proposals.status_code == 409
+    assert "proposals" in with_proposals.json()["detail"]
 
 
 def test_labelling_needs_converted_video(tmp_path: Path) -> None:
@@ -389,13 +708,21 @@ def test_export_writes_finished_clips_and_skips_unfinished_and_gold_set_ones(
         store.put_labels(
             sha256,
             {
-                2: BallLabel(2, LabelState.VISIBLE, POINT, PROPOSAL),
-                3: BallLabel(3, LabelState.OCCLUDED, ImagePoint(0.25, 0.5), None),
-                4: BallLabel(4, LabelState.ABSENT, None, None),
-                8: BallLabel(8, LabelState.ABSENT, None, None),
+                2: _keyframe(2, LabelState.VISIBLE, POINT, PROPOSAL, mark=BallMark.CONTACT),
+                3: BallLabel(
+                    3,
+                    LabelState.OCCLUDED,
+                    ImagePoint(0.25, 0.5),
+                    LabelSource.INTERPOLATED,
+                    None,
+                    MODEL,
+                ),
+                4: _keyframe(4, LabelState.ABSENT, None, None),
+                8: _keyframe(8, LabelState.ABSENT, None, None),
             },
         )
-        store.put_labels(gold_sha256, {0: BallLabel(0, LabelState.ABSENT, None, None)})
+        store.set_clip_tags(sha256, 2, [HardCase.SERVE, HardCase.FAST])
+        store.put_labels(gold_sha256, {0: _keyframe(0, LabelState.ABSENT, None, None)})
     out = tmp_path / "export"
 
     assert main(["ball-labels", "export", str(out), "--db", str(db)]) == 0
@@ -407,19 +734,73 @@ def test_export_writes_finished_clips_and_skips_unfinished_and_gold_set_ones(
     assert "Gold Set" in captured.err
     assert "Skipped 1 unfinished Label Clip\n" in captured.err
     assert {p.name for p in out.iterdir()} == {clip, "clips.csv"}
+    split = split_of(sha256, LabelClip(2, 4), None)
     assert (out / "clips.csv").read_text() == (
-        "clip,video_sha256,video_path,start_frame,end_frame,width,height\n"
-        f"{clip},{sha256},{conv.resolve()},2,4,160,90\n"
+        "clip,video_sha256,video_path,start_frame,end_frame,width,height,split,tags\n"
+        f"{clip},{sha256},{conv.resolve()},2,4,160,90,{split},fast;serve\n"
     )
     assert (out / clip / "Label.csv").read_text() == (
-        "file name,visibility,x-coordinate,y-coordinate\n"
-        "0000002.jpg,1,79.50,22.00\n"
-        "0000003.jpg,3,39.50,44.50\n"
-        "0000004.jpg,0,0,0\n"
+        "file name,visibility,x-coordinate,y-coordinate,source,mark\n"
+        "0000002.jpg,1,79.50,22.00,confirmed,contact\n"
+        "0000003.jpg,3,39.50,44.50,interpolated,\n"
+        "0000004.jpg,0,0,0,confirmed,\n"
     )
 
     assert main(["ball-labels", "export", str(out), "--db", str(db)]) == 1
     assert "empty or new directory" in capsys.readouterr().err
+
+
+def test_the_export_command_puts_the_test_videos_clips_in_test(tmp_path: Path) -> None:
+    db = tmp_path / "log.duckdb"
+    _match, _conv, sha256 = _add_match(db, "test", width=160, height=90)
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.set_test_video(sha256, on=True)
+        store.add_clip(sha256, LabelClip(0, 1))
+        store.put_labels(
+            sha256,
+            {
+                0: BallLabel(0, LabelState.VISIBLE, POINT, LabelSource.CHANGED, None, None),
+                1: BallLabel(1, LabelState.ABSENT, None, LabelSource.CHANGED, None, None),
+            },
+        )
+    out = tmp_path / "export"
+
+    assert main(["ball-labels", "export", str(out), "--db", str(db)]) == 0
+
+    rows = (out / "clips.csv").read_text().splitlines()
+    assert len(rows) == 2
+    assert rows[1].split(",")[7] == "test"
+
+
+def test_export_puts_the_test_video_in_test_and_other_clips_in_their_hashed_split(
+    tmp_path: Path,
+) -> None:
+    video = ExportVideo(tmp_path / "v.mp4", 100, 50)
+    labels = (_keyframe(0, LabelState.ABSENT, None, None, model=None),)
+    by_video = {
+        SHA: [LabelledClip(LabelClip(0, 0), labels, frozenset({HardCase.IN_FRONT_OF_PLAYER}))],
+        OTHER_SHA: [
+            LabelledClip(
+                LabelClip(start, start), (_keyframe(start, LabelState.ABSENT, None, None),)
+            )
+            for start in range(40)
+        ],
+    }
+
+    plan = plan_export(by_video, frozenset(), lambda _sha256: video, SHA)
+    ids = export_clips(tmp_path / "out", plan.clips)
+    rows = (tmp_path / "out" / "clips.csv").read_text().splitlines()
+
+    assert plan.clips[0] == ExportClip(SHA, video, by_video[SHA][0], Split.TEST)
+    assert {c.split for c in plan.clips[1:]} == {Split.TRAIN, Split.VAL}
+    assert [c.split for c in plan.clips[1:]] == [
+        split_of(OTHER_SHA, c.clip, SHA) for c in by_video[OTHER_SHA]
+    ]
+    assert ids[0] == clip_id(SHA, LabelClip(0, 0))
+    assert rows[1].endswith(",0,0,100,50,test,in_front_of_player")
+    assert (tmp_path / "out" / ids[0] / "Label.csv").read_text().splitlines()[1] == (
+        "0000000.jpg,0,0,0,changed,"
+    )
 
 
 def test_a_label_on_a_frame_no_longer_in_a_main_view_segment_is_refused(tmp_path: Path) -> None:
@@ -490,8 +871,8 @@ def test_a_batch_with_one_bad_label_saves_nothing(tmp_path: Path) -> None:
             store.put_labels(
                 sha256,
                 {
-                    3: BallLabel(3, LabelState.ABSENT, None, None),
-                    9: BallLabel(9, LabelState.ABSENT, None, None),
+                    3: _keyframe(3, LabelState.ABSENT, None, None),
+                    9: _keyframe(9, LabelState.ABSENT, None, None),
                 },
             )
         assert store.clips(sha256)[0].labels == ()

@@ -37,6 +37,8 @@ from pb_tokei.annotate.ball_labels import (
     FrameLabelIn,
     LabelClipIn,
     LabelClipOut,
+    LabelClipTagsIn,
+    TestVideoIn,
     ball_label_target,
 )
 from pb_tokei.annotate.cloud_gpu_settings import Deployer
@@ -808,7 +810,7 @@ class _OpenRallyLog:
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
         self.ball_labels = BallLabelService(
-            default_ball_labels_path(db_file), self.players.ball_cache
+            default_ball_labels_path(db_file), self.players.ball_cache, self.video_match_name
         )
         self._hasher = _VideoHasher(self._record_video_sha256)
 
@@ -935,6 +937,16 @@ class _OpenRallyLog:
             video_frames=video_frames,
             games=games,
             gold_set=summary.gold_set,
+        )
+
+    def video_match_name(self, video_sha256: str) -> str | None:
+        """A display name of a Match whose converted video is `video_sha256`, if there is one."""
+        summaries = self.run(lambda log: log.list_matches())
+        summary = next((s for s in summaries if s.source_video_sha256 == video_sha256), None)
+        if summary is None:
+            return None
+        return (
+            f"{' / '.join(summary.team_a)} vs {' / '.join(summary.team_b)} ({summary.tournament})"
         )
 
     def ball_label_target(self, match_id: UUID) -> BallLabelTarget:
@@ -2250,6 +2262,25 @@ def create_app(
     def delete_label_clip(match_id: UUID, start_frame: int, rally_log: OpenLog) -> None:
         """Deletes the Label Clip starting at `start_frame` and its labels."""
         rally_log.ball_labels.delete_clip(rally_log.ball_label_target(match_id), start_frame)
+
+    @app.put("/api/matches/{match_id}/ball-labels/test-video", operation_id="setBallTestVideo")
+    def set_ball_test_video(match_id: UUID, body: TestVideoIn, rally_log: OpenLog) -> BallLabelsOut:
+        """Flags or unflags this Match's video as the test video: its clips are the test set and
+        it shows no proposals. 409 when another video is flagged or this one has labels made
+        against proposals."""
+        target = rally_log.ball_label_target(match_id)
+        return rally_log.ball_labels.set_test_video(target, body.test)
+
+    @app.put(
+        "/api/matches/{match_id}/ball-labels/clips/{start_frame}/tags",
+        operation_id="setLabelClipTags",
+    )
+    def set_label_clip_tags(
+        match_id: UUID, start_frame: int, body: LabelClipTagsIn, rally_log: OpenLog
+    ) -> LabelClipOut:
+        """Replaces a Label Clip's hard-case tags. 404 if no Label Clip starts at `start_frame`."""
+        target = rally_log.ball_label_target(match_id)
+        return rally_log.ball_labels.set_clip_tags(target, start_frame, body)
 
     @app.put(
         "/api/matches/{match_id}/ball-labels/frames",

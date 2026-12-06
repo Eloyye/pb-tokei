@@ -322,6 +322,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/ball-labels/clips/{start_frame}/tags": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set Label Clip Tags
+     * @description Replaces a Label Clip's hard-case tags. 404 if no Label Clip starts at `start_frame`.
+     */
+    put: operations["setLabelClipTags"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/ball-labels/frames": {
     parameters: {
       query?: never;
@@ -355,6 +375,28 @@ export interface paths {
      */
     get: operations["getBallProposals"];
     put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/matches/{match_id}/ball-labels/test-video": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set Ball Test Video
+     * @description Flags or unflags this Match's video as the test video: its clips are the test set and
+     *     it shows no proposals. 409 when another video is flagged or this one has labels made
+     *     against proposals.
+     */
+    put: operations["setBallTestVideo"];
     post?: never;
     delete?: never;
     options?: never;
@@ -1156,9 +1198,13 @@ export interface components {
     BackgroundJobState: "running" | "queued";
     /**
      * BallLabelIn
-     * @description `visible` needs a point, `occluded` may have an estimated one, `absent` has none.
+     * @description `visible` needs a point, `occluded` may have an estimated one, `absent` has none. Only a
+     *     Keyframe that isn't absent may carry a `mark`; a filled-in label has a point.
      */
     BallLabelIn: {
+      /** @default keyframe */
+      kind: components["schemas"]["LabelKind"];
+      mark?: components["schemas"]["BallMark"] | null;
       point?: components["schemas"]["LabelPointIO"] | null;
       state: components["schemas"]["LabelState"];
     };
@@ -1166,10 +1212,16 @@ export interface components {
     BallLabelOut: {
       /** Frame */
       frame: number;
+      mark: components["schemas"]["BallMark"] | null;
       point: components["schemas"]["LabelPointIO"] | null;
       /** @description The proposal when it was labelled. */
       proposal: components["schemas"]["BallProposalOut"] | null;
-      /** @description `confirmed` if the label is the proposal unchanged, else `changed`. */
+      /**
+       * Proposal Model
+       * @description The ball model the label was made against; null on the test video.
+       */
+      proposal_model: string | null;
+      /** @description A Keyframe is `confirmed` if it is the proposal unchanged, else `changed`; `interpolated` labels are filled in between Keyframes. */
       source: components["schemas"]["LabelSource"];
       state: components["schemas"]["LabelState"];
     };
@@ -1194,7 +1246,19 @@ export interface components {
       clips: components["schemas"]["LabelClipOut"][];
       /** Segments */
       segments: components["schemas"]["BallLabelSegmentOut"][];
+      test_video: components["schemas"]["TestVideoState"];
+      /**
+       * Test Video Match
+       * @description A Match using the test video when it is another video's, else null.
+       */
+      test_video_match: string | null;
     };
+    /**
+     * BallMark
+     * @description A ball event on a Keyframe, where fill-in stops: the path is fitted on each side.
+     * @enum {string}
+     */
+    BallMark: "contact" | "bounce";
     /**
      * BallProposalOut
      * @description The ball model's detection on a frame.
@@ -1984,6 +2048,12 @@ export interface components {
      */
     Handedness: "left" | "right";
     /**
+     * HardCase
+     * @description A hard case a Label Clip holds, tagged by the operator.
+     * @enum {string}
+     */
+    HardCase: "fast" | "lob_top" | "in_front_of_player" | "serve" | "net_dink";
+    /**
      * ImagePointIO
      * @description A point in normalised image coordinates; mapped clicks may fall outside 0..1.
      */
@@ -2015,9 +2085,30 @@ export interface components {
       finished: boolean;
       /** Labels */
       labels: components["schemas"]["BallLabelOut"][];
+      /** @description `test` on the test video, else `val` or `train` by hash. */
+      split: components["schemas"]["Split"];
       /** Start Frame */
       start_frame: number;
+      /**
+       * Tags
+       * @description The clip's hard-case tags, sorted.
+       */
+      tags: components["schemas"]["HardCase"][];
     };
+    /**
+     * LabelClipTagsIn
+     * @description A Label Clip's hard-case tags, replacing the ones it has.
+     */
+    LabelClipTagsIn: {
+      /** Tags */
+      tags: components["schemas"]["HardCase"][];
+    };
+    /**
+     * LabelKind
+     * @description A `keyframe` is placed by hand; an `interpolated` label is filled in between Keyframes.
+     * @enum {string}
+     */
+    LabelKind: "keyframe" | "interpolated";
     /**
      * LabelPointIO
      * @description A point in normalised image coordinates of the original frame, `(0, 0)` top-left.
@@ -2030,11 +2121,15 @@ export interface components {
     };
     /**
      * LabelSource
-     * @description `confirmed` when the label is the model's proposal unchanged: visible at the proposed
-     *     point, or absent where the model found nothing. Anything else is `changed`.
+     * @description How a label was made. A Keyframe (placed by hand) is `confirmed` when it is the model's
+     *     proposal unchanged: visible at the proposed point, or absent where the model found nothing.
+     *     Any other Keyframe is `changed`. `interpolated` labels are filled in between Keyframes, and
+     *     `bulk_accepted` ones are proposals accepted in bulk; neither is a Keyframe. Nothing writes
+     *     `bulk_accepted` yet: the review issue that follows #292 will. It is in schema v2 now so that
+     *     feature needs no `labels` rebuild.
      * @enum {string}
      */
-    LabelSource: "confirmed" | "changed";
+    LabelSource: "confirmed" | "changed" | "interpolated" | "bulk_accepted";
     /**
      * LabelState
      * @description `visible` has a point; `occluded` (in play but hidden) may have an estimated point;
@@ -3133,6 +3228,12 @@ export interface components {
       type: "shot";
     };
     /**
+     * Split
+     * @description Which part of the data a Label Clip is: computed by `split_of`, never stored.
+     * @enum {string}
+     */
+    Split: "train" | "val" | "test";
+    /**
      * Stat
      * @enum {string}
      */
@@ -3272,6 +3373,20 @@ export interface components {
      * @enum {string}
      */
     TechnicalFoulEffect: "award_opponent_point" | "deduct_point_or_award_at_zero";
+    /**
+     * TestVideoIn
+     * @description Whether this Match's video is the test video.
+     */
+    TestVideoIn: {
+      /** Test */
+      test: boolean;
+    };
+    /**
+     * TestVideoState
+     * @description Whether this Match's video is the test video, another video is, or none is.
+     * @enum {string}
+     */
+    TestVideoState: "none" | "this" | "other";
     /**
      * Tour
      * @enum {string}
@@ -4351,6 +4466,42 @@ export interface operations {
       };
     };
   };
+  setLabelClipTags: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        start_frame: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LabelClipTagsIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LabelClipOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   putBallLabels: {
     parameters: {
       query?: never;
@@ -4405,6 +4556,41 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BallProposalsOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  setBallTestVideo: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TestVideoIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallLabelsOut"];
         };
       };
       /** @description Validation Error */

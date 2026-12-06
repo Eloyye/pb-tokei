@@ -527,6 +527,11 @@ export type LabelClipIn = Schemas["LabelClipIn"];
 export type LabelClipOut = Schemas["LabelClipOut"];
 export type LabelPoint = Schemas["LabelPointIO"];
 export type LabelSource = Schemas["LabelSource"];
+export type LabelKind = Schemas["LabelKind"];
+export type BallMark = Schemas["BallMark"];
+export type HardCase = Schemas["HardCase"];
+export type LabelSplit = Schemas["Split"];
+export type TestVideoState = Schemas["TestVideoState"];
 export type ContactKind = Schemas["ContactKind"];
 export type ErrorKind = Schemas["ErrorKind"];
 export type Parity = Schemas["Parity"];
@@ -914,6 +919,33 @@ export async function deleteLabelClip(matchId: string, startFrame: number): Prom
     { params: { path: { match_id: matchId, start_frame: startFrame } } },
   );
   if (!response.ok) throw apiError(response, error);
+}
+
+/** Replaces a Label Clip's hard-case tags; 404 if no Label Clip starts at `startFrame`. */
+export async function setLabelClipTags(
+  matchId: string,
+  startFrame: number,
+  tags: HardCase[],
+): Promise<LabelClipOut> {
+  const { data, error, response } = await api.PUT(
+    "/api/matches/{match_id}/ball-labels/clips/{start_frame}/tags",
+    { params: { path: { match_id: matchId, start_frame: startFrame } }, body: { tags } },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+/** Flags or unflags this Match's video as the test video; 409 when that isn't allowed. */
+export async function setBallTestVideo(matchId: string, test: boolean): Promise<BallLabels> {
+  const { data, error, response } = await api.PUT(
+    "/api/matches/{match_id}/ball-labels/test-video",
+    {
+      params: { path: { match_id: matchId } },
+      body: { test },
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
 }
 
 /** Sets or (with a null label) clears frame labels in one write. */

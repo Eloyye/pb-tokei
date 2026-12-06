@@ -3595,6 +3595,51 @@ fieldset.transport-group {
   background: none;
 }
 
+/* A filled frame: smaller than a Keyframe's marker, hollow and dotted. */
+.ball-marker.filled {
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 2px dotted var(--media-ok);
+  background: none;
+}
+
+/* The clip's path near the playhead: solid dots at Keyframes, hollow ones at filled frames. */
+.ball-path {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.ball-path polyline {
+  fill: none;
+  stroke: var(--media-ok);
+  stroke-width: 1;
+  stroke-opacity: 0.7;
+}
+
+.ball-path circle.keyframe {
+  fill: var(--media-ok);
+  stroke: var(--media-dot-ink);
+  stroke-width: 0.5;
+}
+
+.ball-path circle.filled {
+  fill: none;
+  stroke: var(--media-ok);
+  stroke-width: 1;
+}
+
+.ball-path text {
+  fill: var(--media-accent);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--media-shadow);
+  stroke-width: 0.125rem;
+}
+
 .ball-absent {
   position: absolute;
   top: 0.5rem;
@@ -3697,6 +3742,27 @@ fieldset.transport-group {
 
 .ball-untracked {
   color: var(--warn);
+}
+
+.ball-split,
+.ball-tags {
+  color: var(--dim);
+}
+
+.ball-tags {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ball-test-video {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ball-hint {
+  margin: 0.25rem 0 0;
+  color: var(--dim);
 }
 
 /* --- Status bar ----------------------------------------------------------------------------- */
