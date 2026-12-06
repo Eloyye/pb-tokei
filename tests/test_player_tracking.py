@@ -1023,6 +1023,34 @@ def test_player_tracking_http_api_round_trip_priority_and_security(tmp_path: Pat
     assert too_wide.status_code == 422
 
 
+def test_player_anchors_api_round_trips_ignore_anchors(tmp_path: Path) -> None:
+    db, match_id, roster, _conv = _setup_api_match(tmp_path)
+    a1 = roster.team_a_players[0].id
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html>")
+    client = TestClient(
+        create_app(db, static_dir=static), base_url=LOCAL, headers={"Origin": LOCAL}
+    )
+    url = f"/api/matches/{match_id}/player-anchors"
+
+    identity = {
+        "frame": 4,
+        "player_id": str(a1),
+        "kind": "identity",
+        "image_x": 0.3,
+        "image_y": 0.6,
+    }
+    ignore = {"frame": 4, "player_id": None, "kind": "ignore", "image_x": 0.1, "image_y": 0.5}
+    other_ignore = {**ignore, "image_x": 0.8}
+    assert client.put(url, json=[other_ignore, ignore, identity]).status_code == 200
+    assert client.get(url).json() == [identity, ignore, other_ignore]
+
+    assert client.put(url, json=[{**ignore, "player_id": str(a1)}]).status_code == 422
+    assert client.put(url, json=[{**identity, "player_id": None}]).status_code == 422
+    assert client.get(url).json() == [identity, ignore, other_ignore]
+
+
 def test_split_segments_retrack_without_serving_the_original_caches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -107,7 +107,7 @@ class PlayerAnchorIO(BaseModel):
     """
 
     frame: int = Field(ge=0)
-    player_id: UUID | None = None
+    player_id: UUID | None
     kind: AnchorKind
     image_x: float = Field(ge=0, le=1)
     image_y: float = Field(ge=0, le=1)
