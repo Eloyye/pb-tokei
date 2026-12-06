@@ -29,7 +29,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field, JsonValue, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from pb_tokei.annotate.ball import BallTrackingFramesOut, BallTrackingService
+from pb_tokei.annotate.ball import (
+    BallTrackingEventsOut,
+    BallTrackingFramesOut,
+    BallTrackingService,
+)
 from pb_tokei.annotate.ball_labels import (
     BallLabelService,
     BallLabelsOut,
@@ -61,6 +65,7 @@ from pb_tokei.annotate.jobs import (
     ReorderTrackingIn,
     TrackingSegment,
 )
+from pb_tokei.annotate.layer2 import Layer2SolveState
 from pb_tokei.annotate.match_setup import (
     CreatedMatchOut,
     CreateMatchIn,
@@ -2253,6 +2258,35 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.get("/api/matches/{match_id}/ball-tracking/events", operation_id="getBallTrackingEvents")
+    def get_ball_tracking_events(
+        match_id: UUID,
+        rally_log: OpenLog,
+    ) -> BallTrackingEventsOut:
+        """Detected ball contacts, bounces, and net crossings on tracked Main View segments."""
+        i = rally_log.player_tracking_inputs(match_id)
+        if not rally_log.ball.has_tracked_segments(i.video_sha256, i.segments):
+            return BallTrackingEventsOut(events=[], player_solve=Layer2SolveState.IDLE)
+        player_tracking, player_key, player_solve = rally_log.players.latest_layer2(
+            i.match_id,
+            i.video_path,
+            i.video_sha256,
+            i.roster,
+            i.segments,
+            i.calibrations,
+            i.anchors,
+            i.team_ends,
+        )
+        return rally_log.ball.events(
+            i.video_path,
+            i.video_sha256,
+            i.segments,
+            i.calibrations,
+            player_tracking=player_tracking,
+            player_layer2_key=player_key,
+            player_solve=player_solve,
+        )
 
     # --- Ball labels ---------------------------------------------------------------------
 

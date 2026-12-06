@@ -1,0 +1,1339 @@
+"""Ball event detection (contacts, bounces, net crossings), cache serialisation, and evaluation.
+
+Part of Tracking (ADR 0001): Event Processing never reads this. Operates purely on Layer 2 ball
+tracks (`SolvedBallSegment`) and optional Layer 2 Player Tracking (`FramePlayerLookup`) so edits to
+Player anchors, `team_ends`, or Calibration recompute ball events without re-running Layer 1 GPU
+inference.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import statistics
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+from uuid import UUID
+
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
+from pb_tokei.rally_log import (
+    CameraView,
+    Certainty,
+    ContactKind,
+    CourtPoint,
+    ErrorKind,
+    Game,
+    ImagePoint,
+    PlayerId,
+    PlaySegment,
+    Shot,
+)
+
+if TYPE_CHECKING:
+    from pb_tokei.ball_tracking import SolvedBallSegment, TrackedBallPoint
+    from pb_tokei.player_tracking import FramePlayerState
+
+BALL_EVENTS_PAYLOAD_VERSION = 1
+"""Bump whenever the ball-events cache JSON layout changes, so older files are rejected."""
+
+BALL_EVENTS_METHOD_VERSION = 1
+"""Bump whenever ball-event detection rules or thresholds change, so cached events rebuild."""
+
+VELOCITY_WINDOW_FRAMES = 3
+"""Maximum frame span on each side of a candidate frame used to estimate 2D image velocity."""
+
+MIN_SIDE_FRAMES = 2
+"""Minimum frame span required on both incoming and outgoing sides to evaluate a turning point."""
+
+MIN_MOTION_SPEED = 0.0025
+"""Minimum normalised image speed (per frame) required for motion-based contact checks."""
+
+CONTACT_MIN_ANGLE_DEG = 35.0
+"""Minimum direction turn (degrees) between incoming and outgoing velocities for a Contact."""
+
+CONTACT_MIN_SPEED_RATIO = 2.0
+"""Minimum speed ratio `max(s_in, s_out) / min(s_in, s_out)` for a speed-change Contact."""
+
+CONTACT_MIN_SPEED_DELTA = 0.004
+"""Minimum speed magnitude jump `|s_out - s_in|` (normalised/frame) for a speed-change Contact."""
+
+CONTACT_MIN_SEPARATION_FRAMES = 8
+"""Minimum frame separation enforced by non-maximum suppression between Contact events."""
+
+CONTACT_BOX_MARGIN_X_SCALE = 0.45
+CONTACT_BOX_MARGIN_TOP_SCALE = 0.35
+CONTACT_BOX_MARGIN_BOTTOM_SCALE = 0.08
+CONTACT_BOX_MARGIN_MIN = 0.015
+CONTACT_BOX_MARGIN_MAX_X = 0.06
+CONTACT_BOX_MARGIN_MAX_TOP = 0.07
+CONTACT_BOX_MARGIN_MIN_BOTTOM = 0.005
+CONTACT_BOX_MARGIN_MAX_BOTTOM = 0.015
+FALLBACK_PLAYER_BOX_WIDTH = 0.05
+FALLBACK_PLAYER_BOX_HEIGHT = 0.14
+
+BOUNCE_MIN_DOWN_SPEED = 0.002
+"""Minimum downward incoming vertical speed `vy_in` (normalised/frame) for a Bounce."""
+
+BOUNCE_MIN_UP_SPEED = 0.0015
+"""Minimum upward outgoing vertical speed `-vy_out` (normalised/frame) for a Bounce."""
+
+BOUNCE_MIN_VY_DELTA = 0.005
+"""Minimum vertical velocity reversal `vy_in - vy_out` (normalised/frame) for a Bounce."""
+
+BOUNCE_SURROUND_MAX_X_FT = 16.0
+"""Maximum court `|x|` (ft from centre) accepted for a ground Bounce."""
+
+BOUNCE_SURROUND_MAX_Y_FT = 32.0
+"""Maximum court `|y|` (ft from net) accepted for a ground Bounce."""
+
+BOUNCE_MIN_SEPARATION_FRAMES = 8
+"""Minimum frame separation enforced by non-maximum suppression between Bounce events."""
+
+NET_CROSSING_HYSTERESIS_FT = 0.25
+"""Minimum `|y|` (ft from net) required on each side to confirm a net crossing."""
+
+NET_CROSSING_MAX_X_FT = 16.0
+"""Maximum interpolated `|x|` (ft from centre) at `y = 0` accepted for a Net Crossing."""
+
+NET_CROSSING_MIN_SEPARATION_FRAMES = 6
+"""Minimum frame separation enforced between consecutive Net Crossing events."""
+
+CONTACT_EVAL_TOLERANCE_FRAMES = 5
+"""Default `±` frame tolerance when matching detected Contacts against annotated Shot contacts."""
+
+_BOUNCE_Y_LOCAL_MAX_EPS = 1e-4
+_PEAK_TIE_EPS = 1e-12
+_INTERPOLATED_CONFIDENCE_DISCOUNT = 0.8
+_MAX_EVENTS_HEADER_BYTES = 4_096
+_MAX_EVENTS_BYTES_PER_FRAME = 512
+
+
+class BallEventKind(StrEnum):
+    CONTACT = "contact"
+    BOUNCE = "bounce"
+    NET_CROSSING = "net_crossing"
+
+
+class NetCrossingDirection(StrEnum):
+    NEAR_TO_FAR = "near_to_far"
+    FAR_TO_NEAR = "far_to_near"
+
+
+_KIND_ORDER: dict[BallEventKind, int] = {
+    BallEventKind.CONTACT: 0,
+    BallEventKind.BOUNCE: 1,
+    BallEventKind.NET_CROSSING: 2,
+}
+
+
+def _check_frame(frame: int) -> None:
+    if isinstance(frame, bool) or not isinstance(frame, int) or frame < 0:
+        raise ValueError(f"Event frame must be a non-negative integer, got {frame!r}")
+
+
+def _check_unit_float(value: float, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number, got {value!r}")
+    if not (math.isfinite(value) and 0.0 <= value <= 1.0):
+        raise ValueError(f"{name} must be finite and within [0, 1], got {value!r}")
+
+
+def _check_image_point(point: ImagePoint) -> None:
+    if not isinstance(point, ImagePoint):
+        raise ValueError(f"image_point must be an ImagePoint, got {point!r}")
+    _check_unit_float(point.x, "image_point.x")
+    _check_unit_float(point.y, "image_point.y")
+
+
+def _check_court_point(point: CourtPoint) -> None:
+    if not isinstance(point, CourtPoint):
+        raise ValueError(f"court_point must be a CourtPoint, got {point!r}")
+    if not (
+        not isinstance(point.x, bool)
+        and not isinstance(point.y, bool)
+        and math.isfinite(point.x)
+        and math.isfinite(point.y)
+    ):
+        raise ValueError(f"court_point must have finite coordinates, got {point!r}")
+
+
+@dataclass(frozen=True)
+class ContactEvent:
+    """A detected paddle or body contact with optional attributed hitter."""
+
+    frame: int
+    confidence: float
+    image_point: ImagePoint
+    hitter_id: PlayerId | None
+    hitter_confidence: float
+    kind: Literal[BallEventKind.CONTACT] = BallEventKind.CONTACT
+
+    def __post_init__(self) -> None:
+        _check_frame(self.frame)
+        _check_unit_float(self.confidence, "confidence")
+        _check_image_point(self.image_point)
+        _check_unit_float(self.hitter_confidence, "hitter_confidence")
+        if self.kind is not BallEventKind.CONTACT:
+            raise ValueError(f"ContactEvent kind must be contact, got {self.kind!r}")
+        if self.hitter_id is None and self.hitter_confidence != 0.0:
+            raise ValueError(
+                f"ContactEvent without hitter_id must have hitter_confidence == 0.0, "
+                f"got {self.hitter_confidence!r}"
+            )
+
+
+@dataclass(frozen=True)
+class BounceEvent:
+    """A detected ground bounce with its court landing position in feet."""
+
+    frame: int
+    confidence: float
+    image_point: ImagePoint
+    court_point: CourtPoint
+    kind: Literal[BallEventKind.BOUNCE] = BallEventKind.BOUNCE
+
+    def __post_init__(self) -> None:
+        _check_frame(self.frame)
+        _check_unit_float(self.confidence, "confidence")
+        _check_image_point(self.image_point)
+        _check_court_point(self.court_point)
+        if self.kind is not BallEventKind.BOUNCE:
+            raise ValueError(f"BounceEvent kind must be bounce, got {self.kind!r}")
+
+
+@dataclass(frozen=True)
+class NetCrossingEvent:
+    """A detected ball crossing over the net plane (`y = 0` in court coordinates)."""
+
+    frame: int
+    confidence: float
+    image_point: ImagePoint
+    direction: NetCrossingDirection
+    kind: Literal[BallEventKind.NET_CROSSING] = BallEventKind.NET_CROSSING
+
+    def __post_init__(self) -> None:
+        _check_frame(self.frame)
+        _check_unit_float(self.confidence, "confidence")
+        _check_image_point(self.image_point)
+        if not isinstance(self.direction, NetCrossingDirection):
+            raise ValueError(f"Invalid NetCrossingDirection: {self.direction!r}")
+        if self.kind is not BallEventKind.NET_CROSSING:
+            raise ValueError(f"NetCrossingEvent kind must be net_crossing, got {self.kind!r}")
+
+
+type BallEvent = ContactEvent | BounceEvent | NetCrossingEvent
+
+
+@dataclass(frozen=True)
+class SolvedBallEvents:
+    """Detected ball events for one Play Segment, sorted by `(frame, kind)`."""
+
+    start_frame: int
+    end_frame: int
+    events: tuple[BallEvent, ...]
+
+    def __post_init__(self) -> None:
+        _check_frame(self.start_frame)
+        if isinstance(self.end_frame, bool) or not isinstance(self.end_frame, int):
+            raise ValueError(f"end_frame must be an integer, got {self.end_frame!r}")
+        if self.end_frame < self.start_frame and self.events:
+            raise ValueError(
+                f"Empty segment bounds {self.start_frame}-{self.end_frame} cannot hold events"
+            )
+        for event in self.events:
+            if not (self.start_frame <= event.frame <= self.end_frame):
+                raise ValueError(
+                    f"Event frame {event.frame} outside segment bounds "
+                    f"[{self.start_frame}, {self.end_frame}]"
+                )
+        ordered = tuple(sorted(self.events, key=lambda e: (e.frame, _KIND_ORDER[e.kind])))
+        object.__setattr__(self, "events", ordered)
+
+
+class FramePlayerLookup(Protocol):
+    """Per-frame Player Tracking state lookup (satisfied directly by `MatchPlayerTracking`)."""
+
+    def frame_state(self, frame: int) -> FramePlayerState: ...
+
+
+@dataclass(frozen=True)
+class _PlayerBox:
+    player_id: PlayerId | None
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+@dataclass(frozen=True)
+class _BoxDistance:
+    d_rel: float
+    d_center: float
+
+
+@dataclass(frozen=True)
+class _PlayerProximity:
+    d_rel: float
+    d_center: float
+    hitter_id: PlayerId | None
+    hitter_confidence: float
+
+
+@dataclass(frozen=True)
+class _Kinematics:
+    vx_in: float
+    vy_in: float
+    vx_out: float
+    vy_out: float
+    s_in: float
+    s_out: float
+    dv: float
+    vy_delta: float
+    angle_deg: float
+    angle_hit: bool
+    speed_ratio: float
+    speed_delta: float
+    speed_hit: bool
+
+
+def _contiguous_runs(solved: SolvedBallSegment) -> list[list[tuple[int, TrackedBallPoint]]]:
+    runs: list[list[tuple[int, TrackedBallPoint]]] = []
+    current: list[tuple[int, TrackedBallPoint]] = []
+    current_tid: int | None = None
+
+    for offset, pt in enumerate(solved.points):
+        if pt is None:
+            if current:
+                runs.append(current)
+                current = []
+                current_tid = None
+            continue
+        frame = solved.start_frame + offset
+        if current_tid is None or pt.track_id != current_tid:
+            if current:
+                runs.append(current)
+            current = [(frame, pt)]
+            current_tid = pt.track_id
+        else:
+            current.append((frame, pt))
+
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _ols_velocity(points: Sequence[TrackedBallPoint]) -> tuple[float, float]:
+    k = len(points)
+    if k == 3:
+        return (
+            0.5 * (points[2].x - points[0].x),
+            0.5 * (points[2].y - points[0].y),
+        )
+    t_bar = 0.5 * (k - 1)
+    denom = sum((t - t_bar) ** 2 for t in range(k))
+    x0 = points[0].x
+    y0 = points[0].y
+    vx = sum((t - t_bar) * (points[t].x - x0) for t in range(k)) / denom
+    vy = sum((t - t_bar) * (points[t].y - y0) for t in range(k)) / denom
+    return vx, vy
+
+
+def _compute_run_kinematics(
+    run: Sequence[tuple[int, TrackedBallPoint]],
+) -> list[_Kinematics | None]:
+    n = len(run)
+    pts = [pt for _, pt in run]
+    out: list[_Kinematics | None] = [None] * n
+    for i in range(MIN_SIDE_FRAMES, n - MIN_SIDE_FRAMES):
+        w_in = min(VELOCITY_WINDOW_FRAMES, i)
+        w_out = min(VELOCITY_WINDOW_FRAMES, (n - 1) - i)
+        vx_in, vy_in = _ols_velocity(pts[i - w_in : i + 1])
+        vx_out, vy_out = _ols_velocity(pts[i : i + w_out + 1])
+        s_in = math.hypot(vx_in, vy_in)
+        s_out = math.hypot(vx_out, vy_out)
+        dv = math.hypot(vx_out - vx_in, vy_out - vy_in)
+        vy_delta = vy_in - vy_out
+
+        if s_in >= MIN_MOTION_SPEED and s_out >= MIN_MOTION_SPEED:
+            cos_theta = max(-1.0, min(1.0, (vx_in * vx_out + vy_in * vy_out) / (s_in * s_out)))
+            angle_deg = math.degrees(math.acos(cos_theta))
+            angle_hit = angle_deg >= CONTACT_MIN_ANGLE_DEG
+        else:
+            angle_deg = 0.0
+            angle_hit = False
+
+        max_s = max(s_in, s_out)
+        min_s = min(s_in, s_out)
+        speed_delta = abs(s_out - s_in)
+        speed_ratio = max_s / max(min_s, 1e-9) if max_s > 0.0 else 1.0
+        speed_hit = (
+            max_s >= MIN_MOTION_SPEED
+            and speed_ratio >= CONTACT_MIN_SPEED_RATIO
+            and speed_delta >= CONTACT_MIN_SPEED_DELTA
+        )
+
+        out[i] = _Kinematics(
+            vx_in=vx_in,
+            vy_in=vy_in,
+            vx_out=vx_out,
+            vy_out=vy_out,
+            s_in=s_in,
+            s_out=s_out,
+            dv=dv,
+            vy_delta=vy_delta,
+            angle_deg=angle_deg,
+            angle_hit=angle_hit,
+            speed_ratio=speed_ratio,
+            speed_delta=speed_delta,
+            speed_hit=speed_hit,
+        )
+    return out
+
+
+def _collect_frame_boxes(state: FramePlayerState) -> tuple[_PlayerBox, ...]:
+    boxes: list[_PlayerBox] = []
+    represented: set[PlayerId] = set()
+
+    for pid, st in state.players.items():
+        if st.bbox is not None:
+            x1, y1, x2, y2 = st.bbox
+            if all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+                boxes.append(_PlayerBox(pid, min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)))
+                represented.add(pid)
+                continue
+        if st.image_point is not None:
+            ix, iy = st.image_point.x, st.image_point.y
+            if math.isfinite(ix) and math.isfinite(iy):
+                half_w = 0.5 * FALLBACK_PLAYER_BOX_WIDTH
+                boxes.append(
+                    _PlayerBox(
+                        pid,
+                        max(0.0, ix - half_w),
+                        max(0.0, iy - FALLBACK_PLAYER_BOX_HEIGHT),
+                        min(1.0, ix + half_w),
+                        min(1.0, iy),
+                    )
+                )
+                represented.add(pid)
+
+    for det in state.detections:
+        if det.player_id is not None and det.player_id in represented:
+            continue
+        if not all(math.isfinite(v) for v in (det.x1, det.y1, det.x2, det.y2)):
+            continue
+        boxes.append(
+            _PlayerBox(
+                det.player_id,
+                min(det.x1, det.x2),
+                min(det.y1, det.y2),
+                max(det.x1, det.x2),
+                max(det.y1, det.y2),
+            )
+        )
+        if det.player_id is not None:
+            represented.add(det.player_id)
+
+    return tuple(boxes)
+
+
+def _box_distance(bx: float, by: float, box: _PlayerBox) -> _BoxDistance:
+    w = max(0.0, box.x2 - box.x1)
+    h = max(0.0, box.y2 - box.y1)
+    mx = min(CONTACT_BOX_MARGIN_MAX_X, max(CONTACT_BOX_MARGIN_MIN, CONTACT_BOX_MARGIN_X_SCALE * w))
+    my_top = min(
+        CONTACT_BOX_MARGIN_MAX_TOP,
+        max(CONTACT_BOX_MARGIN_MIN, CONTACT_BOX_MARGIN_TOP_SCALE * h),
+    )
+    my_bottom = min(
+        CONTACT_BOX_MARGIN_MAX_BOTTOM,
+        max(CONTACT_BOX_MARGIN_MIN_BOTTOM, CONTACT_BOX_MARGIN_BOTTOM_SCALE * h),
+    )
+
+    if bx < box.x1:
+        dx = box.x1 - bx
+    elif bx > box.x2:
+        dx = bx - box.x2
+    else:
+        dx = 0.0
+
+    if by < box.y1:
+        ny = (box.y1 - by) / my_top
+    elif by > box.y2:
+        ny = (by - box.y2) / my_bottom
+    else:
+        ny = 0.0
+
+    d_rel = math.hypot(dx / mx, ny)
+    d_center = math.hypot(bx - 0.5 * (box.x1 + box.x2), by - 0.5 * (box.y1 + box.y2))
+    return _BoxDistance(d_rel=d_rel, d_center=d_center)
+
+
+def _nearest_player_proximity(
+    bx: float,
+    by: float,
+    boxes: Sequence[_PlayerBox],
+) -> _PlayerProximity | None:
+    if not boxes:
+        return None
+    ranked = sorted(
+        ((_box_distance(bx, by, box), box.player_id) for box in boxes),
+        key=lambda item: (
+            item[0].d_rel,
+            item[0].d_center,
+            item[1] is None,
+            "" if item[1] is None else str(item[1]),
+        ),
+    )
+    best_dist, best_pid = ranked[0]
+    if best_pid is None or best_dist.d_rel > 1.0:
+        return _PlayerProximity(best_dist.d_rel, best_dist.d_center, best_pid, 0.0)
+
+    prox_score = max(0.0, 1.0 - 0.45 * best_dist.d_rel)
+    second = next((item for item in ranked[1:] if item[1] != best_pid), None)
+    if second is None:
+        margin_factor = 1.0
+    else:
+        second_dist = second[0]
+        sep = (second_dist.d_rel - best_dist.d_rel) + 4.0 * max(
+            0.0, second_dist.d_center - best_dist.d_center
+        )
+        margin_factor = 0.35 + 0.65 * min(1.0, max(0.0, sep) / 1.5)
+    hitter_conf = max(1e-3, min(1.0, prox_score * margin_factor))
+    return _PlayerProximity(best_dist.d_rel, best_dist.d_center, best_pid, hitter_conf)
+
+
+def _contact_confidence(
+    pt: TrackedBallPoint,
+    kin: _Kinematics,
+    prox: _PlayerProximity,
+) -> float:
+    det_quality = max(0.1, pt.confidence) * (
+        _INTERPOLATED_CONFIDENCE_DISCOUNT if pt.interpolated else 1.0
+    )
+    angle_term = (
+        min(
+            1.0,
+            0.5 + 0.5 * (kin.angle_deg - CONTACT_MIN_ANGLE_DEG) / (180.0 - CONTACT_MIN_ANGLE_DEG),
+        )
+        if kin.angle_hit
+        else 0.0
+    )
+    if kin.speed_hit:
+        ratio_norm = min(1.0, (kin.speed_ratio - CONTACT_MIN_SPEED_RATIO) / 4.0)
+        delta_norm = min(
+            1.0,
+            (kin.speed_delta - CONTACT_MIN_SPEED_DELTA) / (4.0 * CONTACT_MIN_SPEED_DELTA),
+        )
+        speed_term = 0.5 + 0.5 * max(ratio_norm, delta_norm)
+    else:
+        speed_term = 0.0
+    kin_strength = max(angle_term, speed_term)
+    prox_strength = max(0.0, 1.0 - 0.35 * prox.d_rel)
+    return max(1e-3, min(1.0, det_quality * (0.55 * kin_strength + 0.45 * prox_strength)))
+
+
+def _bounce_confidence(pt: TrackedBallPoint, vy_delta: float) -> float:
+    det_quality = max(0.1, pt.confidence) * (
+        _INTERPOLATED_CONFIDENCE_DISCOUNT if pt.interpolated else 1.0
+    )
+    turn_strength = min(
+        1.0,
+        0.5 + 0.5 * (vy_delta - BOUNCE_MIN_VY_DELTA) / (4.0 * BOUNCE_MIN_VY_DELTA),
+    )
+    return max(1e-3, min(1.0, det_quality * turn_strength))
+
+
+def _net_crossing_confidence(pt: TrackedBallPoint, cross_x: float) -> float:
+    det_quality = max(0.1, pt.confidence) * (
+        _INTERPOLATED_CONFIDENCE_DISCOUNT if pt.interpolated else 1.0
+    )
+    abs_x = abs(cross_x)
+    if abs_x <= 10.0:
+        lateral_factor = 1.0
+    else:
+        span = max(1e-6, NET_CROSSING_MAX_X_FT - 10.0)
+        lateral_factor = max(0.6, 1.0 - 0.4 * (abs_x - 10.0) / span)
+    return max(1e-3, min(1.0, det_quality * lateral_factor))
+
+
+def _nms[E: ContactEvent | BounceEvent | NetCrossingEvent](
+    candidates: Sequence[tuple[tuple[float, ...], E]],
+    min_separation: int,
+) -> list[E]:
+    ordered = sorted(candidates, key=lambda item: item[0], reverse=True)
+    kept: list[E] = []
+    for _, event in ordered:
+        if any(abs(event.frame - existing.frame) < min_separation for existing in kept):
+            continue
+        kept.append(event)
+    kept.sort(key=lambda e: e.frame)
+    return kept
+
+
+def _detect_net_crossings_in_run(
+    run: Sequence[tuple[int, TrackedBallPoint]],
+) -> list[tuple[tuple[float, ...], NetCrossingEvent]]:
+    mapped: list[tuple[int, TrackedBallPoint, CourtPoint]] = [
+        (frame, pt, pt.court_point) for frame, pt in run if pt.court_point is not None
+    ]
+    if len(mapped) < 2:
+        return []
+
+    out: list[tuple[tuple[float, ...], NetCrossingEvent]] = []
+    confirmed_side: int | None = None
+    last_confirmed_idx = -1
+
+    for idx, (_frame, _pt, cp) in enumerate(mapped):
+        if cp.y <= -NET_CROSSING_HYSTERESIS_FT:
+            side = -1
+        elif cp.y >= NET_CROSSING_HYSTERESIS_FT:
+            side = 1
+        else:
+            continue
+
+        if confirmed_side is None:
+            confirmed_side = side
+            last_confirmed_idx = idx
+            continue
+        if side == confirmed_side:
+            last_confirmed_idx = idx
+            continue
+
+        direction = (
+            NetCrossingDirection.NEAR_TO_FAR
+            if confirmed_side < 0
+            else NetCrossingDirection.FAR_TO_NEAR
+        )
+        cross_idx = last_confirmed_idx
+        for k in range(idx - 1, last_confirmed_idx - 1, -1):
+            yk = mapped[k][2].y
+            if (confirmed_side < 0 and yk <= 0.0) or (confirmed_side > 0 and yk >= 0.0):
+                cross_idx = k
+                break
+
+        f_a, pt_a, cp_a = mapped[cross_idx]
+        f_b, pt_b, cp_b = mapped[cross_idx + 1]
+        dy = cp_b.y - cp_a.y
+        t = 0.0 if abs(dy) <= 1e-12 else max(0.0, min(1.0, -cp_a.y / dy))
+        cross_x = cp_a.x + t * (cp_b.x - cp_a.x)
+
+        confirmed_side = side
+        last_confirmed_idx = idx
+
+        if abs(cross_x) > NET_CROSSING_MAX_X_FT:
+            continue
+
+        if abs(cp_a.y) <= abs(cp_b.y):
+            chosen_frame, chosen_pt, chosen_abs_y = f_a, pt_a, abs(cp_a.y)
+        else:
+            chosen_frame, chosen_pt, chosen_abs_y = f_b, pt_b, abs(cp_b.y)
+
+        conf = _net_crossing_confidence(chosen_pt, cross_x)
+        event = NetCrossingEvent(
+            frame=chosen_frame,
+            confidence=conf,
+            image_point=ImagePoint(chosen_pt.x, chosen_pt.y),
+            direction=direction,
+        )
+        score = (conf, -chosen_abs_y, 0.0 if chosen_pt.interpolated else 1.0, float(-chosen_frame))
+        out.append((score, event))
+
+    return out
+
+
+def _is_velocity_impulse_peak(kinematics: Sequence[_Kinematics | None], index: int) -> bool:
+    kin = kinematics[index]
+    if kin is None:
+        return False
+    for neighbor_idx in (index - 1, index + 1):
+        neighbor = kinematics[neighbor_idx]
+        if neighbor is not None and neighbor.dv > kin.dv + _PEAK_TIE_EPS:
+            return False
+    return True
+
+
+def _contact_candidate_at(
+    run: Sequence[tuple[int, TrackedBallPoint]],
+    kinematics: Sequence[_Kinematics | None],
+    index: int,
+    boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
+) -> tuple[tuple[float, ...], ContactEvent] | None:
+    kin = kinematics[index]
+    if kin is None or not (kin.angle_hit or kin.speed_hit):
+        return None
+    if not _is_velocity_impulse_peak(kinematics, index):
+        return None
+    frame, pt = run[index]
+    prox = _nearest_player_proximity(pt.x, pt.y, boxes_at(frame))
+    if prox is None or prox.d_rel > 1.0:
+        return None
+    conf = _contact_confidence(pt, kin, prox)
+    event = ContactEvent(
+        frame=frame,
+        confidence=conf,
+        image_point=ImagePoint(pt.x, pt.y),
+        hitter_id=prox.hitter_id,
+        hitter_confidence=prox.hitter_confidence,
+    )
+    score = (
+        kin.dv,
+        -prox.d_rel,
+        0.0 if pt.interpolated else 1.0,
+        conf,
+        float(-frame),
+    )
+    return score, event
+
+
+def _whole_track_vertical_turn_ties(
+    kinematics: Sequence[_Kinematics | None],
+    index: int,
+) -> list[int] | None:
+    kin = kinematics[index]
+    if kin is None:
+        return None
+    lo = max(0, index - VELOCITY_WINDOW_FRAMES)
+    hi = min(len(kinematics), index + VELOCITY_WINDOW_FRAMES + 1)
+    tied: list[int] = []
+    for j in range(lo, hi):
+        other = kinematics[j]
+        if other is None:
+            continue
+        if other.vy_delta > kin.vy_delta + _PEAK_TIE_EPS:
+            return None
+        if j != index and abs(other.vy_delta - kin.vy_delta) <= _PEAK_TIE_EPS:
+            tied.append(j)
+    return tied
+
+
+def _bounce_candidate_at(
+    run: Sequence[tuple[int, TrackedBallPoint]],
+    kinematics: Sequence[_Kinematics | None],
+    index: int,
+    boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
+) -> tuple[tuple[float, ...], BounceEvent] | None:
+    kin = kinematics[index]
+    if (
+        kin is None
+        or kin.vy_in < BOUNCE_MIN_DOWN_SPEED
+        or kin.vy_out > -BOUNCE_MIN_UP_SPEED
+        or kin.vy_delta < BOUNCE_MIN_VY_DELTA
+    ):
+        return None
+
+    frame, pt = run[index]
+    if (
+        pt.y < run[index - 1][1].y - _BOUNCE_Y_LOCAL_MAX_EPS
+        or pt.y < run[index + 1][1].y - _BOUNCE_Y_LOCAL_MAX_EPS
+    ):
+        return None
+
+    tied_indices = _whole_track_vertical_turn_ties(kinematics, index)
+    if tied_indices is None:
+        return None
+
+    prox = _nearest_player_proximity(pt.x, pt.y, boxes_at(frame))
+    if prox is not None and prox.d_rel <= 1.0:
+        return None
+
+    for tied_idx in tied_indices:
+        tied_frame, tied_pt = run[tied_idx]
+        tied_prox = _nearest_player_proximity(tied_pt.x, tied_pt.y, boxes_at(tied_frame))
+        if tied_prox is not None and tied_prox.d_rel <= 1.0:
+            return None
+
+    cp = pt.court_point
+    if cp is None or abs(cp.x) > BOUNCE_SURROUND_MAX_X_FT or abs(cp.y) > BOUNCE_SURROUND_MAX_Y_FT:
+        return None
+
+    conf = _bounce_confidence(pt, kin.vy_delta)
+    bounce = BounceEvent(
+        frame=frame,
+        confidence=conf,
+        image_point=ImagePoint(pt.x, pt.y),
+        court_point=cp,
+    )
+    score = (
+        kin.vy_delta,
+        pt.y,
+        0.0 if pt.interpolated else 1.0,
+        conf,
+        float(-frame),
+    )
+    return score, bounce
+
+
+def detect_ball_events(
+    solved: SolvedBallSegment,
+    player_tracking: FramePlayerLookup | None = None,
+) -> SolvedBallEvents:
+    """Detects contacts, bounces, and net crossings on one solved Layer 2 ball segment."""
+    if solved.end_frame < solved.start_frame or not solved.points:
+        return SolvedBallEvents(solved.start_frame, solved.end_frame, ())
+
+    box_cache: dict[int, tuple[_PlayerBox, ...]] = {}
+
+    def boxes_at(frame: int) -> tuple[_PlayerBox, ...]:
+        if player_tracking is None:
+            return ()
+        cached = box_cache.get(frame)
+        if cached is None:
+            cached = _collect_frame_boxes(player_tracking.frame_state(frame))
+            box_cache[frame] = cached
+        return cached
+
+    contact_candidates: list[tuple[tuple[float, ...], ContactEvent]] = []
+    bounce_candidates: list[tuple[tuple[float, ...], BounceEvent]] = []
+    net_candidates: list[tuple[tuple[float, ...], NetCrossingEvent]] = []
+
+    for run in _contiguous_runs(solved):
+        net_candidates.extend(_detect_net_crossings_in_run(run))
+
+        n = len(run)
+        if n < 2 * MIN_SIDE_FRAMES + 1:
+            continue
+        kinematics = _compute_run_kinematics(run)
+
+        for i in range(MIN_SIDE_FRAMES, n - MIN_SIDE_FRAMES):
+            contact = _contact_candidate_at(run, kinematics, i, boxes_at)
+            if contact is not None:
+                contact_candidates.append(contact)
+            bounce = _bounce_candidate_at(run, kinematics, i, boxes_at)
+            if bounce is not None:
+                bounce_candidates.append(bounce)
+
+    contacts = _nms(contact_candidates, CONTACT_MIN_SEPARATION_FRAMES)
+    bounces = _nms(bounce_candidates, BOUNCE_MIN_SEPARATION_FRAMES)
+    net_crossings = _nms(net_candidates, NET_CROSSING_MIN_SEPARATION_FRAMES)
+
+    all_events: tuple[BallEvent, ...] = (*contacts, *bounces, *net_crossings)
+    return SolvedBallEvents(solved.start_frame, solved.end_frame, all_events)
+
+
+def events_max_bytes(frame_count: int) -> int:
+    """Upper bound on a valid ball-events JSON payload size for `frame_count` frames."""
+    return _MAX_EVENTS_HEADER_BYTES + _MAX_EVENTS_BYTES_PER_FRAME * max(1, frame_count)
+
+
+def ball_events_cache_key(
+    segment: PlaySegment,
+    ball_layer2_key: str,
+    player_layer2_key: str | None,
+    *,
+    method_version: int = BALL_EVENTS_METHOD_VERSION,
+) -> str:
+    """Stable 32-char lowercase sha256 hex keying ball events to Ball L2 and Player L2."""
+    payload = {
+        "kind": "ball_events",
+        "payload_version": BALL_EVENTS_PAYLOAD_VERSION,
+        "method_version": method_version,
+        "segment": {
+            "start": segment.start_frame,
+            "end": segment.end_frame,
+            "view": segment.camera_view.value,
+        },
+        "ball_l2": ball_layer2_key,
+        "player_l2": player_layer2_key,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _encode_event(event: BallEvent) -> dict[str, Any]:
+    match event:
+        case ContactEvent():
+            return {
+                "kind": event.kind.value,
+                "frame": event.frame,
+                "confidence": event.confidence,
+                "image_x": event.image_point.x,
+                "image_y": event.image_point.y,
+                "hitter_id": None if event.hitter_id is None else str(event.hitter_id),
+                "hitter_confidence": event.hitter_confidence,
+            }
+        case BounceEvent():
+            return {
+                "kind": event.kind.value,
+                "frame": event.frame,
+                "confidence": event.confidence,
+                "image_x": event.image_point.x,
+                "image_y": event.image_point.y,
+                "court_x": event.court_point.x,
+                "court_y": event.court_point.y,
+            }
+        case NetCrossingEvent():
+            return {
+                "kind": event.kind.value,
+                "frame": event.frame,
+                "confidence": event.confidence,
+                "image_x": event.image_point.x,
+                "image_y": event.image_point.y,
+                "direction": event.direction.value,
+            }
+
+
+def encode_ball_events(
+    key: str,
+    solved: SolvedBallEvents,
+    *,
+    method_version: int = BALL_EVENTS_METHOD_VERSION,
+) -> bytes:
+    """Serialises `SolvedBallEvents` to compact UTF-8 JSON."""
+    payload = {
+        "payload_version": BALL_EVENTS_PAYLOAD_VERSION,
+        "method_version": method_version,
+        "key": key,
+        "start_frame": solved.start_frame,
+        "end_frame": solved.end_frame,
+        "events": [_encode_event(ev) for ev in solved.events],
+    }
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+_TOP_KEYS = frozenset(
+    {"payload_version", "method_version", "key", "start_frame", "end_frame", "events"}
+)
+_CONTACT_KEYS = frozenset(
+    {"kind", "frame", "confidence", "image_x", "image_y", "hitter_id", "hitter_confidence"}
+)
+_BOUNCE_KEYS = frozenset(
+    {"kind", "frame", "confidence", "image_x", "image_y", "court_x", "court_y"}
+)
+_NET_KEYS = frozenset({"kind", "frame", "confidence", "image_x", "image_y", "direction"})
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {token!r}")
+
+
+def _strict_int(value: Any) -> int:
+    if type(value) is not int:
+        raise ValueError(f"Expected int, got {value!r}")
+    return value
+
+
+def _strict_float(value: Any) -> float:
+    if type(value) not in (int, float):
+        raise ValueError(f"Expected number, got {value!r}")
+    f = float(value)
+    if not math.isfinite(f):
+        raise ValueError(f"Expected finite float, got {value!r}")
+    return f
+
+
+def _decode_event(raw: Any) -> BallEvent:
+    if not isinstance(raw, dict):
+        raise ValueError("Event entry must be an object")
+    kind = raw.get("kind")
+    if not isinstance(kind, str):
+        raise ValueError("Event kind must be a string")
+
+    if kind == BallEventKind.CONTACT.value:
+        if set(raw.keys()) != _CONTACT_KEYS:
+            raise ValueError("Unexpected ContactEvent keys")
+        raw_hitter = raw["hitter_id"]
+        if raw_hitter is None:
+            hitter_id: PlayerId | None = None
+        elif isinstance(raw_hitter, str):
+            hitter_id = PlayerId(UUID(raw_hitter))
+        else:
+            raise ValueError("hitter_id must be a UUID string or null")
+        return ContactEvent(
+            frame=_strict_int(raw["frame"]),
+            confidence=_strict_float(raw["confidence"]),
+            image_point=ImagePoint(_strict_float(raw["image_x"]), _strict_float(raw["image_y"])),
+            hitter_id=hitter_id,
+            hitter_confidence=_strict_float(raw["hitter_confidence"]),
+        )
+
+    if kind == BallEventKind.BOUNCE.value:
+        if set(raw.keys()) != _BOUNCE_KEYS:
+            raise ValueError("Unexpected BounceEvent keys")
+        return BounceEvent(
+            frame=_strict_int(raw["frame"]),
+            confidence=_strict_float(raw["confidence"]),
+            image_point=ImagePoint(_strict_float(raw["image_x"]), _strict_float(raw["image_y"])),
+            court_point=CourtPoint(_strict_float(raw["court_x"]), _strict_float(raw["court_y"])),
+        )
+
+    if kind == BallEventKind.NET_CROSSING.value:
+        if set(raw.keys()) != _NET_KEYS:
+            raise ValueError("Unexpected NetCrossingEvent keys")
+        raw_dir = raw["direction"]
+        if not isinstance(raw_dir, str):
+            raise ValueError("direction must be a string")
+        return NetCrossingEvent(
+            frame=_strict_int(raw["frame"]),
+            confidence=_strict_float(raw["confidence"]),
+            image_point=ImagePoint(_strict_float(raw["image_x"]), _strict_float(raw["image_y"])),
+            direction=NetCrossingDirection(raw_dir),
+        )
+
+    raise ValueError(f"Unknown event kind: {kind!r}")
+
+
+def decode_ball_events(
+    key: str,
+    segment: PlaySegment,
+    data: bytes,
+    *,
+    method_version: int = BALL_EVENTS_METHOD_VERSION,
+) -> SolvedBallEvents | None:
+    """Parses cached ball-events JSON, returning None if invalid, corrupt, or mismatched."""
+    n = segment.end_frame - segment.start_frame + 1
+    if n <= 0 or len(data) > events_max_bytes(n):
+        return None
+    try:
+        parsed = json.loads(data.decode("utf-8"), parse_constant=_reject_json_constant)
+        if not isinstance(parsed, dict) or set(parsed.keys()) != _TOP_KEYS:
+            return None
+        if (
+            _strict_int(parsed["payload_version"]) != BALL_EVENTS_PAYLOAD_VERSION
+            or _strict_int(parsed["method_version"]) != method_version
+            or parsed["key"] != key
+            or _strict_int(parsed["start_frame"]) != segment.start_frame
+            or _strict_int(parsed["end_frame"]) != segment.end_frame
+        ):
+            return None
+        raw_events = parsed["events"]
+        if not isinstance(raw_events, list):
+            return None
+        events = tuple(_decode_event(item) for item in raw_events)
+        return SolvedBallEvents(segment.start_frame, segment.end_frame, events)
+    except ValueError, TypeError, KeyError, UnicodeDecodeError, json.JSONDecodeError:
+        return None
+
+
+@dataclass(frozen=True)
+class BallEventsEvaluation:
+    """Evaluation summary of detected ball events against annotated Rally Log Shots."""
+
+    tolerance_frames: int
+    matches_evaluated: int
+    matches_refused_gold_set: int
+    rallies_evaluated: int
+    gt_contacts: int
+    pred_contacts: int
+    matched_contacts: int
+    mean_contact_error_frames: float | None
+    hitter_eligible: int
+    hitter_agreed: int
+    bounce_eligible: int
+    bounce_matched: int
+    bounce_errors_ft: tuple[float, ...]
+
+    @property
+    def contact_recall(self) -> float | None:
+        if self.gt_contacts == 0:
+            return None
+        return self.matched_contacts / self.gt_contacts
+
+    @property
+    def contact_precision(self) -> float | None:
+        if self.pred_contacts == 0:
+            return None
+        return self.matched_contacts / self.pred_contacts
+
+    @property
+    def hitter_agreement(self) -> float | None:
+        if self.hitter_eligible == 0:
+            return None
+        return self.hitter_agreed / self.hitter_eligible
+
+    @property
+    def mean_bounce_error_ft(self) -> float | None:
+        if not self.bounce_errors_ft:
+            return None
+        return sum(self.bounce_errors_ft) / len(self.bounce_errors_ft)
+
+    @property
+    def median_bounce_error_ft(self) -> float | None:
+        if not self.bounce_errors_ft:
+            return None
+        return float(statistics.median(self.bounce_errors_ft))
+
+    @property
+    def max_bounce_error_ft(self) -> float | None:
+        if not self.bounce_errors_ft:
+            return None
+        return max(self.bounce_errors_ft)
+
+
+def _in_spans(frame: int, spans: Sequence[tuple[int, int]]) -> bool:
+    return any(lo <= frame <= hi for lo, hi in spans)
+
+
+def _match_contacts(
+    gt_shots: Sequence[Shot],
+    pred_contacts: Sequence[ContactEvent],
+    tolerance_frames: int,
+) -> list[tuple[int, int, int]]:
+    n_gt = len(gt_shots)
+    n_pred = len(pred_contacts)
+    if n_gt == 0 or n_pred == 0:
+        return []
+
+    big = float((tolerance_frames + 1) * min(n_gt, n_pred) + 1_000_000)
+    cost = np.full((n_gt, n_pred), big, dtype=np.float64)
+    for i, shot in enumerate(gt_shots):
+        gt_frame = shot.contact_frame.value
+        assert gt_frame is not None
+        for j, pred in enumerate(pred_contacts):
+            err = abs(gt_frame - pred.frame)
+            if err <= tolerance_frames:
+                cost[i, j] = float(err)
+
+    row_ind, col_ind = linear_sum_assignment(cost)
+    matched: list[tuple[int, int, int]] = []
+    for r, c in zip(row_ind.tolist(), col_ind.tolist(), strict=True):
+        if cost[r, c] <= tolerance_frames:
+            gt_frame = gt_shots[r].contact_frame.value
+            assert gt_frame is not None
+            matched.append((r, c, abs(gt_frame - pred_contacts[c].frame)))
+    return matched
+
+
+def _shot_bounced_after(entries: Sequence[Any], idx: int) -> bool:
+    shot = entries[idx]
+    if idx + 1 < len(entries):
+        nxt = entries[idx + 1]
+        return (
+            isinstance(nxt, Shot)
+            and nxt.contact_kind.value is ContactKind.BOUNCE
+            and nxt.contact_frame.value is not None
+        )
+    return shot.error is None or shot.error.kind.value not in (ErrorKind.NET, ErrorKind.BODY_HIT)
+
+
+def _first_bounce_by_preceding_shot(
+    entries: Sequence[Any],
+    rally_bounces: Sequence[BounceEvent],
+) -> dict[int, BounceEvent]:
+    known_shots = sorted(
+        (
+            (idx, entry.contact_frame.value)
+            for idx, entry in enumerate(entries)
+            if isinstance(entry, Shot) and entry.contact_frame.value is not None
+        ),
+        key=lambda item: item[1],
+    )
+    first_bounce_for_entry: dict[int, BounceEvent] = {}
+    for bounce in rally_bounces:
+        owner_entry_idx: int | None = None
+        for entry_idx, c_frame in known_shots:
+            if c_frame < bounce.frame:
+                owner_entry_idx = entry_idx
+            elif c_frame == bounce.frame:
+                owner_entry_idx = None
+                break
+            else:
+                break
+        if owner_entry_idx is not None and owner_entry_idx not in first_bounce_for_entry:
+            first_bounce_for_entry[owner_entry_idx] = bounce
+    return first_bounce_for_entry
+
+
+def evaluate_match_ball_events(
+    games: Sequence[Game],
+    tracked_segments: Sequence[PlaySegment],
+    events: Sequence[BallEvent],
+    *,
+    tolerance_frames: int = CONTACT_EVAL_TOLERANCE_FRAMES,
+) -> BallEventsEvaluation:
+    """Evaluates detected ball events for one Match against annotated Rallies and Shots."""
+    if tolerance_frames < 0:
+        raise ValueError(f"tolerance_frames must be non-negative, got {tolerance_frames}")
+
+    main_segments = sorted(
+        (seg for seg in tracked_segments if seg.camera_view is CameraView.MAIN),
+        key=lambda seg: seg.start_frame,
+    )
+    all_contacts = [ev for ev in events if isinstance(ev, ContactEvent)]
+    all_bounces = sorted(
+        (ev for ev in events if isinstance(ev, BounceEvent)), key=lambda ev: ev.frame
+    )
+
+    rallies_evaluated = 0
+    gt_contacts = 0
+    pred_contacts = 0
+    matched_contacts = 0
+    total_contact_error = 0
+    hitter_eligible = 0
+    hitter_agreed = 0
+    bounce_eligible = 0
+    bounce_matched = 0
+    bounce_errors: list[float] = []
+
+    for game in games:
+        for rally in game.rallies:
+            if (
+                rally.start_frame is None
+                or rally.end_frame is None
+                or rally.end_frame < rally.start_frame
+            ):
+                continue
+            spans = [
+                (max(rally.start_frame, seg.start_frame), min(rally.end_frame, seg.end_frame))
+                for seg in main_segments
+                if seg.end_frame >= rally.start_frame and seg.start_frame <= rally.end_frame
+            ]
+            if not spans:
+                continue
+
+            rallies_evaluated += 1
+            entries = rally.entries
+
+            rally_gt_shots = [
+                entry
+                for entry in entries
+                if isinstance(entry, Shot)
+                and entry.contact_frame.value is not None
+                and _in_spans(entry.contact_frame.value, spans)
+            ]
+            rally_pred_contacts = [ev for ev in all_contacts if _in_spans(ev.frame, spans)]
+            gt_contacts += len(rally_gt_shots)
+            pred_contacts += len(rally_pred_contacts)
+
+            for r, c, err in _match_contacts(rally_gt_shots, rally_pred_contacts, tolerance_frames):
+                matched_contacts += 1
+                total_contact_error += err
+                gt_hitter = rally_gt_shots[r].hitter_id.value
+                if gt_hitter is not None:
+                    hitter_eligible += 1
+                    if rally_pred_contacts[c].hitter_id == gt_hitter:
+                        hitter_agreed += 1
+
+            rally_bounces = [ev for ev in all_bounces if _in_spans(ev.frame, spans)]
+            first_bounce_for_entry = _first_bounce_by_preceding_shot(entries, rally_bounces)
+
+            for idx, entry in enumerate(entries):
+                if not isinstance(entry, Shot):
+                    continue
+                c_frame = entry.contact_frame.value
+                if c_frame is None or not _in_spans(c_frame, spans):
+                    continue
+                if entry.landing.certainty is not Certainty.OBSERVED or entry.landing.value is None:
+                    continue
+                if not _shot_bounced_after(entries, idx):
+                    continue
+
+                bounce_eligible += 1
+                matched_bounce = first_bounce_for_entry.get(idx)
+                if matched_bounce is not None:
+                    bounce_matched += 1
+                    gt_landing = entry.landing.value
+                    bounce_errors.append(
+                        math.hypot(
+                            matched_bounce.court_point.x - gt_landing.x,
+                            matched_bounce.court_point.y - gt_landing.y,
+                        )
+                    )
+
+    return BallEventsEvaluation(
+        tolerance_frames=tolerance_frames,
+        matches_evaluated=1 if rallies_evaluated > 0 else 0,
+        matches_refused_gold_set=0,
+        rallies_evaluated=rallies_evaluated,
+        gt_contacts=gt_contacts,
+        pred_contacts=pred_contacts,
+        matched_contacts=matched_contacts,
+        mean_contact_error_frames=(
+            None if matched_contacts == 0 else total_contact_error / matched_contacts
+        ),
+        hitter_eligible=hitter_eligible,
+        hitter_agreed=hitter_agreed,
+        bounce_eligible=bounce_eligible,
+        bounce_matched=bounce_matched,
+        bounce_errors_ft=tuple(bounce_errors),
+    )
+
+
+def merge_evaluations(
+    evaluations: Sequence[BallEventsEvaluation],
+    *,
+    tolerance_frames: int = CONTACT_EVAL_TOLERANCE_FRAMES,
+    matches_refused_gold_set: int = 0,
+) -> BallEventsEvaluation:
+    """Combines per-Match evaluations into one aggregate report."""
+    for ev in evaluations:
+        if ev.tolerance_frames != tolerance_frames:
+            raise ValueError(
+                f"Cannot merge evaluation with tolerance {ev.tolerance_frames} "
+                f"into tolerance {tolerance_frames}"
+            )
+    matched_contacts = sum(e.matched_contacts for e in evaluations)
+    total_err = sum(
+        e.mean_contact_error_frames * e.matched_contacts
+        for e in evaluations
+        if e.mean_contact_error_frames is not None and e.matched_contacts > 0
+    )
+    return BallEventsEvaluation(
+        tolerance_frames=tolerance_frames,
+        matches_evaluated=sum(e.matches_evaluated for e in evaluations),
+        matches_refused_gold_set=(
+            matches_refused_gold_set + sum(e.matches_refused_gold_set for e in evaluations)
+        ),
+        rallies_evaluated=sum(e.rallies_evaluated for e in evaluations),
+        gt_contacts=sum(e.gt_contacts for e in evaluations),
+        pred_contacts=sum(e.pred_contacts for e in evaluations),
+        matched_contacts=matched_contacts,
+        mean_contact_error_frames=(None if matched_contacts == 0 else total_err / matched_contacts),
+        hitter_eligible=sum(e.hitter_eligible for e in evaluations),
+        hitter_agreed=sum(e.hitter_agreed for e in evaluations),
+        bounce_eligible=sum(e.bounce_eligible for e in evaluations),
+        bounce_matched=sum(e.bounce_matched for e in evaluations),
+        bounce_errors_ft=tuple(err for e in evaluations for err in e.bounce_errors_ft),
+    )
+
+
+def _fmt_pct(ratio: float | None) -> str:
+    return "n/a" if ratio is None else f"{100.0 * ratio:.1f}%"
+
+
+def _fmt_float(value: float | None, suffix: str) -> str:
+    return "n/a" if value is None else f"{value:.2f}{suffix}"
+
+
+def format_evaluation(evaluation: BallEventsEvaluation) -> str:
+    """Formats a `BallEventsEvaluation` as a human-readable summary report."""
+    refused_note = (
+        f" (refused Gold Set: {evaluation.matches_refused_gold_set})"
+        if evaluation.matches_refused_gold_set > 0
+        else ""
+    )
+    lines = [
+        f"Ball events evaluation (±{evaluation.tolerance_frames} frames)",
+        (
+            f"  Matches evaluated: {evaluation.matches_evaluated}{refused_note}, "
+            f"Rallies: {evaluation.rallies_evaluated}"
+        ),
+        (
+            f"  Contacts: recall {_fmt_pct(evaluation.contact_recall)} "
+            f"({evaluation.matched_contacts}/{evaluation.gt_contacts}), "
+            f"precision {_fmt_pct(evaluation.contact_precision)} "
+            f"({evaluation.matched_contacts}/{evaluation.pred_contacts}), "
+            f"mean error {_fmt_float(evaluation.mean_contact_error_frames, ' frames')}"
+        ),
+        (
+            f"  Hitter agreement: {_fmt_pct(evaluation.hitter_agreement)} "
+            f"({evaluation.hitter_agreed}/{evaluation.hitter_eligible})"
+        ),
+        (
+            f"  Bounce landing error: matched {evaluation.bounce_matched}"
+            f"/{evaluation.bounce_eligible}, "
+            f"mean {_fmt_float(evaluation.mean_bounce_error_ft, ' ft')}, "
+            f"median {_fmt_float(evaluation.median_bounce_error_ft, ' ft')}, "
+            f"max {_fmt_float(evaluation.max_bounce_error_ft, ' ft')}"
+        ),
+    ]
+    return "\n".join(lines)

@@ -1006,7 +1006,7 @@ class PlayerTrackingService:
                 self._cloud.record_run(result.run)
             item.status = TrackingItemState.DONE
 
-    def frames(
+    def _resolve_layer2(
         self,
         match_id: MatchId,
         video_path: Path | None,
@@ -1016,16 +1016,7 @@ class PlayerTrackingService:
         calibrations: Sequence[Calibration],
         player_anchors: Sequence[PlayerAnchor],
         team_ends: Sequence[TeamEnd],
-        start_frame: int,
-        end_frame: int,
-    ) -> PlayerTrackingFramesOut:
-        """Layer 2 tracking for frames `[start_frame, end_frame]`, starting its solve in the
-        background when it is not cached."""
-        if start_frame < 0 or end_frame < start_frame:
-            raise ValueError(f"Invalid frame range: {start_frame}-{end_frame}")
-        if end_frame - start_frame + 1 > MAX_PLAYER_FRAME_WINDOW:
-            raise ValueError(f"Frame window exceeds limit of {MAX_PLAYER_FRAME_WINDOW} frames")
-
+    ) -> tuple[MatchPlayerTracking | None, str, Layer2SolveState]:
         reg_map = (
             self._motion_cache.landmark_frame_to_ref(video_path, segments, calibrations)
             if video_path is not None and video_path.is_file()
@@ -1052,6 +1043,62 @@ class PlayerTrackingService:
             team_ends,
         )
         tracking, solve = self._layer2.latest(match_id, inputs)
+        return tracking, inputs.key, solve
+
+    def latest_layer2(
+        self,
+        match_id: MatchId,
+        video_path: Path | None,
+        video_sha256: str | None,
+        roster: MatchRoster,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+        player_anchors: Sequence[PlayerAnchor],
+        team_ends: Sequence[TeamEnd],
+    ) -> tuple[MatchPlayerTracking | None, str | None, Layer2SolveState]:
+        """Latest Layer 2 Player Tracking and its key (when current), without waiting."""
+        tracking, key, solve = self._resolve_layer2(
+            match_id,
+            video_path,
+            video_sha256,
+            roster,
+            segments,
+            calibrations,
+            player_anchors,
+            team_ends,
+        )
+        return tracking, key if solve is Layer2SolveState.IDLE else None, solve
+
+    def frames(
+        self,
+        match_id: MatchId,
+        video_path: Path | None,
+        video_sha256: str | None,
+        roster: MatchRoster,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+        player_anchors: Sequence[PlayerAnchor],
+        team_ends: Sequence[TeamEnd],
+        start_frame: int,
+        end_frame: int,
+    ) -> PlayerTrackingFramesOut:
+        """Layer 2 tracking for frames `[start_frame, end_frame]`, starting its solve in the
+        background when it is not cached."""
+        if start_frame < 0 or end_frame < start_frame:
+            raise ValueError(f"Invalid frame range: {start_frame}-{end_frame}")
+        if end_frame - start_frame + 1 > MAX_PLAYER_FRAME_WINDOW:
+            raise ValueError(f"Frame window exceeds limit of {MAX_PLAYER_FRAME_WINDOW} frames")
+
+        tracking, _key, solve = self._resolve_layer2(
+            match_id,
+            video_path,
+            video_sha256,
+            roster,
+            segments,
+            calibrations,
+            player_anchors,
+            team_ends,
+        )
         if tracking is None:
             tracking = MatchPlayerTracking(
                 roster, (), anchors=player_anchors, effective_team_ends=team_ends
