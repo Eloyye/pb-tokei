@@ -27,3 +27,7 @@ desktop/out/
 
 # Rebuildable derived caches (e.g. per-frame Camera Motion).
 .pb-tokei-cache/
+
+# Local SQLite files (e.g. Ball Labels) and their WAL/journal sidecars.
+*.sqlite
+*.sqlite-*
