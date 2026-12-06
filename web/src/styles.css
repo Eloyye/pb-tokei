@@ -3771,6 +3771,11 @@ fieldset.transport-group {
   stroke-width: 1;
 }
 
+/* The model's trail and Suspect Frames after the playhead: frames the ball hasn't reached yet. */
+.ball-path .ahead {
+  opacity: 0.35;
+}
+
 .ball-path circle.keyframe {
   fill: var(--media-ok);
   stroke: var(--media-dot-ink);

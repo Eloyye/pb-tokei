@@ -296,6 +296,15 @@ it("requires slow playback of every frame before bulk accept, then saves and und
   expect(timeToFrame(video.currentTime)).toBe(12);
   expect(screen.getByText("Suspect Frame")).toBeTruthy();
   expect(container.querySelectorAll(".ball-suspect-marker")).toHaveLength(3);
+  // Frames 13 and 14 are after the playhead, so their trail and diamonds are dimmed.
+  expect(container.querySelectorAll(".ball-suspect-marker.ahead")).toHaveLength(2);
+  const behind = container.querySelectorAll(".ball-proposal-path:not(.ahead)");
+  const ahead = container.querySelectorAll(".ball-proposal-path.ahead");
+  expect(behind).toHaveLength(1);
+  expect(ahead).toHaveLength(1);
+  // Frames 10–12 behind and 12–13 ahead: the runs share frame 12, so the line stays joined.
+  expect(behind[0]?.getAttribute("points")?.split(" ")).toHaveLength(3);
+  expect(ahead[0]?.getAttribute("points")?.split(" ")).toHaveLength(2);
 
   for (let frame = 12; frame < 17; frame++) {
     present(frame);
