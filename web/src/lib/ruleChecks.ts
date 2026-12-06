@@ -41,8 +41,8 @@ import {
 
 /**
  * Live, non-blocking rule checks during annotation (#13; ADR 0003). Purely computed from the
- * Match's Games and Roster — never persisted, never dismissible, and never blocking saves,
- * Mark Done, or navigation.
+ * Match's Games and Roster. An operator can flag a result as a false positive.
+ * Checks never block saves, Mark Done, or navigation.
  */
 
 /** Distance from the net to the non-volley zone (kitchen) line, in feet. */
@@ -55,6 +55,7 @@ export const KITCHEN_TOLERANCE_FT = 0.5;
 export const KITCHEN_STRICT_Y_FT = KITCHEN_LINE_Y_FT - KITCHEN_TOLERANCE_FT;
 
 export type RuleSeverity = "red" | "amber";
+type RuleIssueTone = RuleSeverity | "false-positive";
 
 export type RuleIssueCode =
   | "team_alternation"
@@ -116,6 +117,7 @@ interface RuleIssueBase {
   gameNumber: number;
   /** Concise human-readable explanation using GLOSSARY.md vocabulary and Player/Team names. */
   message: string;
+  falsePositive?: { note?: string | null };
 }
 
 interface InspectorIssue extends RuleIssueBase {
@@ -140,6 +142,16 @@ export interface AdjustmentIssue extends RuleIssueBase {
 }
 
 export type RuleIssue = InspectorIssue | AdjustmentIssue;
+
+export function ruleIssueTone(issue: RuleIssue): RuleIssueTone {
+  return issue.falsePositive ? "false-positive" : issue.severity;
+}
+
+export function ruleIssueTooltip(issue: RuleIssue): string {
+  if (!issue.falsePositive) return issue.message;
+  const note = issue.falsePositive.note;
+  return `${issue.message} · false positive${note ? ` · ${note}` : ""}`;
+}
 
 export function isAdjustmentIssue(issue: RuleIssue): issue is AdjustmentIssue {
   return issue.field === "adjustment";
@@ -166,7 +178,7 @@ export interface TimelineShotMarker {
   gameNumber: number;
   rallyNumber: number;
   shotFrame: number;
-  severity: RuleSeverity;
+  severity: RuleIssueTone;
   primaryIssue: RuleIssue;
   issues: RuleIssue[];
   tooltip: string;
@@ -180,7 +192,7 @@ export interface TimelineRallyMarker {
   rallyNumber: number;
   startFrame: number;
   endFrame: number;
-  severity: RuleSeverity;
+  severity: RuleIssueTone;
   primaryIssue: RuleIssue;
   issues: RuleIssue[];
   tooltip: string;
@@ -1325,6 +1337,7 @@ export function countIssues(issues: readonly RuleIssue[]): IssueCounts {
   let red = 0;
   let amber = 0;
   for (const issue of issues) {
+    if (issue.falsePositive) continue;
     if (issue.severity === "red") red += 1;
     else amber += 1;
   }
@@ -1339,7 +1352,7 @@ export function rallyIssueKey(gameIndex: number, rallyIndex: number): string {
 export function countIssuesByRally(issues: readonly RuleIssue[]): Map<string, IssueCounts> {
   const map = new Map<string, IssueCounts>();
   for (const issue of issues) {
-    if (isAdjustmentIssue(issue)) continue;
+    if (issue.falsePositive || isAdjustmentIssue(issue)) continue;
     const key = rallyIssueKey(issue.gameIndex, issue.rallyIndex);
     const counts = map.get(key) ?? { red: 0, amber: 0 };
     if (issue.severity === "red") counts.red += 1;
@@ -1350,7 +1363,8 @@ export function countIssuesByRally(issues: readonly RuleIssue[]): Map<string, Is
 }
 
 function primaryOf(group: readonly RuleIssue[]): RuleIssue {
-  return group.find((issue) => issue.severity === "red") ?? group[0]!;
+  const active = group.filter((issue) => !issue.falsePositive);
+  return active.find((issue) => issue.severity === "red") ?? active[0] ?? group[0]!;
 }
 
 /**
@@ -1410,10 +1424,10 @@ export function timelineIssueMarkers(
       gameNumber: primary.gameNumber,
       rallyNumber: primary.rallyNumber,
       shotFrame: primary.shotFrame!,
-      severity: primary.severity,
+      severity: ruleIssueTone(primary),
       primaryIssue: primary,
       issues: group,
-      tooltip: group.map((i) => i.message).join("\n"),
+      tooltip: group.map(ruleIssueTooltip).join("\n"),
     });
   }
 
@@ -1445,10 +1459,10 @@ export function timelineIssueMarkers(
       rallyNumber: primary.rallyNumber,
       startFrame: rally.start_frame,
       endFrame,
-      severity: primary.severity,
+      severity: ruleIssueTone(primary),
       primaryIssue: primary,
       issues: group,
-      tooltip: group.map((i) => i.message).join("\n"),
+      tooltip: group.map(ruleIssueTooltip).join("\n"),
     });
   }
 
@@ -1493,10 +1507,11 @@ function compareTuples(a: readonly number[], b: readonly number[]): number {
  * current selection/focus, wrapping around at either end. Returns `null` when there are 0 issues.
  */
 export function nextRuleIssue(
-  issues: readonly RuleIssue[],
+  allIssues: readonly RuleIssue[],
   ctx: IssueNavigationContext,
   direction: 1 | -1,
 ): { issue: RuleIssue; index: number } | null {
+  const issues = allIssues.filter((issue) => !issue.falsePositive);
   if (issues.length === 0) return null;
 
   if (ctx.lastIssueId !== null) {

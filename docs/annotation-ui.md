@@ -302,7 +302,9 @@ Side-out pre-fill (Inferred, never overwriting Observed):
 
 ## Rule checks (#13)
 
-Live, non-blocking rule checks run purely on the Match's in-memory Games and Roster in Annotate and Review (never persisted or dismissible, ADR 0003). They evaluate Observed and Inferred facts across every Rally regardless of status (`empty`, `in_progress`, or `done`) and skip Unknown facts (except that an Unknown-hitter Shot mid-Rally counts as one Team flip in alternation, and an Unknown landing on a Serve or Return raises an amber warning).
+Live, non-blocking rule checks use the Match's Games and Roster in Annotate and Review (ADR 0003). They evaluate Observed and Inferred facts across every Rally regardless of status (`empty`, `in_progress`, or `done`) and skip Unknown facts (except that an Unknown-hitter Shot mid-Rally counts as one Team flip in alternation, and an Unknown landing on a Serve or Return raises an amber warning).
+
+Choose **Flag** on a rule check, enter an optional one-line note, and choose **Save flag**. The result stays visible in grey with a **false positive** tag and the note. A Timeline marker is grey when every check on it is flagged. Flagged checks are excluded from the red and amber counts and **Next issue**. Choose **Unflag** to restore the active result. The Rally Log saves flags across reloads and clears them when a checked input changes.
 
 Each check appears in four linked places:
 

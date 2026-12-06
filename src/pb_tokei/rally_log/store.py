@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import threading
 from collections import defaultdict
@@ -91,6 +92,7 @@ from .model import (
     match_discipline,
     new_id,
 )
+from .rule_check_flags import RuleCheckFlag, evidence_matches, games_evidence
 from .schema import GAME_TABLES, MATCH_CONTENT_TABLES, ensure_schema
 
 Row = tuple[Any, ...]
@@ -692,6 +694,9 @@ class RallyLog:
                 f"UPDATE matches SET {team_column} = ? WHERE id = ?",
                 [new_team.id, match_id],
             )
+            flags = self.get_rule_check_flags(match_id)
+            if flags:
+                self._clear_changed_rule_check_flags(match_id, flags, self._load_games(match_id))
             self._invalidate_review(match_id)
             return old_team_id
 
@@ -1337,7 +1342,54 @@ class RallyLog:
             for table in GAME_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE match_id = ?", [match_id])
             self._insert_games(match_id, games)
+            flags = self.get_rule_check_flags(match_id)
+            if flags:
+                self._clear_changed_rule_check_flags(match_id, flags, games)
             self._invalidate_review(match_id)
+
+    def get_rule_check_flags(self, match_id: MatchId) -> list[RuleCheckFlag]:
+        self._require_match(match_id)
+        return [
+            RuleCheckFlag(key, note, json.loads(evidence))
+            for key, note, evidence in self._db.execute(
+                "SELECT issue_key, note, evidence FROM rule_check_flags WHERE match_id = ?",
+                [match_id],
+            ).fetchall()
+        ]
+
+    def set_rule_check_flag(self, match_id: MatchId, flag: RuleCheckFlag) -> bool:
+        with self.transaction():
+            self._require_match(match_id)
+            if not evidence_matches(flag.evidence, games_evidence(self._load_games(match_id))):
+                return False
+            self._db.execute(
+                """
+                INSERT INTO rule_check_flags (match_id, issue_key, note, evidence)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (match_id, issue_key) DO UPDATE SET
+                    note = excluded.note, evidence = excluded.evidence
+                """,
+                [match_id, flag.key, flag.note, json.dumps(flag.evidence)],
+            )
+            return True
+
+    def delete_rule_check_flag(self, match_id: MatchId, key: str) -> None:
+        self._require_match(match_id)
+        self._db.execute(
+            "DELETE FROM rule_check_flags WHERE match_id = ? AND issue_key = ?", [match_id, key]
+        )
+
+    def _clear_changed_rule_check_flags(
+        self, match_id: MatchId, flags: Sequence[RuleCheckFlag], games: Sequence[Game]
+    ) -> None:
+        snapshot = games_evidence(games)
+        keys = [flag.key for flag in flags if not evidence_matches(flag.evidence, snapshot)]
+        if keys:
+            self._db.execute(
+                "DELETE FROM rule_check_flags "
+                "WHERE match_id = ? AND issue_key IN (SELECT unnest(?))",
+                [match_id, keys],
+            )
 
     def get_calibrations(self, match_id: MatchId) -> tuple[Calibration, ...]:
         """A Match's Calibrations, by Camera View then effective-from frame."""

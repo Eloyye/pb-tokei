@@ -1,16 +1,20 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   type Calibration,
   type CalibrationOut,
   type ComputeBackend,
+  deleteRuleCheckFlag,
   type FrameDetectionOut,
   type Game,
+  getRuleCheckFlags,
+  getTabRallyLog,
   type Landmark,
   type Lens,
   type MatchDetail,
   matchVideoUrl,
   type PlaySegment,
+  setRuleCheckFlag,
 } from "../api/client";
 import {
   calibrationAt,
@@ -124,6 +128,7 @@ import {
   swapTeamPartners,
 } from "../lib/players";
 import { isShot, positionsFromTracking, rosterOf, shotsOf, teamKey } from "../lib/rallyLog";
+import { attachRuleCheckFlags, ruleCheckFlag, ruleCheckFlagKey } from "../lib/ruleCheckFlags";
 import { updateSettings, useSettings } from "../lib/settings";
 import { findResumeRally } from "../lib/rallyProgress";
 import {
@@ -152,6 +157,7 @@ import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
 import { usePlayer } from "../player/usePlayer";
 import { useOpenSettings } from "../shell/settings";
 import { MatchReviewAction } from "./MatchReviewAction";
+import { RuleIssueAction } from "./RuleIssueBadge";
 import { Monitor } from "./Monitor";
 import type { PanelId } from "./Panel";
 import { BallPanel } from "./BallPanel";
@@ -307,9 +313,11 @@ export function Workspace({
   const [focused, setFocused] = useState<PanelId>("monitor");
   const gridRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
+  const ruleFlagsKey = ["rule-check-flags", getTabRallyLog(), match.id];
   const [recordingState, recording] = useRecording(match.id, () => {
     void queryClient.invalidateQueries({ queryKey: ["matches"], exact: true });
     void queryClient.invalidateQueries({ queryKey: ["matches", match.id], exact: true });
+    void queryClient.invalidateQueries({ queryKey: ruleFlagsKey, exact: true });
   });
   const defaultMessage =
     workspace === "review" && match.annotation_mode === "gold"
@@ -326,6 +334,11 @@ export function Workspace({
   const annotating = workspace === "annotate";
   const reviewing = workspace === "review";
   const showRuleChecks = annotating || reviewing;
+  const { data: ruleFlags, error: ruleFlagsError } = useQuery({
+    queryKey: ruleFlagsKey,
+    queryFn: () => getRuleCheckFlags(match.id),
+    enabled: showRuleChecks,
+  });
   const [calibrateTab, setCalibrateTab] = useState<CalibrateTab>("landmarks");
   const [courtView, setCourtView] = useState<CourtView>(FIT_COURT);
   // Keydown records deferred playback ("play") or focused button activation ("control").
@@ -400,10 +413,19 @@ export function Workspace({
   // Live non-blocking rule checks (#13) across all Games in Annotate and Review.
   // Kept for the same reason as games: the compiler would rerun checkMatch on every frame.
   const ruleIssues = useMemo(
-    () => (showRuleChecks ? checkMatch(games, roster) : []),
-    [showRuleChecks, games, roster],
+    () =>
+      showRuleChecks ? attachRuleCheckFlags(games, checkMatch(games, roster), ruleFlags ?? []) : [],
+    [showRuleChecks, games, roster, ruleFlags],
   );
   const issueCounts = countIssues(ruleIssues);
+  const changeRuleFlag = async (issue: RuleIssue, note: string | null) => {
+    const log = getTabRallyLog();
+    await recording.settleGameSaves();
+    if (getTabRallyLog() !== log) return;
+    if (note === null) await deleteRuleCheckFlag(match.id, ruleCheckFlagKey(games, issue));
+    else await setRuleCheckFlag(match.id, ruleCheckFlag(games, issue, note || null));
+    await queryClient.invalidateQueries({ queryKey: ruleFlagsKey, exact: true });
+  };
 
   const segments = recordingState.recording?.segments ?? null;
   const [segmentSelection, setSegmentSelection] = useState<PlaySegment | null>(null);
@@ -832,7 +854,8 @@ export function Workspace({
   };
   /** Navigates straight to a rule issue's Game, Rally, Shot, Inspector tab, and field cursor. */
   const jumpToIssue = (issue: RuleIssue) => {
-    const index = ruleIssues.findIndex((i) => i.id === issue.id);
+    const activeIssues = ruleIssues.filter((i) => !i.falsePositive);
+    const index = activeIssues.findIndex((i) => i.id === issue.id);
     lastJumpedIssueIdRef.current = issue.id;
     setEditor(null);
     if (isAdjustmentIssue(issue)) {
@@ -859,17 +882,13 @@ export function Workspace({
       }
       focusField("rally", issue.field as RallyField);
     }
-    if (ruleIssues.length > 0) {
-      recording.notify(formatIssueHint(issue, index >= 0 ? index : 0, ruleIssues.length));
-    }
+    recording.notify(
+      index < 0 ? issue.message : formatIssueHint(issue, index, activeIssues.length),
+    );
   };
 
   /** Cycles chronologically to the next (`1`) or previous (`-1`) rule issue in the Match. */
   const cycleRuleIssue = (direction: 1 | -1) => {
-    if (ruleIssues.length === 0) {
-      recording.notify("No rule issues in this Match");
-      return;
-    }
     const focusedField =
       inspectorTab === "shot" ? SHOT_FIELDS[cursor.shot] : RALLY_FIELDS[cursor.rally];
     const next = nextRuleIssue(
@@ -883,6 +902,7 @@ export function Workspace({
       direction,
     );
     if (next) jumpToIssue(next.issue);
+    else recording.notify("No rule issues in this Match");
   };
 
   const snapshotAt = async (at: number) => {
@@ -1314,7 +1334,7 @@ export function Workspace({
       (event.key === " " || event.key === "Enter") &&
       event.target instanceof Element &&
       event.target.closest(
-        "button[data-court-control], .players-status button, [data-calibrate-section-toggle]",
+        "button[data-court-control], .players-status button, [data-calibrate-section-toggle], .badge button",
       )
     ) {
       if (!event.repeat && keyAction(event, speed)?.type === "togglePlay") {
@@ -1482,7 +1502,7 @@ export function Workspace({
     </button>
   );
 
-  return (
+  const content = (
     <div className="match-frame">
       <div
         ref={gridRef}
@@ -1895,7 +1915,12 @@ export function Workspace({
         />
       </div>
       <StatusBar
-        message={edgeDragHint || recordingState.message || defaultMessage}
+        message={
+          edgeDragHint ||
+          (showRuleChecks && ruleFlagsError?.message) ||
+          recordingState.message ||
+          defaultMessage
+        }
         saveStatus={recordingState.saveStatus}
         calibrationFitRetry={
           recordingState.fitRefreshError === null
@@ -1948,5 +1973,10 @@ export function Workspace({
         />
       )}
     </div>
+  );
+  return (
+    <RuleIssueAction.Provider value={showRuleChecks && ruleFlags ? changeRuleFlag : null}>
+      {content}
+    </RuleIssueAction.Provider>
   );
 }

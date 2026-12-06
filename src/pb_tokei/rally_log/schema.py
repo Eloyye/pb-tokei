@@ -871,6 +871,14 @@ CREATE TABLE IF NOT EXISTS observation_gaps (
 )""",
     player_anchors_table("player_anchors"),
     team_ends_table("team_ends"),
+    """
+CREATE TABLE IF NOT EXISTS rule_check_flags (
+    match_id UUID NOT NULL,
+    issue_key VARCHAR NOT NULL,
+    note VARCHAR,
+    evidence JSON NOT NULL,
+    PRIMARY KEY (match_id, issue_key)
+)""",
     # The schema stamp (ADR 0021). Its columns never change: an older pb-tokei must still be
     # able to read and rewrite the stamp a newer one left.
     """
@@ -899,6 +907,7 @@ MATCH_CONTENT_TABLES = [
     "calibrations",
     "player_anchors",
     "team_ends",
+    "rule_check_flags",
 ]
 
 

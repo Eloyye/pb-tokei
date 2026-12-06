@@ -61,6 +61,7 @@ import {
 import { formatTimecode } from "../lib/frames";
 import { ERROR_KEYS } from "../lib/keymap";
 import { isAdjustmentIssue, type RuleIssue } from "../lib/ruleChecks";
+import { RuleIssueBadge } from "./RuleIssueBadge";
 import { type BetweenStep, manualWinner, scoreCandidates, stepsBefore } from "../lib/sideout";
 import {
   type Fact,
@@ -251,9 +252,7 @@ function Row({
       <span className={chips ? "chip-row-value" : undefined}>{children}</span>
       {!chips && (keys ?? <span />)}
       {issues?.map((issue) => (
-        <div key={issue.id} className={`badge ${issue.severity}`}>
-          {issue.message}
-        </div>
+        <RuleIssueBadge key={issue.id} issue={issue} />
       ))}
     </div>
   );
@@ -1009,14 +1008,13 @@ function RallyTab({
               const entry = issue.entryIndex === null ? undefined : rally.entries[issue.entryIndex];
               const num = isShot(entry) ? entry.shot_number.value : null;
               return (
-                <button
+                <RuleIssueBadge
                   key={issue.id}
-                  type="button"
-                  className={`badge ${issue.severity} clickable`}
-                  onClick={() => onSelectIssue?.(issue)}
+                  issue={issue}
+                  onSelect={() => onSelectIssue?.(issue)}
                 >
                   Shot {num ?? "?"}: {issue.message}
-                </button>
+                </RuleIssueBadge>
               );
             })}
           </div>

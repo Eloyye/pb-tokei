@@ -2789,6 +2789,56 @@ def test_shot_fault_and_net_cord_round_trip(client: TestClient, db: Path, kind: 
     assert response.json()[0]["rallies"][0]["entries"][0]["net_cord"] == unknown()
 
 
+def test_rule_flags_persist_and_clear_only_when_their_evidence_changes(
+    client: TestClient, db: Path
+) -> None:
+    match_id = add_match(db)
+    with duckdb.connect(str(db)) as legacy:
+        legacy.execute("DROP TABLE rule_check_flags")
+        legacy.execute("UPDATE schema_stamp SET schema_fingerprint = 'older'")
+
+    game = a_game(db, match_id)
+    rally = game["rallies"][0]
+    shot = rally["entries"][0]
+    shot_url = f"/api/matches/{match_id}/games"
+    flags_url = f"/api/matches/{match_id}/rule-check-flags"
+    volley = "1:1:shot-1:kitchen_volley"
+    alternation = "1:1:shot-1:team_alternation"
+    shooter = shot["hitter_id"]["value"]
+    position = shot["positions"][shooter]["position"]
+    evidence_path = f"0/rallies/0/entries/0/positions/{shooter}/position"
+    assert client.put(shot_url, json=[game]).status_code == 200
+    assert client.get(flags_url).json() == []
+
+    body = {"note": "  Foot outside the kitchen  ", "evidence": {evidence_path: position}}
+    assert client.put(f"{flags_url}/{volley}", json=body).status_code == 204
+    alternate = {
+        "note": None,
+        "evidence": {"0/rallies/0/serving_team_id": rally["serving_team_id"]},
+    }
+    assert client.put(f"{flags_url}/{alternation}", json=alternate).status_code == 204
+    assert client.put(f"{flags_url}/{volley}", json={**body, "note": "one\ntwo"}).status_code == 422
+
+    with TestClient(create_app(db), base_url=LOCAL) as reopened:
+        flags = {flag["key"]: flag["note"] for flag in reopened.get(flags_url).json()}
+        assert flags == {volley: "Foot outside the kitchen", alternation: None}
+        assert reopened.get(shot_url).json() == [game]
+
+    shot["shot_class"] = unknown()
+    assert client.put(shot_url, json=[game]).status_code == 200
+    assert {flag["key"] for flag in client.get(flags_url).json()} == {volley, alternation}
+    shot["positions"][shooter]["position"] = fact({"x": 1.0, "y": 6.0}, "inferred")
+    assert client.put(shot_url, json=[game]).status_code == 200
+    assert [flag["key"] for flag in client.get(flags_url).json()] == [alternation]
+    assert client.put(f"{flags_url}/{volley}", json=body).status_code == 409
+
+    shot["positions"][shooter]["position"] = position
+    assert client.put(shot_url, json=[game]).status_code == 200
+    assert [flag["key"] for flag in client.get(flags_url).json()] == [alternation]
+    assert client.delete(f"{flags_url}/{alternation}").status_code == 204
+    assert client.get(flags_url).json() == []
+
+
 def test_games_are_replaced_and_read_back(client: TestClient, db: Path) -> None:
     match_id = add_match(db)
     assert client.get(f"/api/matches/{match_id}/games").json() == []

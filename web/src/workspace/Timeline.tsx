@@ -16,7 +16,12 @@ import {
   withRallyEdge,
 } from "../lib/annotate";
 import { formatScore, RALLY_STATUS_LABEL, type Roster, teamKey, teamOf } from "../lib/rallyLog";
-import { type RuleIssue, timelineIssueMarkers } from "../lib/ruleChecks";
+import {
+  type RuleIssue,
+  ruleIssueTone,
+  ruleIssueTooltip,
+  timelineIssueMarkers,
+} from "../lib/ruleChecks";
 import { layoutShotLane, type ShotLaneItem } from "../lib/shotLayout";
 import { clampFrame, formatTimecode } from "../lib/frames";
 import { boundsOf, type GameEdge, gameEdgeBounds, moveGameEdge, withGameEdge } from "../lib/games";
@@ -1466,10 +1471,10 @@ function IssueMarks({ rallyLog, view }: { rallyLog: TimelineRallies; view: Frame
         <button
           key={issue.id}
           type="button"
-          className={`issue-tri ${issue.severity}`}
+          className={`issue-tri ${ruleIssueTone(issue)}`}
           style={{ left: `${toPercent(view, frame)}%` }}
-          title={issue.message}
-          aria-label={`Adjustment issue in Game ${issue.gameNumber}: ${issue.message}`}
+          title={ruleIssueTooltip(issue)}
+          aria-label={`Adjustment issue in Game ${issue.gameNumber}: ${ruleIssueTooltip(issue)}`}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={() => rallyLog.onSelectIssue?.(issue)}
         />

@@ -493,6 +493,7 @@ export type FrameDetectionOut = Schemas["FrameDetectionOut"];
 export type PlayerTrackingFrameOut = Schemas["PlayerTrackingFrameOut"];
 export type PlayerTrackingFramesOut = Schemas["PlayerTrackingFramesOut"];
 export type Game = Schemas["GameIO"];
+export type RuleCheckFlag = Schemas["RuleCheckFlagOut"];
 export type GameProgress = Schemas["GameProgress"];
 export type Rally = Schemas["RallyIO"];
 export type Shot = Schemas["ShotIO"];
@@ -751,6 +752,30 @@ export async function replaceGames(matchId: string, games: Game[]): Promise<Game
   });
   if (data === undefined) throw apiError(response, error);
   return data;
+}
+
+export async function getRuleCheckFlags(matchId: string): Promise<RuleCheckFlag[]> {
+  const { data, error, response } = await api.GET("/api/matches/{match_id}/rule-check-flags", {
+    params: { path: { match_id: matchId } },
+  });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function setRuleCheckFlag(matchId: string, flag: RuleCheckFlag): Promise<void> {
+  const { key, ...body } = flag;
+  const { error, response } = await api.PUT("/api/matches/{match_id}/rule-check-flags/{key}", {
+    params: { path: { match_id: matchId, key } },
+    body,
+  });
+  if (!response.ok) throw apiError(response, error);
+}
+
+export async function deleteRuleCheckFlag(matchId: string, key: string): Promise<void> {
+  const { error, response } = await api.DELETE("/api/matches/{match_id}/rule-check-flags/{key}", {
+    params: { path: { match_id: matchId, key } },
+  });
+  if (!response.ok) throw apiError(response, error);
 }
 
 export async function getPlayerTracking(matchId: string): Promise<PlayerTrackingOut> {
