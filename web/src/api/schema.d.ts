@@ -431,6 +431,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/ball-tracking/events": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Ball Tracking Events
+     * @description Detected ball contacts, bounces, and net crossings on tracked Main View segments.
+     */
+    get: operations["getBallTrackingEvents"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/ball-tracking/frames": {
     parameters: {
       query?: never;
@@ -1328,6 +1348,19 @@ export interface components {
       start_frame: number;
     };
     /**
+     * BallTrackingEventsOut
+     * @description Detected ball contacts, bounces, and net crossings across tracked Main View segments.
+     */
+    BallTrackingEventsOut: {
+      /** Events */
+      events: (
+        | components["schemas"]["ContactBallEventOut"]
+        | components["schemas"]["BounceBallEventOut"]
+        | components["schemas"]["NetCrossingBallEventOut"]
+      )[];
+      player_solve: components["schemas"]["Layer2SolveState"];
+    };
+    /**
      * BallTrackingFrameOut
      * @description One Layer 2 ball position on a frame, with optional ground-plane court coordinates.
      */
@@ -1360,6 +1393,29 @@ export interface components {
       frames: components["schemas"]["BallTrackingFrameOut"][];
       /** Start Frame */
       start_frame: number;
+    };
+    /**
+     * BounceBallEventOut
+     * @description A detected ground bounce event on a frame, with court landing coordinates.
+     */
+    BounceBallEventOut: {
+      /** Confidence */
+      confidence: number;
+      /** Court X */
+      court_x: number;
+      /** Court Y */
+      court_y: number;
+      /** Frame */
+      frame: number;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "bounce";
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
     };
     /**
      * CalibrationIn
@@ -1719,6 +1775,29 @@ export interface components {
      * @enum {string}
      */
     ComputeBackend: "local" | "cloud";
+    /**
+     * ContactBallEventOut
+     * @description A detected paddle or body contact event on a frame.
+     */
+    ContactBallEventOut: {
+      /** Confidence */
+      confidence: number;
+      /** Frame */
+      frame: number;
+      /** Hitter Confidence */
+      hitter_confidence: number;
+      /** Hitter Id */
+      hitter_id: string | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "contact";
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
+    };
     /**
      * ContactKind
      * @enum {string}
@@ -2670,6 +2749,31 @@ export interface components {
       /** Uncredited */
       uncredited: number;
     };
+    /**
+     * NetCrossingBallEventOut
+     * @description A detected ball crossing over the net plane on a frame.
+     */
+    NetCrossingBallEventOut: {
+      /** Confidence */
+      confidence: number;
+      direction: components["schemas"]["NetCrossingDirection"];
+      /** Frame */
+      frame: number;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "net_crossing";
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
+    };
+    /**
+     * NetCrossingDirection
+     * @enum {string}
+     */
+    NetCrossingDirection: "near_to_far" | "far_to_near";
     /** NewPlayerIn */
     NewPlayerIn: {
       gender: components["schemas"]["Gender"];
@@ -4812,6 +4916,37 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BallLabelsOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  getBallTrackingEvents: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallTrackingEventsOut"];
         };
       };
       /** @description Validation Error */

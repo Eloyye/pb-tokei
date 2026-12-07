@@ -1,7 +1,9 @@
 import type { RefObject } from "react";
-import type { BallTrackingFrameOut } from "../api/client";
+import type { BallTrackingFrameOut, BounceBallEventOut } from "../api/client";
 import { BALL_TRAIL_FRAMES } from "./useBallTracking";
 import { usePictureRect } from "./usePictureRect";
+
+const EMPTY_BOUNCES: readonly BounceBallEventOut[] = [];
 
 interface TrailSegment {
   key: string;
@@ -23,11 +25,13 @@ export function BallOverlay({
   frame,
   currentPoint,
   trail,
+  bounces = EMPTY_BOUNCES,
 }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   frame: number;
   currentPoint: BallTrackingFrameOut | null;
   trail: readonly BallTrackingFrameOut[];
+  bounces?: readonly BounceBallEventOut[];
 }) {
   const rect = usePictureRect(videoRef);
   if (!rect) return null;
@@ -50,13 +54,15 @@ export function BallOverlay({
     });
   }
 
-  if (currentPoint === null && segments.length === 0) return null;
+  if (currentPoint === null && segments.length === 0 && bounces.length === 0) return null;
 
   const label = currentPoint
     ? currentPoint.interpolated
       ? "Ball track (interpolated)"
       : "Ball track"
-    : "Ball trail";
+    : segments.length > 0
+      ? "Ball trail"
+      : "Ball bounces";
 
   const dotX = currentPoint !== null ? currentPoint.x * rect.width : 0;
   const dotY = currentPoint !== null ? currentPoint.y * rect.height : 0;
@@ -98,6 +104,30 @@ export function BallOverlay({
             style={{ strokeOpacity: seg.opacity }}
           />
         ))}
+        {bounces.map((bounce, index) => {
+          const isCurrent = bounce.frame === frame;
+          const age = Math.max(0, frame - bounce.frame);
+          const opacity = Math.max(0.3, 1 - (age / BALL_TRAIL_FRAMES) * 0.7);
+          const cx = bounce.x * rect.width;
+          const cy = bounce.y * rect.height;
+          const ringRadius = isCurrent ? 10 : 8;
+          const bounceLabel = `Bounce at frame ${bounce.frame} (${bounce.court_x.toFixed(1)}, ${bounce.court_y.toFixed(1)} ft)`;
+          return (
+            <g
+              key={`bounce-${bounce.frame}-${index}`}
+              className="ball-bounce-marker"
+              data-frame={bounce.frame}
+              data-current={String(isCurrent)}
+              aria-label={bounceLabel}
+              style={{ opacity }}
+            >
+              <title>{bounceLabel}</title>
+              <circle className="ball-bounce-ring-halo" cx={cx} cy={cy} r={ringRadius} />
+              <circle className="ball-bounce-ring" cx={cx} cy={cy} r={ringRadius} />
+              <circle className="ball-bounce-center" cx={cx} cy={cy} r={2.5} />
+            </g>
+          );
+        })}
         {currentPoint !== null && (
           <>
             <circle className="ball-track-dot-halo" cx={dotX} cy={dotY} r={dotRadius} />

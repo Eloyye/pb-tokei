@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  BallTrackingEventsOut,
   BallTrackingFramesOut,
   CalibrationOut,
   CameraMotionFramesOut,
@@ -63,6 +64,7 @@ const apiMocks = vi.hoisted(() => ({
   getPlayerTrackingFrames: vi.fn<() => Promise<PlayerTrackingFramesOut>>(),
   getBallTrackingFrames:
     vi.fn<(id: string, start: number, end: number) => Promise<BallTrackingFramesOut>>(),
+  getBallTrackingEvents: vi.fn<(id: string) => Promise<BallTrackingEventsOut>>(),
   estimateCloudPlayerTracking:
     vi.fn<
       (
@@ -99,6 +101,7 @@ vi.mock("../api/client", async (importOriginal) => {
     getPlayerTracking: apiMocks.getPlayerTracking,
     getPlayerTrackingFrames: apiMocks.getPlayerTrackingFrames,
     getBallTrackingFrames: apiMocks.getBallTrackingFrames,
+    getBallTrackingEvents: apiMocks.getBallTrackingEvents,
     estimateCloudPlayerTracking: apiMocks.estimateCloudPlayerTracking,
     trackPlayers: apiMocks.trackPlayers,
     cancelPlayerTracking: apiMocks.cancelPlayerTracking,
@@ -366,6 +369,10 @@ beforeEach(() => {
     start_frame: 0,
     end_frame: 0,
     frames: [],
+  });
+  apiMocks.getBallTrackingEvents.mockResolvedValue({
+    events: [],
+    player_solve: "idle",
   });
 });
 
@@ -3500,6 +3507,81 @@ describe("Monitor Ball overlay", () => {
       await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
     },
   );
+
+  it("renders Timeline ball event ticks and Monitor bounce markers, keeping ticks visible when Ball overlay is toggled off", async () => {
+    apiMocks.getBallTrackingEvents.mockResolvedValue({
+      events: [
+        {
+          kind: "contact",
+          frame: 0,
+          x: 0.25,
+          y: 0.5,
+          confidence: 0.92,
+          hitter_id: "a1",
+          hitter_confidence: 0.88,
+        },
+        {
+          kind: "bounce",
+          frame: 2,
+          x: 0.35,
+          y: 0.46,
+          confidence: 0.85,
+          court_x: -2.4,
+          court_y: 8.5,
+        },
+        {
+          kind: "net_crossing",
+          frame: 10,
+          x: 0.5,
+          y: 0.4,
+          confidence: 0.78,
+          direction: "near_to_far",
+        },
+      ],
+      player_solve: "idle",
+    });
+
+    const { container } = renderWorkspace("annotate", []);
+    const monitor = container.querySelector<HTMLElement>('[data-panel="monitor"]')!;
+    const timeline = container.querySelector<HTMLElement>('[data-panel="timeline"]')!;
+    const toggle = within(monitor).getByRole("button", { name: "Ball" });
+
+    await waitFor(() =>
+      expect(within(timeline).queryAllByRole("button", { name: /at frame/ })).not.toHaveLength(0),
+    );
+    expect(apiMocks.getBallTrackingEvents).toHaveBeenCalledExactlyOnceWith(MATCH.id);
+
+    const contactTick = within(timeline).getByRole("button", {
+      name: "Contact at frame 0, Anna Bright (92%)",
+    });
+    const bounceTick = within(timeline).getByRole("button", {
+      name: "Bounce at frame 2 (-2.4, 8.5 ft, 85%)",
+    });
+    const netTick = within(timeline).getByRole("button", {
+      name: "Net crossing (near to far) at frame 10 (78%)",
+    });
+    expect(contactTick.dataset.kind).toBe("contact");
+    expect(bounceTick.dataset.kind).toBe("bounce");
+    expect(netTick.dataset.kind).toBe("net_crossing");
+
+    expect(monitor.querySelector(".ball-bounce-marker")).toBeNull();
+
+    fireEvent.click(bounceTick);
+    await waitFor(() => expect(monitor.querySelector(".ball-bounce-marker")).not.toBeNull());
+    const bounceMarker = monitor.querySelector<SVGGElement>(".ball-bounce-marker")!;
+    expect(bounceMarker.dataset.frame).toBe("2");
+    expect(bounceMarker.dataset.current).toBe("true");
+    expect(bounceMarker.getAttribute("aria-label")).toBe("Bounce at frame 2 (-2.4, 8.5 ft)");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(monitor.querySelector(".ball-track-layer")).toBeNull();
+    expect(monitor.querySelector(".ball-bounce-marker")).toBeNull();
+    expect(timeline.querySelectorAll(".ball-tick")).toHaveLength(3);
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(monitor.querySelector(".ball-bounce-marker")).not.toBeNull());
+  });
 });
 
 async function openBallTab() {

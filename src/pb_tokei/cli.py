@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from pb_tokei.player_vision import DeviceKind, VisionBackend
     from pb_tokei.rally_log import (
         Calibration,
+        Game,
         MatchRoster,
         PlayerAnchor,
         PlaySegment,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     )
     from pb_tokei.vision_tasks.ball import BallBackend
 
+from pb_tokei.ball_events import CONTACT_EVAL_TOLERANCE_FRAMES
 from pb_tokei.convert import (
     ConvertProgress,
     FootageConversionError,
@@ -242,6 +244,37 @@ def build_parser() -> argparse.ArgumentParser:
     _db_argument(export)
     export.set_defaults(handler=_ball_labels_export)
 
+    ball_events = subparsers.add_parser(
+        "ball-events", help="Evaluate detected ball events against annotated Rally Logs."
+    )
+    ball_events_commands = ball_events.add_subparsers(dest="ball_events_command", required=True)
+    eval_cmd = ball_events_commands.add_parser(
+        "eval",
+        help=(
+            "Score detected ball events against annotated Rally Log Shots, refusing Gold Set "
+            "Matches."
+        ),
+    )
+    eval_cmd.add_argument(
+        "match_ids",
+        nargs="*",
+        help=(
+            "Optional Match UUIDs in the Rally Log to evaluate "
+            "(default: all eligible non-Gold-Set Matches)."
+        ),
+    )
+    _db_argument(eval_cmd)
+    eval_cmd.add_argument(
+        "--tolerance",
+        type=int,
+        default=CONTACT_EVAL_TOLERANCE_FRAMES,
+        help=(
+            "Contact frame matching tolerance in ±N frames "
+            f"(default: {CONTACT_EVAL_TOLERANCE_FRAMES})."
+        ),
+    )
+    eval_cmd.set_defaults(handler=_ball_events_eval)
+
     cloud = subparsers.add_parser(
         "cloud", help="Deploy and check the cloud GPU worker for Vision Tasks (Modal)."
     )
@@ -312,6 +345,8 @@ def main(
         return args.handler(args)
     if args.command == "ball-labels":
         return args.handler(args)
+    if args.command == "ball-events":
+        return args.handler(args, parser=parser)
     if args.command == "annotate":
         return _run_annotate(args)
     if args.command == "desktop":
@@ -827,6 +862,235 @@ def _export_video(summary: MatchSummary, db_path: Path) -> ExportVideo | None:
     if width <= 0 or height <= 0:
         return None
     return ExportVideo(video_path.resolve(), width, height)
+
+
+@dataclass(frozen=True)
+class _EvalMatchInputs:
+    summary: MatchSummary
+    video_path: Path | None
+    sha256: str | None
+    roster: MatchRoster
+    segments: tuple[PlaySegment, ...]
+    calibrations: tuple[Calibration, ...]
+    anchors: tuple[PlayerAnchor, ...]
+    team_ends: tuple[TeamEnd, ...]
+    games: tuple[Game, ...]
+
+
+def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentParser) -> int:
+    if args.tolerance < 0:
+        parser.error(f"--tolerance must be a non-negative integer, got {args.tolerance}")
+
+    requested_ids: list[MatchId] = []
+    seen_ids: set[MatchId] = set()
+    for raw_id in args.match_ids:
+        try:
+            mid = MatchId(UUID(raw_id))
+        except ValueError:
+            parser.error(f"Invalid match UUID: {raw_id}")
+        if mid not in seen_ids:
+            seen_ids.add(mid)
+            requested_ids.append(mid)
+
+    db_path = _resolve_cli_db(args.db)
+    if db_path is None:
+        return 1
+
+    from pb_tokei.ball_events import (
+        BallEvent,
+        BallEventsEvaluation,
+        evaluate_match_ball_events,
+        format_evaluation,
+        merge_evaluations,
+    )
+    from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
+    from pb_tokei.camera_motion import CameraMotionCache, default_cache_dir
+    from pb_tokei.player_tracking import (
+        MatchPlayerTracking,
+        PlayerTrackingCache,
+        default_player_cache_dir,
+    )
+    from pb_tokei.player_vision import PlayerTrackingError
+    from pb_tokei.rally_log import resolve_video_path
+
+    def resolve_converted_path(summary: MatchSummary) -> Path | None:
+        if summary.source_video is None:
+            return None
+        candidate = playable_path_for(resolve_video_path(summary.source_video.path, db_path))
+        return candidate if candidate.is_file() else None
+
+    eligible: list[_EvalMatchInputs] = []
+    refused_count = 0
+    try:
+        with RallyLog.open(db_path) as log:
+            all_summaries = log.list_matches()
+            if requested_ids:
+                summaries: list[MatchSummary] = []
+                for mid in requested_ids:
+                    try:
+                        summaries.append(log.get_match_summary(mid))
+                    except KeyError, MatchNotFound:
+                        print(f"error: Match not found in {db_path}: {mid}", file=sys.stderr)
+                        return 1
+            else:
+                summaries = all_summaries
+
+            gold_set_videos = set(log.gold_set_videos())
+            for s in all_summaries:
+                if s.gold_set and s.source_video_sha256 is None:
+                    g_path = resolve_converted_path(s)
+                    if g_path is not None:
+                        gold_set_videos.add(video_sha256(g_path))
+
+            candidates: list[tuple[MatchSummary, Path | None, str | None]] = []
+            explicit_refusals: list[tuple[MatchId, str]] = []
+            for summary in summaries:
+                reason: str | None = None
+                video_path: Path | None = None
+                live_sha256: str | None = None
+                if summary.gold_set:
+                    reason = "it is in the Gold Set"
+                elif (
+                    summary.source_video_sha256 is not None
+                    and summary.source_video_sha256 in gold_set_videos
+                ):
+                    reason = "its converted video belongs to a Gold Set Match"
+                else:
+                    video_path = resolve_converted_path(summary)
+                    if video_path is not None:
+                        live_sha256 = video_sha256(video_path)
+                        if live_sha256 in gold_set_videos:
+                            reason = "its converted video belongs to a Gold Set Match"
+
+                if reason is not None:
+                    if requested_ids:
+                        explicit_refusals.append((summary.id, reason))
+                    else:
+                        refused_count += 1
+                        print(
+                            f"Refused Gold Set Match {summary.id}: {reason}",
+                            file=sys.stderr,
+                        )
+                    continue
+
+                sha256 = live_sha256 if live_sha256 is not None else summary.source_video_sha256
+                candidates.append((summary, video_path, sha256))
+
+            if explicit_refusals:
+                for mid, reason in explicit_refusals:
+                    print(
+                        f"error: Refused Gold Set Match {mid}: {reason}; "
+                        "Gold Set Matches are refused",
+                        file=sys.stderr,
+                    )
+                return 1
+
+            if not candidates:
+                if refused_count > 0:
+                    noun = "Match" if refused_count == 1 else "Matches"
+                    print(
+                        f"error: No eligible Matches to evaluate "
+                        f"({refused_count} Gold Set {noun} refused)",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(f"error: No Matches found in {db_path}", file=sys.stderr)
+                return 1
+
+            for summary, video_path, sha256 in candidates:
+                eligible.append(
+                    _EvalMatchInputs(
+                        summary=summary,
+                        video_path=video_path,
+                        sha256=sha256,
+                        roster=log.get_match_roster(summary.id),
+                        segments=log.get_play_segments(summary.id),
+                        calibrations=log.get_calibrations(summary.id),
+                        anchors=log.get_player_anchors(summary.id),
+                        team_ends=log.get_team_ends(summary.id),
+                        games=log.get_games(summary.id),
+                    )
+                )
+    except (duckdb.Error, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    motion_cache = CameraMotionCache(default_cache_dir(db_path))
+    player_cache = PlayerTrackingCache(default_player_cache_dir(db_path))
+    ball_cache = BallTrackingCache(default_ball_cache_dir(db_path))
+
+    evaluations: list[BallEventsEvaluation] = []
+    try:
+        for item in eligible:
+            tracked_main_segments = ball_cache.tracked_main_segments(item.sha256, item.segments)
+            if not tracked_main_segments or item.sha256 is None:
+                evaluations.append(
+                    evaluate_match_ball_events(
+                        item.games,
+                        (),
+                        (),
+                        tolerance_frames=args.tolerance,
+                    )
+                )
+                continue
+
+            inputs, reg_map, motion = player_cache.resolve_layer2_inputs(
+                item.video_path,
+                item.sha256,
+                item.roster,
+                item.segments,
+                item.calibrations,
+                motion_cache,
+                item.anchors,
+                item.team_ends,
+            )
+            player_tracking: MatchPlayerTracking | None = None
+            player_layer2_key: str | None = None
+            if inputs.layer1_segments or item.anchors:
+                player_tracking = player_cache.load_or_solve(
+                    item.sha256,
+                    item.roster,
+                    item.segments,
+                    item.calibrations,
+                    inputs.court_mapping,
+                    motion,
+                    item.anchors,
+                    item.team_ends,
+                )
+                player_layer2_key = inputs.key
+
+            tracked_segments: list[PlaySegment] = []
+            match_events: list[BallEvent] = []
+            for seg in tracked_main_segments:
+                solved_events = ball_cache.load_or_detect_events(
+                    item.sha256,
+                    seg,
+                    item.calibrations,
+                    motion,
+                    reg_map,
+                    player_tracking=player_tracking,
+                    player_layer2_key=player_layer2_key,
+                )
+                if solved_events is None:
+                    continue
+                tracked_segments.append(seg)
+                match_events.extend(solved_events.events)
+
+            evaluations.append(
+                evaluate_match_ball_events(
+                    item.games,
+                    tracked_segments,
+                    match_events,
+                    tolerance_frames=args.tolerance,
+                )
+            )
+    except (PlayerTrackingError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    merged = merge_evaluations(evaluations, tolerance_frames=args.tolerance)
+    print(format_evaluation(merged, refused_gold_set=refused_count))
+    return 0
 
 
 def _run_track(

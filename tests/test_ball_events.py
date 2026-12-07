@@ -1,0 +1,1431 @@
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from test_calibration import MAIN, Camera
+from test_player_tracking import (
+    _det_at_court,
+    _FakeVisionBackend,
+    _make_roster,
+    _setup_api_match,
+    _unit_emb,
+)
+from test_vision_tasks import _frame_number, _write_numbered_video
+
+from pb_tokei import ball_events
+from pb_tokei.annotate import layer2 as annotate_layer2
+from pb_tokei.annotate.app import create_app
+from pb_tokei.annotate.ball import BallTrackingService
+from pb_tokei.annotate.layer2 import Layer2SolveState
+from pb_tokei.annotate.players import PlayerTrackingService
+from pb_tokei.ball_events import (
+    BALL_EVENTS_METHOD_VERSION,
+    BALL_EVENTS_PAYLOAD_VERSION,
+    CONTACT_EVAL_TOLERANCE_FRAMES,
+    BallEventKind,
+    BallEventsEvaluation,
+    BounceEvent,
+    ContactEvent,
+    NetCrossingDirection,
+    NetCrossingEvent,
+    SolvedBallEvents,
+    ball_events_cache_key,
+    decode_ball_events,
+    detect_ball_events,
+    encode_ball_events,
+    evaluate_match_ball_events,
+    events_max_bytes,
+    format_evaluation,
+    merge_evaluations,
+)
+from pb_tokei.ball_tracking import (
+    BallTrackingCache,
+    SolvedBallSegment,
+    TrackedBallPoint,
+    default_ball_cache_dir,
+)
+from pb_tokei.calibration import CourtMapping, fit_landmarks
+from pb_tokei.camera_motion import CameraMotionCache
+from pb_tokei.convert import video_sha256
+from pb_tokei.player_tracking import (
+    FrameDetectionView,
+    FramePlayerState,
+    PlayerTrackingCache,
+    TrackedPlayerState,
+    default_player_cache_dir,
+)
+from pb_tokei.player_vision import DeviceKind
+from pb_tokei.rally_log import (
+    UNKNOWN,
+    AnchorKind,
+    Calibration,
+    CameraView,
+    ContactKind,
+    CourtPoint,
+    Error,
+    ErrorKind,
+    Game,
+    ImagePoint,
+    MatchRoster,
+    ObservationGap,
+    Parity,
+    PlayerAnchor,
+    PlayerId,
+    PlaySegment,
+    Rally,
+    RallyLog,
+    Shot,
+    TeamEnd,
+    inferred,
+    new_id,
+    observed,
+)
+from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall, encode_payload
+
+LOCAL = "http://127.0.0.1"
+
+
+class _StaticPlayerLookup:
+    def __init__(
+        self,
+        *,
+        players: dict[PlayerId, TrackedPlayerState] | None = None,
+        detections: tuple[FrameDetectionView, ...] = (),
+        by_frame: dict[int, FramePlayerState] | None = None,
+    ) -> None:
+        self._players = {} if players is None else players
+        self._detections = detections
+        self._by_frame = by_frame
+
+    def frame_state(self, frame: int) -> FramePlayerState:
+        if self._by_frame is not None and frame in self._by_frame:
+            return self._by_frame[frame]
+        return FramePlayerState(
+            frame=frame,
+            players=self._players,
+            detections=self._detections,
+            near_team_id=None,
+        )
+
+
+def _player_state(
+    pid: PlayerId,
+    *,
+    bbox: tuple[float, float, float, float] | None = None,
+    image_point: ImagePoint | None = None,
+) -> TrackedPlayerState:
+    return TrackedPlayerState(
+        player_id=pid,
+        position=UNKNOWN,
+        zone=None,
+        settled=UNKNOWN,
+        image_point=image_point,
+        bbox=bbox,
+    )
+
+
+def _solved_segment(
+    start: int,
+    coords: Sequence[tuple[float, float] | None],
+    *,
+    court_points: Sequence[CourtPoint | None] | None = None,
+    confidence: float = 0.9,
+    interpolated_frames: set[int] | None = None,
+    track_ids: Sequence[int] | None = None,
+) -> SolvedBallSegment:
+    pts: list[TrackedBallPoint | None] = []
+    for i, xy in enumerate(coords):
+        if xy is None:
+            pts.append(None)
+            continue
+        frame = start + i
+        cp = None if court_points is None else court_points[i]
+        tid = 1 if track_ids is None else track_ids[i]
+        pts.append(
+            TrackedBallPoint(
+                x=xy[0],
+                y=xy[1],
+                confidence=confidence,
+                interpolated=interpolated_frames is not None and frame in interpolated_frames,
+                court_point=cp,
+                track_id=tid,
+            )
+        )
+    return SolvedBallSegment(start, start + len(coords) - 1, tuple(pts))
+
+
+def test_contact_detects_direction_reversal_and_assigns_nearest_hitter() -> None:
+    p1 = PlayerId(new_id())
+    p2 = PlayerId(new_id())
+    coords: list[tuple[float, float]] = []
+    for f in range(21):
+        dt = f - 10
+        x = 0.50 - 0.015 * abs(dt)
+        y = 0.55 - 0.002 * dt
+        coords.append((x, y))
+
+    lookup_single = _StaticPlayerLookup(
+        players={
+            p1: _player_state(p1, bbox=(0.46, 0.45, 0.54, 0.68)),
+            p2: _player_state(p2, bbox=(0.80, 0.45, 0.88, 0.68)),
+        }
+    )
+    solved = _solved_segment(0, coords)
+    res = detect_ball_events(solved, lookup_single)
+
+    contacts = [e for e in res.events if isinstance(e, ContactEvent)]
+    assert len(contacts) == 1
+    contact = contacts[0]
+    assert contact.frame == 10
+    assert contact.hitter_id == p1
+    assert contact.hitter_confidence > 0.85
+    assert 0.0 < contact.confidence <= 1.0
+    assert (contact.image_point.x, contact.image_point.y) == pytest.approx((0.50, 0.55))
+
+    solved_interp = _solved_segment(0, coords, interpolated_frames={10})
+    res_interp = detect_ball_events(solved_interp, lookup_single)
+    interp_contacts = [e for e in res_interp.events if isinstance(e, ContactEvent)]
+    assert len(interp_contacts) == 1
+    assert interp_contacts[0].confidence == pytest.approx(0.8 * contact.confidence)
+
+    lookup_overlap = _StaticPlayerLookup(
+        players={
+            p1: _player_state(p1, bbox=(0.46, 0.45, 0.54, 0.68)),
+            p2: _player_state(p2, bbox=(0.47, 0.46, 0.55, 0.69)),
+        }
+    )
+    res_overlap = detect_ball_events(solved, lookup_overlap)
+    overlap_contacts = [e for e in res_overlap.events if isinstance(e, ContactEvent)]
+    assert len(overlap_contacts) == 1
+    assert overlap_contacts[0].hitter_id == p1
+    assert overlap_contacts[0].hitter_confidence < contact.hitter_confidence - 0.3
+
+    unassigned = FrameDetectionView(
+        x1=0.46,
+        y1=0.45,
+        x2=0.54,
+        y2=0.68,
+        foot_x=0.50,
+        foot_y=0.68,
+        score=0.95,
+        ankles_visible=True,
+        feet_cropped=False,
+        player_id=None,
+    )
+    res_unassigned = detect_ball_events(solved, _StaticPlayerLookup(detections=(unassigned,)))
+    unassigned_contacts = [e for e in res_unassigned.events if isinstance(e, ContactEvent)]
+    assert len(unassigned_contacts) == 1
+    assert unassigned_contacts[0].frame == 10
+    assert unassigned_contacts[0].hitter_id is None
+    assert unassigned_contacts[0].hitter_confidence == 0.0
+
+    lookup_fallback = _StaticPlayerLookup(
+        players={p1: _player_state(p1, bbox=None, image_point=ImagePoint(0.50, 0.62))}
+    )
+    res_fallback = detect_ball_events(solved, lookup_fallback)
+    fb_contacts = [e for e in res_fallback.events if isinstance(e, ContactEvent)]
+    assert len(fb_contacts) == 1
+    assert fb_contacts[0].hitter_id == p1
+
+
+def test_contact_detects_straight_line_speed_jump_and_speed_drop() -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.35, 0.42, 0.45, 0.64))})
+
+    jump_coords = [
+        (0.40 - 0.002 * (8 - f) if f <= 8 else 0.40 + 0.018 * (f - 8), 0.52) for f in range(17)
+    ]
+    res_jump = detect_ball_events(_solved_segment(0, jump_coords), lookup)
+    jump_contacts = [e for e in res_jump.events if isinstance(e, ContactEvent)]
+    assert [c.frame for c in jump_contacts] == [8]
+    assert jump_contacts[0].hitter_id == p1
+
+    drop_coords = [
+        (0.40 - 0.018 * (8 - f) if f <= 8 else 0.40 + 0.002 * (f - 8), 0.52) for f in range(17)
+    ]
+    res_drop = detect_ball_events(_solved_segment(0, drop_coords), lookup)
+    drop_contacts = [e for e in res_drop.events if isinstance(e, ContactEvent)]
+    assert [c.frame for c in drop_contacts] == [8]
+    assert drop_contacts[0].hitter_id == p1
+
+
+def test_bounce_detects_in_court_and_surround_and_rejects_lob_apex_off_surround_and_unmapped() -> (
+    None
+):
+    v_coords = [(0.30 + 0.01 * f, 0.70 - 0.015 * abs(f - 10)) for f in range(21)]
+
+    cp_in = [CourtPoint(2.5, -10.0) for _ in v_coords]
+    res_in = detect_ball_events(_solved_segment(0, v_coords, court_points=cp_in))
+    bounces_in = [e for e in res_in.events if isinstance(e, BounceEvent)]
+    assert len(bounces_in) == 1
+    assert bounces_in[0].frame == 10
+    assert bounces_in[0].court_point == CourtPoint(2.5, -10.0)
+
+    cp_surround = [CourtPoint(13.5, 28.0) for _ in v_coords]
+    res_sur = detect_ball_events(_solved_segment(0, v_coords, court_points=cp_surround))
+    bounces_sur = [e for e in res_sur.events if isinstance(e, BounceEvent)]
+    assert len(bounces_sur) == 1
+    assert bounces_sur[0].court_point == CourtPoint(13.5, 28.0)
+
+    for bad_cp in (CourtPoint(18.0, 10.0), CourtPoint(2.0, -35.0)):
+        res_bad = detect_ball_events(
+            _solved_segment(0, v_coords, court_points=[bad_cp for _ in v_coords])
+        )
+        assert [e for e in res_bad.events if isinstance(e, BounceEvent)] == []
+
+    res_unmapped = detect_ball_events(_solved_segment(0, v_coords, court_points=None))
+    assert [e for e in res_unmapped.events if isinstance(e, BounceEvent)] == []
+
+    lob_coords = [(0.30 + 0.01 * f, 0.25 + 0.015 * abs(f - 10)) for f in range(21)]
+    res_lob = detect_ball_events(_solved_segment(0, lob_coords, court_points=cp_in))
+    assert [e for e in res_lob.events if isinstance(e, BounceEvent)] == []
+
+
+def test_volley_synthetic_rally_emits_contacts_and_net_crossing_with_zero_bounces() -> None:
+    near_player = PlayerId(new_id())
+    far_player = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(
+        players={
+            near_player: _player_state(near_player, bbox=(0.41, 0.60, 0.49, 0.82)),
+            far_player: _player_state(far_player, bbox=(0.52, 0.26, 0.58, 0.42)),
+        }
+    )
+
+    coords: list[tuple[float, float]] = []
+    courts: list[CourtPoint] = []
+    for f in range(41):
+        if f < 6:
+            t = 6 - f
+            x = 0.45 - 0.012 * t
+            y = 0.70 - 0.010 * t
+            courts.append(CourtPoint(-1.0, -10.0 - 0.5 * t))
+        elif f <= 30:
+            u = (f - 6) / 24.0
+            x = 0.45 + 0.10 * u
+            y = (1.0 - u) * 0.70 + u * 0.34 - 0.035 * (4.0 * u * (1.0 - u))
+            courts.append(CourtPoint(-1.0 + 2.0 * u, -10.0 + 20.0 * u))
+        else:
+            t = f - 30
+            x = 0.55 - 0.010 * t
+            y = 0.34 + 0.014 * t
+            courts.append(CourtPoint(1.0 - 0.1 * t, 10.0 - 1.2 * t))
+        coords.append((x, y))
+
+    res = detect_ball_events(_solved_segment(0, coords, court_points=courts), lookup)
+
+    contacts = [e for e in res.events if isinstance(e, ContactEvent)]
+    bounces = [e for e in res.events if isinstance(e, BounceEvent)]
+    crossings = [e for e in res.events if isinstance(e, NetCrossingEvent)]
+
+    assert bounces == []
+    assert [c.frame for c in contacts] == [6, 30]
+    assert [c.hitter_id for c in contacts] == [near_player, far_player]
+    assert [(c.frame, c.direction) for c in crossings] == [
+        (18, NetCrossingDirection.NEAR_TO_FAR),
+        (38, NetCrossingDirection.FAR_TO_NEAR),
+    ]
+
+
+def test_low_underhand_contact_inside_player_box_emits_contact_and_never_leaks_bounce() -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.46, 0.50, 0.54, 0.72))})
+
+    coords: list[tuple[float, float]] = []
+    courts: list[CourtPoint] = []
+    for f in range(21):
+        dt = f - 10
+        x = 0.50 + 0.025 * max(0, dt) - 0.010 * max(0, -dt)
+        y = 0.68 - 0.018 * abs(dt)
+        coords.append((x, y))
+        courts.append(CourtPoint(1.0 + 0.2 * dt, -12.0))
+
+    res = detect_ball_events(_solved_segment(0, coords, court_points=courts), lookup)
+    contacts = [e for e in res.events if isinstance(e, ContactEvent)]
+    bounces = [e for e in res.events if isinstance(e, BounceEvent)]
+
+    assert [c.frame for c in contacts] == [10]
+    assert contacts[0].hitter_id == p1
+    assert bounces == []
+
+
+def test_bounce_just_outside_player_reach_followed_by_contact_emits_bounce_then_contact() -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.46, 0.48, 0.54, 0.68))})
+
+    coords: list[tuple[float, float]] = []
+    courts: list[CourtPoint] = []
+    for f in range(26):
+        if f <= 10:
+            x = 0.40 + 0.010 * f
+            y = 0.52 + 0.020 * f
+            courts.append(CourtPoint(-2.0 + 0.2 * f, -14.0))
+        elif f <= 15:
+            t = f - 10
+            x = 0.50
+            y = 0.72 - 0.020 * t
+            courts.append(CourtPoint(0.0, -14.0))
+        else:
+            t = f - 15
+            x = 0.50 + 0.022 * t
+            y = 0.62 - 0.004 * t
+            courts.append(CourtPoint(0.5 * t, -14.0 + 0.5 * t))
+        coords.append((x, y))
+
+    res = detect_ball_events(_solved_segment(0, coords, court_points=courts), lookup)
+    bounces = [e for e in res.events if isinstance(e, BounceEvent)]
+    contacts = [e for e in res.events if isinstance(e, ContactEvent)]
+
+    assert [b.frame for b in bounces] == [10]
+    assert bounces[0].court_point == CourtPoint(0.0, -14.0)
+    assert [c.frame for c in contacts] == [15]
+    assert contacts[0].hitter_id == p1
+    assert [e.kind for e in res.events] == [BallEventKind.BOUNCE, BallEventKind.CONTACT]
+
+
+def test_net_crossing_directions_hysteresis_and_lateral_filter() -> None:
+    ys = [
+        -4.0,
+        -3.0,
+        -2.0,
+        -1.0,
+        -0.4,
+        0.1,
+        0.8,
+        2.0,
+        3.0,
+        4.0,
+        3.0,
+        2.0,
+        1.0,
+        0.4,
+        -0.05,
+        -0.8,
+        -2.0,
+    ]
+    coords = [(0.50, 0.50) for _ in ys]
+    courts = [CourtPoint(1.5, y) for y in ys]
+    res = detect_ball_events(_solved_segment(0, coords, court_points=courts))
+    crossings = [e for e in res.events if isinstance(e, NetCrossingEvent)]
+    assert [(c.frame, c.direction) for c in crossings] == [
+        (5, NetCrossingDirection.NEAR_TO_FAR),
+        (14, NetCrossingDirection.FAR_TO_NEAR),
+    ]
+
+    jitter_ys = [-0.20, 0.15, -0.10, 0.22, -0.18, 0.05, -0.24, 0.20]
+    res_jitter = detect_ball_events(
+        _solved_segment(
+            0,
+            [(0.5, 0.5) for _ in jitter_ys],
+            court_points=[CourtPoint(0.0, y) for y in jitter_ys],
+        )
+    )
+    assert [e for e in res_jitter.events if isinstance(e, NetCrossingEvent)] == []
+
+    unconfirmed_ys = [-2.0, -1.0, 0.10, 0.20, -0.10, -1.5]
+    res_unconf = detect_ball_events(
+        _solved_segment(
+            0,
+            [(0.5, 0.5) for _ in unconfirmed_ys],
+            court_points=[CourtPoint(0.0, y) for y in unconfirmed_ys],
+        )
+    )
+    assert [e for e in res_unconf.events if isinstance(e, NetCrossingEvent)] == []
+
+    wide_courts = [CourtPoint(20.0, y) for y in (-2.0, -1.0, 0.2, 1.5)]
+    res_wide = detect_ball_events(
+        _solved_segment(0, [(0.9, 0.5)] * len(wide_courts), court_points=wide_courts)
+    )
+    assert [e for e in res_wide.events if isinstance(e, NetCrossingEvent)] == []
+
+
+def _seed_bounce_segment(
+    tmp_path: Path,
+) -> tuple[
+    BallTrackingCache,
+    PlayerTrackingCache,
+    CameraMotionCache,
+    PlaySegment,
+    str,
+    MatchRoster,
+    Calibration,
+    CourtMapping,
+    Path,
+]:
+    seg = PlaySegment(0, 25, CameraView.MAIN)
+    sha = "a" * 64
+    ball_cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    player_cache = PlayerTrackingCache(tmp_path / "player_tracking")
+    motion_cache = CameraMotionCache(tmp_path / "camera_motion")
+
+    _t, _ta, _tb, roster = _make_roster()
+    cal_a = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    mapping_a = CourtMapping((seg,), (cal_a,))
+    hom_a = mapping_a.at(0)
+    assert hom_a is not None
+
+    raw_pts: list[BallPoint | None] = []
+    for f in range(26):
+        dt = f - 12
+        img = hom_a.to_image(CourtPoint(0.5 + 0.1 * dt, -10.0))
+        assert img is not None
+        raw_pts.append(BallPoint(img.x, max(0.05, min(0.95, img.y - 0.015 * abs(dt))), 0.9))
+    raw_seg = SegmentBall(0, 25, "fake-ball", tuple(raw_pts), DeviceKind.CPU)
+    ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw_seg))
+
+    l1_files = [
+        p for p in ball_cache.cache_dir.glob("ball_*.npz") if not p.name.startswith("ball_l2_")
+    ]
+    assert len(l1_files) == 1
+    return ball_cache, player_cache, motion_cache, seg, sha, roster, cal_a, mapping_a, l1_files[0]
+
+
+def test_ball_events_cache_round_trip_and_corruption_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ball_cache, player_cache, _motion_cache, seg, sha, roster, cal_a, mapping_a, _l1_path = (
+        _seed_bounce_segment(tmp_path)
+    )
+    p1 = roster.team_a_players[0].id
+    sideline_seg = PlaySegment(30, 50, CameraView.SIDELINE)
+
+    assert ball_cache.load_or_detect_events(sha, sideline_seg, (cal_a,), None) is None
+    assert (
+        ball_cache.load_or_detect_events(sha, PlaySegment(60, 70, CameraView.MAIN), (cal_a,), None)
+        is None
+    )
+    with pytest.raises(ValueError, match="player_layer2_key"):
+        ball_cache.load_or_detect_events(
+            sha, seg, (cal_a,), None, player_tracking=_StaticPlayerLookup()
+        )
+
+    sample = SolvedBallEvents(
+        0,
+        25,
+        (
+            NetCrossingEvent(18, 0.88, ImagePoint(0.5, 0.45), NetCrossingDirection.FAR_TO_NEAR),
+            ContactEvent(5, 0.91, ImagePoint(0.3, 0.6), p1, 0.77),
+            ContactEvent(15, 0.65, ImagePoint(0.7, 0.4), None, 0.0),
+            BounceEvent(10, 0.84, ImagePoint(0.45, 0.65), CourtPoint(-3.25, 9.5)),
+        ),
+    )
+    assert [e.frame for e in sample.events] == [5, 10, 15, 18]
+    sample_key = "c" * 32
+    encoded = encode_ball_events(sample_key, sample)
+    assert decode_ball_events(sample_key, seg, encoded) == sample
+
+    base_obj = json.loads(encoded.decode("utf-8"))
+    bad_payloads = [
+        b"not json",
+        b"[]",
+        encoded.replace(b"0.91", b"NaN"),
+        encoded.replace(b"0.91", b"Infinity"),
+        json.dumps({**base_obj, "key": "d" * 32}).encode(),
+        json.dumps({**base_obj, "payload_version": BALL_EVENTS_PAYLOAD_VERSION + 1}).encode(),
+        json.dumps({**base_obj, "method_version": BALL_EVENTS_METHOD_VERSION + 1}).encode(),
+        json.dumps({**base_obj, "end_frame": 24}).encode(),
+        json.dumps({**base_obj, "extra": 1}).encode(),
+        json.dumps(
+            {
+                **base_obj,
+                "events": [
+                    {
+                        "kind": "contact",
+                        "frame": 5,
+                        "confidence": 0.9,
+                        "image_x": 0.5,
+                        "image_y": 0.5,
+                        "hitter_id": "not-a-uuid",
+                        "hitter_confidence": 0.5,
+                    }
+                ],
+            }
+        ).encode(),
+        json.dumps(
+            {
+                **base_obj,
+                "events": [
+                    {
+                        "kind": "contact",
+                        "frame": 5,
+                        "confidence": 0.9,
+                        "image_x": 0.5,
+                        "image_y": 0.5,
+                        "hitter_id": None,
+                        "hitter_confidence": 0.5,
+                    }
+                ],
+            }
+        ).encode(),
+        json.dumps(
+            {
+                **base_obj,
+                "events": [
+                    {
+                        "kind": "contact",
+                        "frame": True,
+                        "confidence": 0.9,
+                        "image_x": 0.5,
+                        "image_y": 0.5,
+                        "hitter_id": None,
+                        "hitter_confidence": 0.0,
+                    }
+                ],
+            }
+        ).encode(),
+        json.dumps(
+            {
+                **base_obj,
+                "events": [
+                    {
+                        "kind": "bounce",
+                        "frame": 30,
+                        "confidence": 0.9,
+                        "image_x": 0.5,
+                        "image_y": 0.5,
+                        "court_x": 0.0,
+                        "court_y": 0.0,
+                    }
+                ],
+            }
+        ).encode(),
+        b" " * (events_max_bytes(26) + 1),
+    ]
+    for bad in bad_payloads:
+        assert decode_ball_events(sample_key, seg, bad) is None
+    assert decode_ball_events(sample_key, seg, encoded, method_version=99) is None
+    assert ball_cache.get_events("../escape", seg) is None
+    with pytest.raises(ValueError, match="Invalid ball events cache key"):
+        ball_cache.put_events("../escape", sample)
+
+    oversize_key = "e" * 32
+    (ball_cache.cache_dir / f"ball_events_{oversize_key}.json").write_bytes(
+        b"0" * (events_max_bytes(26) + 10)
+    )
+    assert ball_cache.get_events(oversize_key, seg) is None
+
+    p_inputs_0 = player_cache.layer2_inputs(sha, roster, (seg,), (cal_a,), mapping_a, None, (), ())
+    events_0 = ball_cache.load_or_detect_events(
+        sha,
+        seg,
+        (cal_a,),
+        None,
+        player_tracking=_StaticPlayerLookup(),
+        player_layer2_key=p_inputs_0.key,
+    )
+    assert events_0 is not None
+    l2_key_a = ball_cache.layer2_key(sha, seg, (cal_a,), None)
+    ev_key_0 = ball_cache.events_key(seg, l2_key_a, p_inputs_0.key)
+    ev_path_0 = ball_cache.cache_dir / f"ball_events_{ev_key_0}.json"
+    ev_path_0.write_bytes(b"{corrupt")
+
+    rebuilt = ball_cache.load_or_detect_events(
+        sha,
+        seg,
+        (cal_a,),
+        None,
+        player_tracking=_StaticPlayerLookup(),
+        player_layer2_key=p_inputs_0.key,
+    )
+    assert rebuilt is not None
+    assert [(e.frame, e.kind) for e in rebuilt.events] == [
+        (e.frame, e.kind) for e in events_0.events
+    ]
+    for ev_new, ev_orig in zip(rebuilt.events, events_0.events, strict=True):
+        assert ev_new.confidence == pytest.approx(ev_orig.confidence, abs=1e-5)
+        assert (ev_new.image_point.x, ev_new.image_point.y) == pytest.approx(
+            (ev_orig.image_point.x, ev_orig.image_point.y), abs=1e-5
+        )
+        if isinstance(ev_new, BounceEvent) and isinstance(ev_orig, BounceEvent):
+            assert (ev_new.court_point.x, ev_new.court_point.y) == pytest.approx(
+                (ev_orig.court_point.x, ev_orig.court_point.y), abs=1e-4
+            )
+    assert ball_cache.get_events(ev_key_0, seg) == rebuilt
+
+    monkeypatch.setattr(ball_events, "BALL_EVENTS_PAYLOAD_VERSION", BALL_EVENTS_PAYLOAD_VERSION + 1)
+    assert ball_events_cache_key(seg, l2_key_a, p_inputs_0.key) != ev_key_0
+    assert decode_ball_events(sample_key, seg, encoded) is None
+
+
+def test_ball_events_cache_invalidation_isolates_player_and_calibration_edits(
+    tmp_path: Path,
+) -> None:
+    ball_cache, player_cache, motion_cache, seg, sha, roster, cal_a, mapping_a, l1_path = (
+        _seed_bounce_segment(tmp_path)
+    )
+    p1 = roster.team_a_players[0].id
+    l1_bytes_before = l1_path.read_bytes()
+    l1_mtime_before = l1_path.stat().st_mtime_ns
+
+    p_inputs_0 = player_cache.layer2_inputs(sha, roster, (seg,), (cal_a,), mapping_a, None, (), ())
+    events_0 = ball_cache.load_or_detect_events(
+        sha,
+        seg,
+        (cal_a,),
+        None,
+        player_tracking=_StaticPlayerLookup(),
+        player_layer2_key=p_inputs_0.key,
+    )
+    assert events_0 is not None
+    assert any(isinstance(e, BounceEvent) for e in events_0.events)
+
+    l2_key_a = ball_cache.layer2_key(sha, seg, (cal_a,), None)
+    ev_key_0 = ball_cache.events_key(seg, l2_key_a, p_inputs_0.key)
+    l2_path_a = ball_cache.cache_dir / f"ball_l2_{l2_key_a}.npz"
+    assert l2_path_a.is_file()
+    assert (ball_cache.cache_dir / f"ball_events_{ev_key_0}.json").is_file()
+    l2_bytes_before = l2_path_a.read_bytes()
+    l2_mtime_before = l2_path_a.stat().st_mtime_ns
+
+    time.sleep(0.01)
+    anchor = PlayerAnchor(frame=0, player_id=p1, kind=AnchorKind.IDENTITY, image_x=0.5, image_y=0.6)
+    p_inputs_anchor = player_cache.layer2_inputs(
+        sha, roster, (seg,), (cal_a,), mapping_a, None, (anchor,), ()
+    )
+    assert p_inputs_anchor.key != p_inputs_0.key
+    assert ball_cache.layer2_key(sha, seg, (cal_a,), None) == l2_key_a
+    ev_key_anchor = ball_cache.events_key(seg, l2_key_a, p_inputs_anchor.key)
+    assert ev_key_anchor != ev_key_0
+    assert (
+        ball_cache.load_or_detect_events(
+            sha,
+            seg,
+            (cal_a,),
+            None,
+            player_tracking=_StaticPlayerLookup(),
+            player_layer2_key=p_inputs_anchor.key,
+        )
+        is not None
+    )
+    assert (ball_cache.cache_dir / f"ball_events_{ev_key_anchor}.json").is_file()
+    assert l2_path_a.read_bytes() == l2_bytes_before
+    assert l2_path_a.stat().st_mtime_ns == l2_mtime_before
+
+    te = TeamEnd(effective_from_frame=0, near_team_id=roster.team_a_id)
+    p_inputs_end = player_cache.layer2_inputs(
+        sha, roster, (seg,), (cal_a,), mapping_a, None, (), (te,)
+    )
+    assert p_inputs_end.key != p_inputs_0.key
+    assert ball_cache.events_key(seg, l2_key_a, p_inputs_end.key) != ev_key_0
+    assert ball_cache.layer2_key(sha, seg, (cal_a,), None) == l2_key_a
+
+    shifted_cam = Camera(position=(4, -52, 26), target=(0, -3, 0), fov=50)
+    cal_b = Calibration(CameraView.MAIN, 0, 0, shifted_cam.placed(0))
+    mapping_b = CourtMapping((seg,), (cal_b,))
+    l2_key_b = ball_cache.layer2_key(sha, seg, (cal_b,), None)
+    p_inputs_b = player_cache.layer2_inputs(sha, roster, (seg,), (cal_b,), mapping_b, None, (), ())
+    assert l2_key_b != l2_key_a
+    ev_key_b = ball_cache.events_key(seg, l2_key_b, p_inputs_b.key)
+    assert ev_key_b != ev_key_0
+    assert (
+        ball_cache.load_or_detect_events(
+            sha,
+            seg,
+            (cal_b,),
+            None,
+            player_tracking=_StaticPlayerLookup(),
+            player_layer2_key=p_inputs_b.key,
+        )
+        is not None
+    )
+    assert (ball_cache.cache_dir / f"ball_l2_{l2_key_b}.npz").is_file()
+    assert (ball_cache.cache_dir / f"ball_events_{ev_key_b}.json").is_file()
+    assert l1_path.read_bytes() == l1_bytes_before
+    assert l1_path.stat().st_mtime_ns == l1_mtime_before
+
+    service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=4)
+    events_before = set(ball_cache.cache_dir.glob("ball_events_*.json"))
+    out_solving = service.events(
+        None,
+        sha,
+        (seg,),
+        (cal_a,),
+        player_tracking=_StaticPlayerLookup(),
+        player_layer2_key=None,
+        player_solve=Layer2SolveState.SOLVING,
+    )
+    assert out_solving.player_solve is Layer2SolveState.SOLVING
+    assert len(out_solving.events) == len(events_0.events)
+    assert set(ball_cache.cache_dir.glob("ball_events_*.json")) == events_before
+
+
+def test_evaluate_match_ball_events_contacts_hitters_and_bounces() -> None:
+    p1 = PlayerId(new_id())
+    p2 = PlayerId(new_id())
+    p3 = PlayerId(new_id())
+    seg = PlaySegment(0, 200, CameraView.MAIN)
+    sideline = PlaySegment(210, 300, CameraView.SIDELINE)
+
+    rally1 = Rally(
+        number=1,
+        start_frame=10,
+        end_frame=120,
+        entries=(
+            Shot(
+                hitter_id=observed(p1),
+                contact_frame=observed(20),
+                landing=observed(CourtPoint(1.0, 15.0)),
+            ),
+            Shot(
+                hitter_id=observed(p2),
+                contact_frame=observed(50),
+                contact_kind=observed(ContactKind.BOUNCE),
+                landing=observed(CourtPoint(-2.0, -10.0)),
+            ),
+            Shot(
+                hitter_id=observed(p1),
+                contact_frame=observed(80),
+                contact_kind=observed(ContactKind.VOLLEY),
+                landing=inferred(CourtPoint(0.0, 5.0)),
+            ),
+            Shot(
+                hitter_id=UNKNOWN,
+                contact_frame=observed(100),
+                contact_kind=observed(ContactKind.BOUNCE),
+                landing=observed(CourtPoint(3.0, -18.0)),
+                error=Error(kind=observed(ErrorKind.OUT)),
+            ),
+        ),
+    )
+    rally_unframed = Rally(
+        number=2,
+        entries=(Shot(hitter_id=observed(p1), contact_frame=observed(25)),),
+    )
+    rally_sideline = Rally(
+        number=3,
+        start_frame=220,
+        end_frame=260,
+        entries=(Shot(hitter_id=observed(p1), contact_frame=observed(230)),),
+    )
+
+    pred_events = (
+        ContactEvent(22, 0.9, ImagePoint(0.5, 0.5), p1, 0.9),
+        BounceEvent(35, 0.9, ImagePoint(0.5, 0.5), CourtPoint(2.0, 15.0)),
+        BounceEvent(42, 0.9, ImagePoint(0.5, 0.5), CourtPoint(9.0, 15.0)),
+        ContactEvent(50, 0.9, ImagePoint(0.5, 0.5), p3, 0.8),
+        BounceEvent(65, 0.9, ImagePoint(0.5, 0.5), CourtPoint(-2.0, -10.0)),
+        ContactEvent(81, 0.9, ImagePoint(0.5, 0.5), None, 0.0),
+        ContactEvent(97, 0.9, ImagePoint(0.5, 0.5), p2, 0.7),
+        BounceEvent(120, 0.9, ImagePoint(0.5, 0.5), CourtPoint(3.0, -16.0)),
+        ContactEvent(112, 0.8, ImagePoint(0.5, 0.5), p1, 0.8),
+        ContactEvent(230, 0.9, ImagePoint(0.5, 0.5), p1, 0.9),
+    )
+
+    ev = evaluate_match_ball_events(
+        (Game(number=1, rallies=(rally1, rally_unframed, rally_sideline)),),
+        (seg, sideline),
+        pred_events,
+        tolerance_frames=CONTACT_EVAL_TOLERANCE_FRAMES,
+    )
+
+    assert ev.matches_evaluated == 1
+    assert ev.rallies_evaluated == 1
+    assert ev.gt_contacts == 4
+    assert ev.pred_contacts == 5
+    assert ev.matched_contacts == 4
+    assert ev.contact_recall == pytest.approx(1.0)
+    assert ev.contact_precision == pytest.approx(4 / 5)
+    assert ev.mean_contact_error_frames == pytest.approx((2 + 0 + 1 + 3) / 4)
+    assert ev.hitter_eligible == 3
+    assert ev.hitter_agreed == 1
+    assert ev.hitter_agreement == pytest.approx(1 / 3)
+    assert ev.bounce_eligible == 2
+    assert ev.bounce_matched == 2
+    assert ev.bounce_errors_ft == pytest.approx((1.0, 2.0))
+    assert ev.mean_bounce_error_ft == pytest.approx(1.5)
+    assert ev.median_bounce_error_ft == pytest.approx(1.5)
+    assert ev.max_bounce_error_ft == pytest.approx(2.0)
+
+
+def test_evaluate_match_ball_events_excludes_net_body_hit_gaps_and_unframed_next_shot() -> None:
+    p1 = PlayerId(new_id())
+    p2 = PlayerId(new_id())
+    seg = PlaySegment(0, 250, CameraView.MAIN)
+
+    rally_net = Rally(
+        number=1,
+        start_frame=10,
+        end_frame=40,
+        entries=(
+            Shot(
+                hitter_id=observed(p2),
+                contact_frame=observed(20),
+                landing=observed(CourtPoint(0.0, 0.0)),
+                error=Error(kind=observed(ErrorKind.NET)),
+            ),
+        ),
+    )
+    rally_gap_and_body_hit = Rally(
+        number=2,
+        start_frame=50,
+        end_frame=90,
+        entries=(
+            Shot(
+                hitter_id=observed(p1),
+                contact_frame=observed(55),
+                landing=observed(CourtPoint(1.0, 10.0)),
+            ),
+            ObservationGap(Parity.ODD),
+            Shot(
+                hitter_id=observed(p2),
+                contact_frame=observed(80),
+                landing=observed(CourtPoint(2.0, -12.0)),
+                error=Error(kind=observed(ErrorKind.BODY_HIT)),
+            ),
+        ),
+    )
+    rally_unframed_next = Rally(
+        number=3,
+        start_frame=100,
+        end_frame=160,
+        entries=(
+            Shot(
+                hitter_id=observed(p1),
+                contact_frame=observed(110),
+                landing=observed(CourtPoint(0.0, 12.0)),
+            ),
+            Shot(
+                hitter_id=observed(p2),
+                contact_frame=UNKNOWN,
+                contact_kind=observed(ContactKind.BOUNCE),
+            ),
+            Shot(
+                hitter_id=observed(p1),
+                contact_frame=observed(150),
+                contact_kind=observed(ContactKind.BOUNCE),
+            ),
+        ),
+    )
+
+    ev = evaluate_match_ball_events(
+        (Game(number=1, rallies=(rally_net, rally_gap_and_body_hit, rally_unframed_next)),),
+        (seg,),
+        (
+            ContactEvent(26, 0.9, ImagePoint(0.5, 0.5), p2, 0.9),
+            ContactEvent(55, 0.9, ImagePoint(0.5, 0.5), p1, 0.9),
+            BounceEvent(135, 0.9, ImagePoint(0.5, 0.5), CourtPoint(0.0, 12.0)),
+        ),
+        tolerance_frames=CONTACT_EVAL_TOLERANCE_FRAMES,
+    )
+
+    assert ev.rallies_evaluated == 3
+    assert ev.gt_contacts == 5
+    assert ev.pred_contacts == 2
+    assert ev.matched_contacts == 1
+    assert ev.hitter_eligible == 1
+    assert ev.hitter_agreed == 1
+    assert ev.bounce_eligible == 0
+    assert ev.bounce_matched == 0
+
+
+def test_evaluate_match_ball_events_optimal_matching_merge_and_format() -> None:
+    opt_rally = Rally(
+        number=1,
+        start_frame=0,
+        end_frame=30,
+        entries=(Shot(contact_frame=observed(10)), Shot(contact_frame=observed(15))),
+    )
+    opt_ev = evaluate_match_ball_events(
+        (Game(number=1, rallies=(opt_rally,)),),
+        (PlaySegment(0, 30, CameraView.MAIN),),
+        (
+            ContactEvent(5, 0.9, ImagePoint(0.5, 0.5), None, 0.0),
+            ContactEvent(10, 0.9, ImagePoint(0.5, 0.5), None, 0.0),
+        ),
+        tolerance_frames=5,
+    )
+    assert opt_ev.matched_contacts == 2
+    assert opt_ev.mean_contact_error_frames == pytest.approx(5.0)
+
+    other_ev = BallEventsEvaluation(
+        tolerance_frames=5,
+        matches_evaluated=1,
+        rallies_evaluated=1,
+        gt_contacts=2,
+        pred_contacts=2,
+        matched_contacts=2,
+        mean_contact_error_frames=1.5,
+        hitter_eligible=2,
+        hitter_agreed=1,
+        bounce_eligible=2,
+        bounce_matched=2,
+        bounce_errors_ft=(1.0, 2.0),
+    )
+
+    merged = merge_evaluations(
+        (other_ev, opt_ev),
+        tolerance_frames=CONTACT_EVAL_TOLERANCE_FRAMES,
+    )
+    assert merged.matches_evaluated == 2
+    assert merged.matched_contacts == 4
+    assert merged.mean_contact_error_frames == pytest.approx((3.0 + 10.0) / 4.0)
+
+    with pytest.raises(ValueError, match="tolerance"):
+        merge_evaluations((other_ev,), tolerance_frames=3)
+
+    report = format_evaluation(merged, refused_gold_set=1)
+    assert "±5 frames" in report
+    assert "refused Gold Set: 1" in report
+    assert "recall" in report and "precision" in report
+    assert "Hitter agreement" in report
+    assert "1.50 ft" in report
+
+    empty = BallEventsEvaluation(
+        tolerance_frames=5,
+        matches_evaluated=0,
+        rallies_evaluated=0,
+        gt_contacts=0,
+        pred_contacts=0,
+        matched_contacts=0,
+        mean_contact_error_frames=None,
+        hitter_eligible=0,
+        hitter_agreed=0,
+        bounce_eligible=0,
+        bounce_matched=0,
+        bounce_errors_ft=(),
+    )
+    assert empty.contact_recall is None
+    assert empty.contact_precision is None
+    assert empty.hitter_agreement is None
+    assert empty.mean_bounce_error_ft is None
+    assert empty.median_bounce_error_ft is None
+    assert empty.max_bounce_error_ft is None
+    assert "n/a" in format_evaluation(empty)
+
+
+class _ScriptedBallBackend:
+    device = DeviceKind.CPU
+
+    def __init__(self, by_frame: dict[int, BallPoint | None]) -> None:
+        self._by_frame = by_frame
+        self.calls = 0
+
+    def load(self) -> None:
+        pass
+
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        self.calls += 1
+        return [[self._by_frame.get(_frame_number(frame)) for frame in win] for win in windows]
+
+
+def _wait_for_ball_events(client: TestClient, url: str) -> dict[str, Any]:
+    deadline = time.monotonic() + 10.0
+    while True:
+        resp = client.get(url)
+        assert resp.status_code == 200
+        body = resp.json()
+        if body["player_solve"] != "solving" or time.monotonic() > deadline:
+            return body
+        time.sleep(0.01)
+
+
+def test_http_get_ball_tracking_events_empty_untracked_and_populated_when_tracked(
+    tmp_path: Path,
+) -> None:
+    db, match_id, roster, conv = _setup_api_match(tmp_path)
+    _write_numbered_video(conv, 0, 59)
+    seg = PlaySegment(0, 50, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(match_id, (seg,))
+        log.replace_calibrations(match_id, CameraView.MAIN, (cal,))
+        log.set_match_video_sha256(match_id, video_sha256(conv))
+
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+
+    a1 = roster.team_a_players[0].id
+    b1 = roster.team_b_players[0].id
+    near_det = _det_at_court(h, -3.0, -10.0, emb=_unit_emb(0), box_w=0.08, box_h=0.22)
+    far_det = _det_at_court(h, 3.0, 12.0, emb=_unit_emb(1), box_w=0.05, box_h=0.14)
+    player_backend = _FakeVisionBackend([(near_det, far_det)], device=DeviceKind.CPU)
+
+    near_hit_x = 0.5 * (near_det.x1 + near_det.x2)
+    near_hit_y = 0.5 * (near_det.y1 + near_det.y2)
+    bounce_img = h.to_image(CourtPoint(1.5, 10.0))
+    assert bounce_img is not None
+    bounce_x = bounce_img.x
+    bounce_y = bounce_img.y
+
+    script: dict[int, BallPoint | None] = {}
+    for f in range(51):
+        if f <= 10:
+            t = 10 - f
+            x = max(0.02, near_hit_x - 0.015 * t)
+            y = near_hit_y
+        elif f <= 34:
+            u = (f - 10) / 24.0
+            x = near_hit_x + u * (bounce_x - near_hit_x)
+            y = (1.0 - u) * near_hit_y + u * bounce_y - 0.22 * math.sin(math.pi * u)
+        else:
+            t = f - 34
+            x = min(0.98, bounce_x + 0.004 * t)
+            y = max(0.02, bounce_y - 0.018 * t)
+        script[f] = BallPoint(x, y, 0.92)
+    ball_backend = _ScriptedBallBackend(script)
+
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: player_backend,
+        ball_backend_factory=lambda _pref: ball_backend,
+    )
+
+    schema = app.openapi()
+    op = schema["paths"]["/api/matches/{match_id}/ball-tracking/events"]["get"]
+    assert op["operationId"] == "getBallTrackingEvents"
+
+    events_url = f"/api/matches/{match_id}/ball-tracking/events"
+    track_url = f"/api/matches/{match_id}/player-tracking/track"
+    anchors_url = f"/api/matches/{match_id}/player-anchors"
+    ends_url = f"/api/matches/{match_id}/team-ends"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        assert client.get(f"/api/matches/{uuid4()}/ball-tracking/events").status_code == 404
+
+        empty = client.get(events_url)
+        assert empty.status_code == 200
+        assert empty.json() == {"events": [], "player_solve": "idle"}
+        assert not default_player_cache_dir(db).exists()
+
+        anchor_payload = [
+            {
+                "frame": 0,
+                "player_id": str(a1),
+                "kind": "identity",
+                "image_x": near_hit_x,
+                "image_y": near_hit_y,
+            },
+            {
+                "frame": 0,
+                "player_id": str(b1),
+                "kind": "identity",
+                "image_x": 0.5 * (far_det.x1 + far_det.x2),
+                "image_y": 0.5 * (far_det.y1 + far_det.y2),
+            },
+        ]
+        assert client.put(anchors_url, json=anchor_payload).status_code == 200
+        assert (
+            client.put(
+                ends_url,
+                json=[{"effective_from_frame": 0, "near_team_id": str(roster.team_a_id)}],
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(track_url, json={"task_kind": "player_layer1", "wait": True}).status_code
+            == 200
+        )
+        assert client.post(track_url, json={"task_kind": "ball", "wait": True}).status_code == 200
+        ball_calls_after_l1 = ball_backend.calls
+
+        body = _wait_for_ball_events(client, events_url)
+        assert body["player_solve"] == "idle"
+        events = body["events"]
+        contacts = [e for e in events if e["kind"] == "contact"]
+        bounces = [e for e in events if e["kind"] == "bounce"]
+        crossings = [e for e in events if e["kind"] == "net_crossing"]
+
+        assert len(contacts) >= 1
+        contact_10 = next(c for c in contacts if abs(c["frame"] - 10) <= 1)
+        assert contact_10["hitter_id"] == str(a1)
+        assert contact_10["hitter_confidence"] > 0.5
+
+        assert len(bounces) >= 1
+        bounce_34 = next(b for b in bounces if abs(b["frame"] - 34) <= 1)
+        assert bounce_34["court_x"] == pytest.approx(1.5, abs=0.8)
+        assert bounce_34["court_y"] == pytest.approx(10.0, abs=0.8)
+
+        assert len(crossings) == 1
+        assert crossings[0]["direction"] == "near_to_far"
+
+        ev_files_before = list(default_ball_cache_dir(db).glob("ball_events_*.json"))
+        l2_files_before = list(default_ball_cache_dir(db).glob("ball_l2_*.npz"))
+        assert len(ev_files_before) == 1
+        assert len(l2_files_before) == 1
+
+        a2 = roster.team_a_players[1].id
+        anchor_payload[0]["player_id"] = str(a2)
+        assert client.put(anchors_url, json=anchor_payload).status_code == 200
+
+        body2 = _wait_for_ball_events(client, events_url)
+        assert body2["player_solve"] == "idle"
+        contact2 = next(
+            e for e in body2["events"] if e["kind"] == "contact" and abs(e["frame"] - 10) <= 1
+        )
+        assert contact2["hitter_id"] == str(a2)
+        assert ball_backend.calls == ball_calls_after_l1
+        assert len(list(default_ball_cache_dir(db).glob("ball_l2_*.npz"))) == 1
+        assert len(list(default_ball_cache_dir(db).glob("ball_events_*.json"))) == 2
+
+
+def test_event_model_invariants_and_net_crossing_separation() -> None:
+    p1 = PlayerId(new_id())
+    with pytest.raises(ValueError, match="hitter_confidence"):
+        ContactEvent(5, 0.9, ImagePoint(0.5, 0.5), None, 0.2)
+    with pytest.raises(ValueError, match="frame"):
+        ContactEvent(-1, 0.9, ImagePoint(0.5, 0.5), p1, 0.9)
+    with pytest.raises(ValueError, match="confidence"):
+        BounceEvent(5, 1.2, ImagePoint(0.5, 0.5), CourtPoint(0.0, 0.0))
+    with pytest.raises(ValueError, match="finite"):
+        BounceEvent(5, 0.9, ImagePoint(0.5, 0.5), CourtPoint(math.nan, 0.0))
+    with pytest.raises(ValueError, match="outside segment"):
+        SolvedBallEvents(10, 20, (ContactEvent(25, 0.9, ImagePoint(0.5, 0.5), None, 0.0),))
+
+    rapid_ys = [-1.0, 1.0, -1.0]
+    res_rapid = detect_ball_events(
+        _solved_segment(
+            0,
+            [(0.5, 0.5)] * len(rapid_ys),
+            court_points=[CourtPoint(0.0, y) for y in rapid_ys],
+        )
+    )
+    rapid_crossings = [e for e in res_rapid.events if isinstance(e, NetCrossingEvent)]
+    assert len(rapid_crossings) == 1
+
+
+def test_ball_tracking_service_events_lru_caches_when_idle_and_skips_when_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "d" * 64
+    ball_cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    motion_cache = CameraMotionCache(tmp_path / "camera_motion")
+    seg_a = PlaySegment(0, 16, CameraView.MAIN)
+    seg_b = PlaySegment(20, 36, CameraView.MAIN)
+    seg_c = PlaySegment(40, 56, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+
+    for seg in (seg_a, seg_b, seg_c):
+        pts = tuple(BallPoint(0.2 + 0.02 * i, 0.5, 0.9) for i in range(17))
+        raw = SegmentBall(seg.start_frame, seg.end_frame, "fake-ball", pts, DeviceKind.CPU)
+        ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw))
+
+    service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=2)
+    loads: list[PlaySegment] = []
+    real_load = ball_cache.load_or_detect_events
+
+    def spy_load(
+        video_sha256: str,
+        segment: PlaySegment,
+        calibrations: Sequence[Calibration],
+        camera_motion: Any,
+        landmark_frame_to_ref: Any = None,
+        **kwargs: Any,
+    ) -> SolvedBallEvents | None:
+        loads.append(segment)
+        return real_load(
+            video_sha256,
+            segment,
+            calibrations,
+            camera_motion,
+            landmark_frame_to_ref,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(ball_cache, "load_or_detect_events", spy_load)
+
+    service.events(None, sha, (seg_a, seg_b), (cal,), player_solve=Layer2SolveState.IDLE)
+    assert loads == [seg_a, seg_b]
+
+    service.events(None, sha, (seg_a, seg_b), (cal,), player_solve=Layer2SolveState.IDLE)
+    assert loads == [seg_a, seg_b]
+
+    service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
+    service.events(None, sha, (seg_c,), (cal,), player_solve=Layer2SolveState.IDLE)
+    assert loads == [seg_a, seg_b, seg_c]
+
+    service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
+    assert loads == [seg_a, seg_b, seg_c]
+    service.events(None, sha, (seg_b,), (cal,), player_solve=Layer2SolveState.IDLE)
+    assert loads == [seg_a, seg_b, seg_c, seg_b]
+
+    loads_before = len(loads)
+    out_err = service.events(
+        None,
+        sha,
+        (seg_a,),
+        (cal,),
+        player_tracking=_StaticPlayerLookup(),
+        player_layer2_key=None,
+        player_solve=Layer2SolveState.ERROR,
+    )
+    assert out_err.player_solve is Layer2SolveState.ERROR
+    assert len(loads) == loads_before
+
+    uncached_service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=0)
+    loads_uncached_before = len(loads)
+    uncached_service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
+    uncached_service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
+    assert len(loads) == loads_uncached_before + 2
+
+
+def test_latest_layer2_masks_key_during_solving_and_error_and_skips_untracked_players(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match_id, roster, conv = _setup_api_match(tmp_path)
+    seg = PlaySegment(0, 20, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    sha = video_sha256(conv)
+    motion_cache = CameraMotionCache(tmp_path / "camera_motion")
+    player_service = PlayerTrackingService(
+        default_player_cache_dir(db),
+        motion_cache,
+        ball_cache_dir=default_ball_cache_dir(db),
+    )
+
+    try:
+        tracking_empty, key_empty, solve_empty = player_service.latest_layer2(
+            match_id, conv, sha, roster, (seg,), (cal,), (), ()
+        )
+        assert tracking_empty is None
+        assert key_empty is None
+        assert solve_empty is Layer2SolveState.IDLE
+
+        a1 = roster.team_a_players[0].id
+        anchor = PlayerAnchor(
+            frame=0, player_id=a1, kind=AnchorKind.POSITION, image_x=0.5, image_y=0.6
+        )
+
+        started = threading.Event()
+        release = threading.Event()
+        real_solve = annotate_layer2.solve_and_encode
+
+        def gated_solve(cache: Any, inputs: Any, **_kwargs: Any) -> Any:
+            started.set()
+            assert release.wait(timeout=5.0)
+            return real_solve(cache, inputs)
+
+        monkeypatch.setattr(annotate_layer2, "solve_in_child_process", gated_solve)
+        tracking_s, key_s, solve_s = player_service.latest_layer2(
+            match_id, conv, sha, roster, (seg,), (cal,), (anchor,), ()
+        )
+        assert started.wait(timeout=5.0)
+        assert tracking_s is None
+        assert key_s is None
+        assert solve_s is Layer2SolveState.SOLVING
+
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while True:
+            tracking_done, key_done, solve_done = player_service.latest_layer2(
+                match_id, conv, sha, roster, (seg,), (cal,), (anchor,), ()
+            )
+            if solve_done is Layer2SolveState.IDLE or time.monotonic() > deadline:
+                break
+            time.sleep(0.01)
+        assert solve_done is Layer2SolveState.IDLE
+        assert tracking_done is not None
+        assert key_done is not None
+
+        def failing_solve(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(annotate_layer2, "solve_in_child_process", failing_solve)
+        anchor2 = PlayerAnchor(
+            frame=4, player_id=a1, kind=AnchorKind.POSITION, image_x=0.52, image_y=0.62
+        )
+        player_service.latest_layer2(match_id, conv, sha, roster, (seg,), (cal,), (anchor2,), ())
+        deadline = time.monotonic() + 5.0
+        while True:
+            _tracking_err, key_err, solve_err = player_service.latest_layer2(
+                match_id, conv, sha, roster, (seg,), (cal,), (anchor2,), ()
+            )
+            if solve_err is Layer2SolveState.ERROR or time.monotonic() > deadline:
+                break
+            time.sleep(0.01)
+        assert solve_err is Layer2SolveState.ERROR
+        assert key_err is None
+    finally:
+        player_service.close()
+
+
+def test_http_get_ball_tracking_events_returns_solving_without_caching_while_player_solve_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match_id, roster, conv = _setup_api_match(tmp_path)
+    _write_numbered_video(conv, 0, 39)
+    seg = PlaySegment(0, 30, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    sha = video_sha256(conv)
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(match_id, (seg,))
+        log.replace_calibrations(match_id, CameraView.MAIN, (cal,))
+        log.set_match_video_sha256(match_id, sha)
+
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    bounce_img = h.to_image(CourtPoint(1.0, 10.0))
+    assert bounce_img is not None
+    script: dict[int, BallPoint | None] = {
+        f: BallPoint(
+            bounce_img.x,
+            max(0.05, min(0.95, bounce_img.y - 0.015 * abs(f - 15))),
+            0.9,
+        )
+        for f in range(31)
+    }
+    ball_backend = _ScriptedBallBackend(script)
+    a1 = roster.team_a_players[0].id
+
+    started = threading.Event()
+    release = threading.Event()
+    real_solve = annotate_layer2.solve_and_encode
+
+    def gated_solve(cache: Any, inputs: Any, **_kwargs: Any) -> Any:
+        started.set()
+        assert release.wait(timeout=5.0)
+        return real_solve(cache, inputs)
+
+    monkeypatch.setattr(annotate_layer2, "solve_in_child_process", gated_solve)
+
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static, ball_backend_factory=lambda _pref: ball_backend)
+    events_url = f"/api/matches/{match_id}/ball-tracking/events"
+    track_url = f"/api/matches/{match_id}/player-tracking/track"
+    anchors_url = f"/api/matches/{match_id}/player-anchors"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        assert (
+            client.put(
+                anchors_url,
+                json=[
+                    {
+                        "frame": 0,
+                        "player_id": str(a1),
+                        "kind": "position",
+                        "image_x": 0.1,
+                        "image_y": 0.9,
+                    }
+                ],
+            ).status_code
+            == 200
+        )
+        assert client.post(track_url, json={"task_kind": "ball", "wait": True}).status_code == 200
+
+        first = client.get(events_url)
+        assert first.status_code == 200
+        assert started.wait(timeout=5.0)
+        first_body = first.json()
+        assert first_body["player_solve"] == "solving"
+        assert any(ev["kind"] == "bounce" for ev in first_body["events"])
+        assert list(default_ball_cache_dir(db).glob("ball_events_*.json")) == []
+
+        release.set()
+        final = _wait_for_ball_events(client, events_url)
+        assert final["player_solve"] == "idle"
+        assert any(ev["kind"] == "bounce" for ev in final["events"])
+        assert len(list(default_ball_cache_dir(db).glob("ball_events_*.json"))) == 1

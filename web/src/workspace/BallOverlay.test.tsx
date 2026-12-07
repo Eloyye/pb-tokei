@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { BallTrackingFrameOut } from "../api/client";
+import type { BallTrackingFrameOut, BounceBallEventOut } from "../api/client";
 import { BallOverlay } from "./BallOverlay";
+import { BALL_TRAIL_FRAMES } from "./useBallTracking";
 
 afterEach(() => {
   cleanup();
@@ -193,5 +194,79 @@ describe("BallOverlay", () => {
       [300, 400],
       [800, 850],
     ]);
+  });
+
+  it("renders bounce markers at scaled image coordinates with court labels, fades over BALL_TRAIL_FRAMES, works without currentPoint, and stays read-only", () => {
+    const bounceAtCurrent: BounceBallEventOut = {
+      kind: "bounce",
+      frame: 40,
+      x: 0.25,
+      y: 0.6,
+      confidence: 0.9,
+      court_x: 3.24,
+      court_y: -11.56,
+    };
+    const olderBounce: BounceBallEventOut = {
+      kind: "bounce",
+      frame: 40 - BALL_TRAIL_FRAMES / 2,
+      x: 0.75,
+      y: 0.2,
+      confidence: 0.85,
+      court_x: -4.0,
+      court_y: 9.1,
+    };
+    const oldestBounce: BounceBallEventOut = {
+      kind: "bounce",
+      frame: 40 - BALL_TRAIL_FRAMES,
+      x: 0.5,
+      y: 0.5,
+      confidence: 0.8,
+      court_x: 0,
+      court_y: 12.3,
+    };
+
+    const { container } = render(
+      <BallOverlay
+        videoRef={makeVideoRef({ width: 1000, height: 500 })}
+        frame={40}
+        currentPoint={null}
+        trail={[]}
+        bounces={[oldestBounce, olderBounce, bounceAtCurrent]}
+      />,
+    );
+
+    const layer = container.querySelector<HTMLElement>(".ball-track-layer");
+    expect(layer).not.toBeNull();
+    expect(layer?.querySelectorAll("button")).toHaveLength(0);
+
+    const svg = container.querySelector<SVGSVGElement>("svg.ball-track-svg");
+    expect(svg?.getAttribute("aria-label")).toBe("Ball bounces");
+
+    const markers = [...container.querySelectorAll<SVGGElement>(".ball-bounce-marker")];
+    expect(markers).toHaveLength(3);
+
+    const [oldest, older, current] = markers;
+    expect(current?.dataset.frame).toBe("40");
+    expect(current?.dataset.current).toBe("true");
+    expect(current?.getAttribute("aria-label")).toBe("Bounce at frame 40 (3.2, -11.6 ft)");
+    expect(current?.querySelector("title")?.textContent).toBe("Bounce at frame 40 (3.2, -11.6 ft)");
+    expect(Number(current?.style.opacity)).toBeCloseTo(1);
+    expect(current?.querySelector(".ball-bounce-ring-halo")?.getAttribute("cx")).toBe("250");
+    expect(current?.querySelector(".ball-bounce-ring-halo")?.getAttribute("cy")).toBe("300");
+    expect(current?.querySelector(".ball-bounce-ring-halo")?.getAttribute("r")).toBe("10");
+    expect(current?.querySelector(".ball-bounce-ring")?.getAttribute("r")).toBe("10");
+    expect(current?.querySelector(".ball-bounce-center")?.getAttribute("r")).toBe("2.5");
+
+    expect(older?.dataset.frame).toBe(String(40 - BALL_TRAIL_FRAMES / 2));
+    expect(older?.dataset.current).toBe("false");
+    expect(Number(older?.style.opacity)).toBeCloseTo(0.65);
+    expect(older?.querySelector(".ball-bounce-ring")?.getAttribute("cx")).toBe("750");
+    expect(older?.querySelector(".ball-bounce-ring")?.getAttribute("cy")).toBe("100");
+    expect(older?.querySelector(".ball-bounce-ring")?.getAttribute("r")).toBe("8");
+
+    expect(oldest?.dataset.current).toBe("false");
+    expect(Number(oldest?.style.opacity)).toBeCloseTo(0.3);
+    expect(Number(current?.style.opacity)).toBeGreaterThan(Number(older?.style.opacity));
+    expect(Number(older?.style.opacity)).toBeGreaterThan(Number(oldest?.style.opacity));
   });
 });
