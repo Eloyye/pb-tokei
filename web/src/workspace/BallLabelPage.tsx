@@ -766,7 +766,7 @@ function BallLabeller({
     entry: nextUnlabelled(labelling, c, c.start_frame - 1) ?? c.start_frame,
   }));
   // Suspect Frames come from the playhead clip's review, and from other clips whose proposals are
-  // already cached.
+  // already cached. Accept preview follows the panel's checkbox, so every clip shows it or none.
   const strips = useMemo(() => {
     const picture =
       sourceWidth && sourceHeight ? { width: sourceWidth, height: sourceHeight } : null;
@@ -785,11 +785,7 @@ function BallLabeller({
       labelling.clips.map((c) => {
         const r = reviewOf(c);
         const preview =
-          c === clip
-            ? accepting
-            : showAcceptPreview && r
-              ? acceptPreview(labelling, c, r)
-              : undefined;
+          c === clip ? accepting : previewOn && r ? acceptPreview(labelling, c, r) : undefined;
         return [c.start_frame, frameStates(labelling, c, r?.suspectIndices, preview ?? undefined)];
       }),
     );
@@ -798,7 +794,7 @@ function BallLabeller({
     clip,
     review,
     accepting,
-    showAcceptPreview,
+    previewOn,
     isTest,
     sourceWidth,
     sourceHeight,
