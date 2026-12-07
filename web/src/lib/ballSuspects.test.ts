@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BallProposal } from "../api/client";
-import { suspectFrameIndices } from "./ballSuspects";
+import { suspectFrameIndices, suspectReasons } from "./ballSuspects";
 
 const HD = { width: 1920, height: 1080 };
 const CENTRE = 10;
@@ -24,6 +24,23 @@ describe("suspectFrameIndices", () => {
         HD,
       ),
     ).toEqual(new Set());
+  });
+
+  it("adds frames ball tracking doubts to a path the checks here pass", () => {
+    const proposals = path((t) => 5 * t * t);
+    const tracker = proposals.map((_, i) => (i === 3 || i === 4 ? ["short_track" as const] : []));
+
+    expect(suspectFrameIndices(proposals, HD, tracker)).toEqual(new Set([3, 4]));
+  });
+
+  it("names every reason a frame is suspect", () => {
+    const proposals = path((t) => t * t);
+    proposals[CENTRE] = proposal(960, 555, 0.5);
+    const tracker = proposals.map((_, i) => (i === CENTRE ? ["dropped_by_tracker" as const] : []));
+
+    expect(suspectReasons(proposals, HD, tracker)).toEqual(
+      new Map([[CENTRE, ["low_confidence", "off_path", "dropped_by_tracker"]]]),
+    );
   });
 
   it("flags a lone proposal off the parabolic path", () => {
