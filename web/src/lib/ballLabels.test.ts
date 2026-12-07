@@ -179,6 +179,10 @@ describe("occluded estimate", () => {
       state: "occluded",
       point: { x: 0.6, y: 0.35 },
     });
+
+    const after = bulkAccept(place(withClip(), [[13, 0.7, 0.4]]), CLIP, review);
+    expect(after.labels.get(12)?.source).toBe("bulk_accepted");
+    expect(pointAt(markOccluded(after, 12, DECOY), 12)).toEqual({ x: 0.7, y: 0.4 });
   });
 
   it("keeps a filled frame's point", () => {

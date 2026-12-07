@@ -89,6 +89,11 @@ export function isKeyframe(label: FrameLabel): boolean {
   return label.source === "confirmed" || label.source === "changed";
 }
 
+/** Whether the label's point comes from the operator: a Keyframe's, or filled from Keyframes. */
+export function isOperatorPoint(label: FrameLabel): boolean {
+  return isKeyframe(label) || label.source === "interpolated";
+}
+
 export function clipAt(labelling: Labelling, frame: number): LabelClip | undefined {
   return labelling.clips.find((c) => c.start_frame <= frame && frame <= c.end_frame);
 }
@@ -216,7 +221,7 @@ export function markOccluded(labelling: Labelling, frame: number, model: ModelVi
       : null;
   };
   const point =
-    label && label.source !== "bulk_accepted" ? label.point : (seen(frame - 1) ?? seen(frame + 1));
+    label && isOperatorPoint(label) ? label.point : (seen(frame - 1) ?? seen(frame + 1));
   return withLabel(labelling, frame, keyframe(labelling, frame, "occluded", point, model));
 }
 
