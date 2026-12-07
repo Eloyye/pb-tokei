@@ -93,11 +93,11 @@ describe("labelling a frame", () => {
     expect(placed.labels.get(10)?.source).toBe("changed");
   });
 
-  it("marks occluded with the shown point as the estimate, and absent with no point", () => {
+  it("marks occluded with no point where nothing was seen next door, and absent with no point", () => {
     const occluded = markOccluded(withClip(), 10, SEEN);
     expect(occluded.labels.get(10)).toEqual({
       state: "occluded",
-      point: PROPOSAL.point,
+      point: null,
       source: "changed",
       mark: null,
     });
@@ -121,6 +121,47 @@ describe("labelling a frame", () => {
     const cleared = clearLabel(accept(labelling, 10, SEEN), 10);
     expect(cleared.labels.size).toBe(0);
     expect(clearLabel(cleared, 10)).toBe(cleared);
+  });
+});
+
+describe("occluded estimate", () => {
+  const DECOY: ModelView = {
+    consulted: true,
+    proposal: { point: { x: 0.9, y: 0.1 }, confidence: 0.5 },
+  };
+
+  it("takes a visible Keyframe's point from the frame before or after, not the proposal", () => {
+    const before = place(withClip(LONG), [[5, 0.6, 0.35]]);
+    expect(pointAt(markOccluded(before, 6, DECOY), 6)).toEqual({ x: 0.6, y: 0.35 });
+    const after = place(withClip(LONG), [[7, 0.7, 0.4]]);
+    expect(pointAt(markOccluded(after, 6, DECOY), 6)).toEqual({ x: 0.7, y: 0.4 });
+  });
+
+  it("leaves no point beyond the next frame or next to an occluded Keyframe", () => {
+    // O moves on, so a run of O presses must not carry one point through the occlusion.
+    let labelling = place(withClip(LONG), [[5, 0.6, 0.35]]);
+    labelling = markOccluded(labelling, 6, DECOY);
+    labelling = markOccluded(labelling, 7, DECOY);
+    expect(pointAt(labelling, 6)).toEqual({ x: 0.6, y: 0.35 });
+    expect(pointAt(labelling, 7)).toBeNull();
+    expect(pointAt(markOccluded(withClip(LONG), 20, DECOY), 20)).toBeNull();
+  });
+
+  it("ignores absent and bulk-accepted neighbours, and the next clip's Keyframes", () => {
+    const absent = markAbsent(withClip(LONG), 5, NOTHING);
+    expect(pointAt(markOccluded(absent, 6, DECOY), 6)).toBeNull();
+
+    const review = { proposals: [PROPOSAL, null, null, null], suspectIndices: new Set<number>() };
+    const accepted = bulkAccept(withClip(), CLIP, review);
+    expect(accepted.labels.get(10)?.source).toBe("bulk_accepted");
+    expect(pointAt(markOccluded(accepted, 11, DECOY), 11)).toBeNull();
+
+    const touching = addClip(place(withClip(), [[13, 0.4, 0.4]]), {
+      start_frame: 14,
+      end_frame: 20,
+    });
+    if (typeof touching === "string") throw new Error(touching);
+    expect(pointAt(markOccluded(touching, 14, DECOY), 14)).toBeNull();
   });
 });
 
