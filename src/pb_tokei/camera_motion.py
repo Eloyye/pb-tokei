@@ -6,6 +6,11 @@ lines up near its `reference_frame`. This module tracks how each frame in a Play
 relative to its Calibration's `reference_frame` by chaining ORB + RANSAC homographies across
 keyframes and registering each frame against the visible white court lines.
 
+The Main View camera stays put with the same lens all Match, so it is tracked differently
+(`_track_fixed_span_open`, ADR 0026): each frame is matched by features straight to the reference
+frame, and the clicked fit stands there. One Calibration then carries across every Main View
+Play Segment.
+
 Registration searches jointly (`_register_to_court_lines`): several ridge candidates per line
 sample, straight-line hypotheses per court line, and homographies from two lines across the court
 and two along it scored on all eight, so a logo edge or lettering beside a line cannot capture
@@ -45,7 +50,7 @@ from pb_tokei.rally_log import Calibration, CameraView, Landmark, PlaySegment
 if TYPE_CHECKING:
     from pb_tokei.calibration import Homography, Matrix
 
-METHOD_VERSION = 3
+METHOD_VERSION = 4
 """Bump whenever the tracking algorithm changes so cached Camera Motion rebuilds everywhere."""
 
 DEFAULT_CACHE_DIR_NAME = ".pb-tokei-cache"
@@ -213,10 +218,12 @@ class SpanMotion:
     of that frame, undistorted by `lens` when there is one, to normalised image coordinates of
     `calibration_reference_frame` as the Calibration's Landmark fit sees them: composed with the
     fit (`Homography.compose(..., lens=lens)`), it gives the frame's court mapping. The reference
-    frame itself maps to the identity only when its court-line registration failed and the
-    clicked fit stands; otherwise its matrix corrects the clicks onto the painted lines (ADR 0010).
+    frame itself maps to the identity when the clicked fit stands: always in the Main View
+    (ADR 0026), and elsewhere when its court-line registration failed; otherwise its matrix
+    corrects the clicks onto the painted lines (ADR 0010).
     When `mapped[i]` is False, the frame could not be registered and has no court mapping.
-    `line_error_ft[i]` is the median court-line residual of the frame's registration.
+    `line_error_ft[i]` is the median court-line residual of the frame's registration, or NaN where
+    no lines were registered (the Main View).
 
     `lens` is the span's lens, estimated on the reference frame (ADR 0011), or None when it was
     not estimated (the reference frame did not register) or is negligible.
@@ -1132,6 +1139,9 @@ def track_span(
 ) -> SpanMotion:
     """Tracks Camera Motion across every frame of `span` from `video_path`.
 
+    The Main View is a fixed camera, matched by features straight to the reference frame
+    (`_track_fixed_span_open`). Other views pan and zoom:
+
     1. Reads keyframes spaced by `keyframe_stride` (plus span endpoints and `reference_frame`),
        masks static broadcast overlays (scorebug) when the camera moves, and chains ORB +
        USAC_MAGSAC homographies outward from `reference_frame`, refining each keyframe against
@@ -1148,6 +1158,10 @@ def track_span(
         raise CameraMotionError(f"Could not open video: {video_path}")
 
     try:
+        if span.camera_view is CameraView.MAIN:
+            return _track_fixed_span_open(
+                cap, span, keyframe_stride=keyframe_stride, cancel=cancel, on_progress=on_progress
+            )
         return _track_span_open(
             cap,
             span,
@@ -1416,6 +1430,104 @@ def _track_span_open(
     return _build_span_motion(
         span, mapped, matrices, line_error_ft, lens=lens.lens if lens.k1 != 0.0 else None
     )
+
+
+def _track_fixed_span_open(
+    cap: cv2.VideoCapture,
+    span: CalibrationSpan,
+    *,
+    keyframe_stride: int,
+    cancel: threading.Event | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> SpanMotion:
+    """Tracks a fixed camera, the Main View, by matching frames straight to the reference frame.
+
+    The Main View keeps its position and lens all Match, so its reference frame shares hundreds of
+    static features (stands, banners, court paint) with every Main View frame, in any Play
+    Segment. A direct match cannot drift, and it needs no court-line registration, which locks
+    onto the net tape and the back wall in this view (ADR 0026). The clicked fit stands on the
+    reference frame, so its matrix is the identity.
+
+    Keyframes are matched; frames between two mapped keyframes are interpolated, and frames
+    beside an unmapped keyframe are matched one by one, so a cut is found to the frame.
+    """
+    grid = _work_scale(cap)
+    if grid is None:
+        raise CameraMotionError("Video has invalid frame dimensions")
+    start_f, end_f = span.start_frame, span.end_frame
+    ref_f = span.calibration.reference_frame
+    n_frames = span.frame_count
+    mapped = np.zeros(n_frames, dtype=bool)
+    matrices = np.broadcast_to(np.eye(3, dtype=np.float64), (n_frames, 3, 3)).copy()
+    line_error_ft = np.full(n_frames, np.nan, dtype=np.float32)
+
+    def finish() -> SpanMotion:
+        if on_progress is not None:
+            on_progress(n_frames, n_frames)
+        return _build_span_motion(span, mapped, matrices, line_error_ft)
+
+    ref_gray = _read_gray_frame(cap, ref_f, grid)
+    if ref_gray is None:
+        return finish()
+    detector: Any = cv2.ORB.create(_ORB_FEATURES)
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+    ref_feats = detector.detectAndCompute(ref_gray, None)
+
+    def match(gray: np.ndarray) -> Matrix | None:
+        feats = detector.detectAndCompute(gray, None)
+        h, inliers, spread_ok = _match_features(feats, ref_feats, matcher, grid.sw, grid.sh)
+        if not _accepts_reloc(h, inliers, spread_ok, grid.sw, grid.sh):
+            return None
+        f2r = _work_homography_to_norm(h, grid.s_norm_to_w, grid.s_w_to_norm)
+        return None if f2r is None else _normalise_h(f2r)
+
+    def store(frame: int, matrix: Matrix) -> None:
+        mapped[frame - start_f] = True
+        matrices[frame - start_f] = matrix
+
+    pending: list[tuple[int, np.ndarray]] = []
+
+    def fill_gap(k0: int, m0: Matrix | None, k1: int, m1: Matrix | None) -> None:
+        """Maps the `pending` frames between keyframes `k0` and `k1`, given their matrices."""
+        if m0 is not None and m1 is not None:
+            # Both mapped: interpolate. A cut shorter than the stride is missed (ADR 0026).
+            for pf, _gray in pending:
+                alpha = (pf - k0) / (k1 - k0)
+                store(pf, (1.0 - alpha) * m0 + alpha * m1)
+        elif m0 is not None or m1 is not None:
+            # A cut lies between them: match each frame to find it.
+            for pf, pgray in pending:
+                pm = match(pgray)
+                if pm is not None:
+                    store(pf, pm)
+        # Neither mapped: the frames stay unmapped.
+        pending.clear()
+
+    stride = max(1, keyframe_stride)
+    prev_f, prev_matrix = start_f, None
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+    for f in range(start_f, end_f + 1):
+        if (f - start_f) % 30 == 0:
+            if on_progress is not None and f > start_f:
+                on_progress(f - start_f, n_frames)
+            _check_cancelled(cancel)
+        if not cap.grab():
+            break
+        ok, bgr = cap.retrieve()
+        if not ok or bgr is None:
+            continue  # An undecodable frame stays unmapped.
+        gray = cv2.cvtColor(_resize_work(bgr, grid.sw, grid.sh), cv2.COLOR_BGR2GRAY)
+        if (f - start_f) % stride != 0 and f not in (end_f, ref_f):
+            pending.append((f, gray))
+            continue
+        matrix = np.eye(3, dtype=np.float64) if f == ref_f else match(gray)
+        if matrix is not None:
+            store(f, matrix)
+        fill_gap(prev_f, prev_matrix, f, matrix)
+        prev_f, prev_matrix = f, matrix
+    # The video ended before the span's last keyframe: treat the rest as beside a cut.
+    fill_gap(prev_f, prev_matrix, end_f + 1, None)
+    return finish()
 
 
 def _register_frame(

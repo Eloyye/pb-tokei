@@ -51,11 +51,15 @@ _COURT_LINE_SEGMENTS = [
 ]
 
 
-def _make_court_world_canvas(*, kitchen_logo: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def _make_court_world_canvas(
+    *, kitchen_logo: bool = False, lookalikes: bool = False
+) -> tuple[np.ndarray, np.ndarray]:
     """Renders a top-down pickleball court + textured surround canvas and court->canvas matrix.
 
     With `kitchen_logo`, a white sponsor logo is painted in the far kitchen: lettering, and a
-    straight white edge running 1 ft short of the far kitchen line, parallel to it.
+    straight white edge running 1 ft short of the far kitchen line, parallel to it. With
+    `lookalikes`, white lines run across the court where the Main View sees the net tape (1.5 ft
+    short of the far kitchen line) and the foot of the back wall (3 ft behind the far baseline).
     """
     # Canvas covers x in [-26, 26], y in [-38, 38] at 18 px/ft.
     ppm = 18.0
@@ -85,6 +89,10 @@ def _make_court_world_canvas(*, kitchen_logo: bool = False) -> tuple[np.ndarray,
     # Paint crisp white court lines (~3 px wide in world canvas).
     for (x1, y1), (x2, y2) in _COURT_LINE_SEGMENTS:
         cv2.line(canvas, to_px(x1, y1), to_px(x2, y2), (245, 245, 245), 4, cv2.LINE_AA)
+
+    if lookalikes:
+        for y in (5.5, 25.0):
+            cv2.line(canvas, to_px(-12, y), to_px(12, y), (245, 245, 245), 4, cv2.LINE_AA)
 
     if kitchen_logo:
         cv2.rectangle(canvas, to_px(-7.0, 5.6), to_px(7.0, 6.0), (245, 245, 245), -1)
@@ -156,14 +164,17 @@ def write_synthetic_video(
     cameras: Sequence[Camera | None],
     *,
     kitchen_logo: bool = False,
+    lookalikes: bool = False,
     lens_k1: float = 0.0,
 ) -> None:
     """Writes an MP4 where each entry is a `Camera` frame or `None` (a hard-cut replay frame).
 
-    `kitchen_logo` paints a sponsor logo in the far kitchen (`_make_court_world_canvas`);
+    `kitchen_logo` and `lookalikes` paint distractors (`_make_court_world_canvas`);
     `lens_k1` bends camera frames through radial lens distortion (`_lens_distort_frame`).
     """
-    canvas, court_to_canvas = _make_court_world_canvas(kitchen_logo=kitchen_logo)
+    canvas, court_to_canvas = _make_court_world_canvas(
+        kitchen_logo=kitchen_logo, lookalikes=lookalikes
+    )
     fourcc = cv2.VideoWriter.fourcc(*"mp4v")
     writer = cv2.VideoWriter(str(path), fourcc, 60.0, (SYN_W, SYN_H))
     assert writer.isOpened(), "Failed to open OpenCV VideoWriter"
@@ -371,17 +382,22 @@ def test_tracks_panning_and_zooming_camera_within_half_a_foot_and_flags_cuts(
     assert span_motion.unmapped_ranges() == [FrameRange(25, 31, CameraView.SIDELINE)]
 
 
+@pytest.mark.parametrize("view", [CameraView.SIDELINE, CameraView.MAIN])
 def test_track_span_reports_monotonic_progress_and_aborts_on_cancel(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: CameraView
 ) -> None:
-    cameras: list[Camera | None] = [_panning_camera((f - 5) / 25.0) for f in range(20)]
+    # 40 frames, so the Main View reports progress mid-span too (every 30 frames).
+    cameras: list[Camera | None] = [
+        _panning_camera((f - 5) / 50.0) if view is CameraView.SIDELINE else _main_view_camera(0.0)
+        for f in range(40)
+    ]
     video = tmp_path / "progress.mp4"
     write_synthetic_video(video, cameras)
 
     ref_cam = cameras[5]
     assert ref_cam is not None
-    cal = Calibration(CameraView.SIDELINE, 0, 5, ref_cam.placed(5))
-    seg = PlaySegment(0, 19, CameraView.SIDELINE)
+    cal = Calibration(view, 0, 5, ref_cam.placed(5))
+    seg = PlaySegment(0, 39, view)
     base = assess(cal).homography
     assert base is not None
     span = calibration_spans([seg], [cal])[0]
@@ -531,6 +547,72 @@ def test_tracks_segment_whose_reference_frame_is_in_an_earlier_segment(tmp_path:
     cam_end = cameras[24]
     assert h_end is not None and cam_end is not None
     assert_near(h_end.to_court(cam_end.image(0.0, 7.0)), CourtPoint(0.0, 7.0), ERROR_WARNING_FT)
+
+
+def _main_view_camera(drift: float) -> Camera:
+    """The fixed Main View camera, high behind the near baseline, drifting slightly by `drift`."""
+    return Camera(
+        position=(0.0, -50.0, 25.0), target=(0.4 * drift, -3.0 + 0.3 * drift, 0.0), fov=50
+    )
+
+
+def test_main_view_carries_one_calibration_across_play_segments_and_flags_cuts(
+    tmp_path: Path,
+) -> None:
+    # Two Main View Play Segments, 0..19 and 30..49, with a replay on 20..33 whose tail opens the
+    # second Play Segment, and a cut that Play Segment runs into at 45..49. One Calibration,
+    # clicked on frame 5, covers both. The net tape and back wall lookalikes once pulled the far
+    # lines off the paint by over 2 ft.
+    cameras: list[Camera | None] = [
+        None if 20 <= f <= 33 or f >= 45 else _main_view_camera(f / 49.0) for f in range(50)
+    ]
+    video = tmp_path / "main_view.mp4"
+    write_synthetic_video(video, cameras, lookalikes=True)
+
+    ref_cam = cameras[5]
+    assert ref_cam is not None
+    cal = Calibration(CameraView.MAIN, 0, 5, ref_cam.placed(5))
+    segments = [PlaySegment(0, 19, CameraView.MAIN), PlaySegment(30, 49, CameraView.MAIN)]
+    base = assess(cal).homography
+    assert base is not None
+    motion = CameraMotion(
+        [
+            track_span(video, span, base, keyframe_stride=4)
+            for span in calibration_spans(segments, [cal])
+        ]
+    )
+    mapping = CourtMapping(segments, [cal], camera_motion=motion)
+
+    for f in [*range(20), *range(34, 45)]:
+        cam = cameras[f]
+        assert cam is not None
+        h = mapping.at(f)
+        assert h is not None, f"Expected frame {f} to be mapped"
+        for landmark in Landmark:
+            p = landmark.court_point
+            assert_near(h.to_court(cam.image(p.x, p.y)), p, 0.25)
+    assert motion.unmapped_ranges() == [
+        FrameRange(30, 33, CameraView.MAIN),
+        FrameRange(45, 49, CameraView.MAIN),
+    ]
+    # The Main View registers no court lines and keeps the clicked fit's lens-free mapping.
+    assert all(span.lens is None for span in motion.spans)
+    assert all(span.error_ft_at(f) is None for span in motion.spans for f in (5, 10, 40))
+
+
+def test_main_view_maps_nothing_when_the_reference_frame_is_unreadable(tmp_path: Path) -> None:
+    cameras: list[Camera | None] = [_main_view_camera(0.0)] * 12
+    video = tmp_path / "short.mp4"
+    write_synthetic_video(video, cameras)
+
+    cal = Calibration(CameraView.MAIN, 0, 500, MAIN.placed(500))
+    base = assess(cal).homography
+    assert base is not None
+    span = calibration_spans([PlaySegment(0, 11, CameraView.MAIN)], [cal])[0]
+
+    motion = track_span(video, span, base, keyframe_stride=4)
+
+    assert motion.unmapped_ranges() == [FrameRange(0, 11, CameraView.MAIN)]
 
 
 def test_far_kitchen_line_stays_on_paint_beside_a_kitchen_logo_clicked_by_mistake(
