@@ -97,7 +97,7 @@ describe("labelling a frame", () => {
     const occluded = markOccluded(withClip(), 10, SEEN);
     expect(occluded.labels.get(10)).toEqual({
       state: "occluded",
-      point: PROPOSAL.point,
+      point: null,
       source: "changed",
       mark: null,
     });
@@ -121,6 +121,30 @@ describe("labelling a frame", () => {
     const cleared = clearLabel(accept(labelling, 10, SEEN), 10);
     expect(cleared.labels.size).toBe(0);
     expect(clearLabel(cleared, 10)).toBe(cleared);
+  });
+});
+
+describe("occluded estimate", () => {
+  const DECOY: ModelView = {
+    consulted: true,
+    proposal: { point: { x: 0.9, y: 0.1 }, confidence: 0.5 },
+  };
+
+  it("takes a visible Keyframe's point from the frame before or after, not the proposal", () => {
+    const before = place(withClip(LONG), [[5, 0.6, 0.35]]);
+    expect(pointAt(markOccluded(before, 6, DECOY), 6)).toEqual({ x: 0.6, y: 0.35 });
+    const after = place(withClip(LONG), [[7, 0.7, 0.4]]);
+    expect(pointAt(markOccluded(after, 6, DECOY), 6)).toEqual({ x: 0.7, y: 0.4 });
+  });
+
+  it("leaves no point beyond the next frame or next to an occluded Keyframe", () => {
+    // O moves on, so a run of O presses must not carry one point through the occlusion.
+    let labelling = place(withClip(LONG), [[5, 0.6, 0.35]]);
+    labelling = markOccluded(labelling, 6, DECOY);
+    labelling = markOccluded(labelling, 7, DECOY);
+    expect(pointAt(labelling, 6)).toEqual({ x: 0.6, y: 0.35 });
+    expect(pointAt(labelling, 7)).toBeNull();
+    expect(pointAt(markOccluded(withClip(LONG), 20, DECOY), 20)).toBeNull();
   });
 });
 

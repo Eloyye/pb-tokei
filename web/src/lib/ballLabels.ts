@@ -131,16 +131,6 @@ export function sourceOf(
   return confirmed ? "confirmed" : "changed";
 }
 
-/** The point on screen for a frame: its label's, else the proposal's. */
-export function shownPoint(
-  labelling: Labelling,
-  frame: number,
-  proposal: BallProposal | null,
-): LabelPoint | null {
-  const label = labelling.labels.get(frame);
-  return label ? label.point : (proposal?.point ?? null);
-}
-
 /**
  * Sets or clears one frame's label and refits its clip's filled frames. Frames outside every
  * clip, and no-ops, return `labelling`.
@@ -207,9 +197,21 @@ export function placePoint(
   return withLabel(labelling, frame, keyframe(labelling, frame, "visible", point, model));
 }
 
-/** Marks the ball occluded, keeping the point on screen as the estimate. */
+/**
+ * Marks the ball occluded. A labelled frame keeps its point as the estimate. An unlabelled one
+ * takes the point of a visible Keyframe on the frame before, else the frame after, else none. It
+ * never takes the proposal: the model's guess where the operator can't see the ball is often a
+ * decoy. Nor does it reach further, where the ball has moved on and the point would seed fill-in.
+ */
 export function markOccluded(labelling: Labelling, frame: number, model: ModelView): Labelling {
-  const point = shownPoint(labelling, frame, model.proposal);
+  const label = labelling.labels.get(frame);
+  const seen = (t: number): LabelPoint | null => {
+    const neighbour = labelling.labels.get(t);
+    return neighbour && isKeyframe(neighbour) && neighbour.state === "visible"
+      ? neighbour.point
+      : null;
+  };
+  const point = label ? label.point : (seen(frame - 1) ?? seen(frame + 1));
   return withLabel(labelling, frame, keyframe(labelling, frame, "occluded", point, model));
 }
 
