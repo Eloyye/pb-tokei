@@ -963,6 +963,7 @@ def edit_match_setup(
             team_a_id=team_a_id,
             team_b_id=team_b_id,
             franchise_match_id=new_fm_id,
+            franchise_position=None if new_fm_id is None else setup.franchise_position,
         )
         log.delete_orphans(
             tournament_ids=(

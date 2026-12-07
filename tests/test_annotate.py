@@ -2877,6 +2877,7 @@ def test_match_team_order_change_clears_only_roster_dependent_rule_flags(
             team_a_id=setup.team_b_id,
             team_b_id=setup.team_a_id,
             franchise_match_id=None,
+            franchise_position=None,
         )
     assert [flag["key"] for flag in client.get(flags_url).json()] == [frame_flag]
     assert (
