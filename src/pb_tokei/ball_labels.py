@@ -25,9 +25,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from pb_tokei.rally_log import CameraView
+
 BALL_LABELS_FILE_NAME = "ball_labels.sqlite"
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 """Bump when the tables change, and add a step to `_MIGRATIONS` for the previous version."""
 
 V1_PROPOSAL_MODEL = "wasb-sbdt/tennis"
@@ -189,6 +191,7 @@ class LabelClip:
 
     start_frame: int
     end_frame: int
+    camera_view: CameraView = CameraView.MAIN
 
     def __post_init__(self) -> None:
         if self.start_frame < 0:
@@ -323,6 +326,21 @@ def _labels_table(name: str) -> str:
 
 
 _TAGS = ", ".join(f"'{tag.value}'" for tag in HardCase)
+_CAMERA_VIEWS = ", ".join(f"'{view.value}'" for view in CameraView)
+
+
+def _clips_table(name: str) -> str:
+    return f"""
+    CREATE TABLE {name} (
+        video_sha256 TEXT NOT NULL CHECK ({_SHA256}),
+        start_frame INTEGER NOT NULL CHECK (start_frame >= 0),
+        end_frame INTEGER NOT NULL,
+        camera_view TEXT NOT NULL CHECK (camera_view IN ({_CAMERA_VIEWS})),
+        PRIMARY KEY (video_sha256, start_frame),
+        CHECK (end_frame >= start_frame)
+    ) STRICT
+    """
+
 
 _CLIP_TAGS = f"""
     CREATE TABLE clip_tags (
@@ -341,15 +359,7 @@ _TEST_VIDEO = f"""
     """
 
 _SCHEMA = (
-    f"""
-    CREATE TABLE clips (
-        video_sha256 TEXT NOT NULL CHECK ({_SHA256}),
-        start_frame INTEGER NOT NULL CHECK (start_frame >= 0),
-        end_frame INTEGER NOT NULL,
-        PRIMARY KEY (video_sha256, start_frame),
-        CHECK (end_frame >= start_frame)
-    ) STRICT
-    """,
+    _clips_table("clips"),
     _labels_table("labels"),
     _CLIP_TAGS,
     _TEST_VIDEO,
@@ -380,7 +390,24 @@ def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
     db.execute(_TEST_VIDEO)
 
 
-_MIGRATIONS: Mapping[int, Callable[[sqlite3.Connection], None]] = {1: _migrate_v1_to_v2}
+def _migrate_v2_to_v3(db: sqlite3.Connection) -> None:
+    db.execute(_clips_table("clips_v3"))
+    db.execute(
+        """
+        INSERT INTO clips_v3 (video_sha256, start_frame, end_frame, camera_view)
+        SELECT video_sha256, start_frame, end_frame, ?
+        FROM clips
+        """,
+        [CameraView.MAIN.value],
+    )
+    db.execute("DROP TABLE clips")
+    db.execute("ALTER TABLE clips_v3 RENAME TO clips")
+
+
+_MIGRATIONS: Mapping[int, Callable[[sqlite3.Connection], None]] = {
+    1: _migrate_v1_to_v2,
+    2: _migrate_v2_to_v3,
+}
 """The step that takes a file from each older schema version to the next."""
 
 
@@ -435,9 +462,9 @@ class BallLabelStore:
     def clips(self, video_sha256: str) -> tuple[LabelledClip, ...]:
         """A video's Label Clips in frame order, each with its labels and tags."""
         clips = [
-            LabelClip(start, end)
-            for start, end in self._db.execute(
-                "SELECT start_frame, end_frame FROM clips WHERE video_sha256 = ? "
+            LabelClip(start, end, CameraView(view))
+            for start, end, view in self._db.execute(
+                "SELECT start_frame, end_frame, camera_view FROM clips WHERE video_sha256 = ? "
                 "ORDER BY start_frame",
                 [video_sha256],
             )
@@ -466,22 +493,23 @@ class BallLabelStore:
     def clip(self, video_sha256: str, start_frame: int) -> LabelledClip | None:
         """The Label Clip starting at `start_frame` with its labels and tags, if there is one."""
         row = self._db.execute(
-            "SELECT end_frame FROM clips WHERE video_sha256 = ? AND start_frame = ?",
+            "SELECT end_frame, camera_view FROM clips WHERE video_sha256 = ? AND start_frame = ?",
             [video_sha256, start_frame],
         ).fetchone()
         if row is None:
             return None
+        end_frame, view = row
         labels = self._db.execute(
             f"SELECT {_LABEL_COLUMNS} FROM labels "
             "WHERE video_sha256 = ? AND frame BETWEEN ? AND ? ORDER BY frame",
-            [video_sha256, start_frame, row[0]],
+            [video_sha256, start_frame, end_frame],
         )
         tags = self._db.execute(
             "SELECT tag FROM clip_tags WHERE video_sha256 = ? AND start_frame = ?",
             [video_sha256, start_frame],
         )
         return LabelledClip(
-            LabelClip(start_frame, row[0]),
+            LabelClip(start_frame, end_frame, CameraView(view)),
             tuple(_label_from_row(label) for label in labels),
             frozenset(HardCase(tag) for (tag,) in tags),
         )
@@ -542,18 +570,19 @@ class BallLabelStore:
     def add_clip(self, video_sha256: str, clip: LabelClip) -> None:
         """Adds a Label Clip. Raises `ClipOverlapError` if it overlaps another one."""
         with _transaction(self._db):
-            for start, end in self._db.execute(
-                "SELECT start_frame, end_frame FROM clips "
+            for start, end, view in self._db.execute(
+                "SELECT start_frame, end_frame, camera_view FROM clips "
                 "WHERE video_sha256 = ? AND start_frame <= ? AND end_frame >= ?",
                 [video_sha256, clip.end_frame, clip.start_frame],
             ).fetchall():
-                existing = LabelClip(start, end)
+                existing = LabelClip(start, end, CameraView(view))
                 if existing == clip:
                     return
                 raise ClipOverlapError(clip, existing)
             self._db.execute(
-                "INSERT INTO clips (video_sha256, start_frame, end_frame) VALUES (?, ?, ?)",
-                [video_sha256, clip.start_frame, clip.end_frame],
+                "INSERT INTO clips (video_sha256, start_frame, end_frame, camera_view) "
+                "VALUES (?, ?, ?, ?)",
+                [video_sha256, clip.start_frame, clip.end_frame, clip.camera_view.value],
             )
 
     def resize_clip(self, video_sha256: str, start_frame: int, clip: LabelClip) -> None:
@@ -563,35 +592,42 @@ class BallLabelStore:
         another one."""
         with _transaction(self._db):
             row = self._db.execute(
-                "SELECT end_frame FROM clips WHERE video_sha256 = ? AND start_frame = ?",
+                "SELECT end_frame, camera_view FROM clips "
+                "WHERE video_sha256 = ? AND start_frame = ?",
                 [video_sha256, start_frame],
             ).fetchone()
             if row is None:
                 done = self._db.execute(
                     "SELECT 1 FROM clips WHERE video_sha256 = ? AND start_frame = ? "
-                    "AND end_frame = ?",
-                    [video_sha256, clip.start_frame, clip.end_frame],
+                    "AND end_frame = ? AND camera_view = ?",
+                    [video_sha256, clip.start_frame, clip.end_frame, clip.camera_view.value],
                 ).fetchone()
                 if done is not None:
                     return
                 raise ClipNotFoundError(start_frame)
-            old = LabelClip(start_frame, row[0])
-            for start, end in self._db.execute(
-                "SELECT start_frame, end_frame FROM clips "
+            old = LabelClip(start_frame, row[0], CameraView(row[1]))
+            for start, end, view in self._db.execute(
+                "SELECT start_frame, end_frame, camera_view FROM clips "
                 "WHERE video_sha256 = ? AND start_frame <> ? AND start_frame <= ? "
                 "AND end_frame >= ?",
                 [video_sha256, start_frame, clip.end_frame, clip.start_frame],
             ).fetchall():
-                raise ClipOverlapError(clip, LabelClip(start, end))
+                raise ClipOverlapError(clip, LabelClip(start, end, CameraView(view)))
             self._db.execute(
                 "DELETE FROM labels WHERE video_sha256 = ? AND frame BETWEEN ? AND ? "
                 "AND frame NOT BETWEEN ? AND ?",
                 [video_sha256, old.start_frame, old.end_frame, clip.start_frame, clip.end_frame],
             )
             self._db.execute(
-                "UPDATE clips SET start_frame = ?, end_frame = ? "
+                "UPDATE clips SET start_frame = ?, end_frame = ?, camera_view = ? "
                 "WHERE video_sha256 = ? AND start_frame = ?",
-                [clip.start_frame, clip.end_frame, video_sha256, start_frame],
+                [
+                    clip.start_frame,
+                    clip.end_frame,
+                    clip.camera_view.value,
+                    video_sha256,
+                    start_frame,
+                ],
             )
             self._db.execute(
                 "UPDATE clip_tags SET start_frame = ? WHERE video_sha256 = ? AND start_frame = ?",
@@ -787,14 +823,15 @@ def export_clips(out_dir: Path, clips: Iterable[ExportClip]) -> tuple[str, ...]:
     """Writes finished Label Clips in TrackNet's CSV layout and returns their ids.
 
     `<out_dir>/clips.csv` lists each clip: `clip,video_sha256,video_path,start_frame,end_frame,
-    width,height,split,tags`. `split` is `train`, `val` or `test`; `tags` are the clip's
-    hard-case tags, sorted and joined by `;` (empty for none). `<out_dir>/<clip>/Label.csv` has
-    one row per frame: `file name,visibility,x-coordinate,y-coordinate,source,mark`, TrackNet's
-    four columns first. The file name references the absolute video frame (frame 12345 is
-    `0012345.jpg`): frames are not extracted. Visibility is 1 visible, 3 occluded and 0 absent.
-    Coordinates are pixels of the original frame with the top-left pixel's centre at (0, 0), as
-    OpenCV has it, and are `0,0` when there is no point. `source` is how the label was made and
-    `mark` is `contact`, `bounce` or empty. Unfinished clips are skipped.
+    width,height,split,tags,camera_view`. `split` is `train`, `val` or `test`; `tags` are the
+    clip's hard-case tags, sorted and joined by `;` (empty for none); `camera_view` is the Play
+    Segment's Camera View (`main` or `sideline`). `<out_dir>/<clip>/Label.csv` has one row per
+    frame: `file name,visibility,x-coordinate,y-coordinate,source,mark`, TrackNet's four columns
+    first. The file name references the absolute video frame (frame 12345 is `0012345.jpg`):
+    frames are not extracted. Visibility is 1 visible, 3 occluded and 0 absent. Coordinates are
+    pixels of the original frame with the top-left pixel's centre at (0, 0), as OpenCV has it,
+    and are `0,0` when there is no point. `source` is how the label was made and `mark` is
+    `contact`, `bounce` or empty. Unfinished clips are skipped.
 
     Refuses an `out_dir` that isn't empty: a clip folder left by an earlier export would
     otherwise sit beside the new `clips.csv`, and a loader globbing `*/Label.csv` would read it.
@@ -820,6 +857,7 @@ def export_clips(out_dir: Path, clips: Iterable[ExportClip]) -> tuple[str, ...]:
                 video.height,
                 item.split.value,
                 ";".join(sorted(tag.value for tag in labelled.tags)),
+                clip.camera_view.value,
             )
         )
         (out_dir / name).mkdir(exist_ok=True)
@@ -851,6 +889,7 @@ def export_clips(out_dir: Path, clips: Iterable[ExportClip]) -> tuple[str, ...]:
                 "height",
                 "split",
                 "tags",
+                "camera_view",
             )
         )
         writer.writerows(rows)
