@@ -42,7 +42,7 @@ from pb_tokei.annotate.jobs import (
     TrackingSegment as TrackingSegment,
 )
 from pb_tokei.annotate.layer2 import Layer2SolveOut, Layer2Solver, Layer2SolveState
-from pb_tokei.ball_tracking import BALL_CACHE_DIR_NAME, BallTrackingCache
+from pb_tokei.ball_tracking import BALL_CACHE_DIR_NAME, BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.calibration import CourtMapping
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cloud.cost import (
@@ -71,7 +71,6 @@ from pb_tokei.player_vision import (
 from pb_tokei.rally_log import (
     AnchorKind,
     Calibration,
-    CameraView,
     Certainty,
     MatchId,
     MatchRoster,
@@ -156,7 +155,7 @@ _TASK_KIND_FIELD = Field(
     default=TaskKind.PLAYER_LAYER1,
     description=(
         "What to track. Without segments, `player_layer1` takes every mapped Play Segment and "
-        "`ball` every Main View Play Segment."
+        "`ball` every Main View and Sideline View Play Segment."
     ),
 )
 _SEGMENTS_FIELD = Field(
@@ -241,7 +240,10 @@ class PlayerTrackingOut(BaseModel):
     total_segments: int
     spans: list[PlayerTrackingSpanOut]
     ball_spans: list[TrackingSpanOut] = Field(
-        description="Ball tracking status for each Main View Play Segment, in timeline order."
+        description=(
+            "Ball tracking status for each Main View and Sideline View Play Segment, "
+            "in timeline order."
+        )
     )
     queue: list[TrackingItemOut]
     solve: Layer2SolveOut = Field(
@@ -617,7 +619,7 @@ class PlayerTrackingService:
                     tracked(TaskKind.BALL, segment),
                 )
                 for segment in ordered
-                if segment.camera_view is CameraView.MAIN
+                if segment.camera_view in BALL_TRACKABLE_VIEWS
             ]
 
             tracked_count = sum(span.tracked for span in spans)

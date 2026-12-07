@@ -208,8 +208,8 @@ def build_parser() -> argparse.ArgumentParser:
     track = subparsers.add_parser(
         "track",
         help=(
-            "Track all four Players across calibrated Play Segments, or the ball across Main "
-            "View Play Segments with --ball, and cache results."
+            "Track all four Players across calibrated Play Segments, or the ball across Main View "
+            "and Sideline View Play Segments with --ball, and cache results."
         ),
     )
     track.add_argument("match_id", help="Match UUID in the Rally Log.")
@@ -223,8 +223,8 @@ def build_parser() -> argparse.ArgumentParser:
     track.add_argument(
         "--ball",
         action="store_true",
-        help="Find the ball on every frame of the Main View Play Segments instead (no "
-        "Calibration needed).",
+        help="Find the ball on every frame of the Main View and Sideline View Play Segments "
+        "instead (no Calibration needed).",
     )
 
     ball_labels = subparsers.add_parser(
@@ -837,7 +837,7 @@ def _run_track(
     ball_backend: BallBackend | None = None,
 ) -> int:
     from pb_tokei.player_vision import PlayerTrackingError
-    from pb_tokei.rally_log import CameraView, MatchNotFound, resolve_video_path
+    from pb_tokei.rally_log import MatchNotFound, resolve_video_path
 
     try:
         match_id = MatchId(UUID(args.match_id))
@@ -885,9 +885,14 @@ def _run_track(
         return 1
 
     if args.ball:
-        segments = tuple(s for s in segments if s.camera_view is CameraView.MAIN)
+        from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS
+
+        segments = tuple(s for s in segments if s.camera_view in BALL_TRACKABLE_VIEWS)
         if not segments:
-            print(f"error: Match {match_id} has no Main View Play Segments", file=sys.stderr)
+            print(
+                f"error: Match {match_id} has no Main View or Sideline View Play Segments",
+                file=sys.stderr,
+            )
             return 1
 
     progress_line = _CliProgressLine()

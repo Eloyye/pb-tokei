@@ -17,7 +17,7 @@ import pytest
 import torch
 from fake_cloud import FakeComputePlatform, FakeObjectStore
 from fastapi.testclient import TestClient
-from test_calibration import MAIN, Camera
+from test_calibration import MAIN, SIDELINE, Camera
 from test_player_tracking import _setup_api_match
 from test_vision_tasks import _frame_number, _FrameNumberBackend, _write_numbered_video
 
@@ -25,10 +25,15 @@ from pb_tokei import ball_tracking, main, player_vision
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.ball import MAX_BALL_FRAME_WINDOW, BallTrackingService
 from pb_tokei.ball_tracking import (
+    BALL_TRACKABLE_VIEWS,
     MAX_GAP_FRAMES,
+    MAX_GAP_JUMP,
+    MAX_STEP_PER_FRAME,
     MIN_TRACK_DETECTIONS,
+    SOLVER_PARAMS,
     STATIC_MIN_DETECTIONS,
     STATIC_MIN_SPAN_FRAMES,
+    BallSolverParams,
     BallTrackingCache,
     SolvedBallSegment,
     TrackedBallPoint,
@@ -453,7 +458,7 @@ def _ball_match(tmp_path: Path) -> tuple[Path, MatchId, Path]:
     return db, match_id, conv
 
 
-def test_http_tracks_the_ball_on_main_view_play_segments_without_a_calibration(
+def test_http_tracks_the_ball_on_main_and_sideline_play_segments_without_a_calibration(
     tmp_path: Path,
 ) -> None:
     db, match_id, _conv = _ball_match(tmp_path)
@@ -470,15 +475,23 @@ def test_http_tracks_the_ball_on_main_view_play_segments_without_a_calibration(
 
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
         sideline = {"start_frame": 20, "end_frame": 36, "camera_view": "sideline"}
-        refused = client.post(f"{url}/track", json={"task_kind": "ball", "segments": [sideline]})
-        assert refused.status_code == 422
-        assert "Main View" in refused.json()["detail"]
+        only_sideline = client.post(
+            f"{url}/track", json={"task_kind": "ball", "segments": [sideline], "wait": True}
+        )
+        assert only_sideline.status_code == 200
+        assert [
+            (s["start_frame"], s["camera_view"], s["status"])
+            for s in only_sideline.json()["ball_spans"]
+        ] == [(0, "main", "pending"), (20, "sideline", "done")]
 
         status = client.post(f"{url}/track", json={"task_kind": "ball", "wait": True}).json()
 
-    assert [(s["start_frame"], s["status"]) for s in status["ball_spans"]] == [(0, "done")]
+    assert [(s["start_frame"], s["camera_view"], s["status"]) for s in status["ball_spans"]] == [
+        (0, "main", "done"),
+        (20, "sideline", "done"),
+    ]
     assert status["tracked_segments"] == 0
-    assert len(fake.windows) == 6  # 17 frames: 5 windows from frame 0, then frames 14-16.
+    assert len(fake.windows) == 12
 
 
 class _GatedFrameNumberBall(_FrameNumberBall):
@@ -523,12 +536,11 @@ def test_http_tracks_the_listed_play_segments_with_the_playhead_one_first(
             "camera_view": segment.camera_view.value,
         }
 
-    listed = {"task_kind": "ball", "segments": [body(first), body(last)]}
+    listed = {"task_kind": "ball", "segments": [body(first), body(sideline)]}
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
         for segments, detail in (
             ([], "at least one"),
             ([body(first), {**body(last), "end_frame": 34}], "has changed"),
-            ([body(first), body(sideline)], "Main View"),
         ):
             refused = client.post(f"{url}/track", json={"task_kind": "ball", "segments": segments})
             assert refused.status_code == 422
@@ -536,44 +548,54 @@ def test_http_tracks_the_listed_play_segments_with_the_playhead_one_first(
         assert client.get(url).json()["queue"] == []
 
         estimate = client.post(f"{url}/cloud-estimate", json=listed).json()
-        assert (estimate["segment_count"], estimate["frames"]) == (2, 20)
+        assert (estimate["segment_count"], estimate["frames"]) == (2, 15)
 
         try:
-            client.post(f"{url}/track", json={**listed, "priority_frame": 30})
+            client.post(f"{url}/track", json={**listed, "priority_frame": 37})
             assert fake.started.wait(timeout=10)
             status = client.get(url).json()
-            assert [(item["start_frame"], item["status"]) for item in status["queue"]] == [
-                (24, "running"),
-                (0, "queued"),
+            assert [
+                (item["start_frame"], item["camera_view"], item["status"])
+                for item in status["queue"]
+            ] == [
+                (35, "sideline", "running"),
+                (0, "main", "queued"),
             ]
-            assert [(span["start_frame"], span["status"]) for span in status["ball_spans"]] == [
-                (0, "queued"),
-                (12, "pending"),
-                (24, "running"),
+            assert [
+                (span["start_frame"], span["camera_view"], span["status"])
+                for span in status["ball_spans"]
+            ] == [
+                (0, "main", "queued"),
+                (12, "main", "pending"),
+                (24, "main", "pending"),
+                (35, "sideline", "running"),
             ]
         finally:
             fake.release.set()
         done = client.post(f"{url}/track", json={**listed, "wait": True}).json()
 
-    assert [(span["start_frame"], span["status"]) for span in done["ball_spans"]] == [
-        (0, "done"),
-        (12, "pending"),
-        (24, "done"),
+    assert [
+        (span["start_frame"], span["camera_view"], span["status"]) for span in done["ball_spans"]
+    ] == [
+        (0, "main", "done"),
+        (12, "main", "pending"),
+        (24, "main", "pending"),
+        (35, "sideline", "done"),
     ]
 
 
-def test_cli_track_ball_tracks_main_view_play_segments_and_skips_camera_motion(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_cli_track_ball_tracks_main_and_sideline_play_segments_and_skips_camera_motion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db, match_id, conv = _ball_match(tmp_path)
     fake = _FrameNumberBall()
 
     assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 0
 
-    assert "Tracked the ball on 1 Play Segment (17 frames) on CPU" in capsys.readouterr().out
+    assert "Tracked the ball on 2 Play Segments (34 frames) on CPU" in capsys.readouterr().out
     cache = BallTrackingCache(default_ball_cache_dir(db))
     assert cache.has(video_sha256(conv), MAIN_SEGMENT)
-    assert not cache.has(video_sha256(conv), SIDELINE_SEGMENT)
+    assert cache.has(video_sha256(conv), SIDELINE_SEGMENT)
     assert not default_cache_dir(db).exists()  # No Camera Motion ran.
     windows = len(fake.windows)
     assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 0
@@ -581,8 +603,12 @@ def test_cli_track_ball_tracks_main_view_play_segments_and_skips_camera_motion(
 
     with RallyLog.open(db) as log:
         log.replace_play_segments(match_id, (SIDELINE_SEGMENT,))
+    assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 0
+    assert "Tracked the ball on 1 Play Segment (17 frames) on CPU" in capsys.readouterr().out
+
+    monkeypatch.setattr(ball_tracking, "BALL_TRACKABLE_VIEWS", frozenset({CameraView.MAIN}))
     assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 1
-    assert "no Main View Play Segments" in capsys.readouterr().err
+    assert "no Main View or Sideline View Play Segments" in capsys.readouterr().err
 
 
 def _moving_segment(
@@ -1104,17 +1130,15 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
         tracked = client.post(track_url, json={"task_kind": "ball", "wait": True})
         assert tracked.status_code == 200
         windows_after_l1 = len(fake.windows)
-        assert windows_after_l1 == 6
+        assert windows_after_l1 == 12
 
-        l1_files = [
+        l1_files = sorted(
             p
             for p in default_ball_cache_dir(db).glob("ball_*.npz")
             if not p.name.startswith("ball_l2_")
-        ]
-        assert len(l1_files) == 1
-        l1_path = l1_files[0]
-        l1_bytes = l1_path.read_bytes()
-        l1_mtime = l1_path.stat().st_mtime_ns
+        )
+        assert len(l1_files) == 2
+        l1_snapshots = [(p, p.read_bytes(), p.stat().st_mtime_ns) for p in l1_files]
 
         db_bytes_before = db.read_bytes()
 
@@ -1123,16 +1147,23 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
         body = resp.json()
         assert (body["start_frame"], body["end_frame"]) == (0, 40)
         frames = body["frames"]
-        assert [f["frame"] for f in frames] == list(range(1, 16))
-        for item in frames:
+        main_frames = [f for f in frames if f["frame"] <= 16]
+        sideline_frames = [f for f in frames if f["frame"] >= 20]
+        assert [f["frame"] for f in main_frames] == list(range(1, 16))
+        for item in main_frames:
             assert item["track_id"] == 1
             assert item["interpolated"] is (item["frame"] in {4, 8, 12})
             assert item["court_x"] is not None and item["court_y"] is not None
+        assert [f["frame"] for f in sideline_frames] == list(range(21, 36))
+        for item in sideline_frames:
+            assert item["track_id"] == 1
+            assert item["interpolated"] is (item["frame"] in {24, 28, 32})
+            assert item["court_x"] is None and item["court_y"] is None
         assert db.read_bytes() == db_bytes_before
 
         sideline_resp = client.get(frames_url, params={"start_frame": 20, "end_frame": 36})
         assert sideline_resp.status_code == 200
-        assert sideline_resp.json()["frames"] == []
+        assert [f["frame"] for f in sideline_resp.json()["frames"]] == list(range(21, 36))
         gap_resp = client.get(frames_url, params={"start_frame": 17, "end_frame": 19})
         assert gap_resp.status_code == 200
         assert gap_resp.json()["frames"] == []
@@ -1158,13 +1189,67 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
         updated_frames = updated.json()["frames"]
         assert [f["frame"] for f in updated_frames] == list(range(1, 16))
         assert (updated_frames[0]["court_x"], updated_frames[0]["court_y"]) != (
-            frames[0]["court_x"],
-            frames[0]["court_y"],
+            main_frames[0]["court_x"],
+            main_frames[0]["court_y"],
         )
+        sideline_after_main_edit = client.get(
+            frames_url, params={"start_frame": 20, "end_frame": 36}
+        )
+        assert all(
+            f["court_x"] is None and f["court_y"] is None
+            for f in sideline_after_main_edit.json()["frames"]
+        )
+        assert len(list(default_ball_cache_dir(db).glob("ball_l2_*.npz"))) == 3
+
+        sideline_cal_url = f"/api/matches/{match_id}/calibrations/sideline"
+        sideline_placed = SIDELINE.placed(20)
+        sideline_cal_payload = [
+            {
+                "effective_from_frame": 0,
+                "reference_frame": 20,
+                "landmarks": {
+                    lm.value: {"x": p.x, "y": p.y, "frame": p.frame}
+                    for lm, p in sideline_placed.items()
+                },
+                "not_visible": [],
+            }
+        ]
+        assert client.put(sideline_cal_url, json=sideline_cal_payload).status_code == 200
+        sideline_cal_frames = client.get(
+            frames_url, params={"start_frame": 20, "end_frame": 36}
+        ).json()["frames"]
+        assert [f["frame"] for f in sideline_cal_frames] == list(range(21, 36))
+        assert all(
+            f["court_x"] is not None and f["court_y"] is not None for f in sideline_cal_frames
+        )
+
+        shifted_sideline = Camera(position=(-17, -5, 5.5), target=(4, 2, 0), fov=75)
+        shifted_sideline_placed = shifted_sideline.placed(20)
+        shifted_sideline_payload = [
+            {
+                "effective_from_frame": 0,
+                "reference_frame": 20,
+                "landmarks": {
+                    lm.value: {"x": p.x, "y": p.y, "frame": p.frame}
+                    for lm, p in shifted_sideline_placed.items()
+                },
+                "not_visible": [],
+            }
+        ]
+        assert client.put(sideline_cal_url, json=shifted_sideline_payload).status_code == 200
+        sideline_updated = client.get(
+            frames_url, params={"start_frame": 20, "end_frame": 36}
+        ).json()["frames"]
+        assert (sideline_updated[0]["court_x"], sideline_updated[0]["court_y"]) != (
+            sideline_cal_frames[0]["court_x"],
+            sideline_cal_frames[0]["court_y"],
+        )
+
         assert len(fake.windows) == windows_after_l1
-        assert l1_path.read_bytes() == l1_bytes
-        assert l1_path.stat().st_mtime_ns == l1_mtime
-        assert len(list(default_ball_cache_dir(db).glob("ball_l2_*.npz"))) == 2
+        for path, raw_bytes, mtime_ns in l1_snapshots:
+            assert path.read_bytes() == raw_bytes
+            assert path.stat().st_mtime_ns == mtime_ns
+        assert len(list(default_ball_cache_dir(db).glob("ball_l2_*.npz"))) == 5
 
 
 def test_layer2_enforces_max_gap_jump_cap_and_static_boundaries() -> None:
@@ -1325,3 +1410,180 @@ def test_ball_tracking_service_clips_orders_evicts_lru_and_handles_offline_video
     assert loads == [seg_b]
     assert len(service.frames(None, sha, (seg_a, seg_b, seg_c), (cal,), 40, 56).frames) == 17
     assert loads == [seg_b, seg_c]
+
+
+def test_layer2_sideline_applies_view_solver_params_and_rejects_decoy_jumps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert set(BALL_TRACKABLE_VIEWS) == {CameraView.MAIN, CameraView.SIDELINE}
+    assert SOLVER_PARAMS[CameraView.SIDELINE].max_step_per_frame == MAX_STEP_PER_FRAME
+    assert SOLVER_PARAMS[CameraView.SIDELINE].max_gap_jump == MAX_GAP_JUMP
+
+    steady_side = _moving_segment(0, 6, x0=0.20, dx=0.04, y0=0.50)
+    solved_steady = solve_segment_ball(steady_side, camera_view=CameraView.SIDELINE)
+    assert all(
+        (p := solved_steady.point_at(f)) is not None and p.track_id == 1 and p.interpolated is False
+        for f in range(6)
+    )
+
+    valid_gap_pts: list[BallPoint | None] = [
+        BallPoint(0.20, 0.50, 0.9),
+        BallPoint(0.24, 0.50, 0.9),
+        BallPoint(0.28, 0.50, 0.9),
+        None,
+        None,
+        BallPoint(0.46, 0.50, 0.9),
+        BallPoint(0.50, 0.50, 0.9),
+        BallPoint(0.54, 0.50, 0.9),
+    ]
+    solved_valid_gap = solve_segment_ball(
+        SegmentBall(0, 7, "fake-ball", tuple(valid_gap_pts), DeviceKind.CPU),
+        camera_view=CameraView.SIDELINE,
+    )
+    assert all(
+        (p := solved_valid_gap.point_at(f)) is not None
+        and p.track_id == 1
+        and p.interpolated is (f in (3, 4))
+        for f in range(8)
+    )
+
+    decoy_jump_pts: list[BallPoint | None] = [
+        BallPoint(0.87, 0.51, 0.9),
+        BallPoint(0.87, 0.51, 0.9),
+        BallPoint(0.87, 0.51, 0.9),
+        None,
+        None,
+        None,
+        BallPoint(0.52, 0.48, 0.9),
+        BallPoint(0.49, 0.48, 0.9),
+        BallPoint(0.46, 0.48, 0.9),
+    ]
+    decoy_jump_seg = SegmentBall(0, 8, "fake-ball", tuple(decoy_jump_pts), DeviceKind.CPU)
+    solved_decoy_jump = solve_segment_ball(decoy_jump_seg, camera_view=CameraView.SIDELINE)
+    assert all(solved_decoy_jump.point_at(f) is None for f in (3, 4, 5))
+    assert (p := solved_decoy_jump.point_at(0)) is not None and p.track_id == 1
+    assert (p := solved_decoy_jump.point_at(6)) is not None and p.track_id == 2
+
+    static_side = SegmentBall(
+        0,
+        STATIC_MIN_SPAN_FRAMES + 2,
+        "fake-ball",
+        tuple(BallPoint(0.50, 0.50, 0.95) for _ in range(STATIC_MIN_SPAN_FRAMES + 3)),
+        DeviceKind.CPU,
+    )
+    assert all(
+        p is None for p in solve_segment_ball(static_side, camera_view=CameraView.SIDELINE).points
+    )
+
+    wider_side: BallSolverParams = replace(
+        SOLVER_PARAMS[CameraView.SIDELINE],
+        max_step_per_frame=0.12,
+        max_gap_jump=0.42,
+    )
+    monkeypatch.setattr(
+        ball_tracking,
+        "SOLVER_PARAMS",
+        {CameraView.MAIN: SOLVER_PARAMS[CameraView.MAIN], CameraView.SIDELINE: wider_side},
+    )
+    fast_seg = _moving_segment(0, 6, x0=0.10, dx=0.10, y0=0.50)
+    assert all(p is None for p in solve_segment_ball(fast_seg, camera_view=CameraView.MAIN).points)
+    assert all(
+        (p := solve_segment_ball(fast_seg, camera_view=CameraView.SIDELINE).point_at(f)) is not None
+        and p.track_id == 1
+        for f in range(6)
+    )
+    assert all(
+        (p := solve_segment_ball(decoy_jump_seg, camera_view=CameraView.SIDELINE).point_at(f))
+        is not None
+        and p.track_id == 1
+        and p.interpolated is (3 <= f <= 5)
+        for f in range(9)
+    )
+
+    monkeypatch.setattr(
+        ball_tracking, "SOLVER_PARAMS", {CameraView.MAIN: SOLVER_PARAMS[CameraView.MAIN]}
+    )
+    with pytest.raises(ValueError, match="sideline"):
+        solve_segment_ball(fast_seg, camera_view=CameraView.SIDELINE)
+
+
+def test_layer2_sideline_projects_with_calibration_and_lens_and_solves_without_one(
+    tmp_path: Path,
+) -> None:
+    play_seg = PlaySegment(20, 28, CameraView.SIDELINE)
+    n = play_seg.end_frame - play_seg.start_frame + 1
+    court_xs = [1.0 + 0.8 * i for i in range(n)]
+    court_ys = [-2.0 + 0.5 * i for i in range(n)]
+    raw_pts: list[BallPoint | None] = []
+    for i, (cx, cy) in enumerate(zip(court_xs, court_ys, strict=True)):
+        if i == 4:
+            raw_pts.append(None)
+        else:
+            img = SIDELINE.image(cx, cy)
+            raw_pts.append(BallPoint(img.x, img.y, 0.9))
+    raw = SegmentBall(
+        play_seg.start_frame, play_seg.end_frame, "fake-ball", tuple(raw_pts), DeviceKind.CPU
+    )
+
+    sideline_cal = Calibration(CameraView.SIDELINE, 0, 20, SIDELINE.placed(20))
+    main_cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    lens = Lens(k1=-0.12, aspect=16.0 / 9.0)
+    motion = CameraMotion(
+        (
+            SpanMotion(
+                start_frame=play_seg.start_frame,
+                end_frame=play_seg.end_frame,
+                camera_view=CameraView.SIDELINE,
+                calibration_effective_from=0,
+                calibration_reference_frame=20,
+                mapped=np.ones(n, dtype=np.bool_),
+                matrices=np.repeat(np.eye(3, dtype=np.float64)[None, :, :], n, axis=0),
+                line_error_ft=np.zeros(n, dtype=np.float32),
+                lens=lens,
+            ),
+        )
+    )
+
+    sha = "d" * 64
+    cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    cache.put(sha, play_seg, encode_payload(cache.request(sha, play_seg), raw))
+
+    solved_plain = cache.load_or_solve_segment(sha, play_seg, (sideline_cal,), None)
+    solved_lens = cache.load_or_solve_segment(sha, play_seg, (sideline_cal,), motion)
+    assert solved_plain is not None and solved_lens is not None
+    mapping_lens = CourtMapping((play_seg,), (sideline_cal,), camera_motion=motion)
+    for i, (cx, cy) in enumerate(zip(court_xs, court_ys, strict=True)):
+        frame = play_seg.start_frame + i
+        pt_plain = solved_plain.point_at(frame)
+        pt_lens = solved_lens.point_at(frame)
+        assert pt_plain is not None and pt_lens is not None
+        assert pt_plain.interpolated is (i == 4)
+        assert pt_plain.court_point is not None and pt_lens.court_point is not None
+        if i != 4:
+            assert (pt_plain.court_point.x, pt_plain.court_point.y) == pytest.approx(
+                (cx, cy), abs=1e-3
+            )
+        hom = mapping_lens.at(frame)
+        assert hom is not None
+        expected_lens = hom.to_court(ImagePoint(pt_lens.x, pt_lens.y))
+        assert expected_lens is not None
+        assert (pt_lens.court_point.x, pt_lens.court_point.y) == pytest.approx(
+            (expected_lens.x, expected_lens.y)
+        )
+
+    for cals in ((), (main_cal,)):
+        solved_uncal = cache.load_or_solve_segment(sha, play_seg, cals, None)
+        assert solved_uncal is not None
+        for f in range(play_seg.start_frame, play_seg.end_frame + 1):
+            pt = solved_uncal.point_at(f)
+            assert pt is not None
+            assert pt.track_id == 1
+            assert pt.court_point is None
+
+    main_same_bounds = PlaySegment(play_seg.start_frame, play_seg.end_frame, CameraView.MAIN)
+    l1_key = cache.layer1_key(sha, play_seg)
+    key_side_none = ball_layer2_cache_key(play_seg, l1_key, (), None)
+    key_main_none = ball_layer2_cache_key(main_same_bounds, l1_key, (), None)
+    assert key_side_none != key_main_none
+    assert ball_layer2_cache_key(play_seg, l1_key, (main_cal,), None) == key_side_none
+    assert ball_layer2_cache_key(play_seg, l1_key, (sideline_cal,), None) != key_side_none

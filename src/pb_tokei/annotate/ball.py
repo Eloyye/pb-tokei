@@ -9,9 +9,9 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment
+from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, BallTrackingCache, SolvedBallSegment
 from pb_tokei.camera_motion import CameraMotionCache
-from pb_tokei.rally_log import Calibration, CameraView, PlaySegment
+from pb_tokei.rally_log import Calibration, PlaySegment
 
 MAX_BALL_FRAME_WINDOW = 2_000
 
@@ -78,7 +78,8 @@ class BallTrackingService:
         start_frame: int,
         end_frame: int,
     ) -> BallTrackingFramesOut:
-        """Layer 2 ball points for `[start_frame, end_frame]` across tracked Main View segments."""
+        """Layer 2 ball points for `[start_frame, end_frame]` across tracked Main View and Sideline
+        View Play Segments."""
         if start_frame < 0 or end_frame < start_frame:
             raise ValueError(f"Invalid frame range: {start_frame}-{end_frame}")
         if end_frame - start_frame + 1 > MAX_BALL_FRAME_WINDOW:
@@ -91,7 +92,7 @@ class BallTrackingService:
             (
                 seg
                 for seg in segments
-                if seg.camera_view is CameraView.MAIN
+                if seg.camera_view in BALL_TRACKABLE_VIEWS
                 and seg.end_frame >= start_frame
                 and seg.start_frame <= end_frame
             ),
