@@ -382,17 +382,22 @@ def test_tracks_panning_and_zooming_camera_within_half_a_foot_and_flags_cuts(
     assert span_motion.unmapped_ranges() == [FrameRange(25, 31, CameraView.SIDELINE)]
 
 
+@pytest.mark.parametrize("view", [CameraView.SIDELINE, CameraView.MAIN])
 def test_track_span_reports_monotonic_progress_and_aborts_on_cancel(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: CameraView
 ) -> None:
-    cameras: list[Camera | None] = [_panning_camera((f - 5) / 25.0) for f in range(20)]
+    # 40 frames, so the Main View reports progress mid-span too (every 30 frames).
+    cameras: list[Camera | None] = [
+        _panning_camera((f - 5) / 50.0) if view is CameraView.SIDELINE else _main_view_camera(0.0)
+        for f in range(40)
+    ]
     video = tmp_path / "progress.mp4"
     write_synthetic_video(video, cameras)
 
     ref_cam = cameras[5]
     assert ref_cam is not None
-    cal = Calibration(CameraView.SIDELINE, 0, 5, ref_cam.placed(5))
-    seg = PlaySegment(0, 19, CameraView.SIDELINE)
+    cal = Calibration(view, 0, 5, ref_cam.placed(5))
+    seg = PlaySegment(0, 39, view)
     base = assess(cal).homography
     assert base is not None
     span = calibration_spans([seg], [cal])[0]
@@ -554,11 +559,12 @@ def _main_view_camera(drift: float) -> Camera:
 def test_main_view_carries_one_calibration_across_play_segments_and_flags_cuts(
     tmp_path: Path,
 ) -> None:
-    # Two Main View Play Segments, 0..19 and 30..49, with a replay on 20..29, and a cut the second
-    # Play Segment runs into at 45..49. One Calibration, clicked on frame 5, covers both. The net
-    # tape and back wall lookalikes once pulled the far lines off the paint by over 2 ft.
+    # Two Main View Play Segments, 0..19 and 30..49, with a replay on 20..33 whose tail opens the
+    # second Play Segment, and a cut that Play Segment runs into at 45..49. One Calibration,
+    # clicked on frame 5, covers both. The net tape and back wall lookalikes once pulled the far
+    # lines off the paint by over 2 ft.
     cameras: list[Camera | None] = [
-        None if 20 <= f <= 29 or f >= 45 else _main_view_camera(f / 49.0) for f in range(50)
+        None if 20 <= f <= 33 or f >= 45 else _main_view_camera(f / 49.0) for f in range(50)
     ]
     video = tmp_path / "main_view.mp4"
     write_synthetic_video(video, cameras, lookalikes=True)
@@ -577,7 +583,7 @@ def test_main_view_carries_one_calibration_across_play_segments_and_flags_cuts(
     )
     mapping = CourtMapping(segments, [cal], camera_motion=motion)
 
-    for f in [*range(20), *range(30, 45)]:
+    for f in [*range(20), *range(34, 45)]:
         cam = cameras[f]
         assert cam is not None
         h = mapping.at(f)
@@ -585,7 +591,28 @@ def test_main_view_carries_one_calibration_across_play_segments_and_flags_cuts(
         for landmark in Landmark:
             p = landmark.court_point
             assert_near(h.to_court(cam.image(p.x, p.y)), p, 0.25)
-    assert motion.unmapped_ranges() == [FrameRange(45, 49, CameraView.MAIN)]
+    assert motion.unmapped_ranges() == [
+        FrameRange(30, 33, CameraView.MAIN),
+        FrameRange(45, 49, CameraView.MAIN),
+    ]
+    # The Main View registers no court lines and keeps the clicked fit's lens-free mapping.
+    assert all(span.lens is None for span in motion.spans)
+    assert all(span.error_ft_at(f) is None for span in motion.spans for f in (5, 10, 40))
+
+
+def test_main_view_maps_nothing_when_the_reference_frame_is_unreadable(tmp_path: Path) -> None:
+    cameras: list[Camera | None] = [_main_view_camera(0.0)] * 12
+    video = tmp_path / "short.mp4"
+    write_synthetic_video(video, cameras)
+
+    cal = Calibration(CameraView.MAIN, 0, 500, MAIN.placed(500))
+    base = assess(cal).homography
+    assert base is not None
+    span = calibration_spans([PlaySegment(0, 11, CameraView.MAIN)], [cal])[0]
+
+    motion = track_span(video, span, base, keyframe_stride=4)
+
+    assert motion.unmapped_ranges() == [FrameRange(0, 11, CameraView.MAIN)]
 
 
 def test_far_kitchen_line_stays_on_paint_beside_a_kitchen_logo_clicked_by_mistake(

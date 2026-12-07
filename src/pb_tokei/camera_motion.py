@@ -1485,18 +1485,37 @@ def _track_fixed_span_open(
         mapped[frame - start_f] = True
         matrices[frame - start_f] = matrix
 
-    stride = max(1, keyframe_stride)
     pending: list[tuple[int, np.ndarray]] = []
+
+    def fill_gap(k0: int, m0: Matrix | None, k1: int, m1: Matrix | None) -> None:
+        """Maps the `pending` frames between keyframes `k0` and `k1`, given their matrices."""
+        if m0 is not None and m1 is not None:
+            # Both mapped: interpolate. A cut shorter than the stride is missed (ADR 0026).
+            for pf, _gray in pending:
+                alpha = (pf - k0) / (k1 - k0)
+                store(pf, (1.0 - alpha) * m0 + alpha * m1)
+        elif m0 is not None or m1 is not None:
+            # A cut lies between them: match each frame to find it.
+            for pf, pgray in pending:
+                pm = match(pgray)
+                if pm is not None:
+                    store(pf, pm)
+        # Neither mapped: the frames stay unmapped.
+        pending.clear()
+
+    stride = max(1, keyframe_stride)
     prev_f, prev_matrix = start_f, None
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
     for f in range(start_f, end_f + 1):
         if (f - start_f) % 30 == 0:
-            _check_cancelled(cancel)
-            if on_progress is not None:
+            if on_progress is not None and f > start_f:
                 on_progress(f - start_f, n_frames)
-        ok, bgr = cap.read()
-        if not ok or bgr is None:
+            _check_cancelled(cancel)
+        if not cap.grab():
             break
+        ok, bgr = cap.retrieve()
+        if not ok or bgr is None:
+            continue  # An undecodable frame stays unmapped.
         gray = cv2.cvtColor(_resize_work(bgr, grid.sw, grid.sh), cv2.COLOR_BGR2GRAY)
         if (f - start_f) % stride != 0 and f not in (end_f, ref_f):
             pending.append((f, gray))
@@ -1504,17 +1523,10 @@ def _track_fixed_span_open(
         matrix = np.eye(3, dtype=np.float64) if f == ref_f else match(gray)
         if matrix is not None:
             store(f, matrix)
-        if prev_matrix is not None and matrix is not None:
-            for pf, _gray in pending:
-                alpha = (pf - prev_f) / (f - prev_f)
-                store(pf, (1.0 - alpha) * prev_matrix + alpha * matrix)
-        elif prev_matrix is not None or matrix is not None:
-            for pf, pgray in pending:
-                pm = match(pgray)
-                if pm is not None:
-                    store(pf, pm)
-        pending.clear()
+        fill_gap(prev_f, prev_matrix, f, matrix)
         prev_f, prev_matrix = f, matrix
+    # The video ended before the span's last keyframe: treat the rest as beside a cut.
+    fill_gap(prev_f, prev_matrix, end_f + 1, None)
     return finish()
 
 
