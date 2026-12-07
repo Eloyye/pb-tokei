@@ -55,12 +55,14 @@ const FRAME_COLOURS: Record<FrameState, [string, number]> = {
   filled: ["--ok", 0.45],
   occluded: ["--warn", 1],
   absent: ["--faint", 1],
+  accept_ball: ["--accent", 0.55],
+  accept_absent: ["--accent", 0.2],
   unlabelled: ["--line-2", 1],
   suspect: ["--fail", 1],
 };
 
 const FRAMES_TITLE =
-  "Each frame of a Label Clip: Keyframe, filled, occluded, absent, unlabelled, or Suspect Frame (red)";
+  "Each frame of a Label Clip: Keyframe, filled, occluded, absent, unlabelled, or Suspect Frame (red). With Accept preview on, frames in the accent colour take a ball on accept, and paler ones no ball";
 
 /** A Play Segment as the timeline shows it. */
 export interface TimelineSegment extends ClipRange {

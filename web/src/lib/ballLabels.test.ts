@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BallProposal, LabelPoint } from "../api/client";
 import {
   accept,
+  acceptPreview,
   addClip,
   advance,
   bulkAccept,
@@ -145,6 +146,26 @@ describe("proposal review", () => {
     const accepted = bulkAccept(before, CLIP, review);
     expect([...accepted.labels.keys()]).toEqual([11, 13]);
     expect(bulkAccept(accepted, CLIP, review)).toBe(accepted);
+  });
+
+  it("previews exactly the labels bulk accept writes, without changing the labelling", () => {
+    const before = markAbsent(withClip(), 11, SEEN);
+    const preview = acceptPreview(before, CLIP, review);
+    expect([...preview]).toEqual([
+      [13, { state: "absent", point: null, source: "bulk_accepted", mark: null }],
+    ]);
+    expect(before.labels.has(13)).toBe(false);
+    const accepted = bulkAccept(before, CLIP, review);
+    expect(new Map([...accepted.labels].filter(([f]) => !before.labels.has(f)))).toEqual(preview);
+
+    const fresh = acceptPreview(withClip(), CLIP, review);
+    expect(fresh.get(11)).toEqual({
+      state: "visible",
+      point: PROPOSAL.point,
+      source: "bulk_accepted",
+      mark: null,
+    });
+    expect(acceptPreview(withClip(), CLIP, { ...review, proposals: [PROPOSAL] }).size).toBe(0);
   });
 
   it("saves a bulk label as a confirmed Keyframe when A accepts the same point by hand", () => {

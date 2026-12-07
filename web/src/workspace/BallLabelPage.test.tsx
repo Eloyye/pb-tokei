@@ -19,7 +19,7 @@ import type {
 } from "../api/client";
 import { FPS, timeToFrame } from "../lib/frames";
 import { fitRange } from "../lib/timeline";
-import { setComputeBackend } from "../lib/settings";
+import { setComputeBackend, setShowAcceptPreview } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import { BallLabelPage } from "./BallLabelPage";
 
@@ -201,6 +201,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setShowAcceptPreview(false);
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
@@ -442,6 +443,96 @@ it("requires slow playback of every frame before bulk accept, then saves and und
     [10, 11, 16, 17].map((frame) => ({ frame, label: null })),
   );
   expect(screen.getByRole("button", { name: /^10–17/ }).textContent).toContain("1/8");
+});
+
+it("previews what bulk accept will write in place of the proposals, and follows edits", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      clips: [
+        clipOut(10, 17, {
+          labels: [
+            {
+              frame: 15,
+              state: "occluded",
+              source: "changed",
+              point: null,
+              mark: null,
+              proposal: null,
+              proposal_model: "test-model",
+            },
+          ],
+        }),
+      ],
+    }),
+  );
+  // Frame 12 is low confidence, 13 borders the gap and 14 is missing next to a detection, so
+  // bulk accept takes 10 and 11 as visible and 16 and 17 as absent.
+  const points: (BallProposal | null)[] = [
+    PROPOSAL,
+    PROPOSAL,
+    { ...PROPOSAL, confidence: 0.6 },
+    PROPOSAL,
+    null,
+    null,
+    null,
+    null,
+  ];
+  api.getBallProposals.mockResolvedValue({
+    start_frame: 10,
+    end_frame: 17,
+    proposals: points,
+    suspects: points.map(() => []),
+  });
+  const { container } = renderPage();
+  const video = await openVideo();
+  const press = (key: string) => fireEvent.keyDown(video, { key });
+  fireEvent.click(await screen.findByRole("button", { name: /^10–17/ }));
+  await screen.findByText("Watched 0/8 frames at 0.5× or slower");
+  expect(container.querySelector(".ball-proposal")).not.toBeNull();
+
+  press("p");
+  expect(screen.getByText("On accept: 2 ball · 2 no ball · 3 left for you")).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Show what ⇧A/ }).checked).toBe(
+    true,
+  );
+  expect(container.querySelector(".ball-proposal")).toBeNull();
+  expect(container.querySelector(".ball-proposal-path")).toBeNull();
+  expect(container.querySelector(".ball-suspect-marker")).toBeNull();
+  expect(container.querySelector(".ball-marker.accepting")).not.toBeNull();
+  expect(container.querySelectorAll(".ball-path circle.accepting")).toHaveLength(2);
+  // Nothing is saved until Shift+A.
+  expect(api.putBallLabels).not.toHaveBeenCalled();
+
+  press("n");
+  expect(timeToFrame(video.currentTime)).toBe(12);
+  expect(screen.getByText("Left for you (suspect)")).toBeTruthy();
+  expect(container.querySelector(".ball-marker")).toBeNull();
+
+  for (let i = 0; i < 4; i++) press("ArrowRight");
+  expect(timeToFrame(video.currentTime)).toBe(16);
+  expect(screen.getByText("NO BALL (on accept)")).toBeTruthy();
+
+  press("x");
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  expect(screen.getByText("On accept: 2 ball · 1 no ball · 3 left for you")).toBeTruthy();
+
+  press("p");
+  expect(screen.getByText("Off: the Monitor shows the model's proposals")).toBeTruthy();
+  expect(container.querySelector(".ball-proposal-path")).not.toBeNull();
+});
+
+it("refuses Accept preview on the test video and names why", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ test_video: "this" }));
+  renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  fireEvent.keyDown(video, { key: "p" });
+
+  const reason = "Accept preview is unavailable on the test video";
+  expect(await screen.findByText(reason, { selector: ".message" })).toBeTruthy();
+  const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: /Show what ⇧A/ });
+  expect(checkbox.disabled).toBe(true);
+  expect(checkbox.checked).toBe(false);
 });
 
 it("makes a frame ball tracking doubts a Suspect Frame and names the tracker's reason", async () => {

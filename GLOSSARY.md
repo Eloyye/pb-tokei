@@ -346,6 +346,9 @@ A record of the frames played at 0.5× or slower during proposal review in Label
 **Bulk accept**:
 A single Label ball edit that applies the ball model's proposals to unlabelled frames outside the suspect set after a complete watch pass.
 
+**Accept preview**:
+A Label ball view that draws, frame by frame, the labels bulk accept would write, in place of the ball model's proposals and Suspect Frame markers. It saves nothing.
+
 **Assisted Annotation**:
 Annotation in which the system pre-fills the Rally Log and an operator confirms or fixes it.
 

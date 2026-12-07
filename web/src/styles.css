@@ -3921,6 +3921,11 @@ fieldset.transport-group {
   background: none;
 }
 
+/* Accept preview: a label bulk accept would add, in the accent colour no saved label uses. */
+.ball-marker.accepting {
+  background: var(--media-accent);
+}
+
 /* The clip's path near the playhead: solid dots at Keyframes, hollow ones at filled frames. */
 .ball-path {
   position: absolute;
@@ -3966,6 +3971,12 @@ fieldset.transport-group {
   stroke-width: 1;
 }
 
+.ball-path circle.accepting {
+  fill: var(--media-accent);
+  stroke: var(--media-dot-ink);
+  stroke-width: 0.5;
+}
+
 .ball-path text {
   fill: var(--media-accent);
   font-family: var(--mono);
@@ -3990,6 +4001,10 @@ fieldset.transport-group {
 .ball-absent {
   top: 0.5rem;
   right: 0.5rem;
+}
+
+.ball-absent.accepting {
+  color: var(--media-accent);
 }
 
 .ball-suspect {
@@ -4109,7 +4124,8 @@ fieldset.transport-group {
   text-overflow: ellipsis;
 }
 
-.ball-test-video {
+.ball-test-video,
+.ball-preview-toggle {
   display: flex;
   align-items: center;
   gap: 0.375rem;

@@ -40,6 +40,7 @@ import {
 } from "../api/client";
 import {
   accept,
+  acceptPreview,
   addClip,
   advance,
   bulkAccept,
@@ -84,7 +85,7 @@ import { baseSizeToRem } from "../lib/layout";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { createSaveQueue, type SaveQueue, type SaveStatus } from "../lib/saveQueue";
 import { sameSegment, VIEW_TAGS } from "../lib/segments";
-import { useSettings } from "../lib/settings";
+import { setShowAcceptPreview, useSettings } from "../lib/settings";
 import { fitRange, type FrameRange, fullView, reconcileView } from "../lib/timeline";
 import { reportSaveStatus } from "../lib/unsavedChanges";
 import { usePlayer } from "../player/usePlayer";
@@ -150,6 +151,7 @@ const KEYS: [string, string][] = [
   ["⇧A", "Accept reviewed frames in bulk"],
   ["Click", "Place the ball here (visible Keyframe); paused, a 4× magnifier follows the pointer"],
   ["Hold H", "Hide the markers on the Monitor"],
+  ["P", "Accept preview: show what ⇧A will write"],
   ["O", "Occluded (keeps the point as an estimate), next"],
   ["X", "Absent, next"],
   ["C / B", "Contact / bounce mark on this Keyframe"],
@@ -425,7 +427,7 @@ function BallLabeller({
   const [gotoOpen, setGotoOpen] = useState(false);
   const [cloudTarget, setCloudTarget] = useState<CloudTrackTarget | null>(null);
   const [trackBusy, setTrackBusy] = useState(false);
-  const { computeBackend, panelSizes } = useSettings();
+  const { computeBackend, panelSizes, showAcceptPreview } = useSettings();
   const openSettings = useOpenSettings();
   const ballTracking = useBallTracking(match.id);
   const labelling = history.present;
@@ -509,6 +511,20 @@ function BallLabeller({
     return { review, reasons };
   }, [clip, hasTracking, isTest, points, trackerSuspects, sourceWidth, sourceHeight]);
   const review = reviewed?.review ?? null;
+  /** Why Accept preview can't show here, or null when it can. */
+  const previewBlocker = isTest
+    ? "Accept preview is unavailable on the test video"
+    : !clip
+      ? "The playhead is not in a Label Clip"
+      : hasTracking
+        ? null
+        : UNTRACKED_HINT;
+  const previewOn = showAcceptPreview && previewBlocker === null;
+  /** With Accept preview on, the labels ⇧A would add to the playhead clip, by frame. */
+  const accepting = useMemo(
+    () => (previewOn && clip && review ? acceptPreview(labelling, clip, review) : null),
+    [previewOn, clip, review, labelling],
+  );
   const watched = clip ? (watchPasses.get(clipKey(clip))?.size ?? 0) : 0;
   const watchComplete = clip !== undefined && watched === clipFrames(clip);
   const awaitingProposals = proposals.isError
@@ -701,6 +717,14 @@ function BallLabeller({
     setMessage(`Deleted Label Clip ${rangeText(target)}`);
   };
 
+  const togglePreview = () => {
+    if (previewBlocker !== null) return setMessage(previewBlocker);
+    setShowAcceptPreview(!showAcceptPreview);
+    setMessage(
+      showAcceptPreview ? "Accept preview off" : "Accept preview on: showing what ⇧A will write",
+    );
+  };
+
   const fitView = () => {
     const target = clip ?? segment;
     if (!target) return setMessage("The playhead is not on a Play Segment");
@@ -746,18 +770,41 @@ function BallLabeller({
   const strips = useMemo(() => {
     const picture =
       sourceWidth && sourceHeight ? { width: sourceWidth, height: sourceHeight } : null;
-    const suspectsOf = (c: LabelClip) => {
-      if (c === clip) return review?.suspectIndices;
+    const reviewOf = (c: LabelClip): ProposalReview | undefined => {
+      if (c === clip) return review ?? undefined;
       if (isTest || !picture) return undefined;
       const cached = queryClient.getQueryData<BallProposals>(proposalsKey(match.id, c, true));
       return cached?.proposals.length === clipFrames(c)
-        ? suspectFrameIndices(cached.proposals, picture, cached.suspects)
+        ? {
+            proposals: cached.proposals,
+            suspectIndices: suspectFrameIndices(cached.proposals, picture, cached.suspects),
+          }
         : undefined;
     };
     return new Map(
-      labelling.clips.map((c) => [c.start_frame, frameStates(labelling, c, suspectsOf(c))]),
+      labelling.clips.map((c) => {
+        const r = reviewOf(c);
+        const preview =
+          c === clip
+            ? accepting
+            : showAcceptPreview && r
+              ? acceptPreview(labelling, c, r)
+              : undefined;
+        return [c.start_frame, frameStates(labelling, c, r?.suspectIndices, preview ?? undefined)];
+      }),
     );
-  }, [labelling, clip, review, isTest, sourceWidth, sourceHeight, queryClient, match.id]);
+  }, [
+    labelling,
+    clip,
+    review,
+    accepting,
+    showAcceptPreview,
+    isTest,
+    sourceWidth,
+    sourceHeight,
+    queryClient,
+    match.id,
+  ]);
 
   const openSegmentMenu: OpenContextMenu<BallTimelineMenuTarget> = (event, target) => {
     event.preventDefault();
@@ -850,6 +897,10 @@ function BallLabeller({
           case "f":
             event.preventDefault();
             return fitView();
+          case "p":
+            event.preventDefault();
+            if (!event.repeat) togglePreview();
+            return;
           case "c":
           case "b":
             event.preventDefault();
@@ -912,11 +963,20 @@ function BallLabeller({
                 rect={rect}
                 magnify={!playing}
                 markersHidden={markersHidden}
-                proposal={clip ? (proposal ?? null) : null}
-                label={label ?? null}
-                path={clip ? pathAround(labelling, clip, frame) : []}
-                trail={clip && review ? proposalTrailAround(review, clip, frame) : null}
-                suspect={!!clip && (review?.suspectIndices.has(frame - clip.start_frame) ?? false)}
+                proposal={clip && !accepting ? (proposal ?? null) : null}
+                label={label ?? accepting?.get(frame) ?? null}
+                accepting={!label && accepting?.has(frame) === true}
+                path={clip ? pathAround(labelling, clip, frame, accepting) : []}
+                trail={
+                  clip && review && !accepting ? proposalTrailAround(review, clip, frame) : null
+                }
+                suspect={
+                  clip && review?.suspectIndices.has(frame - clip.start_frame)
+                    ? accepting && !label
+                      ? "Left for you (suspect)"
+                      : "Suspect Frame"
+                    : null
+                }
                 onPlace={(point) => labelFrame((l, m) => placePoint(l, frame, point, m), false)}
               />
             )
@@ -969,6 +1029,27 @@ function BallLabeller({
                 </button>
               </section>
             )}
+            <section aria-labelledby="ball-preview-heading">
+              <h3 id="ball-preview-heading">Accept preview</h3>
+              <label className="ball-preview-toggle" title={previewBlocker ?? undefined}>
+                <input
+                  type="checkbox"
+                  checked={previewOn}
+                  disabled={previewBlocker !== null}
+                  onChange={(event) => setShowAcceptPreview(event.currentTarget.checked)}
+                />
+                Show what ⇧A will write (P)
+              </label>
+              <p className="ball-hint">
+                {previewBlocker !== null
+                  ? "Unavailable here"
+                  : !previewOn
+                    ? "Off: the Monitor shows the model's proposals"
+                    : clip && accepting && review
+                      ? onAcceptText(labelling, clip, review, accepting)
+                      : awaitingReview}
+              </p>
+            </section>
             <section aria-labelledby="ball-clips-heading">
               <h3 id="ball-clips-heading">Label Clips</h3>
               {labelling.clips.length === 0 ? (
@@ -1108,6 +1189,20 @@ function BallLabeller({
   );
 }
 
+/** The playhead clip's outcome of ⇧A: frames that take a ball, no ball, or stay unlabelled. */
+function onAcceptText(
+  labelling: Labelling,
+  clip: LabelClip,
+  { suspectIndices }: ProposalReview,
+  accepting: ReadonlyMap<number, FrameLabel>,
+): string {
+  const absent = [...accepting.values()].filter((l) => l.state === "absent").length;
+  const left = [...suspectIndices].filter(
+    (index) => index < clipFrames(clip) && !labelling.labels.has(clip.start_frame + index),
+  ).length;
+  return `On accept: ${accepting.size - absent} ball · ${absent} no ball · ${left} left for you`;
+}
+
 function suspectText(reasons: readonly SuspectReason[] | undefined): string {
   return reasons?.length ? reasons.map((r) => SUSPECT_REASON_LABELS[r]).join(", ") : "—";
 }
@@ -1125,27 +1220,35 @@ function labelText(label: FrameLabel): string {
     : STATE_LABELS[label.state];
 }
 
-/** A labelled frame on the drawn path. */
+/** A labelled frame on the drawn path, or one bulk accept would label (`accepting`). */
 interface PathPoint {
   frame: number;
   point: LabelPoint;
-  keyframe: boolean;
+  kind: "keyframe" | "filled" | "accepting";
   mark: BallMark | null;
 }
 
 /**
  * The clip's labelled points within `PATH_FRAMES` of the playhead, in runs of consecutive frames:
- * an absent or unlabelled frame breaks the path.
+ * an absent or unlabelled frame breaks the path. With `accepting`, the frames bulk accept would
+ * label count as labelled, so the path is the clip as it will be after ⇧A.
  */
-function pathAround(labelling: Labelling, clip: LabelClip, frame: number): PathPoint[][] {
+function pathAround(
+  labelling: Labelling,
+  clip: LabelClip,
+  frame: number,
+  accepting?: ReadonlyMap<number, FrameLabel> | null,
+): PathPoint[][] {
   const runs: PathPoint[][] = [];
   let run: PathPoint[] = [];
   const first = Math.max(clip.start_frame, frame - PATH_FRAMES);
   const last = Math.min(clip.end_frame, frame + PATH_FRAMES);
   for (let f = first; f <= last; f++) {
-    const label = labelling.labels.get(f);
+    const saved = labelling.labels.get(f);
+    const label = saved ?? accepting?.get(f);
     if (label?.point && label.state !== "absent") {
-      run.push({ frame: f, point: label.point, keyframe: isKeyframe(label), mark: label.mark });
+      const kind = !saved ? "accepting" : isKeyframe(label) ? "keyframe" : "filled";
+      run.push({ frame: f, point: label.point, kind, mark: label.mark });
     } else if (run.length > 0) {
       runs.push(run);
       run = [];
@@ -1216,7 +1319,9 @@ function pointText(point: LabelPoint): string {
  * solid marker coloured by state (an occluded estimate is dashed, a filled frame a small dotted
  * ring). The clip's path near the playhead is drawn as a line with solid dots at Keyframes and
  * hollow ones at filled frames; marked Keyframes are tagged C or B. The model's trail and
- * Suspect Frame diamonds after the playhead are dimmed. A click places the ball. While
+ * Suspect Frame diamonds after the playhead are dimmed. With Accept preview on, the caller passes
+ * no proposal or trail, and `accepting` marks a label bulk accept would add, drawn in the accent
+ * colour. A click places the ball. While
  * `magnify` is on, a 4× magnifier of the bare video follows the pointer, and while
  * `markersHidden` is on every marker is left off so nothing covers the ball.
  */
@@ -1227,6 +1332,7 @@ function BallOverlay({
   markersHidden,
   proposal,
   label,
+  accepting,
   path,
   trail,
   suspect,
@@ -1238,13 +1344,16 @@ function BallOverlay({
   markersHidden: boolean;
   proposal: BallProposal | null;
   label: FrameLabel | null;
+  accepting: boolean;
   path: PathPoint[][];
   trail: ProposalTrail | null;
-  suspect: boolean;
+  /** The Suspect Frame badge's text, or null on a frame no one doubts. */
+  suspect: string | null;
   onPlace: (point: LabelPoint) => void;
 }) {
   const px = (point: LabelPoint) => ({ x: point.x * rect.width, y: point.y * rect.height });
   const filled = label?.source === "interpolated";
+  const markerClass = accepting ? "accepting" : filled ? "filled" : label?.state;
   const [pointer, setPointer] = useState<LabelPoint | null>(null);
   const show = !markersHidden;
   return (
@@ -1280,12 +1389,7 @@ function BallOverlay({
             const { x, y } = px(p.point);
             return (
               <g key={p.frame}>
-                <circle
-                  className={p.keyframe ? "keyframe" : "filled"}
-                  cx={x}
-                  cy={y}
-                  r={p.keyframe ? 2.5 : 2}
-                />
+                <circle className={p.kind} cx={x} cy={y} r={p.kind === "filled" ? 2 : 2.5} />
                 {p.mark && (
                   <text x={x + 6} y={y - 6}>
                     {p.mark === "contact" ? "C" : "B"}
@@ -1315,13 +1419,17 @@ function BallOverlay({
       )}
       {show && label?.point && (
         <span
-          className={`ball-marker ${filled ? "filled" : label.state}`}
+          className={`ball-marker ${markerClass}`}
           style={at(label.point)}
-          title={`${labelText(label)}${filled ? " (filled)" : ""}`}
+          title={`${labelText(label)}${accepting ? " (on accept)" : filled ? " (filled)" : ""}`}
         />
       )}
-      {label?.state === "absent" && <output className="ball-absent">NO BALL</output>}
-      {suspect && <div className="ball-suspect">Suspect Frame</div>}
+      {label?.state === "absent" && (
+        <output className={accepting ? "ball-absent accepting" : "ball-absent"}>
+          {accepting ? "NO BALL (on accept)" : "NO BALL"}
+        </output>
+      )}
+      {suspect && <div className="ball-suspect">{suspect}</div>}
       {magnify && pointer && <Loupe videoRef={videoRef} rect={rect} pointer={pointer} />}
     </div>
   );

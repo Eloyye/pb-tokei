@@ -109,6 +109,24 @@ describe("frame states", () => {
     ]);
   });
 
+  it("marks unlabelled frames by what Accept preview says bulk accept will give them", () => {
+    const accepting = new Map<number, FrameLabel>([
+      [14, label("absent", "bulk_accepted")],
+      [15, label("visible", "bulk_accepted")],
+      // A labelled frame keeps its own state.
+      [10, label("absent", "bulk_accepted")],
+    ]);
+    expect(names(frameStates(labelling, clip, new Set(), accepting))).toEqual([
+      "keyframe",
+      "filled",
+      "occluded",
+      "absent",
+      "accept_absent",
+      "accept_ball",
+      "filled",
+    ]);
+  });
+
   it("shows the most important state where a pixel covers several frames", () => {
     const states = frameStates(labelling, clip, new Set([5]));
     expect(names(binStates(states, 0, 7, 2))).toEqual(["absent", "suspect"]);

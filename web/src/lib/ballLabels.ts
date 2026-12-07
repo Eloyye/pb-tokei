@@ -344,24 +344,39 @@ export function advance(clip: ClipRange, frame: number): number {
   return Math.min(frame + 1, clip.end_frame);
 }
 
-export function bulkAccept(
+/**
+ * The labels bulk accept would add to `clip`, by frame: each unlabelled frame outside the suspect
+ * set takes its proposal as a visible point, or absent where the model found nothing. Empty when
+ * the review doesn't cover the clip.
+ */
+export function acceptPreview(
   labelling: Labelling,
   clip: ClipRange,
   { proposals, suspectIndices }: ProposalReview,
-): Labelling {
-  if (proposals.length !== clipFrames(clip)) return labelling;
-  const labels = new Map(labelling.labels);
+): ReadonlyMap<number, FrameLabel> {
+  const added = new Map<number, FrameLabel>();
+  if (proposals.length !== clipFrames(clip)) return added;
   for (const [index, proposal] of proposals.entries()) {
     const frame = clip.start_frame + index;
-    if (suspectIndices.has(index) || labels.has(frame)) continue;
-    labels.set(frame, {
+    if (suspectIndices.has(index) || labelling.labels.has(frame)) continue;
+    added.set(frame, {
       state: proposal ? "visible" : "absent",
       point: proposal?.point ?? null,
       source: "bulk_accepted",
       mark: null,
     });
   }
-  return labels.size > labelling.labels.size ? { ...labelling, labels } : labelling;
+  return added;
+}
+
+export function bulkAccept(
+  labelling: Labelling,
+  clip: ClipRange,
+  review: ProposalReview,
+): Labelling {
+  const added = acceptPreview(labelling, clip, review);
+  if (added.size === 0) return labelling;
+  return { ...labelling, labels: new Map([...labelling.labels, ...added]) };
 }
 
 /** The next unlabelled frame after `frame`, with Suspect Frames first. Wraps within the clip. */
