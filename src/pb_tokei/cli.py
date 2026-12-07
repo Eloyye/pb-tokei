@@ -1430,6 +1430,8 @@ def _run_move_databases(*, run: CommandRunner | None) -> int:
         moved = move_project_databases(Path.cwd())
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        for note in getattr(exc, "__notes__", ()):
+            print(note, file=sys.stderr)
         return 1
     for path in moved:
         print(f"Moved {path.name} to {path}")

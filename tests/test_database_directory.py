@@ -10,8 +10,11 @@ from test_annotate import LOCAL, add_match, footage, set_video
 from pb_tokei import main
 from pb_tokei.annotate.app import create_app
 from pb_tokei.ball_labels import BallLabelStore, LabelClip, default_ball_labels_path
-from pb_tokei.rally_log import RallyLog
-from pb_tokei.state import write_last_rally_log
+from pb_tokei.ball_tracking import default_ball_cache_dir
+from pb_tokei.camera_motion import default_cache_dir
+from pb_tokei.player_tracking import default_player_cache_dir
+from pb_tokei.rally_log import RallyLog, resolve_video_path, stored_video_path
+from pb_tokei.state import resolve_rally_log, write_last_rally_log
 
 
 @pytest.fixture
@@ -40,6 +43,36 @@ def test_cli_creates_and_finds_the_project_default(
     output = capsys.readouterr()
     assert match_id in output.out
     assert str(checkout / "databases" / "rally_log.duckdb") in output.err
+
+
+def test_managed_default_precedes_legacy_default_but_remembered_log_wins(checkout: Path) -> None:
+    mark_project(checkout)
+    legacy = checkout / "rally_log.duckdb"
+    legacy.touch()
+    assert resolve_rally_log(None) == legacy
+
+    managed = checkout / "databases" / legacy.name
+    managed.parent.mkdir()
+    managed.touch()
+    assert resolve_rally_log(None) == managed
+
+    remembered = managed.with_name("remembered.duckdb")
+    remembered.touch()
+    assert write_last_rally_log(remembered)
+    assert resolve_rally_log(None) == remembered
+
+
+def test_managed_log_uses_its_original_workspace_for_footage_and_caches(checkout: Path) -> None:
+    mark_project(checkout)
+    workspace = checkout / "league"
+    db = checkout / "databases" / "league" / "season.duckdb"
+    relative = Path("footage/match.mp4")
+    assert stored_video_path(workspace / relative, db) == relative
+    assert resolve_video_path(relative, db) == workspace / relative
+    cache = workspace / ".pb-tokei-cache"
+    assert default_cache_dir(db) == cache / "camera_motion"
+    assert default_ball_cache_dir(db) == cache / "ball_tracking"
+    assert default_player_cache_dir(db) == cache / "player_tracking"
 
 
 def test_moved_duckdb_and_sqlite_are_readable_with_their_original_data(checkout: Path) -> None:

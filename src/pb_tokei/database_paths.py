@@ -63,6 +63,16 @@ def prepare_database_parent(path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
 
 
+def open_or_create_database_path(path: Path) -> Path:
+    """Find the database or prepare the directory where the store can create it."""
+    target = existing_database_path(path)
+    if target.exists():
+        return target
+    target = database_creation_path(path)
+    prepare_database_parent(target)
+    return target
+
+
 def rally_log_workspace(db_path: Path) -> Path:
     """Find the workspace containing a Rally Log's footage and caches."""
     parent = Path(os.path.abspath(db_path)).parent

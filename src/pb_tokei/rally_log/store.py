@@ -21,9 +21,8 @@ import duckdb
 from pydantic import JsonValue
 
 from pb_tokei.database_paths import (
-    database_creation_path,
     existing_database_path,
-    prepare_database_parent,
+    open_or_create_database_path,
     rally_log_workspace,
 )
 
@@ -203,11 +202,7 @@ class RallyLog:
     @classmethod
     def open(cls, path: Path | str) -> Self:
         if str(path) != ":memory:":
-            target = existing_database_path(Path(path))
-            if not target.exists():
-                target = database_creation_path(Path(path))
-                prepare_database_parent(target)
-            path = target
+            path = open_or_create_database_path(Path(path))
         with _CONNECT_LOCK:
             connection = duckdb.connect(str(path))
         try:

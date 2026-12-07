@@ -62,10 +62,21 @@ def move_project_databases(start: Path) -> list[Path]:
         for source, target in linked:
             source.unlink()
             removed.append((source, target))
-    except OSError:
+    except OSError as failure:
+        restore_failed = False
         for source, target in removed:
-            source.hardlink_to(target)
-        for _, target in linked:
-            target.unlink()
+            try:
+                source.hardlink_to(target)
+            except OSError as exc:
+                restore_failed = True
+                failure.add_note(f"Could not restore {source}: {exc}")
+        if restore_failed:
+            failure.add_note(f"The complete set of files was retained in {folder}")
+        else:
+            for _, target in linked:
+                try:
+                    target.unlink()
+                except OSError as exc:
+                    failure.add_note(f"Could not remove the extra link at {target}: {exc}")
         raise
     return [target for _, target in linked]

@@ -28,7 +28,7 @@ from pathlib import Path
 from pb_tokei.database_paths import (
     database_creation_path,
     existing_database_path,
-    prepare_database_parent,
+    open_or_create_database_path,
     rally_log_workspace,
 )
 from pb_tokei.rally_log import CameraView
@@ -437,11 +437,7 @@ class BallLabelStore:
         """Opens or creates the file at `path`. Raises `NewerBallLabelsError` for a file from a
         newer pb-tokei."""
         if str(path) != ":memory:":
-            target = existing_database_path(path)
-            if not target.exists():
-                target = database_creation_path(path)
-                prepare_database_parent(target)
-            path = target
+            path = open_or_create_database_path(path)
         db = sqlite3.connect(path, timeout=10.0, autocommit=True)
         try:
             db.execute("PRAGMA journal_mode = WAL")

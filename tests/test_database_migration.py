@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 
 import duckdb
+import pytest
 
 from pb_tokei.cli import main
 
@@ -80,3 +81,45 @@ def test_move_databases_preserves_destination_created_during_move(tmp_path, monk
     assert second.read_bytes() == b"second"
     assert destination.read_bytes() == b"new destination"
     assert not (folder / first.name).exists()
+
+
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_move_databases_restores_originals_after_partial_unlink(
+    tmp_path, monkeypatch, capsys, restore_fails
+):
+    folder = _checkout(tmp_path, monkeypatch)
+    sources = {
+        tmp_path / "a.sqlite": b"labels",
+        tmp_path / "a.sqlite-wal": b"label journal",
+        tmp_path / "b.duckdb": b"matches",
+    }
+    for path, data in sources.items():
+        path.write_bytes(data)
+    unlink = Path.unlink
+    hardlink_to = Path.hardlink_to
+
+    def fail_to_remove(target: Path, *, missing_ok: bool = False) -> None:
+        if target == tmp_path / "b.duckdb":
+            raise PermissionError("cannot remove original DuckDB")
+        unlink(target, missing_ok=missing_ok)
+
+    def fail_to_restore(target: Path, source: Path) -> None:
+        if restore_fails and target == tmp_path / "a.sqlite":
+            raise PermissionError("cannot restore original SQLite")
+        hardlink_to(target, source)
+
+    monkeypatch.setattr(Path, "unlink", fail_to_remove)
+    monkeypatch.setattr(Path, "hardlink_to", fail_to_restore)
+    assert main(["dev", "move-databases"]) == 1
+    err = capsys.readouterr().err
+    assert "error: cannot remove original DuckDB" in err
+    if restore_fails:
+        assert "cannot restore original SQLite" in err
+        assert f"The complete set of files was retained in {folder}" in err
+        assert {path.name: path.read_bytes() for path in folder.iterdir()} == {
+            path.name: data for path, data in sources.items()
+        }
+        assert (tmp_path / "a.sqlite-wal").read_bytes() == b"label journal"
+    else:
+        assert {path: path.read_bytes() for path in sources} == sources
+        assert list(folder.iterdir()) == []
