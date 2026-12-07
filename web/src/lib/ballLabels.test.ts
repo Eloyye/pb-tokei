@@ -93,7 +93,7 @@ describe("labelling a frame", () => {
     expect(placed.labels.get(10)?.source).toBe("changed");
   });
 
-  it("marks occluded with the shown point as the estimate, and absent with no point", () => {
+  it("marks occluded with no point where nothing was seen next door, and absent with no point", () => {
     const occluded = markOccluded(withClip(), 10, SEEN);
     expect(occluded.labels.get(10)).toEqual({
       state: "occluded",
@@ -145,6 +145,23 @@ describe("occluded estimate", () => {
     expect(pointAt(labelling, 6)).toEqual({ x: 0.6, y: 0.35 });
     expect(pointAt(labelling, 7)).toBeNull();
     expect(pointAt(markOccluded(withClip(LONG), 20, DECOY), 20)).toBeNull();
+  });
+
+  it("ignores absent and bulk-accepted neighbours, and the next clip's Keyframes", () => {
+    const absent = markAbsent(withClip(LONG), 5, NOTHING);
+    expect(pointAt(markOccluded(absent, 6, DECOY), 6)).toBeNull();
+
+    const review = { proposals: [PROPOSAL, null, null, null], suspectIndices: new Set<number>() };
+    const accepted = bulkAccept(withClip(), CLIP, review);
+    expect(accepted.labels.get(10)?.source).toBe("bulk_accepted");
+    expect(pointAt(markOccluded(accepted, 11, DECOY), 11)).toBeNull();
+
+    const touching = addClip(place(withClip(), [[13, 0.4, 0.4]]), {
+      start_frame: 14,
+      end_frame: 20,
+    });
+    if (typeof touching === "string") throw new Error(touching);
+    expect(pointAt(markOccluded(touching, 14, DECOY), 14)).toBeNull();
   });
 });
 
