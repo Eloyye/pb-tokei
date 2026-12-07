@@ -451,8 +451,7 @@ class FootageJobService:
                 with self._lock:
                     if job.cancel.is_set() or not self._served_locked(job):
                         return
-                    if progress.percent is not None:
-                        job.percent = progress.percent
+                    job.percent = progress.percent
 
             converted = convert_footage(
                 source_path,

@@ -1,6 +1,7 @@
 """Convert broadcast footage to constant 60 fps MP4 for frame-exact seeking.
 
 Reads original video files from disk and writes `<stem>.60fps.mp4` beside them using ffmpeg.
+Prefers the VideoToolbox hardware encoder on macOS and falls back to libx264.
 The original file is never modified.
 """
 
@@ -9,9 +10,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Callable, Sequence
@@ -20,6 +23,7 @@ from pathlib import Path
 
 from pb_tokei.footage import VIDEO_EXTENSIONS
 from pb_tokei.process import (
+    CommandCancelledError,
     CommandRunner,
     LineCallback,
     StreamRunner,
@@ -33,9 +37,13 @@ KEYFRAME_INTERVAL = 30
 VIDEO_CRF = 18
 VIDEO_PRESET = "fast"
 VIDEO_PIX_FMT = "yuv420p"
+VIDEOTOOLBOX_QUALITY = 70
 AUDIO_BITRATE = "192k"
 CONVERTED_SUFFIX = ".60fps.mp4"
+_VIDEOTOOLBOX = "h264_videotoolbox"
+_LIBX264 = "libx264"
 _STDERR_TAIL_CHARS = 4000
+logger = logging.getLogger(__name__)
 
 
 class FootageConversionError(RuntimeError):
@@ -137,6 +145,7 @@ def convert_footage(
     Writes to a temporary file in the same directory and atomically renames it into place
     only after ffmpeg succeeds. Skips conversion if a non-empty converted file already
     exists and is at least as recent as `source_path`, unless `force=True`.
+    Set `PB_TOKEI_FORCE_LIBX264=1` to skip the hardware attempt.
     """
     try:
         if not source_path.is_file():
@@ -177,6 +186,65 @@ def convert_footage(
 
     probe = _probe_media(source_path, probe_runner, cancel=cancel)
 
+    encoders = (_LIBX264,)
+    if sys.platform == "darwin" and os.environ.get("PB_TOKEI_FORCE_LIBX264") != "1":
+        encoders = (_VIDEOTOOLBOX, _LIBX264)
+
+    for attempt, encoder in enumerate(encoders, start=1):
+        if cancel is not None and cancel.is_set():
+            raise CommandCancelledError("Command cancelled before encode")
+        temp_path = _create_temp_output(output_path)
+        try:
+            args = _build_ffmpeg_args(
+                source_path, temp_path, audio_codec=probe.audio_codec, encoder=encoder
+            )
+            parser = _FfmpegProgressParser(probe.duration_s, on_progress)
+            result = encode_runner(
+                args,
+                on_stdout_line=parser.feed if on_progress is not None else None,
+                cancel=cancel,
+            )
+            if cancel is not None and cancel.is_set():
+                raise CommandCancelledError("Command cancelled")
+            try:
+                output_ready = (
+                    result.returncode == 0 and temp_path.is_file() and temp_path.stat().st_size > 0
+                )
+                if output_ready:
+                    temp_path.replace(output_path)
+            except OSError as exc:
+                raise FootageConversionError(
+                    f"Cannot write converted output {output_path}: {exc}"
+                ) from exc
+            if output_ready:
+                parser.finish()
+                break
+            if result.returncode == 0:
+                error = FootageConversionError(
+                    f"ffmpeg produced an empty output file for {source_path}"
+                )
+            else:
+                detail = _extract_ffmpeg_error(result.stderr, result.returncode)
+                stderr_raw = (result.stderr or "").strip()
+                stderr_tail = stderr_raw[-_STDERR_TAIL_CHARS:] if stderr_raw else None
+                error = FootageConversionError(f"ffmpeg failed: {detail}", stderr_tail=stderr_tail)
+        finally:
+            with contextlib.suppress(OSError):
+                temp_path.unlink(missing_ok=True)
+        if attempt == len(encoders):
+            raise error
+        logger.warning("%s failed. Retrying with %s. %s", encoder, encoders[attempt], error)
+        if on_progress is not None:
+            on_progress(ConvertProgress())
+
+    return ConvertResult(
+        source_path=source_path,
+        output_path=output_path,
+        already_converted=False,
+    )
+
+
+def _create_temp_output(output_path: Path) -> Path:
     try:
         fd, raw_temp = tempfile.mkstemp(
             dir=output_path.parent,
@@ -188,41 +256,7 @@ def convert_footage(
         raise FootageConversionError(
             f"Cannot create temporary file in {output_path.parent}: {exc}"
         ) from exc
-    temp_path = Path(raw_temp)
-
-    try:
-        args = _build_ffmpeg_args(source_path, temp_path, audio_codec=probe.audio_codec)
-        parser = _FfmpegProgressParser(probe.duration_s, on_progress)
-        result = encode_runner(
-            args,
-            on_stdout_line=parser.feed if on_progress is not None else None,
-            cancel=cancel,
-        )
-        if result.returncode != 0:
-            detail = _extract_ffmpeg_error(result.stderr, result.returncode)
-            stderr_raw = (result.stderr or "").strip()
-            stderr_tail = stderr_raw[-_STDERR_TAIL_CHARS:] if stderr_raw else None
-            raise FootageConversionError(f"ffmpeg failed: {detail}", stderr_tail=stderr_tail)
-        try:
-            if not temp_path.is_file() or temp_path.stat().st_size == 0:
-                raise FootageConversionError(
-                    f"ffmpeg produced an empty output file for {source_path}"
-                )
-            temp_path.replace(output_path)
-        except OSError as exc:
-            raise FootageConversionError(
-                f"Cannot write converted output {output_path}: {exc}"
-            ) from exc
-    except BaseException:
-        with contextlib.suppress(OSError):
-            temp_path.unlink(missing_ok=True)
-        raise
-
-    return ConvertResult(
-        source_path=source_path,
-        output_path=output_path,
-        already_converted=False,
-    )
+    return Path(raw_temp)
 
 
 class _FfmpegProgressParser:
@@ -236,6 +270,7 @@ class _FfmpegProgressParser:
         self._duration_s = duration_s
         self._on_progress = on_progress
         self._out_time_us: int | None = None
+        self._ended = False
 
     def feed(self, line: str) -> None:
         if self._on_progress is None:
@@ -259,7 +294,7 @@ class _FfmpegProgressParser:
                 self._out_time_us = parsed
         elif key == "progress":
             if value == "end":
-                self._on_progress(ConvertProgress(percent=100.0))
+                self._ended = True
             elif value == "continue":
                 percent: float | None = None
                 if (
@@ -271,6 +306,11 @@ class _FfmpegProgressParser:
                     percent = round(min(100.0, max(0.0, raw_pct)), 1)
                 self._on_progress(ConvertProgress(percent=percent))
             self._out_time_us = None
+
+    def finish(self) -> None:
+        """Reports completion only after the successful output is in place."""
+        if self._ended and self._on_progress is not None:
+            self._on_progress(ConvertProgress(percent=100.0))
 
 
 def _parse_non_negative_int(raw: str) -> int | None:
@@ -328,10 +368,11 @@ def _build_ffmpeg_args(
     temp_output_path: Path,
     *,
     audio_codec: str | None,
+    encoder: str,
 ) -> list[str]:
     # Omitting -copyts lets ffmpeg shift all streams together so timestamps start at 0 while
-    # preserving A/V sync; +negative_cts_offsets writes ctts v1 so frame 0 has literal pts=0
-    # without relying on an MP4 edit list.
+    # preserving A/V sync. +negative_cts_offsets permits signed composition offsets for encodes
+    # that reorder frames, keeping frame 0 at pts=0 without relying on an MP4 edit list.
     args = [
         "ffmpeg",
         "-nostdin",
@@ -353,20 +394,27 @@ def _build_ffmpeg_args(
         "-fps_mode",
         "cfr",
         "-c:v",
-        "libx264",
-        "-preset",
-        VIDEO_PRESET,
-        "-crf",
-        str(VIDEO_CRF),
+        encoder,
         "-pix_fmt",
         VIDEO_PIX_FMT,
         "-g",
         str(KEYFRAME_INTERVAL),
-        "-keyint_min",
-        str(KEYFRAME_INTERVAL),
-        "-sc_threshold",
-        "0",
     ]
+    if encoder == _VIDEOTOOLBOX:
+        args.extend(["-allow_sw", "0", "-q:v", str(VIDEOTOOLBOX_QUALITY), "-bf", "0"])
+    else:
+        args.extend(
+            [
+                "-preset",
+                VIDEO_PRESET,
+                "-crf",
+                str(VIDEO_CRF),
+                "-keyint_min",
+                str(KEYFRAME_INTERVAL),
+                "-sc_threshold",
+                "0",
+            ]
+        )
     if audio_codec == "aac":
         args.extend(["-c:a", "copy"])
     elif audio_codec is not None:
