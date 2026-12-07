@@ -39,6 +39,7 @@ from .model import (
     FranchiseId,
     FranchiseMatch,
     FranchiseMatchId,
+    FranchisePosition,
     Game,
     GameProgress,
     Gender,
@@ -111,7 +112,10 @@ _OPERATOR_TOTALS = """
     COALESCE(SUM(active_seconds) FILTER (WHERE workspace = 'annotate'), 0) AS annotate_seconds,
     COALESCE(SUM(active_seconds) FILTER (WHERE workspace = 'review'), 0) AS review_seconds
 """
-_MATCH_ORDER = "m.date DESC NULLS LAST, t.name, m.id"
+# A Franchise Match's Matches sit together in Position order.
+_MATCH_ORDER = (
+    "m.date DESC NULLS LAST, t.name, m.franchise_match_id, m.franchise_position NULLS LAST, m.id"
+)
 
 
 def stored_video_path(video_path: Path, db_path: Path) -> Path:
@@ -179,6 +183,7 @@ class MatchSetup:
     team_a_id: TeamId
     team_b_id: TeamId
     franchise_match: FranchiseMatch | None
+    franchise_position: FranchisePosition | None
 
 
 class RallyLog:
@@ -416,6 +421,7 @@ class RallyLog:
                     team_a_id,
                     team_b_id,
                     franchise_match_id,
+                    franchise_position,
                     date,
                     source_video_url,
                     source_video_id,
@@ -423,12 +429,13 @@ class RallyLog:
                     source_video_frames,
                     source_video_sha256,
                     annotation_mode
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (id) DO UPDATE SET
                     tournament_id = excluded.tournament_id,
                     team_a_id = excluded.team_a_id,
                     team_b_id = excluded.team_b_id,
                     franchise_match_id = excluded.franchise_match_id,
+                    franchise_position = excluded.franchise_position,
                     date = excluded.date,
                     source_video_url = COALESCE(
                         excluded.source_video_url, matches.source_video_url
@@ -467,6 +474,7 @@ class RallyLog:
                     match.team_a_id,
                     match.team_b_id,
                     match.franchise_match_id,
+                    match.franchise_position,
                     match.date,
                     None if video is None else video.url,
                     None if video is None else video.video_id,
@@ -509,7 +517,7 @@ class RallyLog:
         """Returns a Match's date, Tournament, Teams, and optional Franchise Match."""
         row = self._db.execute(
             """
-            SELECT m.date, m.team_a_id, m.team_b_id,
+            SELECT m.date, m.team_a_id, m.team_b_id, m.franchise_position,
                 t.id, t.name, t.tour, t.rulebook,
                 fm.id, fm.tournament_id, fm.franchise_a_id, fm.franchise_b_id
             FROM matches m
@@ -525,6 +533,7 @@ class RallyLog:
             match_date,
             team_a_id,
             team_b_id,
+            position,
             t_id,
             t_name,
             t_tour,
@@ -551,6 +560,7 @@ class RallyLog:
             team_a_id=TeamId(team_a_id),
             team_b_id=TeamId(team_b_id),
             franchise_match=franchise_match,
+            franchise_position=None if position is None else FranchisePosition(position),
         )
 
     def update_match_setup(
@@ -562,6 +572,7 @@ class RallyLog:
         team_a_id: TeamId,
         team_b_id: TeamId,
         franchise_match_id: FranchiseMatchId | None,
+        franchise_position: FranchisePosition | None,
     ) -> None:
         """Updates a Match's set-up columns without touching its Games or other annotations."""
         check_match_date(date)
@@ -575,10 +586,18 @@ class RallyLog:
                 """
                 UPDATE matches
                 SET date = ?, tournament_id = ?, team_a_id = ?, team_b_id = ?,
-                    franchise_match_id = ?
+                    franchise_match_id = ?, franchise_position = ?
                 WHERE id = ?
                 """,
-                [date, tournament_id, team_a_id, team_b_id, franchise_match_id, match_id],
+                [
+                    date,
+                    tournament_id,
+                    team_a_id,
+                    team_b_id,
+                    franchise_match_id,
+                    franchise_position,
+                    match_id,
+                ],
             )
             if previous_teams != (team_a_id, team_b_id):
                 self._clear_changed_rule_check_flags(match_id)
@@ -618,6 +637,19 @@ class RallyLog:
             "SELECT count(*) FROM matches WHERE franchise_match_id = ?", franchise_match_id
         )
         return int(count)
+
+    def franchise_match_positions(
+        self, franchise_match_id: FranchiseMatchId
+    ) -> dict[FranchisePosition, MatchId]:
+        """Which Match holds each taken Position of a Franchise Match."""
+        return {
+            FranchisePosition(position): MatchId(match_id)
+            for match_id, position in self._all(
+                "SELECT id, franchise_position FROM matches "
+                "WHERE franchise_match_id = ? AND franchise_position IS NOT NULL",
+                franchise_match_id,
+            )
+        }
 
     def franchise_match_has_both(self, franchise_a: FranchiseId, franchise_b: FranchiseId) -> bool:
         row = self._db.execute(
@@ -737,7 +769,8 @@ class RallyLog:
         fm_ids = [FranchiseMatchId(fm_id) for fm_id, _, _ in rows]
         franchise_ids = [FranchiseId(fid) for _, fa, fb in rows for fid in (fa, fb)]
         self._db.execute(
-            "UPDATE matches SET franchise_match_id = NULL WHERE tournament_id = ?",
+            "UPDATE matches SET franchise_match_id = NULL, franchise_position = NULL "
+            "WHERE tournament_id = ?",
             [tournament_id],
         )
         return fm_ids, franchise_ids
@@ -1034,6 +1067,7 @@ class RallyLog:
                 pa1.gender, pa2.gender, pb1.gender, pb2.gender,
                 fa.name, fb.name,
                 m.source_video_url, m.source_video_id, m.source_video_path, m.franchise_match_id,
+                m.franchise_position,
                 COALESCE(rc.done, 0), COALESCE(rc.total, 0), COALESCE(rc.in_progress, 0),
                 m.reviewed, m.gold_set, ot.last_worked_at
             FROM matches m
@@ -1084,6 +1118,7 @@ class RallyLog:
                 franchise_b=fb,
                 source_video=_source_video(video_url, video_id, video_path),
                 franchise_match_id=None if fm_id is None else FranchiseMatchId(fm_id),
+                franchise_position=None if position is None else FranchisePosition(position),
                 discipline=match_discipline(
                     (_gender(pa1_g), _gender(pa2_g)),
                     (_gender(pb1_g), _gender(pb2_g)),
@@ -1122,6 +1157,7 @@ class RallyLog:
                 video_id,
                 video_path,
                 fm_id,
+                position,
                 done,
                 total,
                 in_progress,
@@ -1137,6 +1173,7 @@ class RallyLog:
             team_a,
             team_b,
             franchise_match,
+            position,
             match_date,
             video_url,
             video_id,
@@ -1145,7 +1182,8 @@ class RallyLog:
             video_sha256,
             mode,
         ) = self._one(
-            "SELECT tournament_id, team_a_id, team_b_id, franchise_match_id, date, "
+            "SELECT tournament_id, team_a_id, team_b_id, franchise_match_id, franchise_position, "
+            "date, "
             "source_video_url, source_video_id, source_video_path, "
             "source_video_frames, source_video_sha256, annotation_mode "
             "FROM matches WHERE id = ?",
@@ -1160,6 +1198,7 @@ class RallyLog:
             franchise_match_id=None
             if franchise_match is None
             else FranchiseMatchId(franchise_match),
+            franchise_position=None if position is None else FranchisePosition(position),
             date=match_date,
             source_video=source_video,
             source_video_frames=video_frames,
@@ -1177,7 +1216,7 @@ class RallyLog:
         if not match_ids:
             return {}
         rows = self._all(
-            "SELECT id, tournament_id, franchise_match_id, date FROM matches "
+            "SELECT id, tournament_id, franchise_match_id, franchise_position, date FROM matches "
             "WHERE id IN (SELECT unnest(?::UUID[]))",
             list(match_ids),
         )
@@ -1188,9 +1227,10 @@ class RallyLog:
                 franchise_match_id=(
                     None if franchise_match_id is None else FranchiseMatchId(franchise_match_id)
                 ),
+                franchise_position=None if position is None else FranchisePosition(position),
                 date=date,
             )
-            for id_, tournament_id, franchise_match_id, date in rows
+            for id_, tournament_id, franchise_match_id, position, date in rows
         }
 
     def load_match_games(self, match_ids: Sequence[MatchId]) -> dict[MatchId, MatchGames]:
@@ -1211,6 +1251,7 @@ class RallyLog:
                 id=match.id,
                 tournament_id=match.tournament_id,
                 franchise_match_id=match.franchise_match_id,
+                franchise_position=match.franchise_position,
                 date=match.date,
                 games=games.get(match.id, ()),
             )

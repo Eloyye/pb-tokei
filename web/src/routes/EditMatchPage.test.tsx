@@ -79,6 +79,8 @@ const ROSTER: Roster = {
       franchise_b_id: "f-miami",
       matches: [
         {
+          id: "other-match",
+          position: 3,
           team_a: ["Anna Brigth", "Ben Johns"],
           team_b: ["Cara Lee", "Dan Kim"],
           discipline: "mixed_doubles",
@@ -105,6 +107,7 @@ function makeDetail(overrides: Partial<MatchDetail> = {}): MatchDetail {
     franchise_match_id: null,
     franchise_a: null,
     franchise_b: null,
+    franchise_position: null,
     franchise_a_id: null,
     franchise_b_id: null,
     video_status: "ready",
@@ -171,6 +174,10 @@ function makeDetail(overrides: Partial<MatchDetail> = {}): MatchDetail {
     ],
     ...overrides,
   };
+}
+
+function change(field: HTMLElement, value: string) {
+  fireEvent.change(field, { target: { value } });
 }
 
 function renderEditPage() {
@@ -267,6 +274,7 @@ describe("EditMatchPage", () => {
       franchise_match_id: null,
       franchise_a: null,
       franchise_b: null,
+      franchise_position: null,
       franchise_a_id: null,
       franchise_b_id: null,
     });
@@ -279,6 +287,132 @@ describe("EditMatchPage", () => {
         { rallyLog: PATH },
       ),
     );
+  });
+
+  it("offers only the free Positions that fit the Match's Discipline", async () => {
+    const mlpMatch = makeDetail({
+      tournament: "MLP Dallas 2026",
+      tournament_id: "t-mlp",
+      tour: "mlp",
+      franchise_match_id: "fm-1",
+      franchise_a: "Dallas Flash",
+      franchise_b: "Miami Pickleball Club",
+      franchise_a_id: "f-dallas",
+      franchise_b_id: "f-miami",
+    });
+    vi.mocked(getMatch).mockResolvedValue(mlpMatch);
+    vi.mocked(updateMatch).mockResolvedValue({ ...mlpMatch, franchise_position: 4 });
+
+    renderEditPage();
+    const position = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Position" });
+    const options = () => Array.from(position.options, (option) => option.textContent);
+    // Game 3 already has a Match, and Games 1 and 2 are not Mixed Doubles.
+    expect(options()).toStrictEqual(["No Position", "Game 4 · Mixed Doubles"]);
+    const meeting = screen.getByRole<HTMLSelectElement>("combobox", { name: "Franchise Match" });
+    expect(meeting.selectedOptions[0]?.textContent).toBe(
+      "Meeting 1 · Game 3 · Mixed Doubles: Anna Brigth / Ben Johns vs Cara Lee / Dan Kim",
+    );
+
+    change(meeting, "new");
+    expect(options()).toStrictEqual([
+      "No Position",
+      "Game 3 · Mixed Doubles",
+      "Game 4 · Mixed Doubles",
+    ]);
+    change(meeting, "fm-1");
+    change(position, "4");
+    fireEvent.click(screen.getByRole("button", { name: "Save Match details" }));
+
+    await waitFor(() =>
+      expect(updateMatch).toHaveBeenCalledWith(
+        MATCH_ID,
+        { franchise_position: 4 },
+        { rallyLog: PATH },
+      ),
+    );
+  });
+
+  describe("moving a Match into a Franchise Match where its Position is taken", () => {
+    const mlpMatch = makeDetail({
+      tournament: "MLP Dallas 2026",
+      tournament_id: "t-mlp",
+      tour: "mlp",
+      franchise_match_id: "fm-2",
+      franchise_a: "Texas Ranchers",
+      franchise_b: "Miami Pickleball Club",
+      franchise_a_id: "f-texas",
+      franchise_b_id: "f-miami",
+      franchise_position: 3,
+    });
+    const otherMatch = ROSTER.franchise_matches[0]!.matches[0]!;
+
+    async function moveToDallasMiami() {
+      vi.mocked(getMatch).mockResolvedValue(mlpMatch);
+      renderEditPage();
+      const position = await screen.findByRole<HTMLSelectElement>("combobox", {
+        name: "Position",
+      });
+      expect(position.value).toBe("3");
+      change(screen.getByRole("combobox", { name: "Franchise A (Team A)" }), "Dallas Flash");
+      return position;
+    }
+
+    it("takes the other free Position of its Discipline", async () => {
+      const position = await moveToDallasMiami();
+
+      expect(position.value).toBe("4");
+      expect(screen.queryByText(/is taken in that Franchise Match/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Save Match details" }));
+      await waitFor(() =>
+        expect(updateMatch).toHaveBeenCalledWith(
+          MATCH_ID,
+          {
+            franchise_match: {
+              franchise_a: "Dallas Flash",
+              franchise_b: "Miami Pickleball Club",
+              id: "fm-1",
+            },
+            franchise_position: 4,
+          },
+          { rallyLog: PATH },
+        ),
+      );
+    });
+
+    it("says it will have no Position when no Position of its Discipline is free", async () => {
+      vi.mocked(getRoster).mockResolvedValue({
+        ...ROSTER,
+        franchise_matches: [
+          {
+            ...ROSTER.franchise_matches[0]!,
+            matches: [otherMatch, { ...otherMatch, id: "fourth-match", position: 4 }],
+          },
+        ],
+      });
+      const position = await moveToDallasMiami();
+
+      expect(position.value).toBe("");
+      expect(
+        screen.getByText(
+          "Game 3 is taken in that Franchise Match; this Match will have no Position.",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Save Match details" }));
+      await waitFor(() =>
+        expect(updateMatch).toHaveBeenCalledWith(
+          MATCH_ID,
+          {
+            franchise_match: {
+              franchise_a: "Dallas Flash",
+              franchise_b: "Miami Pickleball Club",
+              id: "fm-1",
+            },
+            franchise_position: null,
+          },
+          { rallyLog: PATH },
+        ),
+      );
+    });
   });
 
   it("puts the Match in the Gold Set as soon as the box is ticked", async () => {

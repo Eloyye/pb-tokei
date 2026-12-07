@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
+  type BounceBallEventOut,
   type Calibration,
   type CalibrationOut,
   type ComputeBackend,
@@ -186,7 +187,7 @@ import { CourtPanel } from "./SidePanels";
 import { Splitter } from "./Splitter";
 import { StatusBar } from "./StatusBar";
 import { Timeline } from "./Timeline";
-import { useBallTracking } from "./useBallTracking";
+import { BALL_TRAIL_FRAMES, useBallEvents, useBallTracking } from "./useBallTracking";
 import { type CameraMotionState, useCameraMotion } from "./useCameraMotion";
 import { usePlayerTracking } from "./usePlayerTracking";
 import { useActionQueue } from "./useActionQueue";
@@ -489,6 +490,19 @@ export function Workspace({
     cameraMotion.motion?.tracked_spans ?? 0,
     playerTracking.status?.ball_spans,
     frame,
+  );
+  const ballEvents = useBallEvents(
+    match.id,
+    videoReady,
+    recordingState.trackingSaveStatus,
+    segments,
+    calibrations,
+    anchors,
+    teamEnds,
+    cameraMotion.motion?.tracked_spans ?? 0,
+    playerTracking.status?.spans,
+    playerTracking.windowSolve ?? playerTracking.status?.solve.state ?? null,
+    playerTracking.status?.ball_spans,
   );
   const {
     status: playheadTracking,
@@ -1564,6 +1578,15 @@ export function Workspace({
         onBackgroundClick={annotating ? togglePlayAnnotate : undefined}
       />
     ) : null;
+  const activeBounces: BounceBallEventOut[] = [];
+  if (showBallOverlay && segment?.camera_view === "main") {
+    const minBounceFrame = Math.max(segment.start_frame, frame - BALL_TRAIL_FRAMES);
+    for (const ev of ballEvents) {
+      if (ev.kind === "bounce" && ev.frame >= minBounceFrame && ev.frame <= frame) {
+        activeBounces.push(ev);
+      }
+    }
+  }
   const ballOverlay =
     showBallOverlay && segment ? (
       <BallOverlay
@@ -1571,6 +1594,7 @@ export function Workspace({
         frame={frame}
         currentPoint={ballTracking.currentPoint}
         trail={ballTracking.trail}
+        bounces={activeBounces}
       />
     ) : null;
 
@@ -1914,6 +1938,7 @@ export function Workspace({
             controls.preview(target);
             setEdgeDragHint(reason);
           }}
+          ballEvents={ballEvents}
           rallyLog={{
             games,
             selection: current,

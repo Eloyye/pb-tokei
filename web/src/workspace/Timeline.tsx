@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Game, PlaySegment, Rally, UnmappedRangeOut } from "../api/client";
+import type { BallEventOut, Game, PlaySegment, Rally, UnmappedRangeOut } from "../api/client";
 import {
   moveRallyEdge,
   rallyEdgeBounds,
@@ -59,7 +59,14 @@ const TRACKS = [
   { id: "games", label: "Games", empty: "No Game has frames yet" },
   { id: "rallies", label: "Rallies", empty: "No Rallies yet" },
   { id: "shots", label: "Shots", empty: "No Shots yet" },
+  { id: "ball", label: "Ball", empty: "" },
   { id: "issues", label: "Issues", empty: "" },
+] as const;
+
+const BALL_EVENT_LEGEND = [
+  { kind: "contact", tag: "C", label: "Contact" },
+  { kind: "bounce", tag: "B", label: "Bounce" },
+  { kind: "net-crossing", tag: "N", label: "Net crossing" },
 ] as const;
 
 const DRAG_THRESHOLD_PX = 3;
@@ -257,6 +264,7 @@ export function Timeline({
   onMoveEdge,
   onPreviewEdge,
   rallyLog,
+  ballEvents,
 }: {
   view: FrameRange;
   onViewChange: (view: FrameRange) => void;
@@ -281,6 +289,8 @@ export function Timeline({
   onPreviewEdge: (frame: number | null, reason: string | null) => void;
   /** The Rally Log's Rallies and Shots. */
   rallyLog?: TimelineRallies;
+  /** Detected ball contacts, bounces, and net crossings across tracked Main View segments. */
+  ballEvents?: readonly BallEventOut[];
 }) {
   const whole = fullView(totalFrames);
   const ticks = rulerTicks(view);
@@ -289,6 +299,7 @@ export function Timeline({
   const rallyEdgeSource = rallyLog?.onMoveRallyEdge ? games : undefined;
   const gameEdgeSource = rallyLog?.onMoveGameEdge ? games : undefined;
   const canMoveContact = Boolean(rallyLog?.onMoveContact);
+  const showBallEvents = Boolean(ballEvents && ballEvents.length > 0);
   const showIssues = rallyLog?.issues !== undefined;
 
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -786,7 +797,7 @@ export function Timeline({
     >
       <div
         ref={bodyRef}
-        className={`timeline-body${showIssues ? " with-issues" : ""}`}
+        className={`timeline-body${showBallEvents ? " with-ball" : ""}${showIssues ? " with-issues" : ""}`}
         onMouseDownCapture={preventMiddleDefault}
         onAuxClickCapture={preventMiddleDefault}
       >
@@ -850,7 +861,9 @@ export function Timeline({
               />
             ))}
         </div>
-        {TRACKS.filter(({ id }) => showIssues || id !== "issues").map((track, i) => (
+        {TRACKS.filter(
+          ({ id }) => (showBallEvents || id !== "ball") && (showIssues || id !== "issues"),
+        ).map((track, i) => (
           <div key={track.id} style={{ display: "contents" }}>
             <div className="track-head" style={{ gridRow: i + 3 }}>
               {track.label}
@@ -863,6 +876,15 @@ export function Timeline({
                       title={VIEW_LABELS[cameraView]}
                     >
                       {VIEW_TAGS[cameraView][0]}
+                    </span>
+                  ))}
+                </span>
+              )}
+              {track.id === "ball" && (
+                <span className="ball-legend">
+                  {BALL_EVENT_LEGEND.map((item) => (
+                    <span key={item.kind} className={`ball-swatch ${item.kind}`} title={item.label}>
+                      {item.tag}
                     </span>
                   ))}
                 </span>
@@ -985,6 +1007,15 @@ export function Timeline({
                     {...selectOnly(() => onSeek(range.start_frame))}
                   />
                 ))}
+              {track.id === "ball" && ballEvents && ballEvents.length > 0 && (
+                <BallEventMarks
+                  events={ballEvents}
+                  view={view}
+                  roster={rallyLog?.roster}
+                  onSeek={onSeek}
+                  selectOnly={selectOnly}
+                />
+              )}
               {track.id === "issues" && rallyLog && <IssueMarks rallyLog={rallyLog} view={view} />}
             </div>
           </div>
@@ -1430,6 +1461,61 @@ export function useWidthRem(element: HTMLElement | null): number {
     return () => observer.disconnect();
   }, [element]);
   return rem;
+}
+
+function ballEventLabel(event: BallEventOut, roster: Roster | undefined): string {
+  const pct = Math.round(event.confidence * 100);
+  if (event.kind === "contact") {
+    const hitterName =
+      event.hitter_id !== null
+        ? (roster?.players.find((player) => player.id === event.hitter_id)?.name ?? null)
+        : null;
+    return hitterName !== null
+      ? `Contact at frame ${event.frame}, ${hitterName} (${pct}%)`
+      : `Contact at frame ${event.frame} (${pct}%)`;
+  }
+  if (event.kind === "bounce") {
+    return `Bounce at frame ${event.frame} (${event.court_x.toFixed(1)}, ${event.court_y.toFixed(1)} ft, ${pct}%)`;
+  }
+  const direction = event.direction === "near_to_far" ? "near to far" : "far to near";
+  return `Net crossing (${direction}) at frame ${event.frame} (${pct}%)`;
+}
+
+function BallEventMarks({
+  events,
+  view,
+  roster,
+  onSeek,
+  selectOnly,
+}: {
+  events: readonly BallEventOut[];
+  view: FrameRange;
+  roster: Roster | undefined;
+  onSeek: (frame: number) => void;
+  selectOnly: SelectOnly;
+}) {
+  return (
+    <>
+      {events.map((event, index) => {
+        if (event.frame < view.start || event.frame > view.end) return null;
+        const kindClass = event.kind === "net_crossing" ? "net-crossing" : event.kind;
+        const label = ballEventLabel(event, roster);
+        return (
+          <button
+            key={`ball-${event.kind}-${event.frame}-${index}`}
+            type="button"
+            className={`ball-tick ${kindClass}`}
+            data-kind={event.kind}
+            data-frame={event.frame}
+            style={{ left: `${toPercent(view, event.frame)}%` }}
+            title={label}
+            aria-label={label}
+            {...selectOnly(() => onSeek(event.frame))}
+          />
+        );
+      })}
+    </>
+  );
 }
 
 function IssueMarks({ rallyLog, view }: { rallyLog: TimelineRallies; view: FrameRange }) {

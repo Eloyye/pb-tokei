@@ -2,7 +2,7 @@
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Game, PlaySegment, Rally } from "../api/client";
+import type { BallEventOut, Game, PlaySegment, Rally } from "../api/client";
 import { NO_SELECTION, type Selection, toggleRally, toggleShot } from "../lib/annotate";
 import { newRally, newShot, numberShots, observed } from "../lib/rallyLog";
 import { ROSTER } from "../lib/testRoster";
@@ -23,7 +23,8 @@ function renderTimeline(
     rallyLog,
     totalFrames = 3000,
     segments = SEGMENTS,
-  }: Partial<Pick<TimelineProps, "rallyLog" | "totalFrames" | "segments">> = {},
+    ballEvents,
+  }: Partial<Pick<TimelineProps, "rallyLog" | "totalFrames" | "segments" | "ballEvents">> = {},
 ) {
   const onViewChange = vi.fn<TimelineProps["onViewChange"]>();
   const onPanningChange = vi.fn<NonNullable<TimelineProps["onPanningChange"]>>();
@@ -55,6 +56,7 @@ function renderTimeline(
         onMoveEdge={onMoveEdge}
         onPreviewEdge={onPreviewEdge}
         rallyLog={rallyLog}
+        ballEvents={ballEvents}
       />
     );
   }
@@ -1129,5 +1131,161 @@ describe("Timeline Shots lane when zoomed out", () => {
     const mixed = screen.getByRole("button", { name: "2 Shots, frames 850–851" });
     expect(mixed.className).not.toMatch(/\bteam-|\bgaps\b/);
     expect(mixed.title).toBe("2 Shots, frames 850–851 (click to zoom)");
+  });
+});
+
+describe("Timeline Ball events lane", () => {
+  const SAMPLE_BALL_EVENTS: readonly BallEventOut[] = [
+    {
+      kind: "contact",
+      frame: 350,
+      x: 0.2,
+      y: 0.4,
+      confidence: 0.9,
+      hitter_id: "a1",
+      hitter_confidence: 0.85,
+    },
+    {
+      kind: "contact",
+      frame: 500,
+      x: 0.25,
+      y: 0.5,
+      confidence: 0.914,
+      hitter_id: "a1",
+      hitter_confidence: 0.87,
+    },
+    {
+      kind: "contact",
+      frame: 550,
+      x: 0.3,
+      y: 0.5,
+      confidence: 0.72,
+      hitter_id: null,
+      hitter_confidence: 0,
+    },
+    {
+      kind: "bounce",
+      frame: 650,
+      x: 0.6,
+      y: 0.45,
+      confidence: 0.846,
+      court_x: -3.26,
+      court_y: 9.42,
+    },
+    {
+      kind: "net_crossing",
+      frame: 750,
+      x: 0.5,
+      y: 0.35,
+      confidence: 0.77,
+      direction: "near_to_far",
+    },
+    {
+      kind: "net_crossing",
+      frame: 850,
+      x: 0.5,
+      y: 0.36,
+      confidence: 0.68,
+      direction: "far_to_near",
+    },
+    {
+      kind: "bounce",
+      frame: 1100,
+      x: 0.7,
+      y: 0.5,
+      confidence: 0.8,
+      court_x: 2.0,
+      court_y: -8.0,
+    },
+  ];
+
+  it("hides the Ball lane when ballEvents is omitted or empty", () => {
+    const omitted = renderTimeline();
+    expect(omitted.container.querySelector(".lane.ball")).toBeNull();
+    expect(omitted.container.querySelector(".timeline-body")?.classList.contains("with-ball")).toBe(
+      false,
+    );
+    cleanup();
+
+    const empty = renderTimeline(undefined, { ballEvents: [] });
+    expect(empty.container.querySelector(".lane.ball")).toBeNull();
+    expect(empty.container.querySelector(".timeline-body")?.classList.contains("with-ball")).toBe(
+      false,
+    );
+  });
+
+  it("renders in-view contact, bounce, and net-crossing ticks with legend, roster hitter names, and click-to-seek", () => {
+    const rallyLog: TimelineRallies = {
+      roster: ROSTER,
+      selection: NO_SELECTION,
+      issues: [],
+      games: [],
+      onSelectRally: vi.fn<TimelineRallies["onSelectRally"]>(),
+      onSelectEntry: vi.fn<TimelineRallies["onSelectEntry"]>(),
+    };
+    const { container, onSeek } = renderTimeline(undefined, {
+      rallyLog,
+      ballEvents: SAMPLE_BALL_EVENTS,
+    });
+
+    const body = container.querySelector<HTMLElement>(".timeline-body")!;
+    expect(body.classList.contains("with-ball")).toBe(true);
+    expect(body.classList.contains("with-issues")).toBe(true);
+
+    const heads = [...container.querySelectorAll(".track-head")].map((h) => h.textContent);
+    expect(heads.indexOf("BallCBN")).toBe(heads.indexOf("Shots") + 1);
+    expect(heads.indexOf("Issues")).toBe(heads.indexOf("BallCBN") + 1);
+
+    const swatches = [...container.querySelectorAll<HTMLElement>(".ball-legend .ball-swatch")];
+    expect(swatches.map((s) => [s.textContent, s.title])).toEqual([
+      ["C", "Contact"],
+      ["B", "Bounce"],
+      ["N", "Net crossing"],
+    ]);
+
+    const ticks = [...container.querySelectorAll<HTMLButtonElement>(".lane.ball .ball-tick")];
+    expect(ticks).toHaveLength(5);
+
+    const namedContact = screen.getByRole("button", {
+      name: "Contact at frame 500, Anna Bright (91%)",
+    });
+    expect(namedContact.classList.contains("contact")).toBe(true);
+    expect(namedContact.dataset.kind).toBe("contact");
+    expect(namedContact.dataset.frame).toBe("500");
+    expect(Number.parseFloat(namedContact.style.left)).toBeCloseTo((100 / 600) * 100);
+
+    const unnamedContact = screen.getByRole("button", {
+      name: "Contact at frame 550 (72%)",
+    });
+    expect(unnamedContact.dataset.kind).toBe("contact");
+
+    const bounce = screen.getByRole("button", {
+      name: "Bounce at frame 650 (-3.3, 9.4 ft, 85%)",
+    });
+    expect(bounce.classList.contains("bounce")).toBe(true);
+    expect(bounce.dataset.kind).toBe("bounce");
+
+    const nearToFar = screen.getByRole("button", {
+      name: "Net crossing (near to far) at frame 750 (77%)",
+    });
+    expect(nearToFar.classList.contains("net-crossing")).toBe(true);
+    expect(nearToFar.dataset.kind).toBe("net_crossing");
+
+    const farToNear = screen.getByRole("button", {
+      name: "Net crossing (far to near) at frame 850 (68%)",
+    });
+    expect(farToNear.classList.contains("net-crossing")).toBe(true);
+
+    fireEvent.pointerDown(bounce, { pointerId: 1, clientX: 350, clientY: 10 });
+    fireEvent.pointerMove(bounce, { pointerId: 1, clientX: 365, clientY: 10 });
+    fireEvent.pointerUp(bounce, { pointerId: 1, clientX: 365, clientY: 10 });
+    expect(onSeek).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(bounce, { pointerId: 1, clientX: 350, clientY: 10 });
+    fireEvent.pointerUp(bounce, { pointerId: 1, clientX: 350, clientY: 10 });
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(650);
+
+    fireEvent.click(nearToFar);
+    expect(onSeek).toHaveBeenLastCalledWith(750);
   });
 });

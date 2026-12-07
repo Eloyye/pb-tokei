@@ -62,6 +62,16 @@ it("shows the stale-workspace reload message and Reload button when refused", ()
   expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
 });
 
+it("warns on Game 4 when one Franchise already won Games 1-3", () => {
+  renderBar();
+  expect(screen.queryByText(/won Games 1-3/)).toBeNull();
+  cleanup();
+  renderBar({ swept_by: "Dallas Flash" });
+  expect(
+    screen.getByText("⚠ Dallas Flash won Games 1-3: Game 4 is not played at 3-0"),
+  ).toBeTruthy();
+});
+
 const indicator = () => screen.getByRole("button", { name: /^Updat/ });
 
 describe("derived work in the StatusBar", () => {

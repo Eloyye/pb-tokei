@@ -41,6 +41,8 @@ export type RecentRallyLog = Schemas["RecentRallyLogOut"];
 export type Match = Awaited<ReturnType<typeof listMatches>>[number];
 export type MatchDetail = Awaited<ReturnType<typeof getMatch>>;
 export type CreateMatchIn = Schemas["CreateMatchIn"];
+export type CreateFranchiseMatchIn = Schemas["CreateFranchiseMatchIn"];
+export type FranchisePosition = Schemas["FranchisePosition"];
 export type UpdateMatchIn = Schemas["UpdateMatchIn"];
 export type ReplacePlayerIn = Schemas["ReplacePlayerIn"];
 export type UpdatePlayerIn = Schemas["UpdatePlayerIn"];
@@ -171,6 +173,15 @@ export async function getRoster(rallyLog: string) {
 
 export async function createMatch(body: CreateMatchIn, rallyLog: string) {
   const { data, error, response } = await api.POST("/api/matches", {
+    body,
+    headers: { [RALLY_LOG_HEADER]: encodeURIComponent(rallyLog) },
+  });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function createFranchiseMatch(body: CreateFranchiseMatchIn, rallyLog: string) {
+  const { data, error, response } = await api.POST("/api/franchise-matches", {
     body,
     headers: { [RALLY_LOG_HEADER]: encodeURIComponent(rallyLog) },
   });
@@ -483,6 +494,7 @@ export type TeamEnd = Schemas["TeamEndIO"];
 export type TrackPlayersIn = Schemas["TrackPlayersIn"];
 export type ReorderTrackingIn = Schemas["ReorderTrackingIn"];
 export type PlayerTrackingStatus = Schemas["PlayerTrackingStatus"];
+export type Layer2SolveState = Schemas["Layer2SolveState"];
 export type PlayerTrackingSpanOut = Schemas["PlayerTrackingSpanOut"];
 export type TrackingSpanOut = Schemas["TrackingSpanOut"];
 export type TaskKind = Schemas["TaskKind"];
@@ -494,6 +506,12 @@ export type PlayerTrackingFrameOut = Schemas["PlayerTrackingFrameOut"];
 export type PlayerTrackingFramesOut = Schemas["PlayerTrackingFramesOut"];
 export type BallTrackingFrameOut = Schemas["BallTrackingFrameOut"];
 export type BallTrackingFramesOut = Schemas["BallTrackingFramesOut"];
+export type ContactBallEventOut = Schemas["ContactBallEventOut"];
+export type BounceBallEventOut = Schemas["BounceBallEventOut"];
+export type NetCrossingBallEventOut = Schemas["NetCrossingBallEventOut"];
+export type NetCrossingDirection = Schemas["NetCrossingDirection"];
+export type BallEventOut = ContactBallEventOut | BounceBallEventOut | NetCrossingBallEventOut;
+export type BallTrackingEventsOut = Schemas["BallTrackingEventsOut"];
 export type Game = Schemas["GameIO"];
 export type RuleCheckFlag = Schemas["RuleCheckFlagOut"];
 export type GameProgress = Schemas["GameProgress"];
@@ -1004,6 +1022,14 @@ export async function getBallTrackingFrames(
       path: { match_id: matchId },
       query: { start_frame: startFrame, end_frame: endFrame },
     },
+  });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function getBallTrackingEvents(matchId: string): Promise<BallTrackingEventsOut> {
+  const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-tracking/events", {
+    params: { path: { match_id: matchId } },
   });
   if (data === undefined) throw apiError(response, error);
   return data;

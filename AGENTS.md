@@ -23,3 +23,7 @@ Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+## Compute
+
+Never run model inference or training on local MPS (Apple GPU). It freezes the Mac. Run Vision Tasks and other model work on Modal cloud compute instead. If a script defaults to `mps`, pass the Modal entrypoint or a cloud flag; do not fall back to local `mps` or `cpu` for heavy work. If Modal is unavailable, stop and ask.

@@ -25,6 +25,16 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from pb_tokei.ball_events import (
+    BALL_EVENTS_METHOD_VERSION,
+    FramePlayerLookup,
+    SolvedBallEvents,
+    ball_events_cache_key,
+    decode_ball_events,
+    detect_ball_events,
+    encode_ball_events,
+    events_max_bytes,
+)
 from pb_tokei.calibration import CourtMapping, Matrix, calibration_at
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
 from pb_tokei.rally_log import Calibration, CameraView, CourtPoint, ImagePoint, PlaySegment
@@ -772,7 +782,7 @@ def default_ball_cache_dir(db_path: Path) -> Path:
 
 
 class BallTrackingCache:
-    """Layer 1 and Layer 2 ball tracking payloads per Play Segment, written atomically."""
+    """Layer 1, Layer 2, and ball-event payloads per Play Segment, written atomically."""
 
     def __init__(
         self,
@@ -781,11 +791,13 @@ class BallTrackingCache:
         method_version: int = METHOD_VERSION,
         model: str = DEFAULT_BALL_MODEL_ID,
         layer2_method_version: int = LAYER2_METHOD_VERSION,
+        ball_events_method_version: int = BALL_EVENTS_METHOD_VERSION,
     ) -> None:
         self._dir = cache_dir
         self._method_version = method_version
         self._model = model
         self._layer2_method_version = layer2_method_version
+        self._ball_events_method_version = ball_events_method_version
 
     @property
     def task_kind(self) -> TaskKind:
@@ -811,6 +823,10 @@ class BallTrackingCache:
     def layer2_method_version(self) -> int:
         return self._layer2_method_version
 
+    @property
+    def ball_events_method_version(self) -> int:
+        return self._ball_events_method_version
+
     def request(self, video_sha256: str, segment: PlaySegment) -> VisionTaskRequest:
         """The `ball` Vision Task for `segment` of the whole converted video."""
         return ball_request(
@@ -832,8 +848,44 @@ class BallTrackingCache:
             raise ValueError(f"Invalid Layer 2 cache key: {key!r}")
         return self._dir / f"ball_l2_{key}.npz"
 
+    def _events_path(self, key: str) -> Path:
+        if not _LAYER2_KEY_RE.fullmatch(key):
+            raise ValueError(f"Invalid ball events cache key: {key!r}")
+        return self._dir / f"ball_events_{key}.json"
+
     def has(self, video_sha256: str, segment: PlaySegment) -> bool:
         return self._path(video_sha256, segment).is_file()
+
+    def tracked_segments(
+        self, video_sha256: str | None, segments: Sequence[PlaySegment]
+    ) -> list[PlaySegment]:
+        """Play Segments in `BALL_TRACKABLE_VIEWS` with cached Layer 1 ball points, sorted by
+        `start_frame`."""
+        if video_sha256 is None:
+            return []
+        return sorted(
+            (
+                seg
+                for seg in segments
+                if seg.camera_view in BALL_TRACKABLE_VIEWS and self.has(video_sha256, seg)
+            ),
+            key=lambda seg: seg.start_frame,
+        )
+
+    def tracked_main_segments(
+        self, video_sha256: str | None, segments: Sequence[PlaySegment]
+    ) -> list[PlaySegment]:
+        """Main View Play Segments with cached Layer 1 ball points, sorted by `start_frame`."""
+        if video_sha256 is None:
+            return []
+        return sorted(
+            (
+                seg
+                for seg in segments
+                if seg.camera_view is CameraView.MAIN and self.has(video_sha256, seg)
+            ),
+            key=lambda seg: seg.start_frame,
+        )
 
     def get(self, video_sha256: str, segment: PlaySegment) -> SegmentBall | None:
         """The cached ball points for `segment`, or None if missing or invalid."""
@@ -922,3 +974,94 @@ class BallTrackingCache:
         solved = solve_segment_ball(layer1, mapping, camera_view=segment.camera_view)
         self.put_layer2(key, solved)
         return solved
+
+    def events_key(
+        self,
+        segment: PlaySegment,
+        ball_layer2_key: str,
+        player_layer2_key: str | None,
+    ) -> str:
+        """Stable cache key for detected ball events on `segment`."""
+        return ball_events_cache_key(
+            segment,
+            ball_layer2_key,
+            player_layer2_key,
+            method_version=self._ball_events_method_version,
+        )
+
+    def get_events(self, key: str, segment: PlaySegment) -> SolvedBallEvents | None:
+        """Loads cached `SolvedBallEvents` for `segment`, or None if missing or invalid."""
+        n = segment.end_frame - segment.start_frame + 1
+        if n <= 0:
+            return None
+        max_file_bytes = events_max_bytes(n)
+        try:
+            path = self._events_path(key)
+            if path.stat().st_size > max_file_bytes:
+                return None
+            with path.open("rb") as f:
+                data = f.read(max_file_bytes + 1)
+        except OSError, ValueError:
+            return None
+        if len(data) > max_file_bytes:
+            return None
+        return decode_ball_events(
+            key, segment, data, method_version=self._ball_events_method_version
+        )
+
+    def put_events(self, key: str, solved: SolvedBallEvents) -> None:
+        """Atomically writes `SolvedBallEvents` to the cache directory."""
+        payload = encode_ball_events(key, solved, method_version=self._ball_events_method_version)
+        atomic_write_bytes(self._events_path(key), payload, prefix=".ball-events-")
+
+    def load_or_detect_events(
+        self,
+        video_sha256: str,
+        segment: PlaySegment,
+        calibrations: Sequence[Calibration],
+        camera_motion: CameraMotion | None,
+        landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
+        *,
+        player_tracking: FramePlayerLookup | None = None,
+        player_layer2_key: str | None = None,
+        solved_ball: SolvedBallSegment | None = None,
+        ball_layer2_key: str | None = None,
+    ) -> SolvedBallEvents | None:
+        """Returns cached ball events for `segment`, detecting and caching them on miss."""
+        if segment.camera_view is not CameraView.MAIN:
+            return None
+        if not self.has(video_sha256, segment):
+            return None
+        if player_tracking is not None and player_layer2_key is None:
+            raise ValueError("player_layer2_key is required when player_tracking is provided")
+        l2_key = (
+            ball_layer2_key
+            if ball_layer2_key is not None
+            else self.layer2_key(
+                video_sha256,
+                segment,
+                calibrations,
+                camera_motion,
+                landmark_frame_to_ref,
+            )
+        )
+        ev_key = self.events_key(segment, l2_key, player_layer2_key)
+        cached = self.get_events(ev_key, segment)
+        if cached is not None:
+            return cached
+        solved = (
+            solved_ball
+            if solved_ball is not None
+            else self.load_or_solve_segment(
+                video_sha256,
+                segment,
+                calibrations,
+                camera_motion,
+                landmark_frame_to_ref,
+            )
+        )
+        if solved is None:
+            return None
+        detected = detect_ball_events(solved, player_tracking)
+        self.put_events(ev_key, detected)
+        return detected

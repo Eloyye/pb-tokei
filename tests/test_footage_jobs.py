@@ -586,6 +586,103 @@ def test_two_matches_sharing_video_id_share_one_file_and_skip_redownload(tmp_pat
         assert log.load_match(m1).source_video == log.load_match(m2).source_video
 
 
+def test_cancelling_one_match_of_a_shared_job_keeps_serving_the_others(tmp_path: Path) -> None:
+    db = tmp_path / "log.duckdb"
+    m1, m2, m3 = _add_match(db), _add_match(db), _add_match(db)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def on_dl(_vid: str, _part: Path, _cancel: threading.Event | None) -> None:
+        entered.set()
+        release.wait(timeout=5.0)
+
+    service = FootageJobService(db, runner=FakeStreamRunner(on_download_start=on_dl))
+    try:
+        service.enqueue(m1, url=URL_A, shared_with=[m2, m3])
+        assert entered.wait(timeout=2.0)
+
+        assert service.cancel(m1).state is FootageJobState.IDLE
+        assert service.status(m1).state is FootageJobState.IDLE
+        assert service.status(m2).state is FootageJobState.DOWNLOADING
+        assert service.status(m3).state is FootageJobState.DOWNLOADING
+        assert [job.match_id for job in service.active_jobs()] == [m2]
+
+        release.set()
+        assert service.wait_for(m2)
+        with RallyLog.open(db) as log:
+            assert log.load_match(m1).source_video is None
+            assert log.load_match(m2).source_video is not None
+            assert log.load_match(m3).source_video == log.load_match(m2).source_video
+            assert log.load_match(m2).source_video_sha256 is not None
+            assert log.load_match(m3).source_video_sha256 is not None
+    finally:
+        release.set()
+        service.close()
+
+
+def test_cancelling_every_match_of_a_shared_job_stops_it(tmp_path: Path) -> None:
+    db = tmp_path / "log.duckdb"
+    m1, m2, m3, m4 = _add_match(db), _add_match(db), _add_match(db), _add_match(db)
+    entered = threading.Event()
+    cancelled_running = threading.Event()
+
+    def on_dl(vid: str, _part: Path, cancel: threading.Event | None) -> None:
+        if vid == _video_id_for_url(URL_A):
+            entered.set()
+            assert cancel is not None
+            if cancel.wait(timeout=5.0):
+                cancelled_running.set()
+
+    runner = FakeStreamRunner(on_download_start=on_dl)
+    service = FootageJobService(db, runner=runner)
+    try:
+        # Running shared job: cancelling each Match it serves cancels the download.
+        service.enqueue(m1, url=URL_A, shared_with=[m2])
+        assert entered.wait(timeout=2.0)
+        # Queued shared job: cancelling each Match it serves takes it off the queue.
+        service.enqueue(m3, url=URL_B, shared_with=[m4])
+        assert service.status(m4).queue_position == 1
+
+        for match_id in (m3, m4):
+            service.cancel(match_id)
+        assert [job.match_id for job in service.active_jobs()] == [m1]
+        service.cancel(m1)
+        assert not cancelled_running.is_set()
+        service.cancel(m2)
+        assert cancelled_running.wait(timeout=2.0)
+        assert service.wait_for(m1)
+
+        _wait_until(lambda: service.active_jobs() == [])
+        assert [call[-1] for call in runner.download_calls] == [URL_A]
+        with RallyLog.open(db) as log:
+            assert all(log.load_match(mid).source_video is None for mid in (m1, m2, m3, m4))
+        assert all(service.status(mid).state is FootageJobState.IDLE for mid in (m1, m2, m3, m4))
+    finally:
+        service.close()
+
+
+def test_shared_job_conflicts_with_an_active_job_on_a_shared_match(tmp_path: Path) -> None:
+    db = tmp_path / "log.duckdb"
+    m1, m2, m3 = _add_match(db), _add_match(db), _add_match(db)
+    release = threading.Event()
+
+    def on_dl(_vid: str, _part: Path, _cancel: threading.Event | None) -> None:
+        release.wait(timeout=5.0)
+
+    service = FootageJobService(db, runner=FakeStreamRunner(on_download_start=on_dl))
+    try:
+        service.enqueue(m2, url=URL_B)
+
+        with pytest.raises(FootageJobConflictError):
+            service.enqueue(m1, url=URL_A, shared_with=[m2, m3])
+        assert service.status(m1).state is FootageJobState.IDLE
+        assert service.status(m3).state is FootageJobState.IDLE
+        assert service.status(m2).requested_url == URL_B
+    finally:
+        release.set()
+        service.close()
+
+
 # --- Endpoints, cookies state, hints, Rally Log switch ------------------------------------
 
 

@@ -37,8 +37,8 @@ from typing import Any
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from pb_tokei.calibration import CourtMapping, Homography
-from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME, CameraMotion
+from pb_tokei.calibration import CourtMapping, Homography, Matrix
+from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME, CameraMotion, CameraMotionCache
 from pb_tokei.convert import TARGET_FPS
 from pb_tokei.player_vision import (
     APPEARANCE_DIM,
@@ -848,6 +848,36 @@ class PlayerTrackingCache:
             player_anchors=tuple(player_anchors),
             team_ends=tuple(team_ends),
         )
+
+    def resolve_layer2_inputs(
+        self,
+        video_path: Path | None,
+        video_sha256: str | None,
+        roster: MatchRoster,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+        motion_cache: CameraMotionCache,
+        player_anchors: Sequence[PlayerAnchor],
+        team_ends: Sequence[TeamEnd],
+    ) -> tuple[Layer2Inputs, dict[tuple[CameraView, int], dict[int, Matrix]], CameraMotion | None]:
+        """Resolves cached Camera Motion, `CourtMapping`, and Layer 2 inputs for one Match."""
+        reg_map, motion = motion_cache.load_cached_with_registrations(
+            video_path, segments, calibrations
+        )
+        mapping = CourtMapping(
+            segments, calibrations, camera_motion=motion, landmark_frame_to_ref=reg_map
+        )
+        inputs = self.layer2_inputs(
+            video_sha256,
+            roster,
+            segments,
+            calibrations,
+            mapping,
+            motion,
+            player_anchors,
+            team_ends,
+        )
+        return inputs, reg_map, motion
 
     def solve_layer2(
         self,
