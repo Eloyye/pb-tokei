@@ -550,11 +550,19 @@ LOCAL = "http://127.0.0.1"
 MAIN_SEGMENT = PlaySegment(0, 16, CameraView.MAIN)
 SIDELINE_SEGMENT = PlaySegment(20, 36, CameraView.SIDELINE)
 PROPOSED = {"point": {"x": 0.5, "y": 0.25}, "confidence": 0.75}
+STILL_ON_EVEN_FRAMES = tuple(BallPoint(0.5, 0.25, 0.75) if f % 2 == 0 else None for f in range(17))
+FLYING_FROM_FRAME_3 = tuple(
+    None if f < 3 else BallPoint(0.5 + 0.01 * (f - 6), 0.25, 0.75) for f in range(17)
+)
+"""A ball Layer 2 trusts from frame 5 to 14: one 14-detection track starting on frame 3, at
+`PROPOSED` on frame 6. Frames 0-2 have no detection and no track."""
 
 
-def _labelling_match(tmp_path: Path) -> tuple[Path, MatchId, str]:
-    """A Match whose Main View Play Segment's ball points are cached: a detection on even
-    frames, none on odd ones."""
+def _labelling_match(
+    tmp_path: Path, points: tuple[BallPoint | None, ...] = STILL_ON_EVEN_FRAMES
+) -> tuple[Path, MatchId, str]:
+    """A Match whose Main View Play Segment's ball points are cached: by default a detection
+    on even frames, none on odd ones."""
     db, match_id, _roster, conv = _setup_api_match(tmp_path)
     sha256 = video_sha256(conv)
     with RallyLog.open(db) as log:
@@ -563,7 +571,6 @@ def _labelling_match(tmp_path: Path) -> tuple[Path, MatchId, str]:
         log.replace_play_segments(match_id, (MAIN_SEGMENT, SIDELINE_SEGMENT))
         log.set_match_video_sha256(match_id, sha256, expected_source=source)
     cache = BallTrackingCache(default_ball_cache_dir(db))
-    points = tuple(BallPoint(0.5, 0.25, 0.75) if f % 2 == 0 else None for f in range(17))
     ball = SegmentBall(0, 16, DEFAULT_BALL_MODEL_ID, points, DeviceKind.CPU)
     cache.put(sha256, MAIN_SEGMENT, encode_payload(cache.request(sha256, MAIN_SEGMENT), ball))
     return db, match_id, sha256
@@ -709,35 +716,34 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
 
 
 def test_http_bulk_labels_preserve_the_cached_detection_and_model(tmp_path: Path) -> None:
-    db, match_id, _sha256 = _labelling_match(tmp_path)
+    db, match_id, _sha256 = _labelling_match(tmp_path, FLYING_FROM_FRAME_3)
     url = f"/api/matches/{match_id}/ball-labels"
     visible = {"state": "visible", "point": PROPOSED["point"], "kind": "bulk_accepted"}
     absent = {"state": "absent", "kind": "bulk_accepted"}
-    changes = [{"frame": 2, "label": visible}, {"frame": 3, "label": absent}]
+    changes = [{"frame": 6, "label": visible}, {"frame": 2, "label": absent}]
 
     with _client(db, tmp_path) as client:
-        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 3}).is_success
+        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 6}).is_success
         assert client.put(f"{url}/frames", json=changes).status_code == 204
         assert client.put(f"{url}/frames", json=changes).status_code == 204
         [clip] = client.get(url).json()["clips"]
 
-    assert clip["finished"]
     assert clip["labels"] == [
         {
             "frame": 2,
-            "state": "visible",
-            "point": PROPOSED["point"],
-            "source": "bulk_accepted",
-            "proposal": PROPOSED,
-            "proposal_model": DEFAULT_BALL_MODEL_ID,
-            "mark": None,
-        },
-        {
-            "frame": 3,
             "state": "absent",
             "point": None,
             "source": "bulk_accepted",
             "proposal": None,
+            "proposal_model": DEFAULT_BALL_MODEL_ID,
+            "mark": None,
+        },
+        {
+            "frame": 6,
+            "state": "visible",
+            "point": PROPOSED["point"],
+            "source": "bulk_accepted",
+            "proposal": PROPOSED,
             "proposal_model": DEFAULT_BALL_MODEL_ID,
             "mark": None,
         },
@@ -747,12 +753,12 @@ def test_http_bulk_labels_preserve_the_cached_detection_and_model(tmp_path: Path
 @pytest.mark.parametrize(
     ("frame", "label"),
     [
-        pytest.param(2, {"state": "visible", "point": {"x": 0.4, "y": 0.25}}, id="moved-point"),
-        pytest.param(2, {"state": "absent"}, id="absent-with-detection"),
+        pytest.param(7, {"state": "visible", "point": {"x": 0.4, "y": 0.25}}, id="moved-point"),
+        pytest.param(7, {"state": "absent"}, id="absent-with-detection"),
         pytest.param(
-            3, {"state": "visible", "point": PROPOSED["point"]}, id="visible-without-detection"
+            2, {"state": "visible", "point": PROPOSED["point"]}, id="visible-without-detection"
         ),
-        pytest.param(2, {"state": "occluded", "point": PROPOSED["point"]}, id="occluded"),
+        pytest.param(7, {"state": "occluded", "point": {"x": 0.51, "y": 0.25}}, id="occluded"),
     ],
 )
 def test_http_bulk_labels_refuse_a_mismatched_proposal_without_saving_the_batch(
@@ -760,15 +766,15 @@ def test_http_bulk_labels_refuse_a_mismatched_proposal_without_saving_the_batch(
     frame: int,
     label: dict[str, Any],
 ) -> None:
-    db, match_id, _sha256 = _labelling_match(tmp_path)
+    db, match_id, _sha256 = _labelling_match(tmp_path, FLYING_FROM_FRAME_3)
     url = f"/api/matches/{match_id}/ball-labels"
     with _client(db, tmp_path) as client:
-        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4}).is_success
+        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 7}).is_success
         refused = client.put(
             f"{url}/frames",
             json=[
                 {
-                    "frame": 4,
+                    "frame": 6,
                     "label": {
                         "state": "visible",
                         "point": PROPOSED["point"],
@@ -783,6 +789,84 @@ def test_http_bulk_labels_refuse_a_mismatched_proposal_without_saving_the_batch(
     assert refused.status_code == 422
     assert "must match the proposal" in refused.json()["detail"]
     assert clip["labels"] == []
+
+
+def test_http_proposals_name_why_tracking_doubts_them_and_bulk_accept_refuses_those_frames(
+    tmp_path: Path,
+) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    visible = {"state": "visible", "point": PROPOSED["point"], "kind": "bulk_accepted"}
+    with _client(db, tmp_path) as client:
+        proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 5})
+        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 5}).is_success
+        refused = client.put(f"{url}/frames", json=[{"frame": 2, "label": visible}])
+        accepted_by_hand = client.put(
+            f"{url}/frames", json=[{"frame": 2, "label": {**visible, "kind": "keyframe"}}]
+        )
+
+    # Nine detections of a ball that never moves make one short, still Layer 2 track, bridged on
+    # odd frames.
+    assert proposals.json()["suspects"] == [
+        ["short_track", "stationary"],
+        ["filled_in", "short_track", "stationary"],
+        ["short_track", "stationary"],
+        ["filled_in", "short_track", "stationary"],
+    ]
+    assert refused.status_code == 422
+    assert "Suspect Frame (short_track, stationary)" in refused.json()["detail"]
+    assert accepted_by_hand.status_code == 204
+
+
+def test_http_proposals_of_a_flying_ball_are_not_suspect(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path, FLYING_FROM_FRAME_3)
+    url = f"/api/matches/{match_id}/ball-labels/proposals"
+    with _client(db, tmp_path) as client:
+        proposals = client.get(url, params={"start_frame": 2, "end_frame": 6}).json()
+
+    assert proposals["suspects"] == [[], ["track_switch"], ["track_switch"], [], []]
+
+
+def test_recheck_clears_bulk_labels_tracking_now_doubts_and_keeps_keyframes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path, FLYING_FROM_FRAME_3)
+    url = f"/api/matches/{match_id}/ball-labels"
+    with _client(db, tmp_path) as client:
+        assert client.post(f"{url}/clips", json={"start_frame": 5, "end_frame": 9}).is_success
+        proposals = client.get(f"{url}/proposals", params={"start_frame": 6, "end_frame": 8})
+        bulk = [
+            {
+                "frame": 6 + i,
+                "label": {"state": "visible", "point": p["point"], "kind": "bulk_accepted"},
+            }
+            for i, p in enumerate(proposals.json()["proposals"])
+        ]
+        assert client.put(f"{url}/frames", json=bulk).status_code == 204
+        keyframe = {"state": "visible", "point": {"x": 0.53, "y": 0.25}}
+        assert client.put(f"{url}/frames", json=[{"frame": 9, "label": keyframe}]).is_success
+    # A later ball model run puts a decoy where the ball was: nine detections that never move.
+    cache = BallTrackingCache(default_ball_cache_dir(db))
+    decoy = SegmentBall(0, 16, DEFAULT_BALL_MODEL_ID, STILL_ON_EVEN_FRAMES, DeviceKind.CPU)
+    cache.put(sha256, MAIN_SEGMENT, encode_payload(cache.request(sha256, MAIN_SEGMENT), decoy))
+
+    def sources() -> dict[int, LabelSource]:
+        with BallLabelStore.open(default_ball_labels_path(db)) as store:
+            [clip] = store.clips(sha256)
+        return {label.frame: label.source for label in clip.labels}
+
+    assert main(["ball-labels", "recheck", "--dry-run", "--db", str(db)]) == 0
+    dry = capsys.readouterr().out
+    assert "main clip 5-9: 3 of 3 bulk-accepted labels fail" in dry
+    assert "Would clear 3 bulk-accepted labels across 1 Label Clip rechecked" in dry
+    assert sorted(sources()) == [6, 7, 8, 9]
+
+    assert main(["ball-labels", "recheck", "--db", str(db)]) == 0
+    assert "Cleared 3 bulk-accepted labels" in capsys.readouterr().out
+    assert sources() == {9: LabelSource.CHANGED}
+
+    assert main(["ball-labels", "recheck", "--db", str(db)]) == 0
+    assert "Cleared 0 bulk-accepted labels" in capsys.readouterr().out
 
 
 def test_labelling_a_segment_without_cached_ball_points_is_refused(tmp_path: Path) -> None:

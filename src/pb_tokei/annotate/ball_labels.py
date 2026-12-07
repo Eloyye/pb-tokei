@@ -35,6 +35,7 @@ from pb_tokei.ball_labels import (
     keyframe_source,
     split_of,
 )
+from pb_tokei.ball_suspects import FrameSuspects, SuspectReason, tracker_suspects
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
 from pb_tokei.vision_tasks.ball import BALL, BallPoint
@@ -204,6 +205,10 @@ class BallProposalsOut(BaseModel):
         description="One per frame from `start_frame`; null where the model found no ball or "
         "the Play Segment has no cached ball points."
     )
+    suspects: list[list[SuspectReason]] = Field(
+        description="One per frame from `start_frame`: why ball tracking doubts the proposal "
+        "there, sorted. A frame with a reason is a Suspect Frame and is never bulk-accepted."
+    )
 
 
 @dataclass(frozen=True)
@@ -332,22 +337,24 @@ class BallLabelService:
         segment = self._segment(target, start_frame, end_frame)
         with BallLabelStore.open(self._path) as store:
             hidden = store.is_test_video(target.video_sha256)
-        if hidden:
+        count = end_frame - start_frame + 1
+        tracked = None if hidden else self._proposals(target.video_sha256, segment)
+        if tracked is None:
             return BallProposalsOut(
                 start_frame=start_frame,
                 end_frame=end_frame,
-                proposals=[None] * (end_frame - start_frame + 1),
+                proposals=[None] * count,
+                suspects=[[] for _ in range(count)],
             )
-        proposals = self._proposals(target.video_sha256, segment)
+        window = slice(start_frame - segment.start_frame, end_frame - segment.start_frame + 1)
         return BallProposalsOut(
             start_frame=start_frame,
             end_frame=end_frame,
             proposals=[
                 None if p is None else BallProposalOut.from_domain(p)
-                for p in proposals[
-                    start_frame - segment.start_frame : end_frame - segment.start_frame + 1
-                ]
+                for p in tracked.proposals[window]
             ],
+            suspects=[sorted(reasons) for reasons in tracked.suspects[window]],
         )
 
     def add_clip(self, target: BallLabelTarget, body: LabelClipIn) -> LabelClipOut:
@@ -410,9 +417,9 @@ class BallLabelService:
             raise HTTPException(
                 status_code=422, detail=f"Send at most {MAX_LABEL_CLIP_FRAMES} frames at once"
             )
-        cached: dict[PlaySegment, tuple[Proposal | None, ...]] = {}
+        cached: dict[PlaySegment, _Tracked] = {}
 
-        def proposal_at(frame: int) -> Proposal | None:
+        def tracked_at(frame: int) -> tuple[Proposal | None, frozenset[SuspectReason]]:
             segment = target.segment_of(frame, frame)
             if segment is None:
                 raise HTTPException(
@@ -422,7 +429,8 @@ class BallLabelService:
                 )
             if segment not in cached:
                 cached[segment] = self._tracked_proposals(target.video_sha256, segment)
-            return cached[segment][frame - segment.start_frame]
+            tracked, index = cached[segment], frame - segment.start_frame
+            return tracked.proposals[index], tracked.suspects[index]
 
         with BallLabelStore.open(self._path) as store:
             consulted = not store.is_test_video(target.video_sha256)
@@ -430,11 +438,17 @@ class BallLabelService:
 
             def label_of(frame: int, body: BallLabelIn) -> BallLabel:
                 point = None if body.point is None else body.point.to_domain()
-                proposal = proposal_at(frame) if consulted else None
+                proposal, suspects = tracked_at(frame) if consulted else (None, frozenset())
                 if body.kind is LabelKind.BULK_ACCEPTED:
                     if not consulted:
                         raise HTTPException(
                             status_code=409, detail="Bulk accept is unavailable on the test video"
+                        )
+                    if suspects:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"Frame {frame} is a Suspect Frame "
+                            f"({', '.join(sorted(suspects))}): label it by hand",
                         )
                     source = LabelSource.BULK_ACCEPTED
                 elif body.kind is LabelKind.INTERPOLATED:
@@ -463,26 +477,33 @@ class BallLabelService:
             )
         return segment
 
-    def _tracked_proposals(
-        self, video_sha256: str, segment: PlaySegment
-    ) -> tuple[Proposal | None, ...]:
+    def _tracked_proposals(self, video_sha256: str, segment: PlaySegment) -> _Tracked:
         """The segment's proposals, refusing (409) when its ball points aren't cached: a label
         there would record no proposal, so an `absent` label would count as `confirmed`."""
-        ball = self._cache.get(video_sha256, segment)
-        if ball is None:
+        tracked = self._proposals(video_sha256, segment)
+        if tracked is None:
             raise HTTPException(
                 status_code=409,
                 detail=f"Track the ball on Play Segment {segment.start_frame}-"
                 f"{segment.end_frame} first: labels correct the ball model's proposals",
             )
-        return _to_proposals(ball.points)
+        return tracked
 
-    def _proposals(self, video_sha256: str, segment: PlaySegment) -> tuple[Proposal | None, ...]:
-        """One proposal per frame of `segment`, all None when its ball points aren't cached."""
+    def _proposals(self, video_sha256: str, segment: PlaySegment) -> _Tracked | None:
+        """The segment's proposals and Suspect Frame reasons, None when its ball points aren't
+        cached."""
         ball = self._cache.get(video_sha256, segment)
         if ball is None:
-            return (None,) * (segment.end_frame - segment.start_frame + 1)
-        return _to_proposals(ball.points)
+            return None
+        return _Tracked(_to_proposals(ball.points), tracker_suspects(ball, segment.camera_view))
+
+
+@dataclass(frozen=True)
+class _Tracked:
+    """A Play Segment's proposals and the reasons ball tracking doubts each, per frame."""
+
+    proposals: tuple[Proposal | None, ...]
+    suspects: FrameSuspects
 
 
 def _to_proposals(points: Sequence[BallPoint | None]) -> tuple[Proposal | None, ...]:

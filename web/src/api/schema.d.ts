@@ -1351,6 +1351,11 @@ export interface components {
       proposals: (components["schemas"]["BallProposalOut"] | null)[];
       /** Start Frame */
       start_frame: number;
+      /**
+       * Suspects
+       * @description One per frame from `start_frame`: why ball tracking doubts the proposal there, sorted. A frame with a reason is a Suspect Frame and is never bulk-accepted.
+       */
+      suspects: components["schemas"]["SuspectReason"][][];
     };
     /**
      * BallTrackingEventsOut
@@ -3566,6 +3571,17 @@ export interface components {
       /** Tournament */
       tournament: string;
     };
+    /**
+     * SuspectReason
+     * @description Why Layer 2 doubts a frame's proposal.
+     * @enum {string}
+     */
+    SuspectReason:
+      | "dropped_by_tracker"
+      | "filled_in"
+      | "short_track"
+      | "track_switch"
+      | "stationary";
     /**
      * TaskKind
      * @enum {string}
