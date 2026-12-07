@@ -2,6 +2,7 @@ import type { CreateMatchIn, Gender } from "../api/client";
 import type { PlayerSlotState } from "./PlayerField";
 import {
   checkNewPlayerDraft,
+  findStagedPlayer,
   normalizeName,
   type OtherSlotUsage,
   type RosterPlayerOption,
@@ -33,6 +34,14 @@ export function otherSlotUsage(
     }
   }
   return { existingIds, stagedNew };
+}
+
+export function isSlotInUse(slot: PlayerSlotState, usage: OtherSlotUsage): boolean {
+  if (slot.kind === "existing") return usage.existingIds.has(slot.id);
+  if (slot.kind === "new" && slot.name.trim()) {
+    return findStagedPlayer(usage, normalizeName(slot.name)) !== undefined;
+  }
+  return false;
 }
 
 /** The gender a slot will be saved with: a known gender wins over the one its seat requires. */
@@ -98,7 +107,7 @@ export function slotProblem(
     if (!players.some((player) => player.id === slot.id)) {
       return "Clear any Player that is no longer in this Rally Log.";
     }
-    if (others.existingIds.has(slot.id)) return duplicate;
+    if (isSlotInUse(slot, others)) return duplicate;
     if (!gender) return "Choose gender for each Player.";
     return null;
   }

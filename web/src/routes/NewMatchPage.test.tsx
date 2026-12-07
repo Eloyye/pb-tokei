@@ -988,6 +988,11 @@ describe("an MLP Franchise Match", () => {
 
   it.each([
     {
+      error: "Pick an existing Player or choose + Create for each Player.",
+      adjust: () =>
+        change(lineup("A").getByRole("combobox", { name: "Backup man (optional)" }), "Gu"),
+    },
+    {
       error: "Choose or create every Player in both lineups.",
       adjust: () => fireEvent.click(lineup("B").getByRole("button", { name: "Clear Man 1" })),
     },

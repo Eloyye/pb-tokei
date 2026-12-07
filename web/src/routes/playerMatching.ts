@@ -154,6 +154,13 @@ export function buildPlayerDropdown(
   };
 }
 
+export function findStagedPlayer(
+  usage: OtherSlotUsage,
+  normalizedName: string,
+): StagedNewPlayer | undefined {
+  return usage.stagedNew.find((player) => player.normalizedName === normalizedName);
+}
+
 export function checkNewPlayerDraft(
   name: string,
   players: readonly RosterPlayerOption[],
@@ -178,7 +185,7 @@ export function checkNewPlayerDraft(
     };
   }
 
-  const staged = otherSlots.stagedNew.find((item) => item.normalizedName === norm);
+  const staged = findStagedPlayer(otherSlots, norm);
   if (staged) {
     return {
       kind: "staged-collision",

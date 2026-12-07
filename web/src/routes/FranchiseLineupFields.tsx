@@ -23,7 +23,8 @@ import {
   TEAM_LABELS,
 } from "./franchiseLineup";
 import { PlayerField, type PlayerSlotState } from "./PlayerField";
-import { normalizeName, type RosterPlayerOption } from "./playerMatching";
+import type { RosterPlayerOption } from "./playerMatching";
+import { isSlotInUse } from "./playerSlots";
 
 export function FranchiseLineupFields({
   franchiseNames,
@@ -219,23 +220,15 @@ export function FranchiseLineupFields({
                                   <option value="" disabled>
                                     Choose from lineup
                                   </option>
-                                  {options.map((role) => {
-                                    const candidate = lineup.slots[role];
-                                    const alreadyPlaying =
-                                      candidate.kind === "existing"
-                                        ? otherSlots.existingIds.has(candidate.id)
-                                        : candidate.kind === "new" &&
-                                          otherSlots.stagedNew.some(
-                                            (player) =>
-                                              player.normalizedName ===
-                                              normalizeName(candidate.name),
-                                          );
-                                    return (
-                                      <option key={role} value={role} disabled={alreadyPlaying}>
-                                        {roleName(lineup, role)} ({LINEUP_ROLES[role].label})
-                                      </option>
-                                    );
-                                  })}
+                                  {options.map((role) => (
+                                    <option
+                                      key={role}
+                                      value={role}
+                                      disabled={isSlotInUse(lineup.slots[role], otherSlots)}
+                                    >
+                                      {roleName(lineup, role)} ({LINEUP_ROLES[role].label})
+                                    </option>
+                                  ))}
                                 </select>
                               </div>
                             )}

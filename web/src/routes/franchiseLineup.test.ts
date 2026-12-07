@@ -137,6 +137,27 @@ describe("the Players and Matches sent", () => {
     expect(result).toStrictEqual({ error: "Gus Lane can't play for both Franchises." });
   });
 
+  it("refuses a newly entered backup who is assigned to the opposing Franchise", () => {
+    const lineups = {
+      ...emptyLineups,
+      a: {
+        ...EMPTY_LINEUP,
+        slots: { ...EMPTY_LINEUP.slots, backupWoman: newPlayer("Nora Hall", "left") },
+      },
+    };
+    const result = franchiseMatchPlayers(
+      [
+        {
+          position: 3,
+          slots: [existing("m1"), existing("w1"), existing("m3"), newPlayer("NORA HALL", "left")],
+        },
+      ],
+      roster,
+      lineups,
+    );
+    expect(result).toStrictEqual({ error: "NORA HALL can't play for both Franchises." });
+  });
+
   it("refuses a new Player entered with different handedness", () => {
     const result = franchiseMatchPlayers(
       [

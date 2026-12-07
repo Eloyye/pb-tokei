@@ -76,6 +76,7 @@ export function lineupSeats(
   }
 }
 
+/** A role follows edits to the Franchise's lineup. A PlayerSlotState belongs to this Game. */
 export type MatchupAssignment = LineupRole | PlayerSlotState;
 export type MatchupAssignments = Four<MatchupAssignment>;
 export type Overrides = Partial<Record<FranchisePosition, MatchupAssignments>>;
