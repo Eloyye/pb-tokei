@@ -1,0 +1,522 @@
+"""MLP Franchise Matches: set up in one go, Positions 1-4, and the Game 4 sweep warning."""
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import duckdb
+import pytest
+from fastapi.testclient import TestClient
+from test_footage_jobs import LOCAL, URL_A, FakeStreamRunner
+from test_roster import DALLAS_VS_MIAMI, MLP, roster_toml
+
+from pb_tokei.annotate.app import create_app
+from pb_tokei.franchise_match import match_winner
+from pb_tokei.rally_log import (
+    Adjustment,
+    AdjustmentKind,
+    Discipline,
+    Error,
+    ErrorKind,
+    FranchisePosition,
+    Game,
+    Gender,
+    Handedness,
+    MatchId,
+    MatchRoster,
+    Player,
+    PlayerId,
+    Rally,
+    RallyLog,
+    RallyStatus,
+    Shot,
+    TeamId,
+    new_id,
+    observed,
+)
+from pb_tokei.rally_log.schema import matches_table
+from pb_tokei.roster import RosterError, parse_roster, set_up_match
+
+DALLAS = ("Ben Johns", "Dan Kim", "Anna Bright", "Cara Lee")  # men, then women
+MIAMI = ("Eli Ford", "Gus Hart", "Fay Lin", "Hana Ito")
+MEN_DOUBLES = {"position": 1, "team_a": [0, 1], "team_b": [4, 5]}
+WOMEN_DOUBLES = {"position": 2, "team_a": [2, 3], "team_b": [6, 7]}
+MIXED_3 = {"position": 3, "team_a": [0, 2], "team_b": [4, 6]}
+MIXED_4 = {"position": 4, "team_a": [1, 3], "team_b": [5, 7]}
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    db = tmp_path / "log.duckdb"
+    RallyLog.open(db).close()
+    return db
+
+
+@pytest.fixture
+def client(db: Path) -> TestClient:
+    return TestClient(create_app(db), base_url=LOCAL, headers={"Origin": LOCAL})
+
+
+def lineup() -> list[dict[str, str]]:
+    genders = ("male", "male", "female", "female")
+    return [
+        {"name": name, "handedness": "right", "gender": gender}
+        for names in (DALLAS, MIAMI)
+        for name, gender in zip(names, genders, strict=True)
+    ]
+
+
+def franchise_match(**overrides: Any) -> dict[str, Any]:
+    return {
+        "date": "2026-04-12",
+        "tournament": MLP["name"],
+        **DALLAS_VS_MIAMI,
+        "players": lineup(),
+        "matches": [MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3, MIXED_4],
+        **overrides,
+    }
+
+
+def create(client: TestClient, **overrides: Any) -> list[str]:
+    response = client.post("/api/franchise-matches", json=franchise_match(**overrides))
+    assert response.status_code == 201, response.text
+    return response.json()["match_ids"]
+
+
+def assert_nothing_written(db: Path) -> None:
+    with RallyLog.open(db) as log:
+        assert not log.list_matches()
+        assert not log.list_players()
+        assert not log.list_tournaments()
+        assert not log.list_franchises()
+
+
+# --- Creating a Franchise Match ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "matches",
+    [[MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3], [MIXED_4, MIXED_3, WOMEN_DOUBLES, MEN_DOUBLES]],
+    ids=["three", "four"],
+)
+def test_one_call_sets_up_a_franchise_match_and_its_matches(
+    client: TestClient, db: Path, matches: list[dict[str, Any]]
+) -> None:
+    response = client.post("/api/franchise-matches", json=franchise_match(matches=matches))
+
+    assert response.status_code == 201, response.text
+    created = response.json()
+    detail = [client.get(f"/api/matches/{match_id}").json() for match_id in created["match_ids"]]
+    assert [(m["franchise_position"], m["discipline"]) for m in detail] == [
+        (1, "mens_doubles"),
+        (2, "womens_doubles"),
+        (3, "mixed_doubles"),
+        (4, "mixed_doubles"),
+    ][: len(matches)]
+    assert {m["franchise_match_id"] for m in detail} == {created["id"]}
+    # Franchise A is Team A in every Match.
+    assert all(
+        (m["franchise_a"], m["franchise_b"]) == tuple(DALLAS_VS_MIAMI.values()) for m in detail
+    )
+    assert detail[0]["team_a"] == ["Ben Johns", "Dan Kim"]
+    assert detail[2]["team_a"] == ["Anna Bright", "Ben Johns"]
+    assert detail[2]["team_b"] == ["Eli Ford", "Fay Lin"]
+    with RallyLog.open(db) as log:
+        # Each Player was created once, though most play twice.
+        assert sorted(p.name for p in log.list_players()) == sorted((*DALLAS, *MIAMI))
+        assert len(log.list_franchise_matches()) == 1
+    listed = [m["id"] for m in client.get("/api/matches").json()]
+    assert listed == created["match_ids"]
+
+
+def test_a_franchise_match_fetches_its_shared_footage_once(db: Path) -> None:
+    runner = FakeStreamRunner()
+    app = create_app(db, footage_runner=runner)
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        match_ids = create(client, footage_url=URL_A)
+
+        footage = app.state.rally_logs.current.footage
+        assert all(footage.wait_for(MatchId(UUID(match_id))) for match_id in match_ids)
+        assert len(runner.download_calls) == 1
+        assert len(runner.convert_calls) == 1
+        detail = [client.get(f"/api/matches/{match_id}").json() for match_id in match_ids]
+        assert {m["video_status"] for m in detail} == {"ready"}
+        assert len({m["source_video_path"] for m in detail}) == 1
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        (
+            {
+                "matches": [
+                    MEN_DOUBLES,
+                    {"position": 2, "team_a": [0, 1], "team_b": [4, 5]},
+                    MIXED_3,
+                    MIXED_4,
+                ]
+            },
+            "Game 2 is Women's Doubles, but its Players form Men's Doubles",
+        ),
+        (
+            {"matches": [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "team_b": [6, 7]}]},
+            "Invalid Match lineup: Mixed Doubles vs Women's Doubles",
+        ),
+        ({"matches": [MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3, MIXED_3]}, "Game 3 is listed twice"),
+        ({"matches": [MEN_DOUBLES, MIXED_3, MIXED_4]}, "A Franchise Match needs Game 2"),
+        (
+            {"matches": [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "team_b": [0, 6]}]},
+            "a Player can't appear twice in a Match",
+        ),
+        (
+            {"matches": [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "team_b": [5, 3]}]},
+            "a Player can't play for both Franchises",
+        ),
+        (
+            {"matches": [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "team_b": [4, 9]}]},
+            "Game 3 names a Player who is not listed",
+        ),
+        (
+            {
+                "players": [*lineup(), lineup()[3]],
+                "matches": [MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3, {**MIXED_4, "team_a": [1, 8]}],
+            },
+            "a Player can't be listed twice",
+        ),
+        (
+            {"players": [*lineup(), {"name": "Extra", "handedness": "left", "gender": "male"}]},
+            "every listed Player must play in a Match",
+        ),
+        ({"franchise_b": " Dallas Flash"}, "a Franchise can't play itself"),
+    ],
+)
+def test_an_invalid_franchise_match_is_refused_without_writing(
+    client: TestClient, db: Path, overrides: dict[str, Any], error: str
+) -> None:
+    response = client.post("/api/franchise-matches", json=franchise_match(**overrides))
+
+    assert response.status_code == 422, response.text
+    assert error in response.json()["detail"]
+    assert_nothing_written(db)
+
+
+@pytest.mark.parametrize("position", [0, 5])
+def test_a_position_outside_1_to_4_is_refused(client: TestClient, db: Path, position: int) -> None:
+    matches = [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "position": position}]
+    response = client.post("/api/franchise-matches", json=franchise_match(matches=matches))
+
+    assert response.status_code == 422
+    assert_nothing_written(db)
+
+
+def test_existing_players_are_reused_and_backfilled_once(client: TestClient, db: Path) -> None:
+    legacy = Player(PlayerId(new_id()), "Ben Johns", Handedness.RIGHT)
+    with RallyLog.open(db) as log:
+        log.save_player(legacy)
+    players = lineup()
+    players[0] = {"id": str(legacy.id), "gender": "male"}
+
+    create(client, players=players)
+
+    with RallyLog.open(db) as log:
+        assert log.get_player(legacy.id).gender is Gender.MALE
+        assert len(log.list_players()) == 8
+
+
+def test_mlp_matches_are_no_longer_created_one_at_a_time(client: TestClient, db: Path) -> None:
+    players = [
+        {"name": n, "handedness": "right", "gender": "male"} for n in (*DALLAS[:2], *MIAMI[:2])
+    ]
+    body = {
+        "date": "2026-04-12",
+        "tournament": MLP["name"],
+        "tour": "mlp",
+        "team_a": players[:2],
+        "team_b": players[2:],
+    }
+    assert client.post("/api/matches", json=body).status_code == 422
+    assert (
+        client.post("/api/matches", json={**body, "franchise_match": DALLAS_VS_MIAMI}).status_code
+        == 422
+    )
+    assert_nothing_written(db)
+
+
+# --- Editing Positions --------------------------------------------------------------------
+
+
+def legacy_mixed_match(db: Path) -> MatchId:
+    """An MLP Mixed Doubles Match in a Franchise Match of its own, with no Position."""
+    roster = parse_roster(
+        roster_toml(
+            tournament=MLP,
+            team_a=(("Ben Johns", "right", "male"), ("Anna Bright", "right", "female")),
+            team_b=(("Eli Ford", "right", "male"), ("Fay Lin", "right", "female")),
+            franchise_match={**DALLAS_VS_MIAMI, "id": str(uuid4())},
+        )
+    )
+    with RallyLog.open(db) as log:
+        return set_up_match(log, roster).id
+
+
+def test_edit_match_places_a_match_only_in_a_free_position_of_its_discipline(
+    client: TestClient, db: Path
+) -> None:
+    fm_id = client.post(
+        "/api/franchise-matches",
+        json=franchise_match(matches=[MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3]),
+    ).json()["id"]
+    legacy = legacy_mixed_match(db)
+    url = f"/api/matches/{legacy}"
+    assert client.get(url).json()["franchise_position"] is None
+
+    wrong_discipline = client.patch(url, json={"franchise_position": 1})
+    assert wrong_discipline.status_code == 422
+    assert "Game 1 is Men's Doubles" in wrong_discipline.json()["detail"]
+
+    move = {"franchise_match": {**DALLAS_VS_MIAMI, "id": fm_id}}
+    taken = client.patch(url, json={**move, "franchise_position": 3})
+    assert taken.status_code == 422
+    assert taken.json()["detail"] == "Game 3 of that Franchise Match already has a Match"
+
+    moved = client.patch(url, json={**move, "franchise_position": 4})
+    assert moved.status_code == 200, moved.text
+    assert (moved.json()["franchise_match_id"], moved.json()["franchise_position"]) == (fm_id, 4)
+    with RallyLog.open(db) as log:
+        # The legacy Match's own Franchise Match is now empty, so it is gone.
+        assert [fm.id for fm in log.list_franchise_matches()] == [UUID(fm_id)]
+
+    # An unchanged Position is kept by other edits; null takes the Match out of the order.
+    assert client.patch(url, json={"date": "2026-04-14"}).json()["franchise_position"] == 4
+    assert client.patch(url, json={"franchise_position": None}).json()["franchise_position"] is None
+    assert client.patch(url, json={"franchise_position": 4}).status_code == 200
+
+    unplaced = client.patch(url, json={"franchise_match": None, "franchise_position": 4})
+    assert unplaced.status_code == 422
+    assert "only a Match in a Franchise Match has a Position" in unplaced.json()["detail"]
+    cleared = client.patch(url, json={"franchise_match": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["franchise_position"] is None
+
+
+def test_leaving_mlp_clears_every_position(client: TestClient, db: Path) -> None:
+    match_ids = create(client)
+    tournament_id = client.get(f"/api/matches/{match_ids[0]}").json()["tournament_id"]
+
+    response = client.patch(f"/api/tournaments/{tournament_id}", json={"tour": "ppa"})
+
+    assert response.status_code == 200, response.text
+    for match_id in match_ids:
+        detail = client.get(f"/api/matches/{match_id}").json()
+        assert (detail["franchise_match_id"], detail["franchise_position"]) == (None, None)
+
+
+def test_a_gender_edit_that_breaks_a_positions_discipline_is_refused(
+    client: TestClient, db: Path
+) -> None:
+    match_ids = create(client)
+    ben = next(
+        p["id"]
+        for p in client.get(f"/api/matches/{match_ids[0]}").json()["players"]
+        if p["name"] == "Ben Johns"
+    )
+
+    response = client.patch(f"/api/players/{ben}", json={"gender": "female"})
+
+    assert response.status_code == 422
+    assert "invalid Discipline" in response.json()["detail"]
+    assert client.get(f"/api/matches/{match_ids[0]}").json()["discipline"] == "mens_doubles"
+
+
+def test_the_database_holds_one_match_per_position(db: Path, client: TestClient) -> None:
+    first, second, *_ = create(client)
+    with duckdb.connect(str(db)) as conn, pytest.raises(duckdb.ConstraintException):
+        conn.execute("UPDATE matches SET franchise_position = 1 WHERE id = ?", [UUID(second)])
+    with duckdb.connect(str(db)) as conn, pytest.raises(duckdb.ConstraintException):
+        conn.execute("UPDATE matches SET franchise_match_id = NULL WHERE id = ?", [UUID(first)])
+
+
+# --- Roster File --------------------------------------------------------------------------
+
+
+def test_a_roster_file_can_place_its_match(db: Path) -> None:
+    mixed = (("Ben Johns", "right", "male"), ("Anna Bright", "right", "female"))
+    rivals = (("Eli Ford", "right", "male"), ("Fay Lin", "right", "female"))
+    placed = parse_roster(
+        roster_toml(
+            tournament=MLP,
+            team_a=mixed,
+            team_b=rivals,
+            franchise_match={**DALLAS_VS_MIAMI, "position": 3},
+        )
+    )
+    assert placed.franchise_match is not None
+    assert placed.franchise_match.position is FranchisePosition.THIRD
+    with RallyLog.open(db) as log:
+        match = set_up_match(log, placed)
+        assert log.load_match(match.id).franchise_position is FranchisePosition.THIRD
+        again = parse_roster(
+            roster_toml(
+                tournament=MLP,
+                team_a=mixed,
+                team_b=rivals,
+                franchise_match={**DALLAS_VS_MIAMI, "position": 3},
+            )
+        )
+        with pytest.raises(RosterError, match="Game 3 of that Franchise Match already has a Match"):
+            set_up_match(log, again)
+
+    with pytest.raises(RosterError, match="Game 1 is Men's Doubles, but its Players form Mixed"):
+        parse_roster(
+            roster_toml(
+                tournament=MLP,
+                team_a=mixed,
+                team_b=rivals,
+                franchise_match={**DALLAS_VS_MIAMI, "position": 1},
+            )
+        )
+    for bad in ("3", 5):
+        with pytest.raises(RosterError, match=r"position must be one of 1 \| 2 \| 3 \| 4"):
+            parse_roster(
+                roster_toml(
+                    tournament=MLP,
+                    team_a=mixed,
+                    team_b=rivals,
+                    franchise_match={**DALLAS_VS_MIAMI, "position": bad},
+                )
+            )
+
+
+# --- Migration ----------------------------------------------------------------------------
+
+
+def test_opening_a_log_from_before_positions_adds_them_as_null(tmp_path: Path) -> None:
+    path = tmp_path / "pre_position.duckdb"
+    with RallyLog.open(path) as log:
+        legacy = set_up_match(
+            log, parse_roster(roster_toml(tournament=MLP, franchise_match=DALLAS_VS_MIAMI))
+        )
+    old_ddl = "\n".join(
+        line
+        for line in matches_table("matches_old").splitlines()
+        if "franchise_position" not in line and "One Match per Position" not in line
+    )
+    with duckdb.connect(str(path)) as conn:
+        columns = ", ".join(
+            name
+            for (name,) in conn.execute(
+                "SELECT column_name FROM duckdb_columns() WHERE table_name = 'matches' "
+                "AND column_name <> 'franchise_position' ORDER BY column_index"
+            ).fetchall()
+        )
+        conn.execute(old_ddl)
+        conn.execute(f"INSERT INTO matches_old ({columns}) SELECT {columns} FROM matches")
+        conn.execute("DROP TABLE matches")
+        conn.execute("ALTER TABLE matches_old RENAME TO matches")
+
+    with RallyLog.open(path) as log:
+        assert log.load_match(legacy.id) == legacy
+        assert log.get_match_summary(legacy.id).franchise_position is None
+
+    fresh = tmp_path / "fresh.duckdb"
+    RallyLog.open(fresh).close()
+    assert _matches_schema(path) == _matches_schema(fresh)
+
+
+def _matches_schema(path: Path) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+    with duckdb.connect(str(path)) as conn:
+        columns = conn.execute(
+            "SELECT column_name, data_type, is_nullable FROM duckdb_columns() "
+            "WHERE table_name = 'matches' ORDER BY column_index"
+        ).fetchall()
+        constraints = sorted(
+            conn.execute(
+                "SELECT constraint_type, constraint_text FROM duckdb_constraints() "
+                "WHERE table_name = 'matches'"
+            ).fetchall()
+        )
+    return columns, constraints
+
+
+# --- The Game 4 sweep warning -------------------------------------------------------------
+
+A_TEAM = TeamId(new_id())
+B_TEAM = TeamId(new_id())
+
+
+def roster() -> MatchRoster:
+    players = [Player(PlayerId(new_id()), f"P{i}", Handedness.RIGHT, Gender.MALE) for i in range(4)]
+    return MatchRoster(
+        MatchId(new_id()), A_TEAM, B_TEAM, (players[0], players[1]), (players[2], players[3])
+    )
+
+
+def done(number: int, winner: TeamId | None = None, *entries: Shot) -> Rally:
+    rally = Rally(number, status=RallyStatus.DONE, entries=entries)
+    return rally if winner is None else replace(rally, winner_id=observed(winner))
+
+
+def test_a_matchs_winner_is_known_only_when_the_rally_log_settles_it() -> None:
+    teams = roster()
+    loser = teams.team_b_players[0]
+    error = Shot(
+        shot_number=observed(1),
+        hitter_id=observed(loser.id),
+        error=Error(observed(ErrorKind.NET), observed(loser.id)),
+    )
+    retired = Adjustment(AdjustmentKind.RETIREMENT, B_TEAM, after_rally=1)
+    forfeit = Adjustment(AdjustmentKind.FORFEIT, A_TEAM, after_rally=0)
+
+    assert match_winner((), teams) is None
+    assert match_winner((Game(1, (done(1, B_TEAM), done(2, A_TEAM))),), teams) == A_TEAM
+    # The last Rally's winner falls back to its last Shot's Error.
+    assert match_winner((Game(1, (done(1, B_TEAM), done(2, None, error))),), teams) == A_TEAM
+    unfinished = Rally(2, status=RallyStatus.IN_PROGRESS, winner_id=observed(A_TEAM))
+    assert match_winner((Game(1, (done(1, B_TEAM), unfinished)),), teams) is None
+    assert match_winner((Game(1, (done(1, B_TEAM), done(2))),), teams) is None
+    assert match_winner((Game(1, (Rally(1),), adjustments=(retired,)),), teams) == A_TEAM
+    assert match_winner((Game(1, adjustments=(forfeit,)),), teams) == B_TEAM
+
+
+def record_winner(db: Path, match_id: str, team_a_wins: bool, *, finished: bool = True) -> None:
+    with RallyLog.open(db) as log:
+        mid = MatchId(UUID(match_id))
+        teams = log.get_match_roster(mid)
+        winner = teams.team_a_id if team_a_wins else teams.team_b_id
+        status = RallyStatus.DONE if finished else RallyStatus.IN_PROGRESS
+        rally = Rally(1, status=status, winner_id=observed(winner))
+        log.replace_games(mid, (Game(1, (rally,)),))
+
+
+def test_game_4_warns_once_one_franchise_has_won_games_1_to_3(client: TestClient, db: Path) -> None:
+    game_1, game_2, game_3, game_4 = create(client)
+
+    def warning(match_id: str) -> str | None:
+        return client.get(f"/api/matches/{match_id}").json()["swept_by"]
+
+    record_winner(db, game_1, team_a_wins=True)
+    record_winner(db, game_2, team_a_wins=True)
+    record_winner(db, game_3, team_a_wins=True, finished=False)
+    assert warning(game_4) is None  # Game 3 is not settled
+
+    record_winner(db, game_3, team_a_wins=False)
+    assert warning(game_4) is None  # 2-1: Game 4 is played
+
+    record_winner(db, game_3, team_a_wins=True)
+    assert warning(game_4) == "Dallas Flash"
+    assert warning(game_3) is None  # only Game 4 carries the warning
+
+    for match_id in (game_1, game_2, game_3):
+        record_winner(db, match_id, team_a_wins=False)
+    assert warning(game_4) == "Miami Pickleball Club"
+
+
+def test_positions_carry_their_discipline() -> None:
+    assert [p.discipline for p in FranchisePosition] == [
+        Discipline.MENS_DOUBLES,
+        Discipline.WOMENS_DOUBLES,
+        Discipline.MIXED_DOUBLES,
+        Discipline.MIXED_DOUBLES,
+    ]
+    assert FranchisePosition.THIRD.label == "Game 3"

@@ -1,5 +1,6 @@
 import hashlib
 import tomllib
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import replace
@@ -47,7 +48,7 @@ def roster_toml(
         ("Cara Lee", "left", "female"),
         ("Dan Kim", "right", "male"),
     ),
-    franchise_match: dict[str, str] | None = None,
+    franchise_match: Mapping[str, str | int] | None = None,
     video: dict[str, str] | None = None,
 ) -> str:
     lines = [f'id = "{match_id or uuid4()}"']
@@ -63,7 +64,10 @@ def roster_toml(
     for section, table in (("franchise_match", franchise_match), ("video", video)):
         if table is not None:
             lines += ["", f"[{section}]"]
-            lines += [f'{key} = "{value}"' for key, value in table.items()]
+            lines += [
+                f'{key} = "{value}"' if isinstance(value, str) else f"{key} = {value}"
+                for key, value in table.items()
+            ]
     return "\n".join(lines) + "\n"
 
 

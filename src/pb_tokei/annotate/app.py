@@ -62,7 +62,9 @@ from pb_tokei.annotate.jobs import (
     TrackingSegment,
 )
 from pb_tokei.annotate.match_setup import (
+    CreatedFranchiseMatchOut,
     CreatedMatchOut,
+    CreateFranchiseMatchIn,
     CreateMatchIn,
     DeletedMatchOut,
     FranchiseEditOut,
@@ -140,6 +142,7 @@ from pb_tokei.footage import (
     validate_cookies_from_browser,
     validate_url,
 )
+from pb_tokei.franchise_match import swept_by
 from pb_tokei.player_tracking import default_player_cache_dir, prioritise_segments
 from pb_tokei.player_vision import DevicePreference, VisionBackend
 from pb_tokei.rally_log import (
@@ -149,6 +152,7 @@ from pb_tokei.rally_log import (
     CameraView,
     Discipline,
     FranchiseId,
+    FranchisePosition,
     GameProgress,
     Gender,
     Handedness,
@@ -192,6 +196,9 @@ from pb_tokei.roster import (
     merge_player,
     merge_tournament,
     replace_match_player,
+)
+from pb_tokei.roster import (
+    create_franchise_match as create_franchise_match_record,
 )
 from pb_tokei.roster import (
     create_match as create_match_record,
@@ -342,6 +349,7 @@ class MatchOut(BaseModel):
     team_b: tuple[str, str]
     franchise_a: str | None
     franchise_b: str | None
+    franchise_position: FranchisePosition | None
     video_status: VideoStatus
     annotation_mode: AnnotationMode
     broadcast_seconds: float | None
@@ -380,6 +388,7 @@ class MatchOut(BaseModel):
             team_b=summary.team_b,
             franchise_a=summary.franchise_a,
             franchise_b=summary.franchise_b,
+            franchise_position=summary.franchise_position,
             video_status=video_status,
             annotation_mode=summary.annotation_mode,
             broadcast_seconds=summary.broadcast_seconds,
@@ -449,6 +458,9 @@ class MatchDetailOut(MatchOut):
     players: list[MatchPlayerOut]
     games: tuple[GameProgress, ...]
     gold_set: bool
+    # Game 4 of a Franchise Match only: the Franchise that won Games 1-3, so this Game should not
+    # have been played. A warning, never a block.
+    swept_by: str | None = None
 
     @classmethod
     def from_match(
@@ -465,6 +477,7 @@ class MatchDetailOut(MatchOut):
         video_frames: int | None,
         games: tuple[GameProgress, ...],
         gold_set: bool,
+        swept_by: str | None,
     ) -> MatchDetailOut:
         players = [
             *(
@@ -510,6 +523,7 @@ class MatchDetailOut(MatchOut):
             players=players,
             games=games,
             gold_set=gold_set,
+            swept_by=swept_by,
         )
 
 
@@ -915,17 +929,28 @@ class _OpenRallyLog:
 
         def load(
             log: RallyLog,
-        ) -> tuple[MatchSummary, MatchRoster, MatchSetup, tuple[GameProgress, ...]]:
+        ) -> tuple[
+            MatchSummary, MatchRoster, MatchSetup, tuple[GameProgress, ...], FranchiseId | None
+        ]:
             with log.transaction():
                 summary = _match_summary(log, match_id)
+                setup = log.get_match_setup(mid)
+                sweeper = (
+                    swept_by(log, setup.franchise_match.id)
+                    if setup.franchise_match is not None
+                    and setup.franchise_position is FranchisePosition.FOURTH
+                    else None
+                )
                 return (
                     summary,
                     log.get_match_roster(mid),
-                    log.get_match_setup(mid),
+                    setup,
                     log.get_game_progress(mid),
+                    sweeper,
                 )
 
-        summary, roster, setup, games = self.run(load)
+        summary, roster, setup, games, sweeper = self.run(load)
+        fm = setup.franchise_match
         [(match, video, video_frames)] = self.match_views([summary])
         return MatchDetailOut.from_match(
             match,
@@ -939,6 +964,13 @@ class _OpenRallyLog:
             video_frames=video_frames,
             games=games,
             gold_set=summary.gold_set,
+            swept_by=(
+                None
+                if sweeper is None or fm is None
+                else summary.franchise_a
+                if sweeper == fm.franchise_a_id
+                else summary.franchise_b
+            ),
         )
 
     def video_match_name(self, video_sha256: str) -> str | None:
@@ -1550,11 +1582,25 @@ def create_app(
         """The records used to fill in the New Match form for this Rally Log."""
         return rally_log.run(roster_catalog)
 
+    def fetch_new_footage(rally_log: _OpenRallyLog, match_ids: Sequence[MatchId], url: str) -> None:
+        """Starts one download of a new set-up's footage for all its Matches (ADR 0009)."""
+        if not (url := url.strip()):
+            return
+        first, *others = match_ids
+        try:
+            validate_url(url)
+            rally_log.footage.enqueue(
+                first, url=url, cookies_from_browser=read_cookies_from_browser(), shared_with=others
+            )
+        except (FootageDownloadError, RuntimeError) as exc:
+            for match_id in match_ids:
+                rally_log.footage.record_enqueue_error(match_id, url, str(exc))
+
     @app.post("/api/matches", operation_id="createMatch", status_code=201)
     def create_match(body: CreateMatchIn, rally_log: OpenLog) -> CreatedMatchOut:
-        """Sets up a Match and optionally starts fetching its footage after it is saved."""
+        """Sets up a PPA or APP Match and optionally starts fetching its footage after it is
+        saved."""
         team_a, team_b = body.resolved_teams()
-        franchise_match = None if body.franchise_match is None else body.franchise_match.to_roster()
         match = rally_log.run(
             lambda log: create_match_record(
                 log,
@@ -1564,18 +1610,34 @@ def create_app(
                 rulebook=body.rulebook,
                 team_a=team_a,
                 team_b=team_b,
-                franchise_match=franchise_match,
             )
         )
-        if url := (body.footage_url or "").strip():
-            try:
-                validate_url(url)
-                rally_log.footage.enqueue(
-                    match.id, url=url, cookies_from_browser=read_cookies_from_browser()
-                )
-            except (FootageDownloadError, RuntimeError) as exc:
-                rally_log.footage.record_enqueue_error(match.id, url, str(exc))
+        fetch_new_footage(rally_log, [match.id], body.footage_url or "")
         return CreatedMatchOut(id=match.id)
+
+    @app.post("/api/franchise-matches", operation_id="createFranchiseMatch", status_code=201)
+    def create_franchise_match(
+        body: CreateFranchiseMatchIn, rally_log: OpenLog
+    ) -> CreatedFranchiseMatchOut:
+        """Sets up a new MLP Franchise Match and its Matches, then optionally fetches the one
+        broadcast they share."""
+        matches = rally_log.run(
+            lambda log: create_franchise_match_record(
+                log,
+                date=body.date,
+                tournament=body.tournament,
+                rulebook=body.rulebook,
+                franchise_a=body.franchise_a,
+                franchise_b=body.franchise_b,
+                players=body.player_slots(),
+                matchups=body.matchups(),
+            )
+        )
+        match_ids = [match.id for match in matches]
+        fetch_new_footage(rally_log, match_ids, body.footage_url or "")
+        franchise_match_id = matches[0].franchise_match_id
+        assert franchise_match_id is not None
+        return CreatedFranchiseMatchOut(id=franchise_match_id, match_ids=match_ids)
 
     @app.get("/api/matches/{match_id}", operation_id="getMatch")
     def get_match(match_id: UUID, rally_log: OpenLog) -> MatchDetailOut:
@@ -1602,7 +1664,7 @@ def create_app(
 
     @app.patch("/api/matches/{match_id}", operation_id="updateMatch")
     def update_match(match_id: UUID, body: UpdateMatchIn, rally_log: OpenLog) -> MatchDetailOut:
-        """Updates a Match's date, Tournament, Franchise Match, and/or Gold Set flag."""
+        """Updates a Match's date, Tournament, Franchise Match, Position, and/or Gold Set flag."""
         mid = MatchId(match_id)
         date_arg: datetime.date | Unset = (
             body.date if "date" in body.model_fields_set and body.date is not None else UNSET
@@ -1625,6 +1687,9 @@ def create_app(
         else:
             fm_arg = body.franchise_match.to_edit_roster()
             create_new_fm = body.franchise_match.create_new
+        position_arg: FranchisePosition | None | Unset = (
+            body.franchise_position if "franchise_position" in body.model_fields_set else UNSET
+        )
 
         def apply(log: RallyLog) -> None:
             with log.transaction():
@@ -1636,6 +1701,7 @@ def create_app(
                         tournament=tournament_arg,
                         franchise_match=fm_arg,
                         create_new_franchise_match=create_new_fm,
+                        franchise_position=position_arg,
                     )
                 if body.gold_set is not None:
                     log.set_match_gold_set(mid, body.gold_set)

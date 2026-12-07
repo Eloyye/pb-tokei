@@ -13,6 +13,7 @@ from pb_tokei.rally_log import (
     Discipline,
     Franchise,
     FranchiseMatchId,
+    FranchisePosition,
     Gender,
     Handedness,
     Player,
@@ -22,10 +23,15 @@ from pb_tokei.rally_log import (
     Tournament,
     check_match_date,
     is_calendar_date,
-    new_id,
     parse_match_date,
 )
-from pb_tokei.roster import ExistingPlayerSlot, PlayerSlot, RosterFranchiseMatch, RosterPlayer
+from pb_tokei.roster import (
+    ExistingPlayerSlot,
+    FranchiseMatchup,
+    PlayerSlot,
+    RosterFranchiseMatch,
+    RosterPlayer,
+)
 from pb_tokei.rulebooks import rulebooks_for_tour
 
 
@@ -42,7 +48,8 @@ MatchDate = Annotated[datetime.date, BeforeValidator(_validate_match_date)]
 
 
 class FranchiseMatchIn(BaseModel):
-    """Omit `id` for Roster File matching, or send null to create a new Franchise Match."""
+    """Omit `id` to find the Franchises' one meeting at the Tournament, or send null to create a
+    new Franchise Match."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -53,14 +60,6 @@ class FranchiseMatchIn(BaseModel):
     @property
     def create_new(self) -> bool:
         return self.id is None and "id" in self.model_fields_set
-
-    def to_roster(self) -> RosterFranchiseMatch:
-        match_id = new_id() if self.create_new else self.id
-        return RosterFranchiseMatch(
-            self.franchise_a,
-            self.franchise_b,
-            None if match_id is None else FranchiseMatchId(match_id),
-        )
 
     def to_edit_roster(self) -> RosterFranchiseMatch:
         return RosterFranchiseMatch(
@@ -96,7 +95,17 @@ class ExistingPlayerBackfillIn(BaseModel):
 PlayerChoice = UUID | ExistingPlayerBackfillIn | NewPlayerIn
 
 
+def _player_slot(choice: PlayerChoice) -> PlayerSlot:
+    if isinstance(choice, NewPlayerIn):
+        return RosterPlayer(choice.name, choice.handedness, choice.gender)
+    if isinstance(choice, ExistingPlayerBackfillIn):
+        return ExistingPlayerSlot(PlayerId(choice.id), choice.gender)
+    return PlayerId(choice)
+
+
 class CreateMatchIn(BaseModel):
+    """One PPA or APP Match. MLP Matches are set up with their Franchise Match."""
+
     model_config = ConfigDict(extra="forbid")
 
     date: MatchDate
@@ -105,21 +114,49 @@ class CreateMatchIn(BaseModel):
     rulebook: str | None = None
     team_a: tuple[PlayerChoice, PlayerChoice]
     team_b: tuple[PlayerChoice, PlayerChoice]
-    franchise_match: FranchiseMatchIn | None = None
     footage_url: str | None = None
 
     def resolved_teams(self) -> tuple[tuple[PlayerSlot, PlayerSlot], tuple[PlayerSlot, PlayerSlot]]:
-        def convert(slot: PlayerChoice) -> PlayerSlot:
-            if isinstance(slot, NewPlayerIn):
-                return RosterPlayer(slot.name, slot.handedness, slot.gender)
-            if isinstance(slot, ExistingPlayerBackfillIn):
-                return ExistingPlayerSlot(PlayerId(slot.id), slot.gender)
-            return PlayerId(slot)
-
         return (
-            (convert(self.team_a[0]), convert(self.team_a[1])),
-            (convert(self.team_b[0]), convert(self.team_b[1])),
+            (_player_slot(self.team_a[0]), _player_slot(self.team_a[1])),
+            (_player_slot(self.team_b[0]), _player_slot(self.team_b[1])),
         )
+
+
+class FranchiseMatchupIn(BaseModel):
+    """One Match of a new Franchise Match. Each Team names two Players by their index in the
+    Franchise Match's `players`; Team A plays for Franchise A."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    position: FranchisePosition
+    team_a: tuple[int, int]
+    team_b: tuple[int, int]
+
+
+class CreateFranchiseMatchIn(BaseModel):
+    """A new MLP Franchise Match with its Games 1-3 and optional Game 4, set up at once. Every
+    Player is listed once in `players`, however many Matches they play."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: MatchDate
+    tournament: str
+    rulebook: str | None = None
+    franchise_a: str
+    franchise_b: str
+    players: list[PlayerChoice]
+    matches: list[FranchiseMatchupIn]
+    footage_url: str | None = None
+
+    def player_slots(self) -> list[PlayerSlot]:
+        return [_player_slot(choice) for choice in self.players]
+
+    def matchups(self) -> list[FranchiseMatchup]:
+        return [
+            FranchiseMatchup(matchup.position, matchup.team_a, matchup.team_b)
+            for matchup in self.matches
+        ]
 
 
 class UpdateMatchIn(BaseModel):
@@ -128,6 +165,8 @@ class UpdateMatchIn(BaseModel):
     date: MatchDate | None = None
     tournament: UUID | NewTournamentIn | None = None
     franchise_match: FranchiseMatchIn | None = None
+    # A Match's Position in its Franchise Match; null takes it out of the order.
+    franchise_position: FranchisePosition | None = None
     gold_set: bool | None = None
 
     @model_validator(mode="after")
@@ -144,7 +183,8 @@ class UpdateMatchIn(BaseModel):
 
     @property
     def edits_setup(self) -> bool:
-        """Whether it changes the date, Tournament or Franchise Match, not just flags."""
+        """Whether it changes the date, Tournament, Franchise Match or Position, not just
+        flags."""
         return bool(self.model_fields_set - {"gold_set"})
 
 
@@ -211,6 +251,12 @@ class CreatedMatchOut(BaseModel):
     id: UUID
 
 
+class CreatedFranchiseMatchOut(BaseModel):
+    id: UUID
+    # The new Matches in Position order.
+    match_ids: list[UUID]
+
+
 class DeletedMatchOut(BaseModel):
     id: UUID
 
@@ -250,6 +296,8 @@ class FranchiseEditOut(BaseModel):
 
 
 class MatchTeams(BaseModel):
+    id: UUID
+    position: FranchisePosition | None
     team_a: tuple[str, str]
     team_b: tuple[str, str]
     discipline: Discipline | None
@@ -278,6 +326,8 @@ def roster_catalog(log: RallyLog) -> RosterOut:
             if match.franchise_match_id is not None:
                 matches[match.franchise_match_id].append(
                     MatchTeams(
+                        id=match.id,
+                        position=match.franchise_position,
                         team_a=match.team_a,
                         team_b=match.team_b,
                         discipline=match.discipline,

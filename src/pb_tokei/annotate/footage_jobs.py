@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -118,6 +118,8 @@ def footage_error_hint(error: str) -> str | None:
 
 @dataclass
 class _FootageJob:
+    """One download or conversion, for `match_id` and any Matches it shares the footage with."""
+
     match_id: MatchId
     url: str | None
     convert_source: Path | None
@@ -131,6 +133,11 @@ class _FootageJob:
     stderr_tail: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
+    shared_with: tuple[MatchId, ...] = ()
+
+    @property
+    def match_ids(self) -> tuple[MatchId, ...]:
+        return (self.match_id, *self.shared_with)
 
 
 class FootageJobService:
@@ -160,8 +167,7 @@ class FootageJobService:
             for job in self._queue:
                 job.cancel.set()
                 job.done.set()
-                if self._jobs.get(job.match_id) is job:
-                    self._jobs.pop(job.match_id, None)
+                self._detach_locked(job)
             self._queue.clear()
             if self._active is not None:
                 self._active.cancel.set()
@@ -235,8 +241,11 @@ class FootageJobService:
         url: str | None = None,
         convert_source: Path | None = None,
         cookies_from_browser: str | None = None,
+        shared_with: Sequence[MatchId] = (),
     ) -> FootageJobOut:
-        """Queues a download+convert or convert-only job for `match_id`."""
+        """Queues a download+convert or convert-only job for `match_id`. The job records the
+        video on every Match in `shared_with` too, so footage several Matches share is fetched
+        once (a Franchise Match's Matches come from one broadcast)."""
         if url is None and convert_source is None:
             raise ValueError("Either url or convert_source must be provided")
         cookies_remembered = read_cookies_from_browser()
@@ -244,11 +253,8 @@ class FootageJobService:
             if self._closed:
                 raise FootageJobConflictError("Rally Log changed; reload and try again")
             existing = self._jobs.get(match_id)
-            if existing is not None and existing.state in {
-                FootageJobState.QUEUED,
-                FootageJobState.DOWNLOADING,
-                FootageJobState.CONVERTING,
-            }:
+            if self._is_active_locked(existing):
+                assert existing is not None
                 if (
                     existing.url == url
                     and existing.convert_source == convert_source
@@ -258,17 +264,23 @@ class FootageJobService:
                 raise FootageJobConflictError(
                     "A footage job is already queued or running for this Match"
                 )
+            if any(self._is_active_locked(self._jobs.get(other)) for other in shared_with):
+                raise FootageJobConflictError(
+                    "A footage job is already queued or running for one of these Matches"
+                )
 
             job = _FootageJob(
                 match_id=match_id,
                 url=url,
                 convert_source=convert_source,
                 cookies_from_browser=cookies_from_browser,
+                shared_with=tuple(shared_with),
             )
             if self._worker is None or not self._worker.is_alive():
                 self._worker = threading.Thread(target=self._worker_loop, daemon=True)
                 self._worker.start()
-            self._jobs[match_id] = job
+            for served in job.match_ids:
+                self._jobs[served] = job
             self._queue.append(job)
             self._cond.notify()
             return self._to_out_locked(job, cookies_remembered)
@@ -290,28 +302,44 @@ class FootageJobService:
             )
 
     def cancel(self, match_id: MatchId) -> FootageJobOut:
-        """Cancels a running job, removes a queued one, or clears a previous error."""
+        """Stops `match_id`'s job serving it, or clears a previous error. A job that no longer
+        serves any Match is cancelled if running and removed if queued."""
         with self._cond:
-            job = self._jobs.get(match_id)
-            if job is not None:
+            job = self._jobs.pop(match_id, None)
+            if job is not None and not self._served_locked(job):
                 job.cancel.set()
                 try:
                     self._queue.remove(job)
                     job.done.set()
                 except ValueError:
                     pass
-                self._jobs.pop(match_id, None)
         return _idle_out(read_cookies_from_browser())
 
     def wait_for(self, match_id: MatchId, *, timeout: float = 5.0) -> bool:
         """Waits until the current job for `match_id` finishes (used by tests)."""
         with self._lock:
             job = self._jobs.get(match_id)
-            if job is None and self._active is not None and self._active.match_id == match_id:
+            if job is None and self._active is not None and match_id in self._active.match_ids:
                 job = self._active
         if job is None:
             return True
         return job.done.wait(timeout=timeout)
+
+    def _served_locked(self, job: _FootageJob) -> list[MatchId]:
+        """The Matches `job` still serves: none once each was cancelled or got another job."""
+        return [match_id for match_id in job.match_ids if self._jobs.get(match_id) is job]
+
+    def _detach_locked(self, job: _FootageJob) -> None:
+        for match_id in self._served_locked(job):
+            del self._jobs[match_id]
+
+    @staticmethod
+    def _is_active_locked(job: _FootageJob | None) -> bool:
+        return job is not None and job.state in {
+            FootageJobState.QUEUED,
+            FootageJobState.DOWNLOADING,
+            FootageJobState.CONVERTING,
+        }
 
     def _queue_position_locked(self, job: _FootageJob) -> int | None:
         if job.state is not FootageJobState.QUEUED:
@@ -375,7 +403,7 @@ class FootageJobService:
 
                 def on_download_progress(progress: DownloadProgress) -> None:
                     with self._lock:
-                        if job.cancel.is_set() or self._jobs.get(job.match_id) is not job:
+                        if job.cancel.is_set() or not self._served_locked(job):
                             return
                         if progress.percent is not None:
                             job.percent = progress.percent
@@ -401,8 +429,8 @@ class FootageJobService:
                     dl_result.source_video,
                     path=stored_video_path(dl_result.source_video.path, self._db_file),
                 )
-                self._write_match(
-                    job, lambda log: log.set_match_source_video(job.match_id, recorded)
+                self._write_matches(
+                    job, lambda log, match_id: log.set_match_source_video(match_id, recorded)
                 )
                 source_path = dl_result.source_video.path
 
@@ -410,7 +438,7 @@ class FootageJobService:
                 raise CommandCancelledError("Footage job cancelled")
 
             with self._lock:
-                if job.cancel.is_set() or self._jobs.get(job.match_id) is not job:
+                if job.cancel.is_set() or not self._served_locked(job):
                     raise CommandCancelledError("Footage job cancelled")
                 job.state = FootageJobState.CONVERTING
                 job.percent = None
@@ -419,7 +447,7 @@ class FootageJobService:
 
             def on_convert_progress(progress: ConvertProgress) -> None:
                 with self._lock:
-                    if job.cancel.is_set() or self._jobs.get(job.match_id) is not job:
+                    if job.cancel.is_set() or not self._served_locked(job):
                         return
                     if progress.percent is not None:
                         job.percent = progress.percent
@@ -436,38 +464,41 @@ class FootageJobService:
             frames = video_frame_count(converted.output_path)
             sha256 = video_sha256(converted.output_path)
 
-            def record_converted(log: RallyLog) -> None:
-                source = recorded or log.get_match_summary(job.match_id).source_video
+            def record_converted(log: RallyLog, match_id: MatchId) -> None:
+                source = recorded or log.get_match_summary(match_id).source_video
                 if (
                     source is not None
                     and resolve_video_path(source.path, self._db_file) == source_path
                 ):
                     if frames is not None:
-                        log.set_match_video_frames(job.match_id, frames, expected_source=source)
-                    log.set_match_video_sha256(job.match_id, sha256, expected_source=source)
+                        log.set_match_video_frames(match_id, frames, expected_source=source)
+                    log.set_match_video_sha256(match_id, sha256, expected_source=source)
 
-            self._write_match(job, record_converted)
+            self._write_matches(job, record_converted)
 
             with self._lock:
-                if self._jobs.get(job.match_id) is job:
-                    self._jobs.pop(job.match_id, None)
+                self._detach_locked(job)
         except CommandCancelledError:
             with self._lock:
-                if self._jobs.get(job.match_id) is job:
-                    self._jobs.pop(job.match_id, None)
+                self._detach_locked(job)
         except (FootageDownloadError, FootageConversionError) as exc:
             self._record_error(job, str(exc), stderr_tail=exc.stderr_tail)
         except Exception as exc:
             self._record_error(job, str(exc), stderr_tail=None)
 
-    def _write_match(self, job: _FootageJob, write: Callable[[RallyLog], None]) -> None:
+    def _write_matches(self, job: _FootageJob, write: Callable[[RallyLog, MatchId], None]) -> None:
+        """Writes to each Match the job still serves and that still exists, in one transaction."""
         last_exc: duckdb.Error | None = None
         for attempt in range(len(_DB_RETRY_DELAYS_S) + 1):
             if job.cancel.is_set() or self._closed:
                 raise CommandCancelledError("Footage job cancelled")
+            with self._lock:
+                served = self._served_locked(job)
             try:
-                with RallyLog.open(self._db_file) as log:
-                    write(log)
+                with RallyLog.open(self._db_file) as log, log.transaction():
+                    for match_id in served:
+                        if log.has_match(match_id):
+                            write(log, match_id)
                 return
             except duckdb.Error as exc:
                 last_exc = exc
@@ -478,7 +509,7 @@ class FootageJobService:
 
     def _record_error(self, job: _FootageJob, message: str, *, stderr_tail: str | None) -> None:
         with self._lock:
-            if job.cancel.is_set() or self._jobs.get(job.match_id) is not job:
+            if job.cancel.is_set() or not self._served_locked(job):
                 return
             job.state = FootageJobState.ERROR
             job.error = message
