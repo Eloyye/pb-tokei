@@ -2,22 +2,29 @@ import type { FranchisePosition } from "../api/client";
 import { FRANCHISE_POSITIONS, positionLabel, REQUIRED_FRANCHISE_POSITIONS } from "./discipline";
 import {
   type Lineup,
+  type LineupRole,
+  LINEUP_ROLE_KEYS,
   LINEUP_ROLES,
-  lineupMatchup,
+  lineupAssignments,
+  lineupSlotNeedsValidation,
   lineupUsage,
-  type MatchupSlots,
+  type MatchupAssignment,
+  type MatchupAssignments,
   matchupUsage,
   type Overrides,
+  resolveMatchup,
   type Seat,
   seatGender,
-  seatOf,
   SIDE_LABELS,
   type Side,
   SIDES,
+  STARTING_MEN,
+  STARTING_WOMEN,
   TEAM_LABELS,
 } from "./franchiseLineup";
 import { PlayerField, type PlayerSlotState } from "./PlayerField";
 import type { RosterPlayerOption } from "./playerMatching";
+import { isSlotInUse } from "./playerSlots";
 
 export function FranchiseLineupFields({
   franchiseNames,
@@ -42,7 +49,7 @@ export function FranchiseLineupFields({
   rosterFetching: boolean;
   disabled: boolean;
   onChangeLineup: (side: Side, next: Lineup) => void;
-  onChangeOverride: (position: FranchisePosition, next: MatchupSlots | null) => void;
+  onChangeOverride: (position: FranchisePosition, next: MatchupAssignments | null) => void;
   onIncludeFourthChange: (include: boolean) => void;
   onEditPlayer: (player: RosterPlayerOption) => void;
 }) {
@@ -54,9 +61,9 @@ export function FranchiseLineupFields({
     return "—";
   }
 
-  function roleName(lineup: Lineup, index: number): string {
-    const slot = lineup.slots[index]!;
-    return slot.kind === "searching" ? LINEUP_ROLES[index]!.label : slotName(slot);
+  function roleName(lineup: Lineup, role: LineupRole): string {
+    const slot = lineup.slots[role];
+    return slot.kind === "searching" ? LINEUP_ROLES[role].label : slotName(slot);
   }
 
   return (
@@ -72,31 +79,31 @@ export function FranchiseLineupFields({
                 lineup
               </legend>
               {name && <p className="lineup-franchise">{name}</p>}
-              {LINEUP_ROLES.map((role, index) => (
-                <div className="new-match-player-slot" key={role.label}>
-                  <PlayerField
-                    label={role.label}
-                    value={lineup.slots[index]!}
-                    players={players}
-                    otherSlots={lineupUsage(lineups, { side, index })}
-                    forcedGender={role.gender}
-                    showValidation={showValidation}
-                    rosterFetching={rosterFetching}
-                    disabled={disabled}
-                    onChange={(next) => {
-                      const slots = [...lineup.slots] as [
-                        PlayerSlotState,
-                        PlayerSlotState,
-                        PlayerSlotState,
-                        PlayerSlotState,
-                      ];
-                      slots[index] = next;
-                      onChangeLineup(side, { ...lineup, slots });
-                    }}
-                    onEditPlayer={onEditPlayer}
-                  />
-                </div>
-              ))}
+              {LINEUP_ROLE_KEYS.map((role) => {
+                const { label, gender, required } = LINEUP_ROLES[role];
+                const slot = lineup.slots[role];
+                return (
+                  <div className="new-match-player-slot" key={role}>
+                    <PlayerField
+                      label={required ? label : `${label} (optional)`}
+                      value={slot}
+                      players={players}
+                      otherSlots={lineupUsage(lineups, { side, role })}
+                      forcedGender={gender}
+                      showValidation={showValidation && lineupSlotNeedsValidation(role, slot)}
+                      rosterFetching={rosterFetching}
+                      disabled={disabled}
+                      onChange={(next) =>
+                        onChangeLineup(side, {
+                          ...lineup,
+                          slots: { ...lineup.slots, [role]: next },
+                        })
+                      }
+                      onEditPlayer={onEditPlayer}
+                    />
+                  </div>
+                );
+              })}
               <label className="new-match-field lineup-pair">
                 Game 3 pair
                 <select
@@ -110,12 +117,15 @@ export function FranchiseLineupFields({
                   {([0, 1] as const).flatMap((man) =>
                     ([0, 1] as const).map((woman) => (
                       <option key={`${man}-${woman}`} value={`${man}-${woman}`}>
-                        {roleName(lineup, man)} + {roleName(lineup, 2 + woman)}
+                        {roleName(lineup, STARTING_MEN[man])} +{" "}
+                        {roleName(lineup, STARTING_WOMEN[woman])}
                       </option>
                     )),
                   )}
                 </select>
-                <span className="new-match-optional">The other pair plays Game 4.</span>
+                <span className="new-match-optional">
+                  The other pair is the default for Game 4.
+                </span>
               </label>
             </fieldset>
           );
@@ -128,7 +138,8 @@ export function FranchiseLineupFields({
           const override = overrides[position];
           const optional = !REQUIRED_FRANCHISE_POSITIONS.includes(position);
           const included = !optional || includeFourth;
-          const slots = override ?? lineupMatchup(position, lineups);
+          const assignments = override ?? lineupAssignments(position, lineups);
+          const slots = resolveMatchup(assignments, lineups);
           return (
             <fieldset
               className="franchise-game"
@@ -153,9 +164,9 @@ export function FranchiseLineupFields({
                   <button
                     type="button"
                     className="button"
-                    onClick={() => onChangeOverride(position, override ? null : slots)}
+                    onClick={() => onChangeOverride(position, override ? null : assignments)}
                   >
-                    {override ? "Use lineups" : "Substitute Players"}
+                    {override ? "Reset substitutions" : "Substitute Players"}
                   </button>
                 )}
               </div>
@@ -165,29 +176,62 @@ export function FranchiseLineupFields({
                     <div className="franchise-game-team" key={side}>
                       {([0, 1] as const).map((seat) => {
                         const index = (side === "a" ? 0 : 2) + seat;
+                        const label = `${TEAM_LABELS[side]} Player ${seat + 1}`;
+                        const gender = seatGender(position, seat);
+                        const otherSlots = matchupUsage(slots, index);
+                        const lineup = lineups[side];
+                        const options = LINEUP_ROLE_KEYS.filter(
+                          (role) =>
+                            LINEUP_ROLES[role].gender === gender &&
+                            lineup.slots[role].kind !== "searching" &&
+                            role !== assignments[index],
+                        );
+                        function changeAssignment(next: MatchupAssignment) {
+                          const copy: [...MatchupAssignments] = [...assignments];
+                          copy[index] = next;
+                          onChangeOverride(position, copy);
+                        }
                         return (
                           <div className="new-match-player-slot" key={seat}>
                             <PlayerField
-                              label={`${TEAM_LABELS[side]} Player ${seat + 1}`}
-                              value={override[index]!}
+                              label={label}
+                              value={slots[index]!}
                               players={players}
-                              otherSlots={matchupUsage(override, index)}
-                              forcedGender={seatGender(position, seatOf(index))}
+                              otherSlots={otherSlots}
+                              forcedGender={gender}
                               showValidation={showValidation}
                               rosterFetching={rosterFetching}
                               disabled={disabled}
-                              onChange={(next) => {
-                                const copy = [...override] as [
-                                  PlayerSlotState,
-                                  PlayerSlotState,
-                                  PlayerSlotState,
-                                  PlayerSlotState,
-                                ];
-                                copy[index] = next;
-                                onChangeOverride(position, copy);
-                              }}
+                              onChange={changeAssignment}
                               onEditPlayer={onEditPlayer}
                             />
+                            {options.length > 0 && (
+                              <div className="new-match-field game-lineup-picker">
+                                <select
+                                  aria-label={`${label} from lineup`}
+                                  value=""
+                                  onChange={(event) => {
+                                    const role = options.find(
+                                      (option) => option === event.target.value,
+                                    );
+                                    if (role) changeAssignment(role);
+                                  }}
+                                >
+                                  <option value="" disabled>
+                                    Choose from lineup
+                                  </option>
+                                  {options.map((role) => (
+                                    <option
+                                      key={role}
+                                      value={role}
+                                      disabled={isSlotInUse(lineup.slots[role], otherSlots)}
+                                    >
+                                      {roleName(lineup, role)} ({LINEUP_ROLES[role].label})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
                           </div>
                         );
                       })}

@@ -632,6 +632,10 @@ h1 {
   margin-top: 0.5rem;
 }
 
+.game-lineup-picker {
+  margin-top: 0.25rem;
+}
+
 .franchise-game .new-match-teams {
   margin-top: 0.625rem;
 }

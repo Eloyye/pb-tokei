@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  EMPTY_LINEUP,
   franchiseMatchPlayers,
   type Lineup,
-  lineupMatchup,
+  lineupAssignments,
   lineupSeats,
   type MatchupSlots,
+  resolveMatchup,
   seatGender,
 } from "./franchiseLineup";
 import type { PlayerSlotState } from "./PlayerField";
@@ -30,18 +32,27 @@ function newPlayer(name: string, handedness: "left" | "right"): PlayerSlotState 
 }
 
 function lineup(ids: [string, string, string, string], game3: Lineup["game3"]): Lineup {
-  return { slots: [existing(ids[0]), existing(ids[1]), existing(ids[2]), existing(ids[3])], game3 };
+  return {
+    slots: {
+      ...EMPTY_LINEUP.slots,
+      man1: existing(ids[0]),
+      man2: existing(ids[1]),
+      woman1: existing(ids[2]),
+      woman2: existing(ids[3]),
+    },
+    game3,
+  };
 }
 
 describe("the Games a lineup plays", () => {
   it.each([
-    { game3: { man: 0, woman: 0 }, third: [0, 2], fourth: [1, 3] },
-    { game3: { man: 0, woman: 1 }, third: [0, 3], fourth: [1, 2] },
-    { game3: { man: 1, woman: 0 }, third: [1, 2], fourth: [0, 3] },
-    { game3: { man: 1, woman: 1 }, third: [1, 3], fourth: [0, 2] },
+    { game3: { man: 0, woman: 0 }, third: ["man1", "woman1"], fourth: ["man2", "woman2"] },
+    { game3: { man: 0, woman: 1 }, third: ["man1", "woman2"], fourth: ["man2", "woman1"] },
+    { game3: { man: 1, woman: 0 }, third: ["man2", "woman1"], fourth: ["man1", "woman2"] },
+    { game3: { man: 1, woman: 1 }, third: ["man2", "woman2"], fourth: ["man1", "woman1"] },
   ] as const)("pairs $game3 in Game 3 and the others in Game 4", ({ game3, third, fourth }) => {
-    expect(lineupSeats(1, game3)).toStrictEqual([0, 1]);
-    expect(lineupSeats(2, game3)).toStrictEqual([2, 3]);
+    expect(lineupSeats(1, game3)).toStrictEqual(["man1", "man2"]);
+    expect(lineupSeats(2, game3)).toStrictEqual(["woman1", "woman2"]);
     expect(lineupSeats(3, game3)).toStrictEqual(third);
     expect(lineupSeats(4, game3)).toStrictEqual(fourth);
   });
@@ -58,7 +69,7 @@ describe("the Games a lineup plays", () => {
       a: lineup(["m1", "m2", "w1", "w2"], { man: 1, woman: 0 }),
       b: lineup(["m3", "m4", "w3", "w4"], { man: 0, woman: 1 }),
     };
-    expect(lineupMatchup(3, lineups)).toStrictEqual([
+    expect(resolveMatchup(lineupAssignments(3, lineups), lineups)).toStrictEqual([
       existing("m2"),
       existing("w1"),
       existing("m3"),
@@ -69,6 +80,7 @@ describe("the Games a lineup plays", () => {
 
 describe("the Players and Matches sent", () => {
   const game1: MatchupSlots = [existing("m1"), existing("m2"), existing("m3"), existing("m4")];
+  const emptyLineups = { a: EMPTY_LINEUP, b: EMPTY_LINEUP };
 
   it("lists a Player once however many Games they play", () => {
     const zoe = newPlayer("Zoe Park", "left");
@@ -78,6 +90,7 @@ describe("the Players and Matches sent", () => {
         { position: 3, slots: [existing("m1"), existing("w1"), existing("m3"), zoe] },
       ],
       roster,
+      emptyLineups,
     );
     expect(result).toStrictEqual({
       value: {
@@ -107,7 +120,9 @@ describe("the Players and Matches sent", () => {
       slots: [existing("m1"), existing("w1"), existing("m3"), existing("m4")],
     },
   ] as const)("refuses a Game where $error", ({ error, slots }) => {
-    expect(franchiseMatchPlayers([{ position: 1, slots }], roster)).toStrictEqual({ error });
+    expect(franchiseMatchPlayers([{ position: 1, slots }], roster, emptyLineups)).toStrictEqual({
+      error,
+    });
   });
 
   it("refuses a Player on both Franchises", () => {
@@ -117,8 +132,30 @@ describe("the Players and Matches sent", () => {
         { position: 3, slots: [existing("m3"), existing("w1"), existing("m1"), existing("w3")] },
       ],
       roster,
+      emptyLineups,
     );
     expect(result).toStrictEqual({ error: "Gus Lane can't play for both Franchises." });
+  });
+
+  it("refuses a newly entered backup who is assigned to the opposing Franchise", () => {
+    const lineups = {
+      ...emptyLineups,
+      a: {
+        ...EMPTY_LINEUP,
+        slots: { ...EMPTY_LINEUP.slots, backupWoman: newPlayer("Nora Hall", "left") },
+      },
+    };
+    const result = franchiseMatchPlayers(
+      [
+        {
+          position: 3,
+          slots: [existing("m1"), existing("w1"), existing("m3"), newPlayer("NORA HALL", "left")],
+        },
+      ],
+      roster,
+      lineups,
+    );
+    expect(result).toStrictEqual({ error: "NORA HALL can't play for both Franchises." });
   });
 
   it("refuses a new Player entered with different handedness", () => {
@@ -134,6 +171,7 @@ describe("the Players and Matches sent", () => {
         },
       ],
       roster,
+      emptyLineups,
     );
     expect(result).toStrictEqual({
       error: "zoe park has a different gender or handedness in another Game.",

@@ -73,8 +73,8 @@ uv run pb-tokei annotate
 On macOS, you can run `uv run pb-tokei desktop` instead to open the [Desktop app](#desktop-app) without Chrome.
 
 1. If the Rally Log picker opens, enter `rally_log.duckdb` and click **New Rally Log**. In the desktop app, click **New Rally Log…**, choose a folder, and confirm the suggested `rally_log.duckdb`.
-2. Click **New Match**. Enter the Tournament and the four Players, and paste the YouTube broadcast URL into **Footage URL**. For an MLP Tournament, enter both Franchises' lineups instead (two men and two women each) and pick each Franchise's Game 3 pair; one submit creates Games 1–3 and, unless you untick it, Game 4, all sharing the footage ([ADR 0024](docs/adr/0024-franchise-matches-are-set-up-from-lineups-in-fixed-positions.md)).
-3. Click **Create Match**. The Workspace opens and shows download and conversion progress. Once the footage is ready, it plays at a constant 60 fps.
+2. Click **New Match**. Enter the Tournament and paste the YouTube broadcast URL into **Footage URL**. For PPA or APP, enter the four Players. For MLP, enter four starters for each Franchise and pick each Franchise's Game 3 pair. You can also enter a backup man and woman for each Franchise. Click **Substitute Players** on a Game to put a backup into its lineup.
+3. Click **Create Match** or **Create Franchise Match**. A Franchise Match creates Games 1–3 and includes Game 4 by default. All Games share the footage. The Workspace shows download and conversion progress. Once the footage is ready, it plays at a constant 60 fps. See [ADR 0024](docs/adr/0024-franchise-matches-are-set-up-from-lineups-in-fixed-positions.md) for MLP setup details.
 
 `annotate` remembers the Rally Log for the next session.
 
