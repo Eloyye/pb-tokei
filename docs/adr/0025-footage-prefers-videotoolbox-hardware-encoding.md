@@ -6,8 +6,10 @@ libx264 encode can take almost as long as the original broadcast on an Apple M1.
 On macOS, `pb_tokei.convert` first tries `h264_videotoolbox` with `-allow_sw 0`.
 The encode itself tests hardware availability without an extra FFmpeg invocation.
 If the encoder fails, conversion retries once in a fresh temporary file with
-libx264 at preset `fast` and CRF 18. Cancellation stops the conversion. Other
-platforms and `PB_TOKEI_FORCE_LIBX264=1` go directly to libx264.
+libx264 at preset `fast` and CRF 18. The retry logs the hardware error and resets
+progress to indeterminate until FFmpeg reports the new attempt's progress.
+Cancellation stops the conversion. Other platforms and
+`PB_TOKEI_FORCE_LIBX264=1` go directly to libx264.
 
 VideoToolbox uses a 30-frame GOP with B-frames disabled. With B-frames enabled,
 the M1 inserted keyframes before the 30-frame boundary. The tested hardware

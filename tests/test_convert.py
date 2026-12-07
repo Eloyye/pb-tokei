@@ -20,6 +20,7 @@ from pb_tokei.convert import (
     VIDEO_PIX_FMT,
     VIDEO_PRESET,
     VIDEOTOOLBOX_QUALITY,
+    ConvertProgress,
     FootageConversionError,
     cached_video_sha256,
     convert_footage,
@@ -116,23 +117,25 @@ def test_converted_path_for_rejects_already_converted_file(converted: Path) -> N
 @pytest.mark.parametrize(
     ("platform", "force_libx264", "encoder"),
     [
-        ("linux", False, "libx264"),
-        ("darwin", False, "h264_videotoolbox"),
-        ("darwin", True, "libx264"),
+        ("linux", None, "libx264"),
+        ("darwin", None, "h264_videotoolbox"),
+        ("darwin", "1", "libx264"),
+        ("darwin", "0", "h264_videotoolbox"),
+        ("darwin", "", "h264_videotoolbox"),
     ],
 )
 def test_convert_footage_builds_expected_ffmpeg_command_for_non_aac_audio(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     platform: str,
-    force_libx264: bool,
+    force_libx264: str | None,
     encoder: str,
 ) -> None:
     monkeypatch.setattr(sys, "platform", platform)
-    if force_libx264:
-        monkeypatch.setenv("PB_TOKEI_FORCE_LIBX264", "1")
-    else:
+    if force_libx264 is None:
         monkeypatch.delenv("PB_TOKEI_FORCE_LIBX264", raising=False)
+    else:
+        monkeypatch.setenv("PB_TOKEI_FORCE_LIBX264", force_libx264)
     source = tmp_path / "match1.mkv"
     source.write_bytes(b"original-video")
     fake = FakeFfmpeg(audio_codec="opus", output_bytes=b"converted-bytes")
@@ -184,8 +187,13 @@ def test_convert_footage_builds_expected_ffmpeg_command_for_non_aac_audio(
 
 
 @pytest.mark.parametrize("hardware_returncode", [1, 0], ids=["partial-output", "empty-output"])
+@pytest.mark.parametrize("software_returncode", [0, 1], ids=["recovers", "both-fail"])
 def test_convert_footage_retries_failed_hardware_encode_in_a_fresh_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hardware_returncode: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    hardware_returncode: int,
+    software_returncode: int,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("PB_TOKEI_FORCE_LIBX264", raising=False)
@@ -195,9 +203,14 @@ def test_convert_footage_retries_failed_hardware_encode_in_a_fresh_file(
     existing.write_bytes(b"previous-good-file")
     hardware = FakeFfmpeg(
         encode_returncode=hardware_returncode,
+        encode_stderr="hardware error",
         write_output=hardware_returncode != 0,
     )
-    software = FakeFfmpeg(output_bytes=b"software-converted")
+    software = FakeFfmpeg(
+        output_bytes=b"software-converted",
+        encode_returncode=software_returncode,
+        encode_stderr="software error",
+    )
     progress_updates: list[float | None] = []
 
     def run(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -207,28 +220,42 @@ def test_convert_footage_retries_failed_hardware_encode_in_a_fresh_file(
             assert Path(args[-1]) != first_target
             assert not first_target.exists()
             assert existing.read_bytes() == b"previous-good-file"
-            assert 100.0 not in progress_updates
+            assert progress_updates == [70.0, None]
             result = software(args)
+            result.stdout = "out_time_us=500000\nprogress=continue\nprogress=end\n"
+            return result
+        result = hardware(args)
+        if args[0] == "ffprobe":
+            result.stdout = '{"format": {"duration": "10.0"}, "streams": []}'
         else:
-            result = hardware(args)
-        if args[0] == "ffmpeg":
-            result.stdout = "progress=end\n"
+            result.stdout = "out_time_us=7000000\nprogress=continue\nprogress=end\n"
         return result
 
-    result = convert_footage(
-        source, force=True, run=run, on_progress=lambda p: progress_updates.append(p.percent)
-    )
+    def on_progress(progress: ConvertProgress) -> None:
+        progress_updates.append(progress.percent)
+
+    if software_returncode:
+        with pytest.raises(FootageConversionError, match="software error") as exc_info:
+            convert_footage(source, force=True, run=run, on_progress=on_progress)
+        assert exc_info.value.stderr_tail == "software error"
+        assert existing.read_bytes() == b"previous-good-file"
+        assert progress_updates == [70.0, None, 5.0]
+    else:
+        result = convert_footage(source, force=True, run=run, on_progress=on_progress)
+        assert result.output_path == existing
+        assert existing.read_bytes() == b"software-converted"
+        assert progress_updates == [70.0, None, 5.0, 100.0]
 
     assert len(hardware.probe_calls) == 1
     assert len(hardware.encode_calls) == len(software.encode_calls) == 1
-    assert result.output_path == existing
-    assert existing.read_bytes() == b"software-converted"
     assert set(tmp_path.iterdir()) == {source, existing}
-    assert progress_updates == [100.0]
+    assert "h264_videotoolbox failed. Retrying with libx264." in caplog.text
+    assert ("hardware error" if hardware_returncode else "empty output file") in caplog.text
 
 
-def test_convert_footage_cancellation_during_hardware_encode_skips_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("cancel_after", ["ffprobe", "failed encode", "successful encode"])
+def test_convert_footage_cancellation_preserves_previous_output_and_skips_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_after: str
 ) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("PB_TOKEI_FORCE_LIBX264", raising=False)
@@ -237,7 +264,7 @@ def test_convert_footage_cancellation_during_hardware_encode_skips_fallback(
     existing = converted_path_for(source)
     existing.write_bytes(b"previous-good-file")
     cancelled = threading.Event()
-    fake = FakeFfmpeg(encode_returncode=1)
+    fake = FakeFfmpeg(encode_returncode=int(cancel_after == "failed encode"))
 
     def run(
         args: Sequence[str],
@@ -247,7 +274,7 @@ def test_convert_footage_cancellation_during_hardware_encode_skips_fallback(
         cancel: threading.Event | None = None,
     ) -> subprocess.CompletedProcess[str]:
         result = fake(args)
-        if args[0] == "ffmpeg":
+        if args[0] == ("ffprobe" if cancel_after == "ffprobe" else "ffmpeg"):
             assert cancel is cancelled
             cancelled.set()
         return result
@@ -255,8 +282,11 @@ def test_convert_footage_cancellation_during_hardware_encode_skips_fallback(
     with pytest.raises(CommandCancelledError):
         convert_footage(source, force=True, run=run, cancel=cancelled)
 
-    [encode] = fake.encode_calls
-    assert encode[encode.index("-c:v") + 1] == "h264_videotoolbox"
+    if cancel_after == "ffprobe":
+        assert fake.encode_calls == []
+    else:
+        [encode] = fake.encode_calls
+        assert encode[encode.index("-c:v") + 1] == "h264_videotoolbox"
     assert existing.read_bytes() == b"previous-good-file"
     assert set(tmp_path.iterdir()) == {source, existing}
 

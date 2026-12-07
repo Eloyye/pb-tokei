@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import os
 import subprocess
@@ -42,6 +43,7 @@ CONVERTED_SUFFIX = ".60fps.mp4"
 _VIDEOTOOLBOX = "h264_videotoolbox"
 _LIBX264 = "libx264"
 _STDERR_TAIL_CHARS = 4000
+logger = logging.getLogger(__name__)
 
 
 class FootageConversionError(RuntimeError):
@@ -188,7 +190,7 @@ def convert_footage(
     if sys.platform == "darwin" and os.environ.get("PB_TOKEI_FORCE_LIBX264") != "1":
         encoders = (_VIDEOTOOLBOX, _LIBX264)
 
-    for encoder in encoders:
+    for attempt, encoder in enumerate(encoders, start=1):
         if cancel is not None and cancel.is_set():
             raise CommandCancelledError("Command cancelled before encode")
         temp_path = _create_temp_output(output_path)
@@ -217,19 +219,23 @@ def convert_footage(
             if output_ready:
                 parser.finish()
                 break
-            if encoder == _VIDEOTOOLBOX:
-                continue
             if result.returncode == 0:
-                raise FootageConversionError(
+                error = FootageConversionError(
                     f"ffmpeg produced an empty output file for {source_path}"
                 )
-            detail = _extract_ffmpeg_error(result.stderr, result.returncode)
-            stderr_raw = (result.stderr or "").strip()
-            stderr_tail = stderr_raw[-_STDERR_TAIL_CHARS:] if stderr_raw else None
-            raise FootageConversionError(f"ffmpeg failed: {detail}", stderr_tail=stderr_tail)
+            else:
+                detail = _extract_ffmpeg_error(result.stderr, result.returncode)
+                stderr_raw = (result.stderr or "").strip()
+                stderr_tail = stderr_raw[-_STDERR_TAIL_CHARS:] if stderr_raw else None
+                error = FootageConversionError(f"ffmpeg failed: {detail}", stderr_tail=stderr_tail)
         finally:
             with contextlib.suppress(OSError):
                 temp_path.unlink(missing_ok=True)
+        if attempt == len(encoders):
+            raise error
+        logger.warning("%s failed. Retrying with %s. %s", encoder, encoders[attempt], error)
+        if on_progress is not None:
+            on_progress(ConvertProgress())
 
     return ConvertResult(
         source_path=source_path,
@@ -302,6 +308,7 @@ class _FfmpegProgressParser:
             self._out_time_us = None
 
     def finish(self) -> None:
+        """Reports completion only after the successful output is in place."""
         if self._ended and self._on_progress is not None:
             self._on_progress(ConvertProgress(percent=100.0))
 
