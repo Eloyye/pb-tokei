@@ -153,7 +153,7 @@ const KEYS: [string, string][] = [
   ["Click", "Place the ball here (visible Keyframe); paused, a 4× magnifier follows the pointer"],
   ["Hold H", "Hide the markers on the Monitor"],
   ["P", "Accept preview: show what ⇧A will write"],
-  ["O", "Occluded (estimate: its label, else a seen ball next door), next"],
+  ["O", "Occluded (estimate: its own Keyframe or filled point, else a seen ball next door), next"],
   ["X", "Absent, next"],
   ["C / B", "Contact / bounce mark on this Keyframe"],
   ...TAG_KEYS.map(([key, tag]): [string, string] => [key, `${TAG_LABELS[tag]} tag on this clip`]),

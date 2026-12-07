@@ -163,6 +163,37 @@ describe("occluded estimate", () => {
     if (typeof touching === "string") throw new Error(touching);
     expect(pointAt(markOccluded(touching, 14, DECOY), 14)).toBeNull();
   });
+
+  it("drops a bulk-accepted frame's own point for a seen neighbour's, or none", () => {
+    const review = {
+      proposals: [null, PROPOSAL, PROPOSAL, null],
+      suspectIndices: new Set<number>(),
+    };
+    const accepted = bulkAccept(withClip(), CLIP, review);
+    expect(pointAt(accepted, 11)).toEqual(PROPOSAL.point);
+    expect(pointAt(markOccluded(accepted, 11, DECOY), 11)).toBeNull();
+
+    const seen = bulkAccept(place(withClip(), [[10, 0.6, 0.35]]), CLIP, review);
+    const occluded = markOccluded(seen, 11, DECOY);
+    expect(occluded.labels.get(11)).toMatchObject({
+      state: "occluded",
+      point: { x: 0.6, y: 0.35 },
+    });
+
+    const after = bulkAccept(place(withClip(), [[13, 0.7, 0.4]]), CLIP, review);
+    expect(after.labels.get(12)?.source).toBe("bulk_accepted");
+    expect(pointAt(markOccluded(after, 12, DECOY), 12)).toEqual({ x: 0.7, y: 0.4 });
+  });
+
+  it("keeps a filled frame's point", () => {
+    const labelling = place(withClip(LONG), [
+      [0, 0.1, 0.1],
+      [4, 0.5, 0.5],
+    ]);
+    const fill = pointAt(labelling, 2);
+    expect(labelling.labels.get(2)?.source).toBe("interpolated");
+    expect(pointAt(markOccluded(labelling, 2, DECOY), 2)).toEqual(fill);
+  });
 });
 
 describe("proposal review", () => {
