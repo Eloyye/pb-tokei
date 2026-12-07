@@ -579,6 +579,63 @@ h1 {
   margin-top: 0.25rem;
 }
 
+.lineup-franchise {
+  margin: 0 0 0.5rem;
+  color: var(--dim);
+}
+
+.lineup-pair {
+  margin-top: 0.75rem;
+}
+
+.franchise-games {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.franchise-game {
+  min-width: 0;
+  margin: 0;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  background: var(--panel);
+}
+
+.franchise-game-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.franchise-game-label {
+  font-weight: 600;
+}
+
+.franchise-game-head .button {
+  margin-left: auto;
+}
+
+.franchise-game-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--dim);
+}
+
+.franchise-game-teams {
+  margin: 0.375rem 0 0;
+  color: var(--dim);
+}
+
+.franchise-game-team .new-match-player-slot + .new-match-player-slot {
+  margin-top: 0.5rem;
+}
+
+.franchise-game .new-match-teams {
+  margin-top: 0.625rem;
+}
+
 .new-match-discipline {
   display: flex;
   align-items: center;
@@ -5684,6 +5741,11 @@ fieldset.transport-group {
   color: var(--fail);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
+}
+
+.statusbar .sb-swept {
+  color: var(--warn);
+  white-space: nowrap;
 }
 
 .statusbar .sb-amber {

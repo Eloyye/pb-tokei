@@ -120,6 +120,7 @@ const MATCH: MatchDetail = {
   discipline: "mixed_doubles",
   franchise_a: null,
   franchise_b: null,
+  franchise_position: null,
   video_status: "ready",
   annotation_mode: "gold",
   assisted_ratio_budget: 0.25,

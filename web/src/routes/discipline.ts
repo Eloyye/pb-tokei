@@ -1,4 +1,4 @@
-import type { Discipline, Gender, Handedness } from "../api/client";
+import type { Discipline, FranchisePosition, Gender, Handedness } from "../api/client";
 
 export const DISCIPLINES = {
   mens_doubles: "Men's Doubles",
@@ -11,6 +11,21 @@ export const DISCIPLINE_LIST: readonly Discipline[] = [
   "womens_doubles",
   "mixed_doubles",
 ];
+
+/** Each Position of a Franchise Match is played in one Discipline. */
+export const POSITION_DISCIPLINES = {
+  1: "mens_doubles",
+  2: "womens_doubles",
+  3: "mixed_doubles",
+  4: "mixed_doubles",
+} as const satisfies Record<FranchisePosition, Discipline>;
+
+export const FRANCHISE_POSITIONS: readonly FranchisePosition[] = [1, 2, 3, 4];
+
+/** "Game 3 · Mixed Doubles". */
+export function positionLabel(position: FranchisePosition): string {
+  return `Game ${position} · ${DISCIPLINES[POSITION_DISCIPLINES[position]]}`;
+}
 
 export function disciplineLabel(discipline: Discipline | null | undefined): string {
   return discipline ? DISCIPLINES[discipline] : "—";
@@ -97,6 +112,9 @@ export function franchiseMatchLabel(match: {
   team_a: readonly string[];
   team_b: readonly string[];
   discipline: Discipline | null;
+  position?: FranchisePosition | null;
 }): string {
-  return `${match.team_a.join(" / ")} vs ${match.team_b.join(" / ")} (${disciplineLabel(match.discipline)})`;
+  const teams = `${match.team_a.join(" / ")} vs ${match.team_b.join(" / ")}`;
+  if (match.position) return `${positionLabel(match.position)}: ${teams}`;
+  return `${teams} (${disciplineLabel(match.discipline)})`;
 }

@@ -3,6 +3,7 @@ import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useState, useSyncExternalStore } from "react";
 import {
   ApiError,
+  type FranchisePosition,
   type Gender,
   getMatch,
   getRallyLog,
@@ -25,8 +26,11 @@ import { DeleteMatchDialog } from "./DeleteMatchDialog";
 import {
   deriveMatchDiscipline,
   disciplineLabel,
+  FRANCHISE_POSITIONS,
   franchiseMatchLabel,
   playerMetaBadge,
+  POSITION_DISCIPLINES,
+  positionLabel,
 } from "./discipline";
 import { type EditableRecord, EditRecordDialog } from "./EditRecordDialog";
 import { isValidMatchDate } from "./matchDate";
@@ -154,6 +158,7 @@ function EditMatchContent({
     match.franchise_match_id ?? "",
     match.franchise_a ?? "",
     match.franchise_b ?? "",
+    match.franchise_position ?? "",
   ].join("\0");
 
   const teamAPlayers = match.players.filter((player) => player.team === "a");
@@ -365,6 +370,9 @@ function MatchDetailsForm({
   const [franchiseA, setFranchiseA] = useState(match.franchise_a ?? "");
   const [franchiseB, setFranchiseB] = useState(match.franchise_b ?? "");
   const [meetingChoice, setMeetingChoice] = useState<string | null>(match.franchise_match_id);
+  const [positionChoice, setPositionChoice] = useState<FranchisePosition | null>(
+    match.franchise_position,
+  );
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const save = useMutation({
@@ -403,12 +411,29 @@ function MatchDetailsForm({
       : null;
   const meetingId = validMeetingChoice ?? (meetings.length === 1 ? meetings[0]?.id : undefined);
 
+  // The Positions this Match can take: free in the chosen Franchise Match and played in its
+  // Discipline.
+  const meeting = meetings.find((item) => item.id === meetingId);
+  const takenPositions = new Set(
+    meeting?.matches.filter((item) => item.id !== match.id).map((item) => item.position) ?? [],
+  );
+  const positionOptions = FRANCHISE_POSITIONS.filter(
+    (position) =>
+      POSITION_DISCIPLINES[position] === match.discipline && !takenPositions.has(position),
+  );
+
+  const franchiseFieldsEmpty = !franchiseAText && !franchiseBText;
+  const inFranchiseMatch = tour === "mlp" && !franchiseFieldsEmpty;
+  const position =
+    inFranchiseMatch && positionChoice !== null && positionOptions.includes(positionChoice)
+      ? positionChoice
+      : null;
+
   const dateChanged = date !== (match.date ?? "");
   const tournamentChanged =
     matchedTournament !== undefined
       ? matchedTournament.id !== match.tournament_id
       : tournamentText !== match.tournament || tour !== match.tour;
-  const franchiseFieldsEmpty = !franchiseAText && !franchiseBText;
   const franchiseChanged =
     tour === "mlp"
       ? franchiseAText !== (match.franchise_a ?? "") ||
@@ -419,7 +444,8 @@ function MatchDetailsForm({
               meetingId !== "new" &&
               meetingId !== match.franchise_match_id)))
       : match.franchise_match_id !== null;
-  const hasChanges = dateChanged || tournamentChanged || franchiseChanged;
+  const positionChanged = inFranchiseMatch && position !== match.franchise_position;
+  const hasChanges = dateChanged || tournamentChanged || franchiseChanged || positionChanged;
 
   function changeTournament(name: string, selectedTour?: Tour) {
     setTournamentName(name);
@@ -491,6 +517,10 @@ function MatchDetailsForm({
           ...(meetingId === undefined ? {} : { id: meetingId === "new" ? null : meetingId }),
         };
       }
+    }
+    // A Match moving to another Franchise Match takes the Position chosen for it there.
+    if (positionChanged || (inFranchiseMatch && meetingId !== match.franchise_match_id)) {
+      body.franchise_position = position;
     }
     save.mutate(body);
   }
@@ -668,6 +698,26 @@ function MatchDetailsForm({
                     </option>
                   ))}
                   <option value="new">New Franchise Match</option>
+                </select>
+              </label>
+            )}
+            {!franchiseFieldsEmpty && (
+              <label className="new-match-field">
+                Position
+                <select
+                  value={position ?? ""}
+                  onChange={(event) =>
+                    setPositionChoice(
+                      event.target.value ? (Number(event.target.value) as FranchisePosition) : null,
+                    )
+                  }
+                >
+                  <option value="">No Position</option>
+                  {positionOptions.map((item) => (
+                    <option key={item} value={item}>
+                      {positionLabel(item)}
+                    </option>
+                  ))}
                 </select>
               </label>
             )}
