@@ -521,6 +521,46 @@ it("previews what bulk accept will write in place of the proposals, and follows 
   expect(container.querySelector(".ball-proposal-path")).not.toBeNull();
 });
 
+function previewCheckbox() {
+  return screen.getByRole<HTMLInputElement>("checkbox", { name: /Show what ⇧A/ });
+}
+
+it("turns Accept preview on from the panel checkbox once the playhead is in a Label Clip", async () => {
+  renderPage();
+  const video = await openVideo();
+  await screen.findByRole("button", { name: /^10–12/ });
+
+  // The playhead starts at frame 0, outside the clip.
+  fireEvent.keyDown(video, { key: "p" });
+  expect(
+    screen.getByText("The playhead is not in a Label Clip", { selector: ".message" }),
+  ).toBeTruthy();
+  expect(previewCheckbox().disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: /^10–12/ }));
+  await screen.findByText("Watched 0/3 frames at 0.5× or slower");
+  expect(previewCheckbox().disabled).toBe(false);
+  fireEvent.click(previewCheckbox());
+  expect(previewCheckbox().checked).toBe(true);
+  expect(screen.getByText("On accept: 3 ball · 0 no ball · 0 left for you")).toBeTruthy();
+});
+
+it("refuses Accept preview on an untracked Play Segment and points at Track ball", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS }));
+  api.getPlayerTracking.mockResolvedValue(UNTRACKED);
+  renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  fireEvent.keyDown(video, { key: "p" });
+
+  expect(
+    await screen.findByText(/Track the ball on this Play Segment first/, { selector: ".message" }),
+  ).toBeTruthy();
+  const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: /Show what ⇧A/ });
+  expect(checkbox.disabled).toBe(true);
+  expect(checkbox.checked).toBe(false);
+});
+
 it("refuses Accept preview on the test video and names why", async () => {
   api.getBallLabels.mockResolvedValue(overview({ test_video: "this" }));
   renderPage();

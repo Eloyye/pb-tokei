@@ -151,21 +151,29 @@ describe("proposal review", () => {
   it("previews exactly the labels bulk accept writes, without changing the labelling", () => {
     const before = markAbsent(withClip(), 11, SEEN);
     const preview = acceptPreview(before, CLIP, review);
-    expect([...preview]).toEqual([
+    expect([...preview.labels]).toEqual([
       [13, { state: "absent", point: null, source: "bulk_accepted", mark: null }],
     ]);
+    // Suspect Frames 10 and 12 stay unlabelled.
+    expect(preview.left).toBe(2);
     expect(before.labels.has(13)).toBe(false);
     const accepted = bulkAccept(before, CLIP, review);
-    expect(new Map([...accepted.labels].filter(([f]) => !before.labels.has(f)))).toEqual(preview);
+    expect(new Map([...accepted.labels].filter(([f]) => !before.labels.has(f)))).toEqual(
+      preview.labels,
+    );
+    // A Suspect Frame labelled by hand is no longer left.
+    expect(acceptPreview(markAbsent(before, 10, SEEN), CLIP, review).left).toBe(1);
 
-    const fresh = acceptPreview(withClip(), CLIP, review);
+    const fresh = acceptPreview(withClip(), CLIP, review).labels;
     expect(fresh.get(11)).toEqual({
       state: "visible",
       point: PROPOSAL.point,
       source: "bulk_accepted",
       mark: null,
     });
-    expect(acceptPreview(withClip(), CLIP, { ...review, proposals: [PROPOSAL] }).size).toBe(0);
+    expect(acceptPreview(withClip(), CLIP, { ...review, proposals: [PROPOSAL] }).labels.size).toBe(
+      0,
+    );
   });
 
   it("saves a bulk label as a confirmed Keyframe when A accepts the same point by hand", () => {

@@ -40,6 +40,7 @@ import {
 } from "../api/client";
 import {
   accept,
+  type AcceptPreview,
   acceptPreview,
   addClip,
   advance,
@@ -520,11 +521,12 @@ function BallLabeller({
         ? null
         : UNTRACKED_HINT;
   const previewOn = showAcceptPreview && previewBlocker === null;
-  /** With Accept preview on, the labels ⇧A would add to the playhead clip, by frame. */
-  const accepting = useMemo(
+  /** With Accept preview on, what ⇧A would do to the playhead clip. */
+  const preview = useMemo(
     () => (previewOn && clip && review ? acceptPreview(labelling, clip, review) : null),
     [previewOn, clip, review, labelling],
   );
+  const accepting = preview?.labels ?? null;
   const watched = clip ? (watchPasses.get(clipKey(clip))?.size ?? 0) : 0;
   const watchComplete = clip !== undefined && watched === clipFrames(clip);
   const awaitingProposals = proposals.isError
@@ -784,9 +786,13 @@ function BallLabeller({
     return new Map(
       labelling.clips.map((c) => {
         const r = reviewOf(c);
-        const preview =
-          c === clip ? accepting : previewOn && r ? acceptPreview(labelling, c, r) : undefined;
-        return [c.start_frame, frameStates(labelling, c, r?.suspectIndices, preview ?? undefined)];
+        const adding =
+          c === clip
+            ? accepting
+            : previewOn && r
+              ? acceptPreview(labelling, c, r).labels
+              : undefined;
+        return [c.start_frame, frameStates(labelling, c, r?.suspectIndices, adding ?? undefined)];
       }),
     );
   }, [
@@ -1041,8 +1047,8 @@ function BallLabeller({
                   ? "Unavailable here"
                   : !previewOn
                     ? "Off: the Monitor shows the model's proposals"
-                    : clip && accepting && review
-                      ? onAcceptText(labelling, clip, review, accepting)
+                    : preview
+                      ? onAcceptText(preview)
                       : awaitingReview}
               </p>
             </section>
@@ -1186,17 +1192,9 @@ function BallLabeller({
 }
 
 /** The playhead clip's outcome of ⇧A: frames that take a ball, no ball, or stay unlabelled. */
-function onAcceptText(
-  labelling: Labelling,
-  clip: LabelClip,
-  { suspectIndices }: ProposalReview,
-  accepting: ReadonlyMap<number, FrameLabel>,
-): string {
-  const absent = [...accepting.values()].filter((l) => l.state === "absent").length;
-  const left = [...suspectIndices].filter(
-    (index) => index < clipFrames(clip) && !labelling.labels.has(clip.start_frame + index),
-  ).length;
-  return `On accept: ${accepting.size - absent} ball · ${absent} no ball · ${left} left for you`;
+function onAcceptText({ labels, left }: AcceptPreview): string {
+  const absent = [...labels.values()].filter((l) => l.state === "absent").length;
+  return `On accept: ${labels.size - absent} ball · ${absent} no ball · ${left} left for you`;
 }
 
 function suspectText(reasons: readonly SuspectReason[] | undefined): string {
