@@ -193,6 +193,7 @@ beforeEach(() => {
     start_frame: start,
     end_frame: end,
     proposals: Array.from({ length: end - start + 1 }, () => PROPOSAL),
+    suspects: Array.from({ length: end - start + 1 }, () => []),
   }));
   api.putBallLabels.mockResolvedValue();
   api.getPlayerTracking.mockResolvedValue(ballTracking({}));
@@ -351,7 +352,12 @@ it("requires slow playback of every frame before bulk accept, then saves and und
     null,
     null,
   ];
-  api.getBallProposals.mockResolvedValue({ start_frame: 10, end_frame: 17, proposals: points });
+  api.getBallProposals.mockResolvedValue({
+    start_frame: 10,
+    end_frame: 17,
+    proposals: points,
+    suspects: points.map(() => []),
+  });
   let onPresent: VideoFrameRequestCallback | undefined;
   HTMLVideoElement.prototype.requestVideoFrameCallback = (callback) => {
     onPresent = callback;
@@ -371,6 +377,7 @@ it("requires slow playback of every frame before bulk accept, then saves and und
   press("n");
   expect(timeToFrame(video.currentTime)).toBe(12);
   expect(screen.getByText("Suspect Frame")).toBeTruthy();
+  expect(screen.getByText("low confidence")).toBeTruthy();
   expect(container.querySelectorAll(".ball-suspect-marker")).toHaveLength(3);
   // Frames 13 and 14 are after the playhead, so their trail and diamonds are dimmed.
   expect(container.querySelectorAll(".ball-suspect-marker.ahead")).toHaveLength(2);
@@ -437,6 +444,24 @@ it("requires slow playback of every frame before bulk accept, then saves and und
   expect(screen.getByRole("button", { name: /^10–17/ }).textContent).toContain("1/8");
 });
 
+it("makes a frame ball tracking doubts a Suspect Frame and names the tracker's reason", async () => {
+  api.getBallProposals.mockResolvedValue({
+    start_frame: 10,
+    end_frame: 12,
+    proposals: [PROPOSAL, PROPOSAL, PROPOSAL],
+    suspects: [[], ["short_track", "stationary"], []],
+  });
+  renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("Watched 0/3 frames at 0.5× or slower");
+  fireEvent.keyDown(video, { key: "n" });
+
+  expect(timeToFrame(video.currentTime)).toBe(11);
+  expect(screen.getByText("Suspect Frame")).toBeTruthy();
+  expect(screen.getByText("on a short track, not moving")).toBeTruthy();
+});
+
 it("refuses Shift+A on the test video without fetching or showing proposals", async () => {
   api.getBallLabels.mockResolvedValue(overview({ test_video: "this" }));
   const { container } = renderPage();
@@ -458,6 +483,7 @@ it("requires cached tracking before reviewing an existing Label Clip", async () 
     start_frame: 10,
     end_frame: 12,
     proposals: [null, null, null],
+    suspects: [[], [], []],
   });
   renderPage();
   await openVideo();

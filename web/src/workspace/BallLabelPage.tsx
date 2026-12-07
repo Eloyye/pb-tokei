@@ -71,7 +71,12 @@ import {
   withResize,
   withTags,
 } from "../lib/ballLabels";
-import { suspectFrameIndices } from "../lib/ballSuspects";
+import {
+  SUSPECT_REASON_LABELS,
+  suspectFrameIndices,
+  suspectReasons,
+  type SuspectReason,
+} from "../lib/ballSuspects";
 import { frameStates } from "../lib/ballTimeline";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
@@ -484,9 +489,10 @@ function BallLabeller({
     staleTime: Infinity,
   });
   const points = proposals.data?.proposals;
+  const trackerSuspects = proposals.data?.suspects;
   const sourceWidth = rect?.sourceWidth;
   const sourceHeight = rect?.sourceHeight;
-  const review = useMemo<ProposalReview | null>(() => {
+  const reviewed = useMemo(() => {
     if (
       isTest ||
       !hasTracking ||
@@ -497,11 +503,12 @@ function BallLabeller({
     ) {
       return null;
     }
-    return {
-      proposals: points,
-      suspectIndices: suspectFrameIndices(points, { width: sourceWidth, height: sourceHeight }),
-    };
-  }, [clip, hasTracking, isTest, points, sourceWidth, sourceHeight]);
+    const picture = { width: sourceWidth, height: sourceHeight };
+    const reasons = suspectReasons(points, picture, trackerSuspects);
+    const review: ProposalReview = { proposals: points, suspectIndices: new Set(reasons.keys()) };
+    return { review, reasons };
+  }, [clip, hasTracking, isTest, points, trackerSuspects, sourceWidth, sourceHeight]);
+  const review = reviewed?.review ?? null;
   const watched = clip ? (watchPasses.get(clipKey(clip))?.size ?? 0) : 0;
   const watchComplete = clip !== undefined && watched === clipFrames(clip);
   const awaitingProposals = proposals.isError
@@ -744,7 +751,7 @@ function BallLabeller({
       if (isTest || !picture) return undefined;
       const cached = queryClient.getQueryData<BallProposals>(proposalsKey(match.id, c, true));
       return cached?.proposals.length === clipFrames(c)
-        ? suspectFrameIndices(cached.proposals, picture)
+        ? suspectFrameIndices(cached.proposals, picture, cached.suspects)
         : undefined;
     };
     return new Map(
@@ -937,6 +944,8 @@ function BallLabeller({
                 <dd>{label ? SOURCE_LABELS[label.source] : "—"}</dd>
                 <dt>Mark</dt>
                 <dd>{label?.mark ? MARK_LABELS[label.mark] : "—"}</dd>
+                <dt>Suspect</dt>
+                <dd>{suspectText(clip && reviewed?.reasons.get(frame - clip.start_frame))}</dd>
               </dl>
               {pendingStart !== null && (
                 <p className="ball-pending">Clip start at {pendingStart}: ⇧O at its end</p>
@@ -1097,6 +1106,10 @@ function BallLabeller({
       )}
     </div>
   );
+}
+
+function suspectText(reasons: readonly SuspectReason[] | undefined): string {
+  return reasons?.length ? reasons.map((r) => SUSPECT_REASON_LABELS[r]).join(", ") : "—";
 }
 
 function proposalText(inClip: boolean, proposal: BallProposal | null | undefined): string {

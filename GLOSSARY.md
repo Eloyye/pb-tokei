@@ -338,7 +338,7 @@ _Avoid_: clip on its own (a Play Segment is not a clip)
 A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark.
 
 **Suspect Frame**:
-A frame in a Label Clip flagged for manual review because the ball proposal has low confidence, departs from the fitted path, is near a detection gap, or is close to a sharp turn. Bulk acceptance leaves these frames for the operator to label.
+A frame in a Label Clip flagged for manual review because the ball proposal has low confidence, departs from the fitted path, is near a detection gap, or is close to a sharp turn, or because ball tracking doubts it: Layer 2 drops it or fills the frame in, it lies on a short track or at either end of one, or it stays still. Bulk acceptance leaves these frames for the operator to label.
 
 **Watch pass**:
 A record of the frames played at 0.5× or slower during proposal review in Label ball. Bulk accept unlocks when the watch pass covers every frame in the Label Clip.

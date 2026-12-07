@@ -1,4 +1,27 @@
-import type { BallProposal } from "../api/client";
+import type { BallProposal, BallProposals } from "../api/client";
+
+/** Why ball tracking on the server doubts a proposal (`pb_tokei.ball_suspects`). */
+export type TrackerReason = BallProposals["suspects"][number][number];
+
+/** Why a frame is a Suspect Frame: the server's tracking reasons, or this page's path checks. */
+export type SuspectReason =
+  | TrackerReason
+  | "low_confidence"
+  | "off_path"
+  | "detection_gap"
+  | "sharp_turn";
+
+export const SUSPECT_REASON_LABELS: Record<SuspectReason, string> = {
+  low_confidence: "low confidence",
+  off_path: "off the fitted path",
+  detection_gap: "next to a detection gap",
+  sharp_turn: "near a sharp turn",
+  dropped_by_tracker: "dropped by the tracker",
+  filled_in: "filled in by the tracker",
+  short_track: "on a short track",
+  track_switch: "at a track switch",
+  stationary: "not moving",
+};
 
 const THRESHOLDS = {
   minConfidence: 0.7,
@@ -103,14 +126,31 @@ function sharpTurn(points: readonly (PixelVector | null)[], index: number): bool
 export function suspectFrameIndices(
   proposals: readonly (BallProposal | null)[],
   picture: { width: number; height: number },
+  tracker?: readonly (readonly TrackerReason[])[],
 ): ReadonlySet<number> {
+  return new Set(suspectReasons(proposals, picture, tracker).keys());
+}
+
+/**
+ * Each Suspect Frame's reasons, by index relative to the first frame of a clip: the path checks
+ * here, then the server's `tracker` reasons for the same frames.
+ */
+export function suspectReasons(
+  proposals: readonly (BallProposal | null)[],
+  picture: { width: number; height: number },
+  tracker: readonly (readonly TrackerReason[])[] = [],
+): ReadonlyMap<number, readonly SuspectReason[]> {
   const referenceWidth = (picture.width * THRESHOLDS.referenceHeight) / picture.height;
   const points = proposals.map((p) =>
     p === null
       ? null
       : { x: p.point.x * referenceWidth, y: p.point.y * THRESHOLDS.referenceHeight },
   );
-  const suspects = new Set<number>();
+  const suspects = new Map<number, Set<SuspectReason>>();
+  const add = (i: number, reason: SuspectReason) => {
+    const reasons = suspects.get(i) ?? new Set<SuspectReason>();
+    suspects.set(i, reasons.add(reason));
+  };
   for (const [i, proposal] of proposals.entries()) {
     const previous = proposals[i - 1];
     const next = proposals[i + 1];
@@ -119,23 +159,21 @@ export function suspectFrameIndices(
     const missingNextToDetection = proposal === null && Boolean(previous || next);
     const point = points[i];
     const predicted = point && fittedPoint(points, i);
-    if (
-      hasTransition ||
-      missingNextToDetection ||
-      (proposal && proposal.confidence < THRESHOLDS.minConfidence) ||
-      (point && predicted && length(difference(point, predicted)) > THRESHOLDS.maxErrorPx)
-    ) {
-      suspects.add(i);
+    if (hasTransition || missingNextToDetection) add(i, "detection_gap");
+    if (proposal && proposal.confidence < THRESHOLDS.minConfidence) add(i, "low_confidence");
+    if (point && predicted && length(difference(point, predicted)) > THRESHOLDS.maxErrorPx) {
+      add(i, "off_path");
     }
+    for (const reason of tracker[i] ?? []) add(i, reason);
     if (sharpTurn(points, i)) {
       for (
         let near = Math.max(0, i - THRESHOLDS.turnRadius);
         near <= Math.min(proposals.length - 1, i + THRESHOLDS.turnRadius);
         near++
       ) {
-        suspects.add(near);
+        add(near, "sharp_turn");
       }
     }
   }
-  return suspects;
+  return new Map([...suspects].map(([i, reasons]) => [i, [...reasons]]));
 }

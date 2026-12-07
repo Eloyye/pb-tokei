@@ -243,6 +243,18 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("out_dir", type=Path, help="Directory to write clips.csv and the clips to.")
     _db_argument(export)
     export.set_defaults(handler=_ball_labels_export)
+    recheck = ball_labels_commands.add_parser(
+        "recheck",
+        help=(
+            "Clear bulk-accepted labels on frames ball tracking now marks as Suspect Frames, so "
+            "they are labelled by hand. Keyframes are never touched."
+        ),
+    )
+    recheck.add_argument(
+        "--dry-run", action="store_true", help="Report what would be cleared without clearing it."
+    )
+    _db_argument(recheck)
+    recheck.set_defaults(handler=_ball_labels_recheck)
 
     ball_events = subparsers.add_parser(
         "ball-events", help="Evaluate detected ball events against annotated Rally Logs."
@@ -833,6 +845,69 @@ def _ball_labels_export(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"Exported {_clips(len(exported))} to {args.out_dir}")
+    return 0
+
+
+def _ball_labels_recheck(args: argparse.Namespace) -> int:
+    """Clears bulk-accepted labels that `pb_tokei.ball_suspects.recheck` finds doubted."""
+    import sqlite3
+    from collections import Counter
+
+    from pb_tokei.ball_labels import (
+        BallLabelStore,
+        LabelSource,
+        NewerBallLabelsError,
+        default_ball_labels_path,
+    )
+    from pb_tokei.ball_suspects import recheck
+    from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
+    from pb_tokei.vision_tasks.ball import BALL
+
+    db_path = _resolve_cli_db(args.db)
+    if db_path is None:
+        return 1
+    labels_path = default_ball_labels_path(db_path)
+    if not labels_path.is_file():
+        print(f"error: No ball labels beside the Rally Log ({labels_path})", file=sys.stderr)
+        return 1
+    cache = BallTrackingCache(default_ball_cache_dir(db_path))
+    cleared = checked = 0
+    try:
+        with RallyLog.open(db_path) as log:
+            summaries = log.list_matches()
+        segments: dict[str, list[PlaySegment]] = {}
+        names: dict[str, list[str]] = {}
+        for summary in summaries:
+            if (sha256 := summary.source_video_sha256) is not None:
+                segments.setdefault(sha256, []).extend(summary.play_segments)
+                names.setdefault(sha256, []).append(
+                    f"{summary.tournament}: {' / '.join(summary.team_a)} vs "
+                    f"{' / '.join(summary.team_b)}"
+                )
+        with BallLabelStore.open(labels_path) as store:
+            clips = {sha256: store.clips(sha256) for sha256 in store.videos()}
+            for result in recheck(clips, segments, cache.get, cache.models[BALL]):
+                checked += 1
+                if not result.failing:
+                    continue
+                labelled, sha256 = result.labelled, result.video_sha256
+                clip = labelled.clip
+                video = " / ".join(names.get(sha256, [f"video {sha256[:12]}"]))
+                bulk = sum(1 for lb in labelled.labels if lb.source is LabelSource.BULK_ACCEPTED)
+                reasons = Counter(r for rs in result.failing.values() for r in rs)
+                print(
+                    f"{video}, {clip.camera_view.value} clip {clip.start_frame}-"
+                    f"{clip.end_frame}: {len(result.failing)} of {bulk} bulk-accepted labels "
+                    f"fail ({', '.join(f'{r.value} {n}' for r, n in sorted(reasons.items()))})"
+                )
+                cleared += len(result.failing)
+                if not args.dry_run:
+                    store.put_labels(sha256, dict.fromkeys(result.failing))
+    except (duckdb.Error, sqlite3.Error, NewerBallLabelsError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    verb = "Would clear" if args.dry_run else "Cleared"
+    print(f"{verb} {cleared} bulk-accepted labels across {_clips(checked)} rechecked")
     return 0
 
 
