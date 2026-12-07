@@ -25,6 +25,7 @@ const SAVE_LABELS: Record<SaveStatus["state"], string> = {
 
 /**
  * Save state, the derived work an edit set off, the current hint, operator time, and the shortcut button.
+ * On a Franchise Match's Game 4, it also warns when one Franchise already won Games 1-3.
  */
 export function StatusBar({
   message,
@@ -47,6 +48,7 @@ export function StatusBar({
     | "annotation_mode"
     | "broadcast_seconds"
     | "assisted_ratio_budget"
+    | "swept_by"
   >;
   workspace: OperatorWorkspace;
   issueCounts?: IssueCounts;
@@ -98,6 +100,14 @@ export function StatusBar({
         Ratio {formatRatio(ratio)}
         {budget !== null && ratio !== null && ` / ${budgetLabel}`}
       </span>
+      {match.swept_by && (
+        <span
+          className="sb-swept"
+          title="A Franchise that wins Games 1-3 has won the Franchise Match, so Game 4 is not played. Check this Match belongs here."
+        >
+          ⚠ {match.swept_by} won Games 1-3: Game 4 is not played at 3-0
+        </span>
+      )}
       {showIssues && (
         <span>
           <button

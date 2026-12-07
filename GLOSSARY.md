@@ -41,8 +41,12 @@ An MLP club of four or more Players that fields different Teams in different Mat
 _Avoid_: MLP team
 
 **Franchise Match**:
-An MLP contest between two Franchises, made of several Matches (each MLP doubles game is its own one-Game Match).
+An MLP contest between two Franchises, made of up to four Matches played in a fixed order (each MLP doubles game is its own one-Game Match). The fourth is not played when one Franchise wins the first three.
 _Avoid_: MLP match
+
+**Position**:
+A Match's place, 1 to 4, in its Franchise Match. Each Position has one Discipline: 1 is Men's Doubles, 2 is Women's Doubles, 3 and 4 are Mixed Doubles. A Franchise Match has at most one Match at each Position; Matches set up before Positions existed may have none. The app shows Position 3 as "Game 3", as MLP does.
+_Avoid_: slot, matchup
 
 **Discipline**:
 The doubles category of a Match or Team, derived from its Players' genders: Men's Doubles, Women's Doubles, or Mixed Doubles.
@@ -315,7 +319,7 @@ Where a Vision Task runs: `local` (CUDA, MPS or CPU on the operator's machine) o
 _Avoid_: remote, device (a device is the hardware inside one Compute Backend)
 
 **Roster File**:
-The hand-written TOML file that sets up one Match: its Tournament, Teams, Players and optional Franchise Match and source video.
+The hand-written TOML file that sets up one Match: its Tournament, Teams, Players, optional Franchise Match (with an optional Position) and source video.
 
 **Rally Log**:
 The record of every Rally and Shot in a Match, holding only Observed and Inferred facts, including where all four Players stand at each Shot.

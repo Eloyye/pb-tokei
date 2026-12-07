@@ -17,6 +17,7 @@ import {
   type StageFilter,
 } from "./homeModel";
 import { MatchDetailPane } from "./MatchDetailPane";
+import { positionLabel } from "./discipline";
 import { isActiveFootageJob, teamsLabel } from "./teams";
 import "./home.css";
 
@@ -321,6 +322,7 @@ function MatchRow({
   rowRef: (row: HTMLButtonElement | null) => void;
 }) {
   const progress = `${match.done_rallies} of ${match.total_rallies} Rallies Done`;
+  const position = match.franchise_position ? positionLabel(match.franchise_position) : null;
   return (
     <li>
       <button
@@ -329,13 +331,18 @@ function MatchRow({
         className="home-match-row"
         data-home-match=""
         data-stage={stage}
-        aria-label={`${teamsLabel(match)} · ${STAGE_LABELS[stage]} · ${progress}${isContinue ? " · Continue Match" : ""}`}
+        aria-label={`${position ? `${position} · ` : ""}${teamsLabel(match)} · ${STAGE_LABELS[stage]} · ${progress}${isContinue ? " · Continue Match" : ""}`}
         aria-pressed={selected}
         tabIndex={selected ? 0 : -1}
         onClick={onSelect}
       >
         <span className="home-stage-dot" aria-hidden="true" title={STAGE_LABELS[stage]} />
         <span className="home-row-teams" title={teamsLabel(match)}>
+          {position && (
+            <span className="home-row-position" title={position}>
+              G{match.franchise_position}
+            </span>
+          )}
           {match.team_a.join(" / ")} <span>vs</span> {match.team_b.join(" / ")}
         </span>
         {isContinue ? (

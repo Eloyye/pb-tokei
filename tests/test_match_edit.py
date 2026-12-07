@@ -557,6 +557,58 @@ def test_patch_match_franchise_match_set_change_swap_ambiguous_and_clear(
     assert refused.status_code == 422
 
 
+def test_patch_match_picks_the_one_meeting_creates_a_new_one_or_aligns_reversed_franchises(
+    client: TestClient, db: Path
+) -> None:
+    dallas_vs_texas = {"franchise_a": "Dallas Flash", "franchise_b": "Texas Ranchers"}
+    first = _add_match(db, tournament=MLP, franchise_match=DALLAS_VS_MIAMI)
+    automatic, reversed_, fresh = (
+        _add_match(db, tournament=MLP, franchise_match=dallas_vs_texas) for _ in range(3)
+    )
+    with RallyLog.open(db) as log:
+        meeting = log.load_match(first).franchise_match_id
+        before = {match_id: log.load_match(match_id) for match_id in (automatic, reversed_)}
+    assert meeting is not None
+
+    def move(match_id: MatchId, franchise_match: dict[str, Any]) -> Any:
+        return client.patch(f"/api/matches/{match_id}", json={"franchise_match": franchise_match})
+
+    # Omitting the id joins the one meeting of the two Franchises, keeping Team A for Dallas.
+    joined = move(automatic, DALLAS_VS_MIAMI)
+    assert joined.status_code == 200, joined.text
+    assert joined.json()["franchise_match_id"] == str(meeting)
+    assert joined.json()["team_a_id"] == str(before[automatic].team_a_id)
+
+    # Naming the Franchises the other way round joins the same meeting, and the Team that plays
+    # for Miami becomes Team B, since Dallas is Franchise A there.
+    aligned = move(
+        reversed_, {"franchise_a": "Miami Pickleball Club ", "franchise_b": "Dallas Flash"}
+    )
+    assert aligned.status_code == 200, aligned.text
+    assert aligned.json()["franchise_match_id"] == str(meeting)
+    assert aligned.json()["franchise_a"] == "Dallas Flash"
+    assert aligned.json()["team_a_id"] == str(before[reversed_].team_b_id)
+    assert aligned.json()["team_b_id"] == str(before[reversed_].team_a_id)
+
+    # `id: null` sets up a new meeting even though one exists.
+    created = move(fresh, {**DALLAS_VS_MIAMI, "id": None})
+    assert created.status_code == 200, created.text
+    assert created.json()["franchise_match_id"] not in {None, str(meeting)}
+
+    # With two meetings, omitting the id is refused without naming their ids.
+    ambiguous = move(automatic, DALLAS_VS_MIAMI)
+    assert ambiguous.status_code == 422
+    assert "met more than once" in ambiguous.json()["detail"]
+    assert str(meeting) not in ambiguous.json()["detail"]
+    assert created.json()["franchise_match_id"] not in ambiguous.json()["detail"]
+
+    with RallyLog.open(db) as log:
+        assert {fm.id for fm in log.list_franchise_matches()} == {
+            meeting,
+            FranchiseMatchId(UUID(created.json()["franchise_match_id"])),
+        }
+
+
 # --- Shared edits, dry runs, exact-name conflicts, and merges -----------------------------
 
 

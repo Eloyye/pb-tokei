@@ -142,6 +142,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/franchise-matches": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create Franchise Match
+     * @description Sets up a new MLP Franchise Match and its Matches, then optionally fetches the one
+     *     broadcast they share.
+     */
+    post: operations["createFranchiseMatch"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/franchises/{franchise_id}": {
     parameters: {
       query?: never;
@@ -228,7 +249,8 @@ export interface paths {
     put?: never;
     /**
      * Create Match
-     * @description Sets up a Match and optionally starts fetching its footage after it is saved.
+     * @description Sets up a PPA or APP Match and optionally starts fetching its footage after it is
+     *     saved.
      */
     post: operations["createMatch"];
     delete?: never;
@@ -257,7 +279,7 @@ export interface paths {
     head?: never;
     /**
      * Update Match
-     * @description Updates a Match's date, Tournament, Franchise Match, and/or Gold Set flag.
+     * @description Updates a Match's date, Tournament, Franchise Match, Position, and/or Gold Set flag.
      */
     patch: operations["updateMatch"];
     trace?: never;
@@ -1712,7 +1734,40 @@ export interface components {
       /** Y */
       y: number;
     };
-    /** CreateMatchIn */
+    /**
+     * CreateFranchiseMatchIn
+     * @description A new MLP Franchise Match with its Games 1-3 and optional Game 4, set up at once. Every
+     *     Player is listed once in `players`, however many Matches they play.
+     */
+    CreateFranchiseMatchIn: {
+      /**
+       * Date
+       * Format: date
+       */
+      date: string;
+      /** Footage Url */
+      footage_url?: string | null;
+      /** Franchise A */
+      franchise_a: string;
+      /** Franchise B */
+      franchise_b: string;
+      /** Matches */
+      matches: components["schemas"]["FranchiseMatchupIn"][];
+      /** Players */
+      players: (
+        | string
+        | components["schemas"]["ExistingPlayerBackfillIn"]
+        | components["schemas"]["NewPlayerIn"]
+      )[];
+      /** Rulebook */
+      rulebook?: string | null;
+      /** Tournament */
+      tournament: string;
+    };
+    /**
+     * CreateMatchIn
+     * @description One PPA or APP Match. MLP Matches are set up with their Franchise Match.
+     */
     CreateMatchIn: {
       /**
        * Date
@@ -1721,7 +1776,6 @@ export interface components {
       date: string;
       /** Footage Url */
       footage_url?: string | null;
-      franchise_match?: components["schemas"]["FranchiseMatchIn"] | null;
       /** Rulebook */
       rulebook?: string | null;
       /** Team A */
@@ -1753,6 +1807,16 @@ export interface components {
       tour: components["schemas"]["Tour"];
       /** Tournament */
       tournament: string;
+    };
+    /** CreatedFranchiseMatchOut */
+    CreatedFranchiseMatchOut: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string;
+      /** Match Ids */
+      match_ids: string[];
     };
     /** CreatedMatchOut */
     CreatedMatchOut: {
@@ -2017,7 +2081,8 @@ export interface components {
     };
     /**
      * FranchiseMatchIn
-     * @description Omit `id` for Roster File matching, or send null to create a new Franchise Match.
+     * @description Omit `id` to find the Franchises' one meeting at the Tournament, or send null to create a
+     *     new Franchise Match.
      */
     FranchiseMatchIn: {
       /** Franchise A */
@@ -2052,6 +2117,25 @@ export interface components {
        */
       tournament_id: string;
     };
+    /**
+     * FranchiseMatchupIn
+     * @description One Match of a new Franchise Match. Each Team names two Players by their index in the
+     *     Franchise Match's `players`; Team A plays for Franchise A.
+     */
+    FranchiseMatchupIn: {
+      position: components["schemas"]["FranchisePosition"];
+      /** Team A */
+      team_a: [number, number];
+      /** Team B */
+      team_b: [number, number];
+    };
+    /**
+     * FranchisePosition
+     * @description A Match's place in its Franchise Match. Each Position is played in one Discipline; the 4th
+     *     is skipped when one Franchise has won the first three.
+     * @enum {integer}
+     */
+    FranchisePosition: 1 | 2 | 3 | 4;
     /**
      * GameIO
      * @description A Game: its span on the video (both frames inclusive, or both null with no bounds yet),
@@ -2379,6 +2463,7 @@ export interface components {
       franchise_b_id: string | null;
       /** Franchise Match Id */
       franchise_match_id: string | null;
+      franchise_position: components["schemas"]["FranchisePosition"] | null;
       /** Games */
       games: components["schemas"]["GameProgress"][];
       /** Gold Set */
@@ -2410,6 +2495,8 @@ export interface components {
       source_url: string | null;
       /** Source Video Path */
       source_video_path: string | null;
+      /** Swept By */
+      swept_by?: string | null;
       /** Team A */
       team_a: [string, string];
       /**
@@ -2476,6 +2563,7 @@ export interface components {
       franchise_a: string | null;
       /** Franchise B */
       franchise_b: string | null;
+      franchise_position: components["schemas"]["FranchisePosition"] | null;
       /**
        * Id
        * Format: uuid
@@ -2548,6 +2636,12 @@ export interface components {
     /** MatchTeams */
     MatchTeams: {
       discipline: components["schemas"]["Discipline"] | null;
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string;
+      position: components["schemas"]["FranchisePosition"] | null;
       /** Team A */
       team_a: [string, string];
       /** Team B */
@@ -3635,6 +3729,7 @@ export interface components {
       /** Date */
       date?: string | null;
       franchise_match?: components["schemas"]["FranchiseMatchIn"] | null;
+      franchise_position?: components["schemas"]["FranchisePosition"] | null;
       /** Gold Set */
       gold_set?: boolean | null;
       /** Tournament */
@@ -4130,6 +4225,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Comparison"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  createFranchiseMatch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateFranchiseMatchIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CreatedFranchiseMatchOut"];
         };
       };
       /** @description Validation Error */

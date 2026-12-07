@@ -69,11 +69,6 @@ def form(
         "team_a": [slot(player) for player in roster.team_a],
         "team_b": [slot(player) for player in roster.team_b],
     }
-    if roster.franchise_match is not None:
-        fm = roster.franchise_match
-        body["franchise_match"] = {"franchise_a": fm.franchise_a, "franchise_b": fm.franchise_b}
-        if fm.id is not None:
-            body["franchise_match"]["id"] = str(fm.id)
     return body
 
 
@@ -314,55 +309,6 @@ def test_create_match_disambiguates_legacy_duplicate_name_players_by_id(
         assert set(log.get_team(match.team_b_id).player_ids) == {first_id, p4}
 
 
-def test_create_mlp_match_can_pick_or_create_a_franchise_match(
-    client: TestClient, db: Path
-) -> None:
-    roster = parse_roster(roster_toml(tournament=MLP, franchise_match=DALLAS_VS_MIAMI))
-    first = client.post("/api/matches", json=form(roster))
-    assert first.status_code == 201, first.text
-    with RallyLog.open(db) as log:
-        initial = log.load_match(MatchId(UUID(first.json()["id"])))
-        assert initial.franchise_match_id is not None
-
-    # Subsequent matches reference the stored Players by UUID.
-    body = form(roster, existing_ids=stored_player_ids(db))
-
-    # A form opened before the first request omits the id and reuses the meeting it created.
-    automatic = client.post("/api/matches", json=body)
-    assert automatic.status_code == 201, automatic.text
-
-    explicitly_new = client.post(
-        "/api/matches", json={**body, "franchise_match": {**body["franchise_match"], "id": None}}
-    )
-    assert explicitly_new.status_code == 201, explicitly_new.text
-    reverse = {
-        **body,
-        "franchise_match": {
-            "franchise_a": DALLAS_VS_MIAMI["franchise_b"] + " ",
-            "franchise_b": DALLAS_VS_MIAMI["franchise_a"],
-            "id": str(initial.franchise_match_id),
-        },
-    }
-    selected = client.post("/api/matches", json=reverse)
-    assert selected.status_code == 201, selected.text
-
-    ambiguous = client.post("/api/matches", json=body)
-    assert ambiguous.status_code == 422
-    assert "met more than once" in ambiguous.json()["detail"]
-    assert str(initial.franchise_match_id) not in ambiguous.json()["detail"]
-
-    with RallyLog.open(db) as log:
-        reused = log.load_match(MatchId(UUID(automatic.json()["id"])))
-        fresh = log.load_match(MatchId(UUID(explicitly_new.json()["id"])))
-        existing = log.load_match(MatchId(UUID(selected.json()["id"])))
-        assert reused.franchise_match_id == initial.franchise_match_id
-        assert fresh.franchise_match_id != initial.franchise_match_id
-        assert existing.franchise_match_id == initial.franchise_match_id
-        assert existing.team_a_id == initial.team_b_id
-        assert len(log.list_franchise_matches()) == 2
-        assert len(log.list_matches()) == 4
-
-
 def test_concurrent_explicit_match_creation_prevents_duplicate_players(
     db: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -447,28 +393,8 @@ def test_match_creation_reports_roster_errors_without_writing(client: TestClient
             None,
         ),
         ({"tournament": "   "}, "Tournament name must be non-empty text"),
-        ({"tour": "mlp"}, "an MLP Match needs a Franchise Match"),
-        (
-            {"tour": "ppa", "franchise_match": DALLAS_VS_MIAMI},
-            "only MLP Matches have a Franchise Match",
-        ),
-        (
-            {
-                "tour": "mlp",
-                "franchise_match": {"franchise_a": "   ", "franchise_b": "Miami Pickleball Club"},
-            },
-            "each Franchise needs a name",
-        ),
-        (
-            {
-                "tour": "mlp",
-                "franchise_match": {
-                    "franchise_a": "Dallas Flash",
-                    "franchise_b": "Dallas Flash ",
-                },
-            },
-            "a Franchise can't play itself",
-        ),
+        ({"tour": "mlp"}, "Set up an MLP Match as part of a new Franchise Match"),
+        ({"tour": "ppa", "franchise_match": DALLAS_VS_MIAMI}, None),
     ],
 )
 def test_create_match_rejects_extra_fields_malformed_slots_and_metadata_errors(
@@ -543,6 +469,8 @@ def test_roster_catalog_includes_matches_grouped_by_franchise_match(
             "franchise_b_id": franchises["Miami Pickleball Club"],
             "matches": [
                 {
+                    "id": str(mlp.id),
+                    "position": None,
                     "team_a": ["Anna Bright", "Ben Johns"],
                     "team_b": ["Cara Lee", "Dan Kim"],
                     "discipline": "mixed_doubles",

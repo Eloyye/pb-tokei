@@ -35,6 +35,7 @@ function makeMatch(id: string, overrides: Partial<Match> = {}): Match {
     discipline: "mixed_doubles",
     franchise_a: null,
     franchise_b: null,
+    franchise_position: null,
     annotation_mode: "gold",
     assisted_ratio_budget: 0.25,
     broadcast_seconds: null,
@@ -466,6 +467,23 @@ it("shows Match details and the mode-specific Operator Time Ratio", async () => 
   fireEvent.click(matchRow("Gold Player"));
   expect(screen.getByText("Men's Doubles")).toBeTruthy();
   expect(screen.getByText("No budget (Gold)")).toBeTruthy();
+});
+
+it("shows a Franchise Match Game's Position in its row and details", async () => {
+  mockMatches([
+    makeMatch("game-3", {
+      team_a: ["Ben Johns", "Anna Bright"],
+      franchise_a: "Dallas Flash",
+      franchise_b: "Miami Pickleball Club",
+      franchise_position: 3,
+    }),
+  ]);
+  renderList();
+  const row = await screen.findByRole("button", { name: /^Game 3 · Mixed Doubles · Ben Johns/ });
+  expect(within(row).getByTitle("Game 3 · Mixed Doubles").textContent).toBe("G3");
+  expect(
+    screen.getByText("Game 3 · Mixed Doubles · Dallas Flash vs Miami Pickleball Club"),
+  ).toBeTruthy();
 });
 
 it("shows Calibrate's mapped and tracked Play Segments in the Pipeline", async () => {

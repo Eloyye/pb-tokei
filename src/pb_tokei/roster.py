@@ -1,4 +1,4 @@
-"""Roster Files: hand-written TOML files that each set up one Match.
+"""Roster Files: hand-written TOML files that each set up one Match, and Match set-up from the app.
 
 A Roster File names its Tournament, Players and Franchises; setting up the Match finds each by
 name in the Rally Log, or adds it when it is new. Setup only ever creates a Match: it never saves
@@ -11,6 +11,7 @@ shared across Match creation, Match editing, renaming, and merging under one loc
 from __future__ import annotations
 
 import datetime
+import itertools
 import os
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -22,11 +23,13 @@ from typing import Any
 from uuid import UUID
 
 from pb_tokei.rally_log import (
+    REQUIRED_FRANCHISE_POSITIONS,
     Discipline,
     Franchise,
     FranchiseId,
     FranchiseMatch,
     FranchiseMatchId,
+    FranchisePosition,
     Gender,
     Handedness,
     Match,
@@ -110,6 +113,17 @@ class RosterFranchiseMatch:
     franchise_a: str
     franchise_b: str
     id: FranchiseMatchId | None = None
+    position: FranchisePosition | None = None
+
+
+@dataclass(frozen=True)
+class FranchiseMatchup:
+    """One Match of a new Franchise Match: its Position, and each Team as two indices into the
+    Franchise Match's list of Players."""
+
+    position: FranchisePosition
+    team_a: tuple[int, int]
+    team_b: tuple[int, int]
 
 
 def _validate_match_metadata(
@@ -163,13 +177,11 @@ class Roster:
             raise RosterError("each Player needs a name")
         if len(set(names)) != len(names):
             raise RosterError("a Player can't appear twice in a Match")
-        try:
-            check_match_lineup(
-                (team_a[0].gender, team_a[1].gender),
-                (team_b[0].gender, team_b[1].gender),
-            )
-        except ValueError as exc:
-            raise RosterError(str(exc)) from None
+        discipline = _lineup_discipline(
+            (team_a[0].gender, team_a[1].gender), (team_b[0].gender, team_b[1].gender)
+        )
+        if franchise_match is not None and franchise_match.position is not None:
+            _check_position_discipline(franchise_match.position, discipline)
         object.__setattr__(self, "team_a", team_a)
         object.__setattr__(self, "team_b", team_b)
         object.__setattr__(self, "tournament", tournament)
@@ -267,11 +279,20 @@ def _team(data: dict[str, Any], key: str) -> tuple[RosterPlayer, RosterPlayer]:
 
 def _franchise_match(table: dict[str, Any]) -> RosterFranchiseMatch:
     where = "[franchise_match]"
-    _only_keys(table, where, {"franchise_a", "franchise_b"}, {"id"})
+    _only_keys(table, where, {"franchise_a", "franchise_b"}, {"id", "position"})
     a = _text(table, "franchise_a", where)
     b = _text(table, "franchise_b", where)
     pinned = FranchiseMatchId(_uuid(table, "id", where)) if "id" in table else None
-    return RosterFranchiseMatch(a, b, pinned)
+    position = _position(table, "position", where) if "position" in table else None
+    return RosterFranchiseMatch(a, b, pinned, position)
+
+
+def _position(table: dict[str, Any], key: str, where: str) -> FranchisePosition:
+    value = table.get(key)
+    if type(value) is not int or value not in {p.value for p in FranchisePosition}:
+        options = " | ".join(str(p.value) for p in FranchisePosition)
+        raise RosterError(f"{where} {key} must be one of {options}, not {value!r}")
+    return FranchisePosition(value)
 
 
 def _only_keys(
@@ -380,6 +401,7 @@ gender = "female"
 # franchise_a = ""
 # franchise_b = ""
 # id = ""            # only to pick one of two meetings of these Franchises at the Tournament
+# position = 1       # optional Game 1-4: 1 Men's, 2 Women's, 3 and 4 Mixed Doubles
 
 # Optional; or attach it later with `pb-tokei download <url> --match <id>`.
 # [video]
@@ -412,12 +434,7 @@ def set_up_match(
     raises RosterError. Tournament names are checked across Tours. Only new records are written.
     """
 
-    def resolve_teams() -> tuple[
-        tuple[Player, Player],
-        tuple[Player, Player],
-        list[Player],
-        dict[PlayerId, Gender],
-    ]:
+    def resolve_players() -> _ResolvedPlayers:
         available_players: list[Player] | None = None
         players_to_save: list[Player] = []
         resolved_by_name: dict[str, Player] = {}
@@ -447,12 +464,8 @@ def set_up_match(
                         f" but the Roster says {entry.gender.value}"
                     )
             resolved_by_name[entry.name] = player
-        return (
-            (resolved_by_name[roster.team_a[0].name], resolved_by_name[roster.team_a[1].name]),
-            (resolved_by_name[roster.team_b[0].name], resolved_by_name[roster.team_b[1].name]),
-            players_to_save,
-            backfilled_genders,
-        )
+        players = [resolved_by_name[entry.name] for entry in (*roster.team_a, *roster.team_b)]
+        return _ResolvedPlayers(players, players_to_save, backfilled_genders)
 
     with _setup_lock, log.transaction():
         return _finish_match_setup(
@@ -462,7 +475,7 @@ def set_up_match(
             tournament_name=roster.tournament,
             tour=roster.tour,
             rulebook=roster.rulebook,
-            resolve_teams=resolve_teams,
+            resolve_players=resolve_players,
             franchise_match=roster.franchise_match,
             video=roster.video,
             source_video_frames=source_video_frames,
@@ -478,89 +491,19 @@ def create_match(
     tour: Tour,
     team_a: tuple[PlayerSlot, PlayerSlot],
     team_b: tuple[PlayerSlot, PlayerSlot],
-    franchise_match: RosterFranchiseMatch | None = None,
     match_id: MatchId | None = None,
     rulebook: str | None = None,
 ) -> Match:
-    """PlayerId-based Match setup for the annotation API in one transaction.
+    """PlayerId-based setup of one PPA or APP Match for the annotation API in one transaction.
 
-    Each existing Player is resolved strictly by PlayerId (never by name). Legacy Players missing
-    gender require an `ExistingPlayerSlot` carrying their gender to backfill atomically; once set,
-    disagreement fails with RosterError. Each new Player is trimmed and rejected if empty or
-    matching any existing Player's exact or normalized name. All four Players must be distinct and
-    form a valid doubles Discipline.
+    An MLP Match is only ever created inside a new Franchise Match (`create_franchise_match`).
+    Players resolve as in `_resolve_player_slots`; all four must be distinct and form a valid
+    doubles Discipline.
     """
-    cleaned_tournament, cleaned_fm = _validate_match_metadata(
-        date, tournament, tour, franchise_match
-    )
+    if tour is Tour.MLP:
+        raise RosterError("Set up an MLP Match as part of a new Franchise Match")
+    cleaned_tournament, _ = _validate_match_metadata(date, tournament, tour, None)
     resolved_match_id = match_id or MatchId(new_id())
-
-    def resolve_teams() -> tuple[
-        tuple[Player, Player],
-        tuple[Player, Player],
-        list[Player],
-        dict[PlayerId, Gender],
-    ]:
-        stored_players: list[Player] | None = None
-        players_to_save: list[Player] = []
-        backfilled_genders: dict[PlayerId, Gender] = {}
-        seen_ids: set[PlayerId] = set()
-        seen_new_names: set[str] = set()
-        resolved: list[Player] = []
-        for slot in (*team_a, *team_b):
-            if isinstance(slot, (UUID, ExistingPlayerSlot)):
-                pid = PlayerId(slot.id if isinstance(slot, ExistingPlayerSlot) else slot)
-                supplied_gender = slot.gender if isinstance(slot, ExistingPlayerSlot) else None
-                if pid in seen_ids:
-                    raise RosterError("a Player can't appear twice in a Match")
-                try:
-                    player = log.get_player(pid)
-                except KeyError:
-                    raise RosterError(f"Player not found: {pid}") from None
-                if player.gender is None:
-                    if supplied_gender is None:
-                        raise RosterError(
-                            f"{player.name} is missing gender; supply gender to backfill"
-                        )
-                    player = replace(player, gender=supplied_gender)
-                    players_to_save.append(player)
-                    backfilled_genders[player.id] = supplied_gender
-                elif supplied_gender is not None and supplied_gender is not player.gender:
-                    raise RosterError(
-                        f"{player.name} is stored as {player.gender.value},"
-                        f" but the request says {supplied_gender.value}"
-                    )
-                seen_ids.add(pid)
-                resolved.append(player)
-            else:
-                cleaned = slot.name.strip()
-                if not cleaned:
-                    raise RosterError("each Player needs a name")
-                normalized = _normalize_name(cleaned)
-                if normalized in seen_new_names:
-                    raise RosterError("a Player can't appear twice in a Match")
-                if stored_players is None:
-                    stored_players = log.list_players()
-                exact = next((p for p in stored_players if p.name == cleaned), None)
-                if exact is not None:
-                    raise RosterError(f"Player {exact.name!r} already exists")
-                _reject_normalized_name(
-                    stored_players,
-                    cleaned,
-                    "Player",
-                    message=lambda existing: f"Player {existing!r} already exists",
-                )
-                seen_new_names.add(normalized)
-                player = Player(PlayerId(new_id()), cleaned, slot.handedness, slot.gender)
-                players_to_save.append(player)
-                seen_ids.add(player.id)
-                resolved.append(player)
-        return (
-            (resolved[0], resolved[1]),
-            (resolved[2], resolved[3]),
-            players_to_save,
-            backfilled_genders,
-        )
 
     with _setup_lock, log.transaction():
         return _finish_match_setup(
@@ -570,9 +513,170 @@ def create_match(
             tournament_name=cleaned_tournament,
             tour=tour,
             rulebook=rulebook,
-            resolve_teams=resolve_teams,
-            franchise_match=cleaned_fm,
+            resolve_players=lambda: _resolve_player_slots(
+                log, (*team_a, *team_b), duplicate="a Player can't appear twice in a Match"
+            ),
+            franchise_match=None,
         )
+
+
+def create_franchise_match(
+    log: RallyLog,
+    *,
+    date: datetime.date,
+    tournament: str,
+    franchise_a: str,
+    franchise_b: str,
+    players: Sequence[PlayerSlot],
+    matchups: Sequence[FranchiseMatchup],
+    rulebook: str | None = None,
+) -> tuple[Match, ...]:
+    """Sets up a new MLP Franchise Match and its Matches in one transaction.
+
+    `players` lists every Player once; each matchup's Teams index into it, so a Player who plays
+    in several Matches is resolved (or created) once. Games 1-3 are required and Game 4 is
+    optional. Each Player plays for one Franchise, with Team A playing for `franchise_a` in every
+    Match, and each Match's Players must form the Discipline of its Position. Returns the new
+    Matches in Position order.
+    """
+    cleaned_tournament, franchise_match = _validate_match_metadata(
+        date,
+        tournament,
+        Tour.MLP,
+        RosterFranchiseMatch(franchise_a, franchise_b, FranchiseMatchId(new_id())),
+    )
+    ordered = sorted(matchups, key=lambda matchup: matchup.position)
+    positions = [matchup.position for matchup in ordered]
+    for first, second in itertools.pairwise(positions):
+        if first is second:
+            raise RosterError(f"{first.label} is listed twice")
+    missing = sorted(REQUIRED_FRANCHISE_POSITIONS - set(positions))
+    if missing:
+        raise RosterError(
+            "A Franchise Match needs " + ", ".join(position.label for position in missing)
+        )
+    for matchup in ordered:
+        indices = (*matchup.team_a, *matchup.team_b)
+        if any(not 0 <= index < len(players) for index in indices):
+            raise RosterError(f"{matchup.position.label} names a Player who is not listed")
+        if len(set(indices)) != len(indices):
+            raise RosterError("a Player can't appear twice in a Match")
+    side_a = {index for matchup in ordered for index in matchup.team_a}
+    side_b = {index for matchup in ordered for index in matchup.team_b}
+    if side_a & side_b:
+        raise RosterError("a Player can't play for both Franchises")
+    if len(side_a | side_b) != len(players):
+        raise RosterError("every listed Player must play in a Match")
+
+    with _setup_lock, log.transaction():
+        resolved_tournament = _resolve_or_create_tournament(
+            log, cleaned_tournament, Tour.MLP, rulebook
+        )
+        resolved = _resolve_player_slots(
+            log, players, duplicate="a Player can't be listed twice in a Franchise Match"
+        )
+        planned = [
+            _PlannedMatch(
+                id=MatchId(new_id()),
+                team_a=(resolved.players[matchup.team_a[0]], resolved.players[matchup.team_a[1]]),
+                team_b=(resolved.players[matchup.team_b[0]], resolved.players[matchup.team_b[1]]),
+                position=matchup.position,
+            )
+            for matchup in ordered
+        ]
+        return tuple(
+            _save_new_matches(
+                log,
+                date=date,
+                tournament=resolved_tournament,
+                franchise_match=franchise_match,
+                planned=planned,
+                players=resolved,
+            )
+        )
+
+
+@dataclass(frozen=True)
+class _ResolvedPlayers:
+    """Players in the order they were asked for, the new or backfilled ones to save, and the
+    genders backfilled onto existing Players."""
+
+    players: list[Player]
+    to_save: list[Player]
+    backfilled_genders: dict[PlayerId, Gender]
+
+
+@dataclass(frozen=True)
+class _PlannedMatch:
+    id: MatchId
+    team_a: tuple[Player, Player]
+    team_b: tuple[Player, Player]
+    position: FranchisePosition | None = None
+
+
+def _resolve_player_slots(
+    log: RallyLog, slots: Sequence[PlayerSlot], *, duplicate: str
+) -> _ResolvedPlayers:
+    """Resolves app-chosen Players: each existing Player strictly by PlayerId (never by name).
+
+    Legacy Players missing gender require an `ExistingPlayerSlot` carrying their gender to
+    backfill atomically; once set, disagreement fails with RosterError. Each new Player is
+    trimmed and rejected if empty or matching any existing Player's exact or normalized name.
+    A Player named twice raises RosterError with `duplicate`.
+    """
+    stored_players: list[Player] | None = None
+    players_to_save: list[Player] = []
+    backfilled_genders: dict[PlayerId, Gender] = {}
+    seen_ids: set[PlayerId] = set()
+    seen_new_names: set[str] = set()
+    resolved: list[Player] = []
+    for slot in slots:
+        if isinstance(slot, (UUID, ExistingPlayerSlot)):
+            pid = PlayerId(slot.id if isinstance(slot, ExistingPlayerSlot) else slot)
+            supplied_gender = slot.gender if isinstance(slot, ExistingPlayerSlot) else None
+            if pid in seen_ids:
+                raise RosterError(duplicate)
+            try:
+                player = log.get_player(pid)
+            except KeyError:
+                raise RosterError(f"Player not found: {pid}") from None
+            if player.gender is None:
+                if supplied_gender is None:
+                    raise RosterError(f"{player.name} is missing gender; supply gender to backfill")
+                player = replace(player, gender=supplied_gender)
+                players_to_save.append(player)
+                backfilled_genders[player.id] = supplied_gender
+            elif supplied_gender is not None and supplied_gender is not player.gender:
+                raise RosterError(
+                    f"{player.name} is stored as {player.gender.value},"
+                    f" but the request says {supplied_gender.value}"
+                )
+            seen_ids.add(pid)
+            resolved.append(player)
+        else:
+            cleaned = slot.name.strip()
+            if not cleaned:
+                raise RosterError("each Player needs a name")
+            normalized = _normalize_name(cleaned)
+            if normalized in seen_new_names:
+                raise RosterError(duplicate)
+            if stored_players is None:
+                stored_players = log.list_players()
+            exact = next((p for p in stored_players if p.name == cleaned), None)
+            if exact is not None:
+                raise RosterError(f"Player {exact.name!r} already exists")
+            _reject_normalized_name(
+                stored_players,
+                cleaned,
+                "Player",
+                message=lambda existing: f"Player {existing!r} already exists",
+            )
+            seen_new_names.add(normalized)
+            player = Player(PlayerId(new_id()), cleaned, slot.handedness, slot.gender)
+            players_to_save.append(player)
+            seen_ids.add(player.id)
+            resolved.append(player)
+    return _ResolvedPlayers(resolved, players_to_save, backfilled_genders)
 
 
 def _finish_match_setup(
@@ -583,49 +687,81 @@ def _finish_match_setup(
     tournament_name: str,
     tour: Tour,
     rulebook: str | None,
-    resolve_teams: Callable[
-        [],
-        tuple[
-            tuple[Player, Player],
-            tuple[Player, Player],
-            list[Player],
-            dict[PlayerId, Gender],
-        ],
-    ],
+    resolve_players: Callable[[], _ResolvedPlayers],
     franchise_match: RosterFranchiseMatch | None,
     video: SourceVideo | None = None,
     source_video_frames: int | None = None,
     source_video_sha256: str | None = None,
 ) -> Match:
+    """Sets up one Match whose four Players `resolve_players` returns, Team A first."""
     if log.has_match(match_id):
         raise RosterError(f"Match {match_id} already exists")
-    new: list[Callable[[], None]] = []
-
     tournament = _resolve_or_create_tournament(log, tournament_name, tour, rulebook)
+    resolved = resolve_players()
+    a1, a2, b1, b2 = resolved.players
+    [match] = _save_new_matches(
+        log,
+        date=date,
+        tournament=tournament,
+        franchise_match=franchise_match,
+        planned=[
+            _PlannedMatch(
+                id=match_id,
+                team_a=(a1, a2),
+                team_b=(b1, b2),
+                position=None if franchise_match is None else franchise_match.position,
+            )
+        ],
+        players=resolved,
+        video=video,
+        source_video_frames=source_video_frames,
+        source_video_sha256=source_video_sha256,
+    )
+    return match
 
-    team_a_players, team_b_players, players_to_save, backfilled_genders = resolve_teams()
-    try:
-        check_match_lineup(
-            (team_a_players[0].gender, team_a_players[1].gender),
-            (team_b_players[0].gender, team_b_players[1].gender),
+
+def _save_new_matches(
+    log: RallyLog,
+    *,
+    date: datetime.date,
+    tournament: Tournament,
+    franchise_match: RosterFranchiseMatch | None,
+    planned: Sequence[_PlannedMatch],
+    players: _ResolvedPlayers,
+    video: SourceVideo | None = None,
+    source_video_frames: int | None = None,
+    source_video_sha256: str | None = None,
+) -> list[Match]:
+    """Checks and saves new Matches sharing one Tournament and Franchise Match, with any new
+    Players, Teams, Franchises and Franchise Match they need. Callers hold `_setup_lock` inside
+    a transaction."""
+    new: list[Callable[[], None]] = []
+    for plan in planned:
+        discipline = _lineup_discipline(
+            (plan.team_a[0].gender, plan.team_a[1].gender),
+            (plan.team_b[0].gender, plan.team_b[1].gender),
         )
-    except ValueError as exc:
-        raise RosterError(str(exc)) from None
-    if backfilled_genders:
-        _check_existing_matches_for_gender_updates(log, backfilled_genders)
-    for player in players_to_save:
+        if plan.position is not None:
+            _check_position_discipline(plan.position, discipline)
+    if players.backfilled_genders:
+        _check_existing_matches_for_gender_updates(log, players.backfilled_genders)
+    for player in players.to_save:
         new.append(partial(log.save_player, player))
 
-    teams = []
-    for a_player, b_player in (team_a_players, team_b_players):
-        team = log.find_team(a_player.id, b_player.id)
-        if team is None:
-            team = Team(TeamId(new_id()), (a_player.id, b_player.id))
-            new.append(partial(log.save_team, team))
-        teams.append(team)
-    team_a, team_b = teams
+    teams: dict[frozenset[PlayerId], Team] = {}
+
+    def team_for(pair: tuple[Player, Player]) -> Team:
+        key = frozenset(player.id for player in pair)
+        if key not in teams:
+            team = log.find_team(pair[0].id, pair[1].id)
+            if team is None:
+                team = Team(TeamId(new_id()), (pair[0].id, pair[1].id))
+                new.append(partial(log.save_team, team))
+            teams[key] = team
+        return teams[key]
 
     resolved_fm = None
+    reversed_fm = False
     if franchise_match is not None:
         available_franchises: list[Franchise] | None = None
         franchises = []
@@ -643,26 +779,64 @@ def _finish_match_setup(
         resolved_fm, is_new = _franchise_match_for(log, tournament, a, b, franchise_match.id)
         if is_new:
             new.append(partial(log.save_franchise_match, resolved_fm))
-        if resolved_fm.franchise_a_id != a.id:
-            # The stored Franchise Match has the Franchises the other way round; Team A must
-            # play for its Franchise A.
-            team_a, team_b = team_b, team_a
+        else:
+            taken = log.franchise_match_positions(resolved_fm.id)
+            for plan in planned:
+                if plan.position is not None and plan.position in taken:
+                    raise RosterError(_position_taken(plan.position))
+        # The stored Franchise Match may have the Franchises the other way round; Team A must
+        # play for its Franchise A.
+        reversed_fm = resolved_fm.franchise_a_id != a.id
 
-    match = Match(
-        id=match_id,
-        tournament_id=tournament.id,
-        team_a_id=team_a.id,
-        team_b_id=team_b.id,
-        franchise_match_id=None if resolved_fm is None else resolved_fm.id,
-        date=date,
-        source_video=video,
-        source_video_frames=source_video_frames,
-        source_video_sha256=source_video_sha256,
-    )
+    matches = []
+    for plan in planned:
+        team_a, team_b = team_for(plan.team_a), team_for(plan.team_b)
+        if reversed_fm:
+            team_a, team_b = team_b, team_a
+        matches.append(
+            Match(
+                id=plan.id,
+                tournament_id=tournament.id,
+                team_a_id=team_a.id,
+                team_b_id=team_b.id,
+                franchise_match_id=None if resolved_fm is None else resolved_fm.id,
+                franchise_position=plan.position,
+                date=date,
+                source_video=video,
+                source_video_frames=source_video_frames,
+                source_video_sha256=source_video_sha256,
+            )
+        )
     for save in new:
         save()
-    log.save_match(match)
-    return match
+    for match in matches:
+        log.save_match(match)
+    return matches
+
+
+def _lineup_discipline(
+    team_a: tuple[Gender | None, Gender | None], team_b: tuple[Gender | None, Gender | None]
+) -> Discipline | None:
+    try:
+        return check_match_lineup(team_a, team_b)
+    except ValueError as exc:
+        raise RosterError(str(exc)) from None
+
+
+def _check_position_discipline(position: FranchisePosition, discipline: Discipline | None) -> None:
+    if discipline is None:
+        raise RosterError(
+            f"{position.label} is {position.discipline.label}: set every Player's gender first"
+        )
+    if discipline is not position.discipline:
+        raise RosterError(
+            f"{position.label} is {position.discipline.label}, but its Players form"
+            f" {discipline.label}"
+        )
+
+
+def _position_taken(position: FranchisePosition) -> str:
+    return f"{position.label} of that Franchise Match already has a Match"
 
 
 def _reject_normalized_name(
@@ -857,9 +1031,13 @@ def edit_match_setup(
     tournament: TournamentId | tuple[str, Tour, str | None] | Unset = UNSET,
     franchise_match: RosterFranchiseMatch | None | Unset = UNSET,
     create_new_franchise_match: bool = False,
+    franchise_position: FranchisePosition | None | Unset = UNSET,
 ) -> None:
-    """Updates a Match's date, Tournament, and/or Franchise Match in one transaction, deleting
-    any orphaned Tournament, Franchise Match, or Franchise."""
+    """Updates a Match's date, Tournament, Franchise Match, and/or Position in one transaction,
+    deleting any orphaned Tournament, Franchise Match, or Franchise.
+
+    An unset Position keeps the current one, and is cleared with the Franchise Match. A Position
+    must be free in the Match's Franchise Match and play the Match's Discipline."""
     with _setup_lock, log.transaction():
         setup = log.get_match_setup(match_id)
 
@@ -956,6 +1134,22 @@ def edit_match_setup(
             )
             new_fm_id = resolved_fm.id
 
+        new_position = (
+            setup.franchise_position
+            if isinstance(franchise_position, Unset)
+            else franchise_position
+        )
+        if new_fm_id is None:
+            if not isinstance(franchise_position, Unset) and franchise_position is not None:
+                raise RosterError("only a Match in a Franchise Match has a Position")
+            new_position = None
+        if new_position is not None:
+            assert new_fm_id is not None
+            _check_position_discipline(new_position, log.get_match_roster(match_id).discipline)
+            holder = log.franchise_match_positions(new_fm_id).get(new_position)
+            if holder is not None and holder != match_id:
+                raise RosterError(_position_taken(new_position))
+
         log.update_match_setup(
             match_id,
             date=new_date,
@@ -963,6 +1157,7 @@ def edit_match_setup(
             team_a_id=team_a_id,
             team_b_id=team_b_id,
             franchise_match_id=new_fm_id,
+            franchise_position=new_position,
         )
         log.delete_orphans(
             tournament_ids=(

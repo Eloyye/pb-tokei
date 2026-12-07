@@ -8,9 +8,10 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
+  createFranchiseMatch,
   createMatch,
   getRallyLog,
   getRoster,
@@ -26,6 +27,7 @@ type Client = typeof import("../api/client");
 vi.mock("../api/client", async (importOriginal) => ({
   ...(await importOriginal<Client>()),
   createMatch: vi.fn<Client["createMatch"]>(),
+  createFranchiseMatch: vi.fn<Client["createFranchiseMatch"]>(),
   getRallyLog: vi.fn<Client["getRallyLog"]>(),
   getRoster: vi.fn<Client["getRoster"]>(),
   getTabRallyLog: vi.fn<Client["getTabRallyLog"]>(),
@@ -61,20 +63,14 @@ const roster: Roster = {
       franchise_b_id: "miami",
       matches: [
         {
+          id: "match-in-meeting",
+          position: 2,
           team_a: ["Anna Bright", "Anna-Leigh Waters"],
           team_b: ["Cara Lee", "Eve Park"],
           discipline: "womens_doubles",
         },
       ],
     },
-  ],
-};
-
-const rosterWithTwoMeetings: Roster = {
-  ...roster,
-  franchise_matches: [
-    ...roster.franchise_matches,
-    { ...roster.franchise_matches[0]!, id: "another-meeting", matches: [] },
   ],
 };
 
@@ -111,9 +107,14 @@ function teamGroup(side: "A" | "B") {
   return within(screen.getByRole("group", { name: `Team ${side}` }));
 }
 
+type Scope = ReturnType<typeof within>;
+
 function pickExisting(side: "A" | "B", slotLabel: "Player 1" | "Player 2", name: string) {
-  const group = teamGroup(side);
-  const input = group.getByRole<HTMLInputElement>("combobox", { name: slotLabel });
+  pickIn(teamGroup(side), slotLabel, name);
+}
+
+function pickIn(group: Scope, slotLabel: string, name: string) {
+  const input = group.getByRole("combobox", { name: slotLabel });
   fireEvent.focus(input);
   change(input, name);
   const listbox = group.getByRole("listbox", { name: slotLabel });
@@ -131,8 +132,17 @@ function createNew(
   hand?: "Left" | "Right",
   gender?: "Male" | "Female",
 ) {
-  const group = teamGroup(side);
-  const input = group.getByRole<HTMLInputElement>("combobox", { name: slotLabel });
+  createIn(teamGroup(side), slotLabel, name, hand, gender);
+}
+
+function createIn(
+  group: Scope,
+  slotLabel: string,
+  name: string,
+  hand?: "Left" | "Right",
+  gender?: "Male" | "Female",
+) {
+  const input = group.getByRole("combobox", { name: slotLabel });
   fireEvent.focus(input);
   change(input, name);
   const listbox = group.getByRole("listbox", { name: slotLabel });
@@ -173,7 +183,7 @@ function fillFranchises() {
 }
 
 function submit() {
-  fireEvent.click(screen.getByRole("button", { name: "Create Match" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Create (Franchise )?Match$/ }));
 }
 
 beforeEach(() => {
@@ -181,6 +191,10 @@ beforeEach(() => {
   vi.mocked(getTabRallyLog).mockReturnValue(PATH);
   vi.mocked(getRoster).mockResolvedValue(roster);
   vi.mocked(createMatch).mockResolvedValue({ id: "created-match" });
+  vi.mocked(createFranchiseMatch).mockResolvedValue({
+    id: "created-franchise-match",
+    match_ids: ["game-1", "game-2", "game-3", "game-4"],
+  });
 });
 
 afterEach(() => {
@@ -407,56 +421,6 @@ it("keeps legacy duplicate-name Players distinct by id", async () => {
   expect(teamA.getByText("L · W")).toBeTruthy();
 });
 
-it.each(["existing", "new"])("can choose a %s Franchise Match for MLP", async (choice) => {
-  renderForm();
-  const tournament = await screen.findByRole<HTMLInputElement>("combobox", { name: "Tournament" });
-  expect(screen.queryByRole("region", { name: "Franchise Match" })).toBeNull();
-  const tour = screen.getByLabelText<HTMLSelectElement>("Tour");
-  expect(tour.value).toBe("");
-  expect(tour.disabled).toBe(false);
-
-  change(tournament, "Dallas");
-  fireEvent.keyDown(tournament, { key: "ArrowDown" });
-  expect(
-    screen.getByRole("option", { name: "MLP Dallas · MLP" }).getAttribute("aria-selected"),
-  ).toBe("true");
-  fireEvent.keyDown(tournament, { key: "Enter" });
-  expect(tour.value).toBe("mlp");
-  expect(tour.disabled).toBe(true);
-
-  change(screen.getByLabelText("Franchise A (Team A)"), "Miami Pickleball Club");
-  change(screen.getByLabelText("Franchise B (Team B)"), "Dallas Flash");
-  const meeting = screen.getByRole<HTMLSelectElement>("combobox", { name: "Franchise Match" });
-  expect(meeting.value).toBe("meeting-uuid");
-  expect(meeting.selectedOptions[0]?.textContent).toContain(
-    "Anna Bright / Anna-Leigh Waters vs Cara Lee / Eve Park (Women's Doubles)",
-  );
-  expect(meeting.textContent).not.toContain("meeting-uuid");
-  if (choice === "new") change(meeting, "new");
-
-  fillPlayers();
-  expect(screen.getByText("Mixed Doubles", { selector: ".discipline-pill" })).toBeTruthy();
-  changeDate("2026-04-12");
-  fireEvent.click(screen.getByRole("button", { name: "Create Match" }));
-  await screen.findByRole("heading", { name: "Match Workspace" });
-  expect(createMatch).toHaveBeenCalledWith(
-    {
-      date: "2026-04-12",
-      tournament: "MLP Dallas",
-      tour: "mlp",
-      team_a: ["p6", { name: "Eve Park", handedness: "left", gender: "female" }],
-      team_b: ["p3", "p4"],
-      franchise_match: {
-        franchise_a: "Miami Pickleball Club",
-        franchise_b: "Dallas Flash",
-        id: choice === "new" ? null : "meeting-uuid",
-      },
-      footage_url: undefined,
-    },
-    PATH,
-  );
-});
-
 it("recovers from 422 race conditions by refetching roster while preserving form fields", async () => {
   vi.mocked(getRoster)
     .mockResolvedValueOnce(roster)
@@ -622,38 +586,6 @@ it("edits and merges existing Players from New Match via EditRecordDialog with g
   );
 });
 
-it("lets the server match a meeting that was absent when the form opened", async () => {
-  vi.mocked(getRoster)
-    .mockResolvedValueOnce({ ...roster, franchise_matches: [] })
-    .mockResolvedValueOnce(rosterWithTwoMeetings);
-  vi.mocked(createMatch).mockRejectedValueOnce(
-    new ApiError(422, "The Franchises met more than once"),
-  );
-  renderForm();
-  await screen.findByRole("heading", { name: "New Match" });
-  fillPlayers();
-  fillFranchises();
-  changeDate("2026-04-12");
-  expect(screen.queryByRole("combobox", { name: "Franchise Match" })).toBeNull();
-
-  submit();
-
-  expect((await screen.findByRole("alert")).textContent).toBe("The Franchises met more than once");
-  expect(vi.mocked(createMatch).mock.calls[0]?.[0].franchise_match).toStrictEqual({
-    franchise_a: "Dallas Flash",
-    franchise_b: "Miami Pickleball Club",
-  });
-  const meeting = await screen.findByRole<HTMLSelectElement>("combobox", {
-    name: "Franchise Match",
-  });
-  expect(meeting.value).toBe("");
-  expect(teamGroup("A").getByLabelText<HTMLInputElement>("Player 2").value).toBe("Eve Park");
-
-  change(meeting, "meeting-uuid");
-  submit();
-  await screen.findByRole("heading", { name: "Match Workspace" });
-});
-
 it.each([
   { error: "Enter a Tournament name.", adjust: () => changeTournament(" ") },
   { error: "Choose a Tour.", adjust: () => changeTournament("New Tournament") },
@@ -695,9 +627,7 @@ it.each([
     mlp: true,
     adjust: () => changeFranchise("B", "Dallas Flash "),
   },
-  { error: "Choose a Franchise Match.", mlp: true },
 ])("blocks an invalid form with $error", async ({ error, adjust, mlp }) => {
-  vi.mocked(getRoster).mockResolvedValue(rosterWithTwoMeetings);
   renderForm();
   await screen.findByRole("heading", { name: "New Match" });
   fillPlayers();
@@ -710,6 +640,7 @@ it.each([
 
   expect(screen.getByRole("alert").textContent).toBe(error);
   expect(createMatch).not.toHaveBeenCalled();
+  expect(createFranchiseMatch).not.toHaveBeenCalled();
 });
 
 it("stays off the old Match Workspace if the Rally Log changes during creation", async () => {
@@ -820,4 +751,192 @@ it("prompts inline to backfill gender for a legacy Player and submits ExistingPl
     }),
     PATH,
   );
+});
+
+function lineup(side: "A" | "B") {
+  return within(screen.getByRole("group", { name: `Franchise ${side} lineup` }));
+}
+
+function game(position: number) {
+  return within(screen.getByRole("group", { name: `Game ${position}` }));
+}
+
+function submitFranchiseMatch() {
+  fireEvent.click(screen.getByRole("button", { name: "Create Franchise Match" }));
+}
+
+async function fillFranchiseMatch() {
+  renderForm();
+  await screen.findByRole("heading", { name: "New Match" });
+  fillFranchises();
+  changeDate("2026-04-12");
+  pickIn(lineup("A"), "Man 1", "Ben Johns");
+  pickIn(lineup("A"), "Man 2", "Dan Kim");
+  pickIn(lineup("A"), "Woman 1", "Anna Bright");
+  pickIn(lineup("A"), "Woman 2", "Cara Lee");
+  pickIn(lineup("B"), "Man 1", "J.W. Johnson");
+  pickIn(lineup("B"), "Man 2", "Kim Ode");
+  pickIn(lineup("B"), "Woman 1", "Ivy Chen");
+  createIn(lineup("B"), "Woman 2", "Zoe Park", "Left");
+}
+
+describe("an MLP Franchise Match", () => {
+  const mlpRoster: Roster = {
+    ...roster,
+    players: [
+      ...roster.players,
+      { id: "p7", name: "Gus Lane", handedness: "right", gender: "male" },
+      { id: "p8", name: "Ivy Chen", handedness: "right", gender: "female" },
+      { id: "p9", name: "Jo Ruiz", handedness: "left", gender: "female" },
+      { id: "p10", name: "Kim Ode", handedness: "right", gender: null },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.mocked(getRoster).mockResolvedValue(mlpRoster);
+  });
+
+  it("sets up all four Games from the lineups and opens Game 1", async () => {
+    await fillFranchiseMatch();
+    expect(screen.queryByRole("group", { name: "Team A" })).toBeNull();
+    expect(screen.queryByLabelText("Discipline")).toBeNull();
+    expect(game(1).getByText("Ben Johns / Dan Kim vs J.W. Johnson / Kim Ode")).toBeTruthy();
+    expect(game(2).getByText("Anna Bright / Cara Lee vs Ivy Chen / Zoe Park")).toBeTruthy();
+    expect(game(3).getByText("Ben Johns / Anna Bright vs J.W. Johnson / Ivy Chen")).toBeTruthy();
+    expect(game(4).getByText("Dan Kim / Cara Lee vs Kim Ode / Zoe Park")).toBeTruthy();
+    change(screen.getByLabelText("Footage URL (optional)"), VIDEO_URL);
+
+    submitFranchiseMatch();
+
+    await screen.findByRole("heading", { name: "Match Workspace" });
+    expect(createMatch).not.toHaveBeenCalled();
+    expect(createFranchiseMatch).toHaveBeenCalledWith(
+      {
+        date: "2026-04-12",
+        tournament: "MLP Dallas",
+        franchise_a: "Dallas Flash",
+        franchise_b: "Miami Pickleball Club",
+        players: [
+          "p6",
+          "p4",
+          "p5",
+          { id: "p10", gender: "male" },
+          "p1",
+          "p3",
+          "p8",
+          { name: "Zoe Park", handedness: "left", gender: "female" },
+        ],
+        matches: [
+          { position: 1, team_a: [0, 1], team_b: [2, 3] },
+          { position: 2, team_a: [4, 5], team_b: [6, 7] },
+          { position: 3, team_a: [0, 4], team_b: [2, 6] },
+          { position: 4, team_a: [1, 5], team_b: [3, 7] },
+        ],
+        footage_url: VIDEO_URL,
+      },
+      PATH,
+    );
+  });
+
+  it("plays the other pair in Game 4 and can leave Game 4 out", async () => {
+    await fillFranchiseMatch();
+    const pair = lineup("A").getByRole<HTMLSelectElement>("combobox", {
+      name: "Franchise A Game 3 pair",
+    });
+    expect(Array.from(pair.options, (option) => option.textContent)).toStrictEqual([
+      "Ben Johns + Anna Bright",
+      "Ben Johns + Cara Lee",
+      "Dan Kim + Anna Bright",
+      "Dan Kim + Cara Lee",
+    ]);
+    change(pair, "1-1");
+    expect(game(3).getByText("Dan Kim / Cara Lee vs J.W. Johnson / Ivy Chen")).toBeTruthy();
+    expect(game(4).getByText("Ben Johns / Anna Bright vs Kim Ode / Zoe Park")).toBeTruthy();
+
+    fireEvent.click(game(4).getByRole("checkbox", { name: "Include Game 4" }));
+    expect(game(4).getByText(/Not set up/)).toBeTruthy();
+    submitFranchiseMatch();
+
+    await screen.findByRole("heading", { name: "Match Workspace" });
+    expect(vi.mocked(createFranchiseMatch).mock.calls[0]?.[0].matches).toStrictEqual([
+      { position: 1, team_a: [0, 1], team_b: [2, 3] },
+      { position: 2, team_a: [4, 5], team_b: [6, 7] },
+      { position: 3, team_a: [1, 5], team_b: [2, 6] },
+    ]);
+  });
+
+  it("lets a Game substitute Players who fit its Discipline", async () => {
+    await fillFranchiseMatch();
+    fireEvent.click(game(2).getByRole("button", { name: "Substitute Players" }));
+    fireEvent.click(game(2).getByRole("button", { name: "Clear Team B Player 2" }));
+    const seat = game(2).getByRole("combobox", { name: "Team B Player 2" });
+    fireEvent.focus(seat);
+    change(seat, "Gus Lane");
+    const listbox = game(2).getByRole("listbox", { name: "Team B Player 2" });
+    const gus = within(listbox)
+      .getAllByRole("option")
+      .find((option) => option.textContent?.startsWith("Gus Lane"));
+    expect(gus?.getAttribute("aria-disabled")).toBe("true");
+    pickIn(game(2), "Team B Player 2", "Jo Ruiz");
+    expect(game(1).getByText("Ben Johns / Dan Kim vs J.W. Johnson / Kim Ode")).toBeTruthy();
+
+    submitFranchiseMatch();
+
+    await screen.findByRole("heading", { name: "Match Workspace" });
+    const body = vi.mocked(createFranchiseMatch).mock.calls[0]?.[0];
+    expect(body?.players.slice(4)).toStrictEqual([
+      "p1",
+      "p3",
+      "p8",
+      "p9",
+      { name: "Zoe Park", handedness: "left", gender: "female" },
+    ]);
+    expect(body?.matches[1]).toStrictEqual({ position: 2, team_a: [4, 5], team_b: [6, 7] });
+    expect(body?.matches[3]).toStrictEqual({ position: 4, team_a: [1, 5], team_b: [3, 8] });
+  });
+
+  it("blocks a substitute who plays for the other Franchise", async () => {
+    await fillFranchiseMatch();
+    fireEvent.click(game(4).getByRole("button", { name: "Substitute Players" }));
+    fireEvent.click(game(4).getByRole("button", { name: "Clear Team B Player 2" }));
+    pickIn(game(4), "Team B Player 2", "Anna Bright");
+
+    submitFranchiseMatch();
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Anna Bright can't play for both Franchises.",
+    );
+    expect(createFranchiseMatch).not.toHaveBeenCalled();
+    fireEvent.click(game(4).getByRole("button", { name: "Use lineups" }));
+    expect(game(4).getByText("Dan Kim / Cara Lee vs Kim Ode / Zoe Park")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      error: "Choose or create every Player in both lineups.",
+      adjust: () => fireEvent.click(lineup("B").getByRole("button", { name: "Clear Man 1" })),
+    },
+    {
+      error: "Choose handedness for each new Player.",
+      adjust: () => {
+        fireEvent.click(lineup("B").getByRole("button", { name: "Clear Woman 2" }));
+        createIn(lineup("B"), "Woman 2", "Zoe Park");
+      },
+    },
+    {
+      error: "Choose or create every Player of Game 3.",
+      adjust: () => {
+        fireEvent.click(game(3).getByRole("button", { name: "Substitute Players" }));
+        fireEvent.click(game(3).getByRole("button", { name: "Clear Team A Player 1" }));
+      },
+    },
+  ])("blocks a lineup with $error", async ({ error, adjust }) => {
+    await fillFranchiseMatch();
+    adjust();
+
+    submitFranchiseMatch();
+
+    expect(screen.getByRole("alert").textContent).toBe(error);
+    expect(createFranchiseMatch).not.toHaveBeenCalled();
+  });
 });

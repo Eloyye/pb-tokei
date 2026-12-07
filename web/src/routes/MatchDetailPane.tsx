@@ -13,7 +13,7 @@ import { frameToSeekTime } from "../lib/frames";
 import { formatActiveTime, formatRatio, ratioClassName } from "../lib/operatorTime";
 import { findResumeRally } from "../lib/rallyProgress";
 import { OPERATOR_WORKSPACES, WORKSPACE_LABELS } from "../lib/workspaces";
-import { disciplineLabel, genderSymbol, genderTitle } from "./discipline";
+import { disciplineLabel, genderSymbol, genderTitle, positionLabel } from "./discipline";
 import {
   type HomeMatch,
   pipeline,
@@ -90,7 +90,12 @@ export function MatchDetailPane({ item, isContinue }: { item: HomeMatch; isConti
           </h2>
           {(franchise || match.discipline) && (
             <p className="home-detail-meta">
-              {[match.discipline && disciplineLabel(match.discipline), franchise]
+              {[
+                match.franchise_position
+                  ? positionLabel(match.franchise_position)
+                  : match.discipline && disciplineLabel(match.discipline),
+                franchise,
+              ]
                 .filter(Boolean)
                 .join(" · ")}
             </p>

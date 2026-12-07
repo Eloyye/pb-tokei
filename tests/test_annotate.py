@@ -146,6 +146,7 @@ def test_lists_matches_with_roster_and_video_status(
             "discipline": "mixed_doubles",
             "franchise_a": None,
             "franchise_b": None,
+            "franchise_position": None,
             "video_status": "none",
             "annotation_mode": "gold",
             "assisted_ratio_budget": 0.25,
@@ -172,6 +173,7 @@ def test_lists_matches_with_roster_and_video_status(
             "discipline": "mixed_doubles",
             "franchise_a": None,
             "franchise_b": None,
+            "franchise_position": None,
             "video_status": "ready",
             "annotation_mode": "gold",
             "assisted_ratio_budget": 0.25,
@@ -2877,6 +2879,7 @@ def test_match_team_order_change_clears_only_roster_dependent_rule_flags(
             team_a_id=setup.team_b_id,
             team_b_id=setup.team_a_id,
             franchise_match_id=None,
+            franchise_position=None,
         )
     assert [flag["key"] for flag in client.get(flags_url).json()] == [frame_flag]
     assert (

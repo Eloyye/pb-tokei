@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     team_a_id UUID NOT NULL,
     team_b_id UUID NOT NULL,
     franchise_match_id UUID,
+    franchise_position INTEGER CHECK (franchise_position BETWEEN 1 AND 4),
     date DATE,
     source_video_url VARCHAR,
     source_video_id VARCHAR,
@@ -94,6 +95,9 @@ CREATE TABLE IF NOT EXISTS {name} (
     reviewed BOOLEAN NOT NULL DEFAULT FALSE,
     gold_set BOOLEAN NOT NULL DEFAULT FALSE,
     CHECK (team_a_id <> team_b_id),
+    CHECK (franchise_position IS NULL OR franchise_match_id IS NOT NULL),
+    -- One Match per Position in a Franchise Match; NULLs are distinct, so unplaced Matches pass.
+    UNIQUE (franchise_match_id, franchise_position),
     CHECK (
         (source_video_url IS NULL AND source_video_id IS NULL AND source_video_path IS NULL)
         OR (
@@ -527,6 +531,7 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_drop_foreign_keys(db)
     _migrate_player_anchors_ignore(db)
     _migrate_match_video_sha256(db)
+    _migrate_match_franchise_position(db)
     _migrate_shot_faults(db)
     _migrate_players(db)
     _migrate_game_bounds(db)
@@ -784,6 +789,17 @@ def _migrate_match_video_sha256(db: duckdb.DuckDBPyConnection) -> None:
         "AND column_name = 'source_video_sha256'"
     ).fetchone()
     if has_sha256 is None:
+        _rebuild_table(db, "matches", matches_table)
+
+
+def _migrate_match_franchise_position(db: duckdb.DuckDBPyConnection) -> None:
+    """Adds each Match's Position in its Franchise Match, NULL for every existing Match. Its
+    CHECKs and UNIQUE need a rebuild, after legacy foreign keys are gone."""
+    has_position = db.execute(
+        "SELECT 1 FROM duckdb_columns() WHERE table_name = 'matches' "
+        "AND column_name = 'franchise_position'"
+    ).fetchone()
+    if has_position is None:
         _rebuild_table(db, "matches", matches_table)
 
 

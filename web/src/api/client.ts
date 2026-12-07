@@ -41,6 +41,8 @@ export type RecentRallyLog = Schemas["RecentRallyLogOut"];
 export type Match = Awaited<ReturnType<typeof listMatches>>[number];
 export type MatchDetail = Awaited<ReturnType<typeof getMatch>>;
 export type CreateMatchIn = Schemas["CreateMatchIn"];
+export type CreateFranchiseMatchIn = Schemas["CreateFranchiseMatchIn"];
+export type FranchisePosition = Schemas["FranchisePosition"];
 export type UpdateMatchIn = Schemas["UpdateMatchIn"];
 export type ReplacePlayerIn = Schemas["ReplacePlayerIn"];
 export type UpdatePlayerIn = Schemas["UpdatePlayerIn"];
@@ -171,6 +173,15 @@ export async function getRoster(rallyLog: string) {
 
 export async function createMatch(body: CreateMatchIn, rallyLog: string) {
   const { data, error, response } = await api.POST("/api/matches", {
+    body,
+    headers: { [RALLY_LOG_HEADER]: encodeURIComponent(rallyLog) },
+  });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function createFranchiseMatch(body: CreateFranchiseMatchIn, rallyLog: string) {
+  const { data, error, response } = await api.POST("/api/franchise-matches", {
     body,
     headers: { [RALLY_LOG_HEADER]: encodeURIComponent(rallyLog) },
   });

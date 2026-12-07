@@ -26,7 +26,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from pathlib import Path
 from typing import Any, Literal, NewType, TypeGuard
 from uuid import UUID, uuid4
@@ -115,6 +115,37 @@ _DISCIPLINE_LABELS: dict[Discipline, str] = {
     Discipline.WOMENS_DOUBLES: "Women's Doubles",
     Discipline.MIXED_DOUBLES: "Mixed Doubles",
 }
+
+
+class FranchisePosition(IntEnum):
+    """A Match's place in its Franchise Match. Each Position is played in one Discipline; the 4th
+    is skipped when one Franchise has won the first three."""
+
+    FIRST = 1
+    SECOND = 2
+    THIRD = 3
+    FOURTH = 4
+
+    @property
+    def discipline(self) -> Discipline:
+        return _POSITION_DISCIPLINES[self]
+
+    @property
+    def label(self) -> str:
+        return f"Game {self.value}"
+
+
+_POSITION_DISCIPLINES: dict[FranchisePosition, Discipline] = {
+    FranchisePosition.FIRST: Discipline.MENS_DOUBLES,
+    FranchisePosition.SECOND: Discipline.WOMENS_DOUBLES,
+    FranchisePosition.THIRD: Discipline.MIXED_DOUBLES,
+    FranchisePosition.FOURTH: Discipline.MIXED_DOUBLES,
+}
+
+REQUIRED_FRANCHISE_POSITIONS = frozenset(
+    {FranchisePosition.FIRST, FranchisePosition.SECOND, FranchisePosition.THIRD}
+)
+"""The Positions every Franchise Match plays; the 4th is played only at 2–1."""
 
 
 def team_discipline(genders: tuple[Gender | None, Gender | None]) -> Discipline | None:
@@ -1090,6 +1121,7 @@ class Match:
     team_a_id: TeamId
     team_b_id: TeamId
     franchise_match_id: FranchiseMatchId | None = None
+    franchise_position: FranchisePosition | None = None
     source_video: SourceVideo | None = None
     games: tuple[Game, ...] = ()
     play_segments: tuple[PlaySegment, ...] = ()
@@ -1104,6 +1136,8 @@ class Match:
     def __post_init__(self) -> None:
         if self.team_a_id == self.team_b_id:
             raise ValueError("a Match needs two different Teams")
+        if self.franchise_position is not None and self.franchise_match_id is None:
+            raise ValueError("only a Match in a Franchise Match has a Position")
         check_match_date(self.date)
         check_video_frames(self.source_video_frames)
         if self.source_video_frames is not None and self.source_video is None:
@@ -1135,6 +1169,7 @@ class MatchMetadata:
     id: MatchId
     tournament_id: TournamentId
     franchise_match_id: FranchiseMatchId | None
+    franchise_position: FranchisePosition | None
     date: datetime.date | None
 
 
@@ -1178,6 +1213,7 @@ class MatchSummary:
     source_video_sha256: str | None = field(default=None, kw_only=True)
     operator_time: OperatorTimeSummary = field(default_factory=OperatorTimeSummary, kw_only=True)
     franchise_match_id: FranchiseMatchId | None = None
+    franchise_position: FranchisePosition | None = field(default=None, kw_only=True)
     discipline: Discipline | None = field(default=None, kw_only=True)
     done_rallies: int = 0
     total_rallies: int = 0
