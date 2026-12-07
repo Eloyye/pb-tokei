@@ -593,6 +593,65 @@ it("makes a frame ball tracking doubts a Suspect Frame and names the tracker's r
   expect(screen.getByText("on a short track, not moving")).toBeTruthy();
 });
 
+it("lets the operator's Keyframe settle a Suspect Frame, keeping the proposal dimmed to compare", async () => {
+  const label = { x: 0.2, y: 0.6 };
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      clips: [
+        clipOut(10, 12, {
+          labels: [
+            {
+              frame: 11,
+              state: "visible",
+              point: label,
+              source: "changed",
+              proposal: PROPOSAL,
+              proposal_model: "m",
+              mark: null,
+            },
+          ],
+        }),
+      ],
+    }),
+  );
+  api.getBallProposals.mockResolvedValue({
+    start_frame: 10,
+    end_frame: 12,
+    proposals: [PROPOSAL, PROPOSAL, PROPOSAL],
+    suspects: [["stationary"], ["short_track", "stationary"], []],
+  });
+  const { container } = renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("Watched 0/3 frames at 0.5× or slower");
+
+  // Frame 10 is unlabelled, so the model's doubt still stands there.
+  expect(timeToFrame(video.currentTime)).toBe(10);
+  expect(screen.getByText("Suspect Frame")).toBeTruthy();
+  expect(screen.getByText("not moving")).toBeTruthy();
+  // Only frame 10 gets a diamond: the operator settled frame 11.
+  expect(container.querySelectorAll(".ball-suspect-marker")).toHaveLength(1);
+  expect(container.querySelector(".ball-proposal.settled")).toBeNull();
+
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(11));
+  expect(screen.queryByText("Suspect Frame")).toBeNull();
+  const fact = screen.getByText("Doubted, settled by your label");
+  expect(fact.getAttribute("title")).toBe("Doubted: on a short track, not moving");
+  expect(screen.queryByText("on a short track, not moving")).toBeNull();
+  expect(container.querySelectorAll(".ball-suspect-marker")).toHaveLength(1);
+  const ring = container.querySelector(".ball-proposal");
+  expect(ring?.classList.contains("settled")).toBe(true);
+  expect(container.querySelector(".ball-marker.visible")).not.toBeNull();
+
+  // Clearing the label reopens the frame, and the model's doubt shows again.
+  fireEvent.keyDown(video, { key: "Backspace" });
+  expect(await screen.findByText("Suspect Frame")).toBeTruthy();
+  expect(screen.getByText("on a short track, not moving")).toBeTruthy();
+  expect(container.querySelectorAll(".ball-suspect-marker")).toHaveLength(2);
+  expect(container.querySelector(".ball-proposal.settled")).toBeNull();
+});
+
 it("refuses Shift+A on the test video without fetching or showing proposals", async () => {
   api.getBallLabels.mockResolvedValue(overview({ test_video: "this" }));
   const { container } = renderPage();
