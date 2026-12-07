@@ -99,7 +99,7 @@ The worker reads a clip from `footage/…`, runs the same `run_vision_task` entr
 
 The deploy is tagged with each Task Kind's method version and payload version, then a hash of the model IDs, for example `ball.m1.p1-player_layer1.m2.p1-27f88fe3121f0d56a89`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
 
-The `ball` function runs the `ball` Task Kind on every frame of a Main View Play Segment. Its WASB-SBDT tennis weights are a stand-in under [ADR 0022](adr/0022-the-ball-model-may-be-mit.md). The build downloads them into `/models/ball` and fails if their sha256 differs from the pin in `src/pb_tokei/vision_tasks/ball.py`.
+The `ball` function runs the `ball` Task Kind on every frame of a Main View or Sideline View Play Segment. Its WASB-SBDT tennis weights are a stand-in under [ADR 0022](adr/0022-the-ball-model-may-be-mit.md). The build downloads them into `/models/ball` and fails if their sha256 differs from the pin in `src/pb_tokei/vision_tasks/ball.py`.
 
 ## Smoke test
 
