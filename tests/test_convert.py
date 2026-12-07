@@ -2,8 +2,10 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from fractions import Fraction
 from pathlib import Path
 
@@ -17,12 +19,14 @@ from pb_tokei.convert import (
     VIDEO_CRF,
     VIDEO_PIX_FMT,
     VIDEO_PRESET,
+    VIDEOTOOLBOX_QUALITY,
     FootageConversionError,
     cached_video_sha256,
     convert_footage,
     converted_path_for,
     video_sha256,
 )
+from pb_tokei.process import CommandCancelledError
 
 
 class FakeFfmpeg:
@@ -109,7 +113,26 @@ def test_converted_path_for_rejects_already_converted_file(converted: Path) -> N
 # --- convert_footage (unit tests with fake runner) ----------------------------------------
 
 
-def test_convert_footage_builds_expected_ffmpeg_command_for_non_aac_audio(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("platform", "force_libx264", "encoder"),
+    [
+        ("linux", False, "libx264"),
+        ("darwin", False, "h264_videotoolbox"),
+        ("darwin", True, "libx264"),
+    ],
+)
+def test_convert_footage_builds_expected_ffmpeg_command_for_non_aac_audio(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    force_libx264: bool,
+    encoder: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    if force_libx264:
+        monkeypatch.setenv("PB_TOKEI_FORCE_LIBX264", "1")
+    else:
+        monkeypatch.delenv("PB_TOKEI_FORCE_LIBX264", raising=False)
     source = tmp_path / "match1.mkv"
     source.write_bytes(b"original-video")
     fake = FakeFfmpeg(audio_codec="opus", output_bytes=b"converted-bytes")
@@ -132,13 +155,20 @@ def test_convert_footage_builds_expected_ffmpeg_command_for_non_aac_audio(tmp_pa
     assert cmd[cmd.index("-i") + 1] == str(source)
     assert cmd[cmd.index("-r") + 1] == str(TARGET_FPS)
     assert cmd[cmd.index("-fps_mode") + 1] == "cfr"
-    assert cmd[cmd.index("-c:v") + 1] == "libx264"
-    assert cmd[cmd.index("-preset") + 1] == VIDEO_PRESET
-    assert cmd[cmd.index("-crf") + 1] == str(VIDEO_CRF)
+    assert cmd[cmd.index("-c:v") + 1] == encoder
     assert cmd[cmd.index("-pix_fmt") + 1] == VIDEO_PIX_FMT
     assert cmd[cmd.index("-g") + 1] == str(KEYFRAME_INTERVAL)
-    assert cmd[cmd.index("-keyint_min") + 1] == str(KEYFRAME_INTERVAL)
-    assert cmd[cmd.index("-sc_threshold") + 1] == "0"
+    if encoder == "h264_videotoolbox":
+        assert cmd[cmd.index("-allow_sw") + 1] == "0"
+        assert cmd[cmd.index("-q:v") + 1] == str(VIDEOTOOLBOX_QUALITY)
+        assert cmd[cmd.index("-bf") + 1] == "0"
+        assert not {"-preset", "-crf", "-keyint_min", "-sc_threshold"}.intersection(cmd)
+    else:
+        assert cmd[cmd.index("-preset") + 1] == VIDEO_PRESET
+        assert cmd[cmd.index("-crf") + 1] == str(VIDEO_CRF)
+        assert cmd[cmd.index("-keyint_min") + 1] == str(KEYFRAME_INTERVAL)
+        assert cmd[cmd.index("-sc_threshold") + 1] == "0"
+        assert not {"-allow_sw", "-q:v", "-bf"}.intersection(cmd)
     assert cmd[cmd.index("-c:a") + 1] == "aac"
     assert cmd[cmd.index("-b:a") + 1] == AUDIO_BITRATE
     assert cmd[cmd.index("-movflags") + 1] == "+faststart+negative_cts_offsets"
@@ -151,6 +181,84 @@ def test_convert_footage_builds_expected_ffmpeg_command_for_non_aac_audio(tmp_pa
     assert temp_target.parent == tmp_path
     assert not temp_target.exists()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["match1.60fps.mp4", "match1.mkv"]
+
+
+@pytest.mark.parametrize("hardware_returncode", [1, 0], ids=["partial-output", "empty-output"])
+def test_convert_footage_retries_failed_hardware_encode_in_a_fresh_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hardware_returncode: int
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("PB_TOKEI_FORCE_LIBX264", raising=False)
+    source = tmp_path / "clip.mkv"
+    source.write_bytes(b"original")
+    existing = converted_path_for(source)
+    existing.write_bytes(b"previous-good-file")
+    hardware = FakeFfmpeg(
+        encode_returncode=hardware_returncode,
+        write_output=hardware_returncode != 0,
+    )
+    software = FakeFfmpeg(output_bytes=b"software-converted")
+    progress_updates: list[float | None] = []
+
+    def run(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "ffmpeg" and args[args.index("-c:v") + 1] == "libx264":
+            [first_attempt] = hardware.encode_calls
+            first_target = Path(first_attempt[-1])
+            assert Path(args[-1]) != first_target
+            assert not first_target.exists()
+            assert existing.read_bytes() == b"previous-good-file"
+            assert 100.0 not in progress_updates
+            result = software(args)
+        else:
+            result = hardware(args)
+        if args[0] == "ffmpeg":
+            result.stdout = "progress=end\n"
+        return result
+
+    result = convert_footage(
+        source, force=True, run=run, on_progress=lambda p: progress_updates.append(p.percent)
+    )
+
+    assert len(hardware.probe_calls) == 1
+    assert len(hardware.encode_calls) == len(software.encode_calls) == 1
+    assert result.output_path == existing
+    assert existing.read_bytes() == b"software-converted"
+    assert set(tmp_path.iterdir()) == {source, existing}
+    assert progress_updates == [100.0]
+
+
+def test_convert_footage_cancellation_during_hardware_encode_skips_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("PB_TOKEI_FORCE_LIBX264", raising=False)
+    source = tmp_path / "clip.mkv"
+    source.write_bytes(b"original")
+    existing = converted_path_for(source)
+    existing.write_bytes(b"previous-good-file")
+    cancelled = threading.Event()
+    fake = FakeFfmpeg(encode_returncode=1)
+
+    def run(
+        args: Sequence[str],
+        *,
+        on_stdout_line: Callable[[str], None] | None = None,
+        on_stderr_line: Callable[[str], None] | None = None,
+        cancel: threading.Event | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        result = fake(args)
+        if args[0] == "ffmpeg":
+            assert cancel is cancelled
+            cancelled.set()
+        return result
+
+    with pytest.raises(CommandCancelledError):
+        convert_footage(source, force=True, run=run, cancel=cancelled)
+
+    [encode] = fake.encode_calls
+    assert encode[encode.index("-c:v") + 1] == "h264_videotoolbox"
+    assert existing.read_bytes() == b"previous-good-file"
+    assert set(tmp_path.iterdir()) == {source, existing}
 
 
 def test_convert_footage_copies_aac_audio_without_reencoding(tmp_path: Path) -> None:
@@ -471,19 +579,30 @@ def test_cli_convert_returns_nonzero_on_error(
 
 @pytest.mark.ffmpeg
 @pytest.mark.parametrize(
-    ("name", "rate", "ext", "audio_codec"),
+    ("name", "rate", "ext", "audio_codec", "require_videotoolbox"),
     [
-        ("clip_30fps", "30", "mkv", "pcm_s16le"),
-        ("clip_5994fps", "60000/1001", "mp4", "aac"),
-        ("clip_60fps", "60", "mp4", "aac"),
+        ("clip_30fps", "30", "mkv", "pcm_s16le", False),
+        ("clip_5994fps", "60000/1001", "mp4", "aac", False),
+        ("clip_60fps", "60", "mp4", "aac", False),
+        pytest.param(
+            "clip_videotoolbox",
+            "30",
+            "mkv",
+            "pcm_s16le",
+            True,
+            marks=pytest.mark.skipif(sys.platform != "darwin", reason="VideoToolbox needs macOS"),
+            id="videotoolbox",
+        ),
     ],
 )
 def test_real_ffmpeg_conversion_produces_exact_60fps_cfr_with_audio(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     name: str,
     rate: str,
     ext: str,
     audio_codec: str,
+    require_videotoolbox: bool,
 ) -> None:
     source = tmp_path / f"{name}.{ext}"
     # testsrc2 burns the exact frame number directly into each video frame with no font dependency.
@@ -498,7 +617,7 @@ def test_real_ffmpeg_conversion_produces_exact_60fps_cfr_with_audio(
             "-f",
             "lavfi",
             "-i",
-            f"testsrc2=size=160x90:rate={rate}:duration=2",
+            f"testsrc2=size=160x120:rate={rate}:duration=2",
             "-f",
             "lavfi",
             "-i",
@@ -515,6 +634,38 @@ def test_real_ffmpeg_conversion_produces_exact_60fps_cfr_with_audio(
     )
     original_bytes = source.read_bytes()
 
+    if require_videotoolbox:
+        hardware_probe = subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-i",
+                str(source),
+                "-an",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "h264_videotoolbox",
+                "-allow_sw",
+                "0",
+                "-q:v",
+                str(VIDEOTOOLBOX_QUALITY),
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if hardware_probe.returncode != 0:
+            pytest.skip(f"VideoToolbox hardware encoder unavailable: {hardware_probe.stderr}")
+        monkeypatch.delenv("PB_TOKEI_FORCE_LIBX264", raising=False)
+
     result = convert_footage(source)
 
     assert result.already_converted is False
@@ -528,6 +679,8 @@ def test_real_ffmpeg_conversion_produces_exact_60fps_cfr_with_audio(
                 "ffprobe",
                 "-v",
                 "error",
+                "-ignore_editlist",
+                "1",
                 "-select_streams",
                 "v:0",
                 "-show_streams",
@@ -546,10 +699,13 @@ def test_real_ffmpeg_conversion_produces_exact_60fps_cfr_with_audio(
     assert video_stream["codec_name"] == "h264"
     assert video_stream["pix_fmt"] == "yuv420p"
     assert video_stream["width"] == 160
-    assert video_stream["height"] == 90
+    assert video_stream["height"] == 120
+    assert float(video_stream["start_time"]) == 0.0
     assert video_stream["r_frame_rate"] == "60/1"
     assert video_stream["avg_frame_rate"] == "60/1"
     assert len(frames) >= 119
+    if require_videotoolbox:
+        assert "h264_videotoolbox" in video_stream["tags"]["encoder"]
 
     for n, frame in enumerate(frames):
         pts_seconds = Fraction(int(frame["pts"])) * time_base
