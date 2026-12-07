@@ -761,6 +761,14 @@ function game(position: number) {
   return within(screen.getByRole("group", { name: `Game ${position}` }));
 }
 
+function assignFromLineup(position: number, seat: string, optionName: string) {
+  const picker = game(position).getByRole<HTMLSelectElement>("combobox", {
+    name: `${seat} from lineup`,
+  });
+  const option = within(picker).getByRole<HTMLOptionElement>("option", { name: optionName });
+  change(picker, option.value);
+}
+
 function submitFranchiseMatch() {
   fireEvent.click(screen.getByRole("button", { name: "Create Franchise Match" }));
 }
@@ -865,6 +873,60 @@ describe("an MLP Franchise Match", () => {
     ]);
   });
 
+  it("rotates backup Players into Mixed Doubles and sends each participant once", async () => {
+    await fillFranchiseMatch();
+    pickIn(lineup("A"), "Backup man (optional)", "Gus Lane");
+    createIn(lineup("A"), "Backup woman (optional)", "Nora Hall", "Left");
+    pickIn(lineup("B"), "Backup woman (optional)", "Jo Ruiz");
+
+    fireEvent.click(game(3).getByRole("button", { name: "Substitute Players" }));
+    const manPicker = within(
+      game(3).getByRole("combobox", { name: "Team A Player 1 from lineup" }),
+    );
+    expect(manPicker.getByRole("option", { name: "Gus Lane (Backup man)" })).toBeTruthy();
+    expect(manPicker.queryByRole("option", { name: /Nora Hall|Jo Ruiz|J.W. Johnson/ })).toBeNull();
+    assignFromLineup(3, "Team A Player 1", "Gus Lane (Backup man)");
+    assignFromLineup(3, "Team A Player 2", "Nora Hall (Backup woman)");
+
+    fireEvent.click(game(4).getByRole("button", { name: "Substitute Players" }));
+    assignFromLineup(4, "Team A Player 1", "Gus Lane (Backup man)");
+
+    expect(game(1).getByText("Ben Johns / Dan Kim vs J.W. Johnson / Kim Ode")).toBeTruthy();
+    expect(game(2).getByText("Anna Bright / Cara Lee vs Ivy Chen / Zoe Park")).toBeTruthy();
+    submitFranchiseMatch();
+
+    await screen.findByRole("heading", { name: "Match Workspace" });
+    const body = vi.mocked(createFranchiseMatch).mock.calls[0]?.[0];
+    expect(body?.players.slice(8)).toStrictEqual([
+      "p7",
+      { name: "Nora Hall", handedness: "left", gender: "female" },
+    ]);
+    expect(body?.matches.slice(2)).toStrictEqual([
+      { position: 3, team_a: [8, 9], team_b: [2, 6] },
+      { position: 4, team_a: [8, 5], team_b: [3, 7] },
+    ]);
+  });
+
+  it("requires a replacement when a backup assigned to a Game is cleared from the lineup", async () => {
+    await fillFranchiseMatch();
+    pickIn(lineup("A"), "Backup man (optional)", "Gus Lane");
+    fireEvent.click(game(3).getByRole("button", { name: "Substitute Players" }));
+    assignFromLineup(3, "Team A Player 1", "Gus Lane (Backup man)");
+
+    fireEvent.click(lineup("A").getByRole("button", { name: "Clear Backup man (optional)" }));
+    submitFranchiseMatch();
+    expect(screen.getByRole("alert").textContent).toBe("Choose or create every Player of Game 3.");
+    expect(createFranchiseMatch).not.toHaveBeenCalled();
+
+    assignFromLineup(3, "Team A Player 1", "Ben Johns (Man 1)");
+    submitFranchiseMatch();
+
+    await screen.findByRole("heading", { name: "Match Workspace" });
+    const body = vi.mocked(createFranchiseMatch).mock.calls[0]?.[0];
+    expect(body?.players).not.toContain("p7");
+    expect(body?.matches[2]).toStrictEqual({ position: 3, team_a: [0, 4], team_b: [2, 6] });
+  });
+
   it("lets a Game substitute Players who fit its Discipline", async () => {
     await fillFranchiseMatch();
     fireEvent.click(game(2).getByRole("button", { name: "Substitute Players" }));
@@ -907,8 +969,21 @@ describe("an MLP Franchise Match", () => {
       "Anna Bright can't play for both Franchises.",
     );
     expect(createFranchiseMatch).not.toHaveBeenCalled();
-    fireEvent.click(game(4).getByRole("button", { name: "Use lineups" }));
+    fireEvent.click(game(4).getByRole("button", { name: "Reset substitutions" }));
     expect(game(4).getByText("Dan Kim / Cara Lee vs Kim Ode / Zoe Park")).toBeTruthy();
+  });
+
+  it("blocks a substitute reserved for the other Franchise even when they sit out", async () => {
+    await fillFranchiseMatch();
+    pickIn(lineup("A"), "Backup woman (optional)", "Jo Ruiz");
+    fireEvent.click(game(4).getByRole("button", { name: "Substitute Players" }));
+    fireEvent.click(game(4).getByRole("button", { name: "Clear Team B Player 2" }));
+    pickIn(game(4), "Team B Player 2", "Jo Ruiz");
+
+    submitFranchiseMatch();
+
+    expect(screen.getByRole("alert").textContent).toBe("Jo Ruiz can't play for both Franchises.");
+    expect(createFranchiseMatch).not.toHaveBeenCalled();
   });
 
   it.each([

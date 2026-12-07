@@ -1,10 +1,3 @@
-/**
- * The lineups of a new MLP Franchise Match and the Matches they play.
- *
- * Each Franchise lists two men and two women. The men play Game 1 (Men's Doubles), the women play
- * Game 2 (Women's Doubles), one man-woman pair plays Game 3 (Mixed Doubles) and the other pair
- * plays Game 4. A Game can swap in substitutes as long as it keeps its Position's Discipline.
- */
 import type { CreateFranchiseMatchIn, FranchisePosition, Gender } from "../api/client";
 import {
   DISCIPLINES,
@@ -21,11 +14,8 @@ export type Seat = 0 | 1;
 export type Side = "a" | "b";
 type Four<T> = readonly [T, T, T, T];
 
-/** Man 1, Man 2, Woman 1, Woman 2. */
-export type LineupSlots = Four<PlayerSlotState>;
-
 export interface Lineup {
-  slots: LineupSlots;
+  slots: Record<LineupRole, PlayerSlotState>;
   /** The man and the woman who pair up in Game 3; the other two play Game 4. */
   game3: { man: Seat; woman: Seat };
 }
@@ -33,15 +23,29 @@ export interface Lineup {
 /** One Game's Players: Team A's two seats, then Team B's. */
 export type MatchupSlots = Four<PlayerSlotState>;
 
-export const LINEUP_ROLES = [
-  { label: "Man 1", gender: "male" },
-  { label: "Man 2", gender: "male" },
-  { label: "Woman 1", gender: "female" },
-  { label: "Woman 2", gender: "female" },
-] as const satisfies Four<{ label: string; gender: Gender }>;
+export const LINEUP_ROLES = {
+  man1: { label: "Man 1", gender: "male", required: true },
+  man2: { label: "Man 2", gender: "male", required: true },
+  woman1: { label: "Woman 1", gender: "female", required: true },
+  woman2: { label: "Woman 2", gender: "female", required: true },
+  backupMan: { label: "Backup man", gender: "male", required: false },
+  backupWoman: { label: "Backup woman", gender: "female", required: false },
+} as const satisfies Record<string, { label: string; gender: Gender; required: boolean }>;
+
+export type LineupRole = keyof typeof LINEUP_ROLES;
+export const LINEUP_ROLE_KEYS = Object.keys(LINEUP_ROLES) as LineupRole[];
+export const STARTING_MEN = ["man1", "man2"] as const;
+export const STARTING_WOMEN = ["woman1", "woman2"] as const;
 
 export const EMPTY_LINEUP: Lineup = {
-  slots: [EMPTY_PLAYER_SLOT, EMPTY_PLAYER_SLOT, EMPTY_PLAYER_SLOT, EMPTY_PLAYER_SLOT],
+  slots: {
+    man1: EMPTY_PLAYER_SLOT,
+    man2: EMPTY_PLAYER_SLOT,
+    woman1: EMPTY_PLAYER_SLOT,
+    woman2: EMPTY_PLAYER_SLOT,
+    backupMan: EMPTY_PLAYER_SLOT,
+    backupWoman: EMPTY_PLAYER_SLOT,
+  },
   game3: { man: 0, woman: 0 },
 };
 
@@ -56,30 +60,48 @@ export function seatGender(position: FranchisePosition, seat: Seat): Gender {
 }
 
 /** The lineup slots of the two Players a Franchise sends to a Game. */
-export function lineupSeats(position: FranchisePosition, game3: Lineup["game3"]): [number, number] {
+export function lineupSeats(
+  position: FranchisePosition,
+  game3: Lineup["game3"],
+): readonly [LineupRole, LineupRole] {
   switch (position) {
     case 1:
-      return [0, 1];
+      return STARTING_MEN;
     case 2:
-      return [2, 3];
+      return STARTING_WOMEN;
     case 3:
-      return [game3.man, 2 + game3.woman];
+      return [STARTING_MEN[game3.man], STARTING_WOMEN[game3.woman]];
     case 4:
-      return [1 - game3.man, 2 + (1 - game3.woman)];
+      return [STARTING_MEN[(1 - game3.man) as Seat], STARTING_WOMEN[(1 - game3.woman) as Seat]];
   }
 }
 
-/** The Players the two lineups send to a Game. */
-export function lineupMatchup(
+export type MatchupAssignment = LineupRole | PlayerSlotState;
+export type MatchupAssignments = Four<MatchupAssignment>;
+export type Overrides = Partial<Record<FranchisePosition, MatchupAssignments>>;
+
+export function lineupAssignments(
   position: FranchisePosition,
   lineups: Record<Side, Lineup>,
-): MatchupSlots {
+): MatchupAssignments {
   const [a1, a2] = lineupSeats(position, lineups.a.game3);
   const [b1, b2] = lineupSeats(position, lineups.b.game3);
-  return [lineups.a.slots[a1]!, lineups.a.slots[a2]!, lineups.b.slots[b1]!, lineups.b.slots[b2]!];
+  return [a1, a2, b1, b2];
 }
 
-export type Overrides = Partial<Record<FranchisePosition, MatchupSlots>>;
+export function resolveMatchup(
+  [a1, a2, b1, b2]: MatchupAssignments,
+  lineups: Record<Side, Lineup>,
+): MatchupSlots {
+  function resolve(assignment: MatchupAssignment, side: Side): PlayerSlotState {
+    return typeof assignment === "string" ? lineups[side].slots[assignment] : assignment;
+  }
+  return [resolve(a1, "a"), resolve(a2, "a"), resolve(b1, "b"), resolve(b2, "b")];
+}
+
+export function lineupSlotNeedsValidation(role: LineupRole, slot: PlayerSlotState): boolean {
+  return LINEUP_ROLES[role].required || slot.kind !== "searching" || !!slot.query.trim();
+}
 
 export const SIDE_LABELS = { a: "Franchise A", b: "Franchise B" } as const satisfies Record<
   Side,
@@ -90,14 +112,19 @@ export const TEAM_LABELS = { a: "Team A", b: "Team B" } as const satisfies Recor
 /** Every lineup slot except one, labelled with its Franchise and role. */
 export function lineupUsage(
   lineups: Record<Side, Lineup>,
-  self: { side: Side; index: number } | null,
+  self: { side: Side; role: LineupRole } | null,
 ): OtherSlotUsage {
   return otherSlotUsage(
     SIDES.flatMap((side) =>
-      lineups[side].slots.flatMap((slot, index) =>
-        self?.side === side && self.index === index
+      LINEUP_ROLE_KEYS.flatMap((role) =>
+        self?.side === side && self.role === role
           ? []
-          : [{ slot, label: `${SIDE_LABELS[side]} ${LINEUP_ROLES[index]!.label}` }],
+          : [
+              {
+                slot: lineups[side].slots[role],
+                label: `${SIDE_LABELS[side]} ${LINEUP_ROLES[role].label}`,
+              },
+            ],
       ),
     ),
   );
@@ -133,7 +160,16 @@ export type FranchiseMatchPlayers = Pick<CreateFranchiseMatchIn, "players" | "ma
 export function franchiseMatchPlayers(
   matchups: readonly { position: FranchisePosition; slots: MatchupSlots }[],
   roster: readonly RosterPlayerOption[],
+  lineups: Record<Side, Lineup>,
 ): { value: FranchiseMatchPlayers } | { error: string } {
+  const lineupSides = new Map<string, Side>();
+  for (const side of SIDES) {
+    for (const role of LINEUP_ROLE_KEYS) {
+      const choice = slotToPayload(lineups[side].slots[role], roster, LINEUP_ROLES[role].gender);
+      if (choice !== null) lineupSides.set(choiceKey(choice), side);
+    }
+  }
+
   const players: PlayerChoice[] = [];
   const listed = new Map<string, { index: number; side: Side; choice: PlayerChoice }>();
   const matches: CreateFranchiseMatchIn["matches"] = [];
@@ -155,6 +191,10 @@ export function franchiseMatchPlayers(
         };
       }
       const key = choiceKey(choice);
+      const lineupSide = lineupSides.get(key);
+      if (lineupSide && lineupSide !== side) {
+        return { error: `${name} can't play for both Franchises.` };
+      }
       const seen = listed.get(key);
       if (seen === undefined) {
         listed.set(key, { index: players.length, side, choice });

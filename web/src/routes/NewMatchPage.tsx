@@ -32,12 +32,16 @@ import {
   franchiseMatchPlayers,
   franchisePositions,
   type Lineup,
+  LINEUP_ROLE_KEYS,
   LINEUP_ROLES,
-  lineupMatchup,
+  lineupAssignments,
+  lineupSlotNeedsValidation,
   lineupUsage,
-  type MatchupSlots,
+  type MatchupAssignment,
+  type MatchupAssignments,
   matchupUsage,
   type Overrides,
+  resolveMatchup,
   seatGender,
   seatOf,
   type Side,
@@ -91,27 +95,33 @@ function resetNearMatchConfirmations(slots: FourSlots): FourSlots {
   return slots.map(unconfirmNearMatch) as FourSlots;
 }
 
-function mapFour<T>(slots: readonly [T, T, T, T], update: (slot: T) => T): [T, T, T, T] {
-  return slots.map(update) as [T, T, T, T];
-}
-
 function mapLineups(
   lineups: Record<Side, Lineup>,
   update: (slot: PlayerSlotState) => PlayerSlotState,
 ): Record<Side, Lineup> {
-  return {
-    a: { ...lineups.a, slots: mapFour(lineups.a.slots, update) },
-    b: { ...lineups.b, slots: mapFour(lineups.b.slots, update) },
-  };
+  function mapLineup(lineup: Lineup): Lineup {
+    const slots = { ...lineup.slots };
+    for (const role of LINEUP_ROLE_KEYS) slots[role] = update(slots[role]);
+    return { ...lineup, slots };
+  }
+  return { a: mapLineup(lineups.a), b: mapLineup(lineups.b) };
 }
 
 function mapOverrides(
   overrides: Overrides,
   update: (slot: PlayerSlotState) => PlayerSlotState,
 ): Overrides {
+  function mapAssignment(assignment: MatchupAssignment): MatchupAssignment {
+    return typeof assignment === "string" ? assignment : update(assignment);
+  }
   const next: Overrides = {};
-  for (const [position, slots] of Object.entries(overrides)) {
-    next[Number(position) as FranchisePosition] = mapFour(slots, update);
+  for (const [position, [a1, a2, b1, b2]] of Object.entries(overrides)) {
+    next[Number(position) as FranchisePosition] = [
+      mapAssignment(a1),
+      mapAssignment(a2),
+      mapAssignment(b1),
+      mapAssignment(b2),
+    ];
   }
   return next;
 }
@@ -301,7 +311,7 @@ function NewMatchForm({
   const positions = franchisePositions(includeFourth);
   const matchups = positions.map((position) => ({
     position,
-    slots: overrides[position] ?? lineupMatchup(position, lineups),
+    slots: resolveMatchup(overrides[position] ?? lineupAssignments(position, lineups), lineups),
   }));
 
   const forcedGenders = forcedGendersFor(slots, roster.players, disciplineHelper);
@@ -347,7 +357,7 @@ function NewMatchForm({
     });
   }
 
-  function changeOverride(position: FranchisePosition, next: MatchupSlots | null) {
+  function changeOverride(position: FranchisePosition, next: MatchupAssignments | null) {
     setValidationError(null);
     setOverrides((current) => {
       const copy = { ...current };
@@ -437,27 +447,26 @@ function NewMatchForm({
   function validateLineups(): string | null {
     for (const side of SIDES) {
       const lineup = lineups[side];
-      for (let index = 0; index < lineup.slots.length; index++) {
-        const slot = lineup.slots[index]!;
-        const role = LINEUP_ROLES[index]!;
+      for (const role of LINEUP_ROLE_KEYS) {
+        const slot = lineup.slots[role];
+        if (!lineupSlotNeedsValidation(role, slot)) continue;
         const problem = slotProblem(slot, {
           players: roster.players,
-          others: lineupUsage(lineups, { side, index }),
-          gender: effectiveSlotGender(slot, roster.players, role.gender),
+          others: lineupUsage(lineups, { side, role }),
+          gender: effectiveSlotGender(slot, roster.players, LINEUP_ROLES[role].gender),
           missing: "Choose or create every Player in both lineups.",
           duplicate: "A Player can't be in a lineup twice.",
         });
         if (problem) return problem;
       }
     }
-    for (const position of positions) {
-      const override = overrides[position];
-      if (!override) continue;
-      for (let index = 0; index < override.length; index++) {
-        const slot = override[index]!;
+    for (const { position, slots: gameSlots } of matchups) {
+      if (!overrides[position]) continue;
+      for (let index = 0; index < gameSlots.length; index++) {
+        const slot = gameSlots[index]!;
         const problem = slotProblem(slot, {
           players: roster.players,
-          others: matchupUsage(override, index),
+          others: matchupUsage(gameSlots, index),
           gender: effectiveSlotGender(slot, roster.players, seatGender(position, seatOf(index))),
           missing: `Choose or create every Player of Game ${position}.`,
         });
@@ -522,7 +531,7 @@ function NewMatchForm({
       else if (franchiseAText === franchiseBText) error = "A Franchise can't play itself.";
       else error = validateLineups();
     }
-    const built = error ? null : franchiseMatchPlayers(matchups, roster.players);
+    const built = error ? null : franchiseMatchPlayers(matchups, roster.players, lineups);
     if (built && "error" in built) error = built.error;
     setValidationError(error);
     if (error || !built || "error" in built) return;
