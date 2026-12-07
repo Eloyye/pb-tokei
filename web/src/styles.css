@@ -3896,6 +3896,12 @@ fieldset.transport-group {
   box-shadow: 0 0 0 1px var(--media-shadow);
 }
 
+/* A proposal on a Keyframe: kept to compare against, dimmed so the label reads as the answer. */
+.ball-proposal.settled {
+  border-style: dashed;
+  opacity: 0.45;
+}
+
 .ball-marker {
   width: 0.625rem;
   height: 0.625rem;

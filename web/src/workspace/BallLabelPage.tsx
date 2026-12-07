@@ -557,6 +557,7 @@ function BallLabeller({
         ? (proposals.data.proposals[frame - clip.start_frame] ?? null)
         : undefined;
   const label = labelling.labels.get(frame);
+  const settled = isSettled(labelling, frame);
 
   const record = (next: History<Labelling>) => {
     setHistory(next);
@@ -966,14 +967,17 @@ function BallLabeller({
                 magnify={!playing}
                 markersHidden={markersHidden}
                 proposal={clip && !accepting ? (proposal ?? null) : null}
+                settled={settled}
                 label={label ?? accepting?.get(frame) ?? null}
                 accepting={!label && accepting?.has(frame) === true}
                 path={clip ? pathAround(labelling, clip, frame, accepting) : []}
                 trail={
-                  clip && review && !accepting ? proposalTrailAround(review, clip, frame) : null
+                  clip && review && !accepting
+                    ? proposalTrailAround(review, labelling, clip, frame)
+                    : null
                 }
                 suspect={
-                  clip && review?.suspectIndices.has(frame - clip.start_frame)
+                  clip && !settled && review?.suspectIndices.has(frame - clip.start_frame)
                     ? accepting && !label
                       ? "Left for you (suspect)"
                       : "Suspect Frame"
@@ -1007,7 +1011,10 @@ function BallLabeller({
                 <dt>Mark</dt>
                 <dd>{label?.mark ? MARK_LABELS[label.mark] : "—"}</dd>
                 <dt>Suspect</dt>
-                <dd>{suspectText(clip && reviewed?.reasons.get(frame - clip.start_frame))}</dd>
+                <SuspectFact
+                  reasons={clip && reviewed?.reasons.get(frame - clip.start_frame)}
+                  settled={settled}
+                />
               </dl>
               {pendingStart !== null && (
                 <p className="ball-pending">Clip start at {pendingStart}: ⇧O at its end</p>
@@ -1197,8 +1204,33 @@ function onAcceptText({ labels, left }: AcceptPreview): string {
   return `On accept: ${labels.size - absent} ball · ${absent} no ball · ${left} left for you`;
 }
 
-function suspectText(reasons: readonly SuspectReason[] | undefined): string {
-  return reasons?.length ? reasons.map((r) => SUSPECT_REASON_LABELS[r]).join(", ") : "—";
+/**
+ * Whether the operator's label settles `frame`: a Keyframe is the answer there, not the model's
+ * doubt. A filled or bulk-accepted label settles nothing, since no one looked at that frame.
+ */
+function isSettled(labelling: Labelling, frame: number): boolean {
+  const label = labelling.labels.get(frame);
+  return label !== undefined && isKeyframe(label);
+}
+
+/**
+ * The panel's Suspect line: why ball tracking doubts the frame, or, once the operator has labelled
+ * it as a Keyframe, that their label settled the doubt (the reasons move to the tooltip).
+ */
+function SuspectFact({
+  reasons,
+  settled,
+}: {
+  reasons: readonly SuspectReason[] | undefined;
+  settled: boolean;
+}) {
+  if (!reasons?.length) return <dd>—</dd>;
+  const why = reasons.map((r) => SUSPECT_REASON_LABELS[r]).join(", ");
+  return settled ? (
+    <dd title={`Doubted: ${why}`}>Doubted, settled by your label</dd>
+  ) : (
+    <dd>{why}</dd>
+  );
 }
 
 function proposalText(inClip: boolean, proposal: BallProposal | null | undefined): string {
@@ -1268,8 +1300,13 @@ interface ProposalTrail {
   suspects: (TrailPoint & { ahead: boolean })[];
 }
 
+/**
+ * The model's proposals within `PATH_FRAMES` of the playhead, and its Suspect Frames there. A
+ * Suspect Frame the operator has labelled as a Keyframe gets no diamond: their label settled it.
+ */
 function proposalTrailAround(
   { proposals, suspectIndices }: ProposalReview,
+  labelling: Labelling,
   clip: LabelClip,
   frame: number,
 ): ProposalTrail {
@@ -1292,7 +1329,7 @@ function proposalTrailAround(
     } else {
       run = null;
     }
-    if (suspectIndices.has(index)) {
+    if (suspectIndices.has(index) && !isSettled(labelling, proposalFrame)) {
       const nearby = point ?? proposals[index - 1]?.point ?? proposals[index + 1]?.point;
       if (nearby) suspects.push({ frame: proposalFrame, point: nearby, ahead });
     }
@@ -1313,9 +1350,10 @@ function pointText(point: LabelPoint): string {
  * solid marker coloured by state (an occluded estimate is dashed, a filled frame a small dotted
  * ring). The clip's path near the playhead is drawn as a line with solid dots at Keyframes and
  * hollow ones at filled frames; marked Keyframes are tagged C or B. The model's trail and
- * Suspect Frame diamonds after the playhead are dimmed. With Accept preview on, the caller passes
- * no proposal or trail, and `accepting` marks a label bulk accept would add, drawn in the accent
- * colour. A click places the ball. While
+ * Suspect Frame diamonds after the playhead are dimmed. On a frame the operator has labelled as a
+ * Keyframe (`settled`) the proposal ring is dimmed: kept for comparison, but the label is the
+ * answer. With Accept preview on, the caller passes no proposal or trail, and `accepting` marks a
+ * label bulk accept would add, drawn in the accent colour. A click places the ball. While
  * `magnify` is on, a 4× magnifier of the bare video follows the pointer, and while
  * `markersHidden` is on every marker is left off so nothing covers the ball.
  */
@@ -1325,6 +1363,7 @@ function BallOverlay({
   magnify,
   markersHidden,
   proposal,
+  settled,
   label,
   accepting,
   path,
@@ -1337,6 +1376,8 @@ function BallOverlay({
   magnify: boolean;
   markersHidden: boolean;
   proposal: BallProposal | null;
+  /** The frame has a Keyframe, so the proposal is only shown for comparison. */
+  settled: boolean;
   label: FrameLabel | null;
   accepting: boolean;
   path: PathPoint[][];
@@ -1409,7 +1450,11 @@ function BallOverlay({
         </svg>
       )}
       {show && proposal && (
-        <span className="ball-proposal" style={at(proposal.point)} title="Ball model proposal" />
+        <span
+          className={settled ? "ball-proposal settled" : "ball-proposal"}
+          style={at(proposal.point)}
+          title={settled ? "Ball model proposal (your label stands)" : "Ball model proposal"}
+        />
       )}
       {show && label?.point && (
         <span
