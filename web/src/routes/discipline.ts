@@ -22,6 +22,9 @@ export const POSITION_DISCIPLINES = {
 
 export const FRANCHISE_POSITIONS: readonly FranchisePosition[] = [1, 2, 3, 4];
 
+/** Every Franchise Match plays Games 1–3. Game 4 is not played after a 3–0. */
+export const REQUIRED_FRANCHISE_POSITIONS: readonly FranchisePosition[] = [1, 2, 3];
+
 /** "Game 3 · Mixed Doubles". */
 export function positionLabel(position: FranchisePosition): string {
   return `Game ${position} · ${DISCIPLINES[POSITION_DISCIPLINES[position]]}`;

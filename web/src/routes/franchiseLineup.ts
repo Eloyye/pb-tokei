@@ -6,7 +6,13 @@
  * plays Game 4. A Game can swap in substitutes as long as it keeps its Position's Discipline.
  */
 import type { CreateFranchiseMatchIn, FranchisePosition, Gender } from "../api/client";
-import { DISCIPLINES, POSITION_DISCIPLINES, positionLabel } from "./discipline";
+import {
+  DISCIPLINES,
+  FRANCHISE_POSITIONS,
+  POSITION_DISCIPLINES,
+  positionLabel,
+  REQUIRED_FRANCHISE_POSITIONS,
+} from "./discipline";
 import { EMPTY_PLAYER_SLOT, type PlayerSlotState } from "./PlayerField";
 import { normalizeName, type OtherSlotUsage, type RosterPlayerOption } from "./playerMatching";
 import { otherSlotUsage, type PlayerChoice, slotToPayload } from "./playerSlots";
@@ -106,8 +112,8 @@ export function matchupUsage(slots: MatchupSlots, selfIndex: number): OtherSlotU
   );
 }
 
-export function franchisePositions(includeFourth: boolean): FranchisePosition[] {
-  return includeFourth ? [1, 2, 3, 4] : [1, 2, 3];
+export function franchisePositions(includeFourth: boolean): readonly FranchisePosition[] {
+  return includeFourth ? FRANCHISE_POSITIONS : REQUIRED_FRANCHISE_POSITIONS;
 }
 
 export function seatSide(index: number): Side {

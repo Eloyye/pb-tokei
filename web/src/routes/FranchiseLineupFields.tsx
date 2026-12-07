@@ -1,5 +1,5 @@
 import type { FranchisePosition } from "../api/client";
-import { positionLabel } from "./discipline";
+import { FRANCHISE_POSITIONS, positionLabel, REQUIRED_FRANCHISE_POSITIONS } from "./discipline";
 import {
   type Lineup,
   LINEUP_ROLES,
@@ -124,9 +124,10 @@ export function FranchiseLineupFields({
 
       <section className="franchise-games" aria-labelledby="franchise-games-heading">
         <h2 id="franchise-games-heading">Games</h2>
-        {([1, 2, 3, 4] as const).map((position) => {
+        {FRANCHISE_POSITIONS.map((position) => {
           const override = overrides[position];
-          const included = position !== 4 || includeFourth;
+          const optional = !REQUIRED_FRANCHISE_POSITIONS.includes(position);
+          const included = !optional || includeFourth;
           const slots = override ?? lineupMatchup(position, lineups);
           return (
             <fieldset
@@ -137,7 +138,7 @@ export function FranchiseLineupFields({
             >
               <div className="franchise-game-head">
                 <span className="franchise-game-label">{positionLabel(position)}</span>
-                {position === 4 && (
+                {optional && (
                   <label className="franchise-game-toggle">
                     <input
                       type="checkbox"
