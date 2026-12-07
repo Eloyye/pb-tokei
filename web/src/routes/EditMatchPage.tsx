@@ -424,8 +424,13 @@ function MatchDetailsForm({
 
   const franchiseFieldsEmpty = !franchiseAText && !franchiseBText;
   const inFranchiseMatch = tour === "mlp" && !franchiseFieldsEmpty;
-  const position =
-    inFranchiseMatch && positionChoice !== null && positionOptions.includes(positionChoice)
+  const position = inFranchiseMatch ? availablePosition(positionChoice, positionOptions) : null;
+  // The chosen Position, when it is taken and no other Position fits.
+  const takenPosition =
+    inFranchiseMatch &&
+    position === null &&
+    positionChoice !== null &&
+    takenPositions.has(positionChoice)
       ? positionChoice
       : null;
 
@@ -706,6 +711,7 @@ function MatchDetailsForm({
                 Position
                 <select
                   value={position ?? ""}
+                  aria-describedby={takenPosition ? "edit-position-taken" : undefined}
                   onChange={(event) =>
                     setPositionChoice(
                       event.target.value ? (Number(event.target.value) as FranchisePosition) : null,
@@ -721,6 +727,12 @@ function MatchDetailsForm({
                 </select>
               </label>
             )}
+            {takenPosition && (
+              <p className="edit-section-hint" id="edit-position-taken">
+                Game {takenPosition} is taken in that Franchise Match; this Match will have no
+                Position.
+              </p>
+            )}
           </section>
         )}
       </fieldset>
@@ -731,6 +743,20 @@ function MatchDetailsForm({
         </button>
       </div>
     </form>
+  );
+}
+
+/**
+ * The Position a Match takes among `options`: the chosen one if it is free, else the other free
+ * Position of the same Discipline (Game 3 and Game 4 are both Mixed Doubles), else none.
+ */
+function availablePosition(
+  choice: FranchisePosition | null,
+  options: readonly FranchisePosition[],
+): FranchisePosition | null {
+  if (choice === null || options.includes(choice)) return choice;
+  return (
+    options.find((item) => POSITION_DISCIPLINES[item] === POSITION_DISCIPLINES[choice]) ?? null
   );
 }
 
