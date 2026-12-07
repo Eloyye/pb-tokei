@@ -198,11 +198,12 @@ export function placePoint(
 }
 
 /**
- * Marks the ball occluded. A labelled frame keeps its point as the estimate. An unlabelled one
- * takes the point of a visible Keyframe on the frame before, else the frame after, in its own
- * Label Clip, else none. It
- * never takes the proposal: the model's guess where the operator can't see the ball is often a
- * decoy. Nor does it reach further, where the ball has moved on and the point would seed fill-in.
+ * Marks the ball occluded. A Keyframe or filled frame keeps its point as the estimate. Any other
+ * frame, unlabelled or bulk-accepted, takes the point of a visible Keyframe on the frame before,
+ * else the frame after, in its own Label Clip, else none. It never takes the model's point, as a
+ * proposal or a bulk-accepted label: the model's guess where the operator can't see the ball is
+ * often a decoy. Nor does it reach further, where the ball has moved on and the point would seed
+ * fill-in.
  */
 export function markOccluded(labelling: Labelling, frame: number, model: ModelView): Labelling {
   const label = labelling.labels.get(frame);
@@ -214,7 +215,8 @@ export function markOccluded(labelling: Labelling, frame: number, model: ModelVi
       ? neighbour.point
       : null;
   };
-  const point = label ? label.point : (seen(frame - 1) ?? seen(frame + 1));
+  const point =
+    label && label.source !== "bulk_accepted" ? label.point : (seen(frame - 1) ?? seen(frame + 1));
   return withLabel(labelling, frame, keyframe(labelling, frame, "occluded", point, model));
 }
 
