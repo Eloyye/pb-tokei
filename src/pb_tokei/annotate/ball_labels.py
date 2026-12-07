@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cached_property
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -38,7 +39,7 @@ from pb_tokei.ball_labels import (
 from pb_tokei.ball_suspects import FrameSuspects, SuspectReason, tracker_suspects
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
-from pb_tokei.vision_tasks.ball import BALL, BallPoint
+from pb_tokei.vision_tasks.ball import BALL, BallPoint, SegmentBall
 
 MAX_LABEL_CLIP_FRAMES = 3_600
 """The longest Label Clip, and the most proposals one request returns: a minute of video."""
@@ -419,7 +420,7 @@ class BallLabelService:
             )
         cached: dict[PlaySegment, _Tracked] = {}
 
-        def tracked_at(frame: int) -> tuple[Proposal | None, frozenset[SuspectReason]]:
+        def tracked_at(frame: int) -> tuple[Proposal | None, _Tracked, int]:
             segment = target.segment_of(frame, frame)
             if segment is None:
                 raise HTTPException(
@@ -430,7 +431,7 @@ class BallLabelService:
             if segment not in cached:
                 cached[segment] = self._tracked_proposals(target.video_sha256, segment)
             tracked, index = cached[segment], frame - segment.start_frame
-            return tracked.proposals[index], tracked.suspects[index]
+            return tracked.proposals[index], tracked, index
 
         with BallLabelStore.open(self._path) as store:
             consulted = not store.is_test_video(target.video_sha256)
@@ -438,13 +439,13 @@ class BallLabelService:
 
             def label_of(frame: int, body: BallLabelIn) -> BallLabel:
                 point = None if body.point is None else body.point.to_domain()
-                proposal, suspects = tracked_at(frame) if consulted else (None, frozenset())
+                proposal, tracked, index = tracked_at(frame) if consulted else (None, None, 0)
                 if body.kind is LabelKind.BULK_ACCEPTED:
-                    if not consulted:
+                    if tracked is None:
                         raise HTTPException(
                             status_code=409, detail="Bulk accept is unavailable on the test video"
                         )
-                    if suspects:
+                    if suspects := tracked.suspects[index]:
                         raise HTTPException(
                             status_code=422,
                             detail=f"Frame {frame} is a Suspect Frame "
@@ -495,15 +496,24 @@ class BallLabelService:
         ball = self._cache.get(video_sha256, segment)
         if ball is None:
             return None
-        return _Tracked(_to_proposals(ball.points), tracker_suspects(ball, segment.camera_view))
+        return _Tracked(ball, segment.camera_view)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Tracked:
-    """A Play Segment's proposals and the reasons ball tracking doubts each, per frame."""
+    """A Play Segment's proposals and, solved on first use, the reasons ball tracking doubts
+    each: placing a Keyframe never pays for the Layer 2 solve."""
 
-    proposals: tuple[Proposal | None, ...]
-    suspects: FrameSuspects
+    ball: SegmentBall
+    camera_view: CameraView
+
+    @cached_property
+    def proposals(self) -> tuple[Proposal | None, ...]:
+        return _to_proposals(self.ball.points)
+
+    @cached_property
+    def suspects(self) -> FrameSuspects:
+        return tracker_suspects(self.ball, self.camera_view)
 
 
 def _to_proposals(points: Sequence[BallPoint | None]) -> tuple[Proposal | None, ...]:

@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 
 from pb_tokei.ball_labels import BallLabel, LabelledClip, LabelSource
 from pb_tokei.ball_tracking import SOLVER_PARAMS, solve_segment_ball
-from pb_tokei.rally_log import CameraView
+from pb_tokei.rally_log import CameraView, PlaySegment
 from pb_tokei.vision_tasks.ball import SegmentBall
 
 
@@ -36,6 +37,10 @@ class SuspectReason(StrEnum):
     or its whole Layer 2 track covers less ground than the ball may move in one frame."""
 
 
+SHORT_TRACK_DETECTIONS = 10
+"""Detections below which a Layer 2 track is too short to trust. It matches Layer 2's
+`STATIC_MIN_DETECTIONS` today, but on purpose doesn't follow it."""
+
 TRACK_EDGE_FRAMES = 2
 """Frames at each end of a Layer 2 track where the tracker may be switching objects."""
 
@@ -49,7 +54,6 @@ type FrameSuspects = tuple[frozenset[SuspectReason], ...]
 def tracker_suspects(layer1: SegmentBall, camera_view: CameraView) -> FrameSuspects:
     """Each frame's reasons to doubt `layer1`'s proposal there, from a Layer 2 solve."""
     params = SOLVER_PARAMS[camera_view]
-    short_track = params.static_min_detections
     solved = solve_segment_ball(layer1, camera_view=camera_view).points
     reasons: list[set[SuspectReason]] = [set() for _ in layer1.points]
 
@@ -73,7 +77,7 @@ def tracker_suspects(layer1: SegmentBall, camera_view: CameraView) -> FrameSuspe
         spans[point.track_id] = (first, i)
         if point.interpolated:
             reasons[i].add(SuspectReason.FILLED_IN)
-        if detections[point.track_id] < short_track:
+        if detections[point.track_id] < SHORT_TRACK_DETECTIONS:
             reasons[i].add(SuspectReason.SHORT_TRACK)
         if point.track_id in still_tracks:
             reasons[i].add(SuspectReason.STATIONARY)
@@ -126,3 +130,48 @@ def failing_bulk_labels(
 
 def _rechecked(label: BallLabel, model: str) -> bool:
     return label.source is LabelSource.BULK_ACCEPTED and label.proposal_model == model
+
+
+@dataclass(frozen=True)
+class RecheckedClip:
+    """A Label Clip and its bulk-accepted labels that ball tracking now doubts."""
+
+    video_sha256: str
+    labelled: LabelledClip
+    failing: Mapping[int, frozenset[SuspectReason]]
+
+
+def recheck(
+    clips: Mapping[str, Sequence[LabelledClip]],
+    segments: Mapping[str, Sequence[PlaySegment]],
+    layer1_of: Callable[[str, PlaySegment], SegmentBall | None],
+    model: str,
+) -> Iterator[RecheckedClip]:
+    """Each Label Clip in `clips` (by video) that lies in one of its video's `segments` with
+    cached ball points, and its failing bulk labels. Other clips are skipped: there is nothing
+    to recheck them against. Each segment is solved once."""
+    solved: dict[tuple[str, PlaySegment], FrameSuspects | None] = {}
+    for sha256, labelled_clips in clips.items():
+        for labelled in labelled_clips:
+            clip = labelled.clip
+            segment = next(
+                (
+                    s
+                    for s in segments.get(sha256, ())
+                    if s.camera_view is clip.camera_view
+                    and s.start_frame <= clip.start_frame
+                    and clip.end_frame <= s.end_frame
+                ),
+                None,
+            )
+            if segment is None:
+                continue
+            if (sha256, segment) not in solved:
+                layer1 = layer1_of(sha256, segment)
+                solved[sha256, segment] = (
+                    None if layer1 is None else tracker_suspects(layer1, segment.camera_view)
+                )
+            suspects = solved[sha256, segment]
+            if suspects is not None:
+                failing = failing_bulk_labels(labelled, segment.start_frame, suspects, model)
+                yield RecheckedClip(sha256, labelled, failing)

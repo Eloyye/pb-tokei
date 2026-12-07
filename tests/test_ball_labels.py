@@ -869,6 +869,29 @@ def test_recheck_clears_bulk_labels_tracking_now_doubts_and_keeps_keyframes(
     assert "Cleared 0 bulk-accepted labels" in capsys.readouterr().out
 
 
+def test_recheck_keeps_labels_it_cannot_recheck_and_needs_a_labels_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path, FLYING_FROM_FRAME_3)
+    assert main(["ball-labels", "recheck", "--db", str(db)]) == 1
+    assert "error: No ball labels beside the Rally Log" in capsys.readouterr().err
+
+    url = f"/api/matches/{match_id}/ball-labels"
+    with _client(db, tmp_path) as client:
+        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 6}).is_success
+        bulk = {"state": "absent", "kind": "bulk_accepted"}
+        assert client.put(f"{url}/frames", json=[{"frame": 2, "label": bulk}]).is_success
+    shutil.rmtree(default_ball_cache_dir(db))
+
+    assert main(["ball-labels", "recheck", "--db", str(db)]) == 0
+    assert "Cleared 0 bulk-accepted labels across 0 Label Clips rechecked" in (
+        capsys.readouterr().out
+    )
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        [clip] = store.clips(_sha256)
+    assert [label.frame for label in clip.labels] == [2]
+
+
 def test_labelling_a_segment_without_cached_ball_points_is_refused(tmp_path: Path) -> None:
     db, match_id, _sha256 = _labelling_match(tmp_path)
     url = f"/api/matches/{match_id}/ball-labels"

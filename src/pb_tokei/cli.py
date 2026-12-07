@@ -849,7 +849,7 @@ def _ball_labels_export(args: argparse.Namespace) -> int:
 
 
 def _ball_labels_recheck(args: argparse.Namespace) -> int:
-    """Clears bulk-accepted labels that fail `pb_tokei.ball_suspects`, per Label Clip."""
+    """Clears bulk-accepted labels that `pb_tokei.ball_suspects.recheck` finds doubted."""
     import sqlite3
     from collections import Counter
 
@@ -859,7 +859,7 @@ def _ball_labels_recheck(args: argparse.Namespace) -> int:
         NewerBallLabelsError,
         default_ball_labels_path,
     )
-    from pb_tokei.ball_suspects import FrameSuspects, failing_bulk_labels, tracker_suspects
+    from pb_tokei.ball_suspects import recheck
     from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
     from pb_tokei.vision_tasks.ball import BALL
 
@@ -871,67 +871,38 @@ def _ball_labels_recheck(args: argparse.Namespace) -> int:
         print(f"error: No ball labels beside the Rally Log ({labels_path})", file=sys.stderr)
         return 1
     cache = BallTrackingCache(default_ball_cache_dir(db_path))
-    model = cache.models[BALL]
+    cleared = checked = 0
     try:
         with RallyLog.open(db_path) as log:
             summaries = log.list_matches()
-        segments_of: dict[str, list[PlaySegment]] = {}
-        names_of: dict[str, list[str]] = {}
+        segments: dict[str, list[PlaySegment]] = {}
+        names: dict[str, list[str]] = {}
         for summary in summaries:
-            if summary.source_video_sha256 is not None:
-                segments_of.setdefault(summary.source_video_sha256, []).extend(
-                    summary.play_segments
-                )
-                names_of.setdefault(summary.source_video_sha256, []).append(
+            if (sha256 := summary.source_video_sha256) is not None:
+                segments.setdefault(sha256, []).extend(summary.play_segments)
+                names.setdefault(sha256, []).append(
                     f"{summary.tournament}: {' / '.join(summary.team_a)} vs "
                     f"{' / '.join(summary.team_b)}"
                 )
-        suspects_of: dict[tuple[str, PlaySegment], FrameSuspects | None] = {}
-        cleared = checked = 0
         with BallLabelStore.open(labels_path) as store:
-            for sha256 in store.videos():
-                video = " / ".join(names_of.get(sha256, [f"video {sha256[:12]}"]))
-                for labelled in store.clips(sha256):
-                    clip = labelled.clip
-                    segment = next(
-                        (
-                            s
-                            for s in segments_of.get(sha256, ())
-                            if s.camera_view is clip.camera_view
-                            and s.start_frame <= clip.start_frame
-                            and clip.end_frame <= s.end_frame
-                        ),
-                        None,
-                    )
-                    if segment is None:
-                        continue
-                    key = (sha256, segment)
-                    if key not in suspects_of:
-                        layer1 = cache.get(sha256, segment)
-                        suspects_of[key] = (
-                            None
-                            if layer1 is None
-                            else tracker_suspects(layer1, segment.camera_view)
-                        )
-                    suspects = suspects_of[key]
-                    if suspects is None:
-                        continue
-                    checked += 1
-                    failing = failing_bulk_labels(labelled, segment.start_frame, suspects, model)
-                    if not failing:
-                        continue
-                    bulk = sum(
-                        1 for label in labelled.labels if label.source is LabelSource.BULK_ACCEPTED
-                    )
-                    reasons = Counter(r for rs in failing.values() for r in rs)
-                    print(
-                        f"{video}, {clip.camera_view.value} clip {clip.start_frame}-"
-                        f"{clip.end_frame}: {len(failing)} of {bulk} bulk-accepted labels "
-                        f"fail ({', '.join(f'{r.value} {n}' for r, n in sorted(reasons.items()))})"
-                    )
-                    cleared += len(failing)
-                    if not args.dry_run:
-                        store.put_labels(sha256, dict.fromkeys(failing))
+            clips = {sha256: store.clips(sha256) for sha256 in store.videos()}
+            for result in recheck(clips, segments, cache.get, cache.models[BALL]):
+                checked += 1
+                if not result.failing:
+                    continue
+                labelled, sha256 = result.labelled, result.video_sha256
+                clip = labelled.clip
+                video = " / ".join(names.get(sha256, [f"video {sha256[:12]}"]))
+                bulk = sum(1 for lb in labelled.labels if lb.source is LabelSource.BULK_ACCEPTED)
+                reasons = Counter(r for rs in result.failing.values() for r in rs)
+                print(
+                    f"{video}, {clip.camera_view.value} clip {clip.start_frame}-"
+                    f"{clip.end_frame}: {len(result.failing)} of {bulk} bulk-accepted labels "
+                    f"fail ({', '.join(f'{r.value} {n}' for r, n in sorted(reasons.items()))})"
+                )
+                cleared += len(result.failing)
+                if not args.dry_run:
+                    store.put_labels(sha256, dict.fromkeys(result.failing))
     except (duckdb.Error, sqlite3.Error, NewerBallLabelsError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

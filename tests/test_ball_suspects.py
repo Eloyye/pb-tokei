@@ -11,9 +11,14 @@ from pb_tokei.ball_labels import (
     LabelState,
     Proposal,
 )
-from pb_tokei.ball_suspects import SuspectReason, failing_bulk_labels, tracker_suspects
+from pb_tokei.ball_suspects import (
+    SuspectReason,
+    failing_bulk_labels,
+    recheck,
+    tracker_suspects,
+)
 from pb_tokei.player_vision import DeviceKind
-from pb_tokei.rally_log import CameraView
+from pb_tokei.rally_log import CameraView, PlaySegment
 from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall
 
 R = SuspectReason
@@ -113,3 +118,47 @@ def test_only_bulk_labels_made_against_the_same_model_on_suspect_frames_fail() -
     suspects = (frozenset(),) * 2 + (frozenset(), doubted, doubted, doubted, doubted)
 
     assert failing_bulk_labels(clip, 8, suspects, MODEL) == {11: doubted, 14: doubted}
+
+
+def test_recheck_fails_doubted_bulk_labels_of_this_model_and_skips_untracked_clips() -> None:
+    jitter = [0.0, 0.04, 0.01, 0.05, 0.02, 0.0, 0.03]
+    decoy = [
+        BallPoint(0.48 + jitter[f % len(jitter)], 0.84, 0.8) if 10 <= f <= 30 else _flight(f)
+        for f in range(45)
+    ]
+    tracked = PlaySegment(0, 44, CameraView.SIDELINE)
+    untracked = PlaySegment(100, 144, CameraView.SIDELINE)
+    solves: list[PlaySegment] = []
+
+    def layer1_of(_sha256: str, segment: PlaySegment) -> SegmentBall | None:
+        solves.append(segment)
+        return _segment(decoy) if segment == tracked else None
+
+    def clip(start: int, end: int, *labels: BallLabel) -> LabelledClip:
+        return LabelledClip(LabelClip(start, end, CameraView.SIDELINE), labels)
+
+    partial = clip(
+        5,
+        15,
+        *(_label(f, LabelSource.BULK_ACCEPTED) for f in (5, 6, 7, 12)),
+        _label(13, LabelSource.BULK_ACCEPTED, model="older-model"),
+        _label(14, LabelSource.CONFIRMED),
+    )
+    clean = clip(20, 22, _label(20, LabelSource.CONFIRMED))
+    no_cache = clip(110, 112, _label(110, LabelSource.BULK_ACCEPTED))
+    no_segment = clip(5, 7, _label(5, LabelSource.BULK_ACCEPTED))
+
+    results = list(
+        recheck(
+            {"a": (partial, clean, no_cache), "b": (no_segment,)},
+            {"a": (tracked, untracked)},
+            layer1_of,
+            MODEL,
+        )
+    )
+
+    assert [(r.video_sha256, r.labelled.clip.start_frame, dict(r.failing)) for r in results] == [
+        ("a", 5, {12: frozenset({R.STATIONARY})}),
+        ("a", 20, {}),
+    ]
+    assert solves == [tracked, untracked]
