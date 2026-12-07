@@ -557,8 +557,7 @@ function BallLabeller({
         ? (proposals.data.proposals[frame - clip.start_frame] ?? null)
         : undefined;
   const label = labelling.labels.get(frame);
-  /** A Keyframe settles the frame: the operator's label, not the model's doubt, is the answer. */
-  const settled = label !== undefined && isKeyframe(label);
+  const settled = isSettled(labelling, frame);
 
   const record = (next: History<Labelling>) => {
     setHistory(next);
@@ -1206,6 +1205,15 @@ function onAcceptText({ labels, left }: AcceptPreview): string {
 }
 
 /**
+ * Whether the operator's label settles `frame`: a Keyframe is the answer there, not the model's
+ * doubt. A filled or bulk-accepted label settles nothing, since no one looked at that frame.
+ */
+function isSettled(labelling: Labelling, frame: number): boolean {
+  const label = labelling.labels.get(frame);
+  return label !== undefined && isKeyframe(label);
+}
+
+/**
  * The panel's Suspect line: why ball tracking doubts the frame, or, once the operator has labelled
  * it as a Keyframe, that their label settled the doubt (the reasons move to the tooltip).
  */
@@ -1321,8 +1329,7 @@ function proposalTrailAround(
     } else {
       run = null;
     }
-    const label = labelling.labels.get(proposalFrame);
-    if (suspectIndices.has(index) && !(label && isKeyframe(label))) {
+    if (suspectIndices.has(index) && !isSettled(labelling, proposalFrame)) {
       const nearby = point ?? proposals[index - 1]?.point ?? proposals[index + 1]?.point;
       if (nearby) suspects.push({ frame: proposalFrame, point: nearby, ahead });
     }
@@ -1345,9 +1352,8 @@ function pointText(point: LabelPoint): string {
  * hollow ones at filled frames; marked Keyframes are tagged C or B. The model's trail and
  * Suspect Frame diamonds after the playhead are dimmed. On a frame the operator has labelled as a
  * Keyframe (`settled`) the proposal ring is dimmed: kept for comparison, but the label is the
- * answer. With Accept preview on, the caller passes
- * no proposal or trail, and `accepting` marks a label bulk accept would add, drawn in the accent
- * colour. A click places the ball. While
+ * answer. With Accept preview on, the caller passes no proposal or trail, and `accepting` marks a
+ * label bulk accept would add, drawn in the accent colour. A click places the ball. While
  * `magnify` is on, a 4× magnifier of the bare video follows the pointer, and while
  * `markersHidden` is on every marker is left off so nothing covers the ball.
  */
