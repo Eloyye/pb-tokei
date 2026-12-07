@@ -115,8 +115,14 @@ class GatedPlatform(FakeComputePlatform):
     """The fake platform with failures and pauses a test can switch on: failed polls, held
     fetches and cancels, and failing cancels."""
 
-    def __init__(self, store: FakeObjectStore, backend: _FakeVisionBackend) -> None:
-        super().__init__(store, backend, ball_backend=_FakeBall())
+    def __init__(
+        self,
+        store: FakeObjectStore,
+        backend: _FakeVisionBackend,
+        *,
+        ball_backend: _FakeBall | None = None,
+    ) -> None:
+        super().__init__(store, backend, ball_backend=ball_backend or _FakeBall())
         self.gate_fetch = False
         self.fetching = threading.Event()
         self.release_fetch = threading.Event()
@@ -948,7 +954,7 @@ class _GatedBall(_FakeBall):
         return super().detect_windows(windows)
 
 
-def test_ball_spans_report_each_main_view_play_segments_own_status(harness: Harness) -> None:
+def test_ball_spans_report_each_play_segments_own_status(harness: Harness) -> None:
     h = harness
     sideline = PlaySegment(91, 99, CameraView.SIDELINE)
     h.segments = [*h.segments[:4], sideline]
@@ -956,26 +962,102 @@ def test_ball_spans_report_each_main_view_play_segments_own_status(harness: Harn
     h.local_ball = _FailingBall()
     assert all(e.wait(timeout=10) for e in h.track([failed], ComputeBackend.LOCAL, task_kind=BALL))
     h.local_ball = _FakeBall()
-    assert all(e.wait(timeout=10) for e in h.track([done], ComputeBackend.LOCAL, task_kind=BALL))
+    assert all(
+        e.wait(timeout=10) for e in h.track([done, sideline], ComputeBackend.LOCAL, task_kind=BALL)
+    )
     gated = _GatedBall()
     h.local_ball = gated
     events = h.track([running, queued], ComputeBackend.LOCAL, task_kind=BALL)
     try:
         assert gated.started.wait(timeout=10)
         status = h.status()
-        assert [(s.start_frame, s.status, s.error) for s in status.ball_spans] == [
-            (failed.start_frame, "error", "Ball weights sha256 mismatch"),
-            (done.start_frame, "done", None),
-            (running.start_frame, "running", None),
-            (queued.start_frame, "queued", None),
+        assert [(s.start_frame, s.camera_view, s.status, s.error) for s in status.ball_spans] == [
+            (failed.start_frame, CameraView.MAIN, "error", "Ball weights sha256 mismatch"),
+            (done.start_frame, CameraView.MAIN, "done", None),
+            (running.start_frame, CameraView.MAIN, "running", None),
+            (queued.start_frame, CameraView.MAIN, "queued", None),
+            (sideline.start_frame, CameraView.SIDELINE, "done", None),
         ]
-        assert [s.item_id for s in status.ball_spans[2:]] == [item.id for item in status.queue]
+        assert [s.item_id for s in status.ball_spans[2:4]] == [item.id for item in status.queue]
         assert status.status == "tracking"
         assert [s.status for s in status.spans] == ["pending"] * 5  # No player items.
     finally:
         gated.release.set()
     assert all(event.wait(timeout=10) for event in events)
-    assert [s.status for s in h.status().ball_spans] == ["error", "done", "done", "done"]
+    assert [s.status for s in h.status().ball_spans] == ["error", "done", "done", "done", "done"]
+
+
+def test_cloud_ball_tracking_runs_on_sideline_view_play_segments(tmp_path: Path) -> None:
+    db, match_id, _roster, _video = _setup_api_match(tmp_path)
+    sideline = PlaySegment(20, 36, CameraView.SIDELINE)
+    main_seg = PlaySegment(0, 16, CameraView.MAIN)
+    from pb_tokei.rally_log import RallyLog
+
+    with RallyLog.open(db) as log:
+        log.replace_calibrations(match_id, CameraView.MAIN, ())
+        log.replace_play_segments(match_id, (main_seg, sideline))
+
+    class _MovingBall(_FakeBall):
+        def detect_windows(
+            self, windows: Sequence[Sequence[np.ndarray]]
+        ) -> list[list[BallPoint | None]]:
+            out: list[list[BallPoint | None]] = []
+            for idx, window in enumerate(windows):
+                base = (self.windows + idx) * 3
+                out.append(
+                    [BallPoint(0.10 + 0.03 * (base + j), 0.5, 0.9) for j in range(len(window))]
+                )
+            self.windows += len(windows)
+            return out
+
+    store = FakeObjectStore()
+    platform = GatedPlatform(store, _FakeVisionBackend(), ball_backend=_MovingBall())
+    uploads = Uploads()
+    services = CloudServices(store, platform, worker_version, uploads)
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _FakeVisionBackend(),
+        cloud_factory=lambda: services,
+    )
+    url = f"/api/matches/{match_id}/player-tracking"
+    sideline_body = {"start_frame": 20, "end_frame": 36, "camera_view": "sideline"}
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        est = client.post(
+            f"{url}/cloud-estimate", json={"task_kind": "ball", "segments": [sideline_body]}
+        )
+        assert est.status_code == 200
+        assert (est.json()["segment_count"], est.json()["frames"]) == (1, 17)
+
+        queued = client.post(
+            f"{url}/track",
+            json={"task_kind": "ball", "backend": "cloud", "segments": [sideline_body]},
+        )
+        assert queued.status_code == 200
+        wait_for(lambda: platform.submitted == 1)
+        platform.advance()
+        platform.advance()
+        wait_for(lambda: client.get(url).json()["ball_spans"][1]["status"] == "done")
+
+        status = client.get(url).json()
+        assert [
+            (s["start_frame"], s["camera_view"], s["status"]) for s in status["ball_spans"]
+        ] == [(0, "main", "pending"), (20, "sideline", "done")]
+
+        frames = client.get(
+            f"/api/matches/{match_id}/ball-tracking/frames",
+            params={"start_frame": 20, "end_frame": 36},
+        )
+        assert frames.status_code == 200
+        solved_frames = frames.json()["frames"]
+        assert [f["frame"] for f in solved_frames] == list(range(20, 37))
+        assert all(
+            f["track_id"] == 1 and f["court_x"] is None and f["court_y"] is None
+            for f in solved_frames
+        )
 
 
 def test_a_failed_ball_item_reports_its_error_apart_from_player_errors(harness: Harness) -> None:

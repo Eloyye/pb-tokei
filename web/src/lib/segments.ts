@@ -28,6 +28,11 @@ export const VIEW_LABELS: Record<CameraView, string> = {
   sideline: "Sideline View",
 };
 
+export const VIEW_TAGS: Record<CameraView, string> = {
+  main: "MAIN",
+  sideline: "SIDE",
+};
+
 /** Whether two Play Segments cover the same frames in the same Camera View. */
 export function sameSegment(a: PlaySegment, b: PlaySegment): boolean {
   return (

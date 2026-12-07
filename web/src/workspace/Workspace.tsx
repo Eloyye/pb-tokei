@@ -1588,7 +1588,7 @@ export function Workspace({
     }
   }
   const ballOverlay =
-    showBallOverlay && segment?.camera_view === "main" ? (
+    showBallOverlay && segment ? (
       <BallOverlay
         videoRef={videoRef}
         frame={frame}

@@ -3416,44 +3416,83 @@ describe("Monitor Ball overlay", () => {
           cancelling: false,
           error: null,
         },
-      ],
-    });
-    apiMocks.getBallTrackingFrames.mockResolvedValue({
-      start_frame: 0,
-      end_frame: 200,
-      frames: [
         {
-          frame: 0,
-          x: 0.25,
-          y: 0.5,
-          confidence: 0.9,
-          interpolated: false,
-          court_x: null,
-          court_y: null,
-          track_id: 1,
-        },
-        {
-          frame: 1,
-          x: 0.3,
-          y: 0.48,
-          confidence: 0.88,
-          interpolated: false,
-          court_x: null,
-          court_y: null,
-          track_id: 1,
-        },
-        {
-          frame: 2,
-          x: 0.35,
-          y: 0.46,
-          confidence: 0.5,
-          interpolated: true,
-          court_x: null,
-          court_y: null,
-          track_id: 1,
+          ...sidelineSegment,
+          tracked: true,
+          status: "done",
+          item_id: null,
+          backend: null,
+          phase: null,
+          cancelling: false,
+          error: null,
         },
       ],
     });
+    apiMocks.getBallTrackingFrames.mockImplementation(async (_id, start, end) =>
+      start === 0
+        ? {
+            start_frame: start,
+            end_frame: end,
+            frames: [
+              {
+                frame: 0,
+                x: 0.25,
+                y: 0.5,
+                confidence: 0.9,
+                interpolated: false,
+                court_x: null,
+                court_y: null,
+                track_id: 1,
+              },
+              {
+                frame: 1,
+                x: 0.3,
+                y: 0.48,
+                confidence: 0.88,
+                interpolated: false,
+                court_x: null,
+                court_y: null,
+                track_id: 1,
+              },
+              {
+                frame: 2,
+                x: 0.35,
+                y: 0.46,
+                confidence: 0.5,
+                interpolated: true,
+                court_x: null,
+                court_y: null,
+                track_id: 1,
+              },
+            ],
+          }
+        : {
+            start_frame: start,
+            end_frame: end,
+            frames: [
+              {
+                frame: 249,
+                x: 0.6,
+                y: 0.4,
+                confidence: 0.92,
+                interpolated: false,
+                court_x: null,
+                court_y: null,
+                track_id: 2,
+              },
+              {
+                frame: 250,
+                x: 0.65,
+                y: 0.38,
+                confidence: 0.95,
+                interpolated: false,
+                court_x: null,
+                court_y: null,
+                track_id: 2,
+              },
+            ],
+          },
+    );
   });
 
   afterEach(() => {
@@ -3461,7 +3500,7 @@ describe("Monitor Ball overlay", () => {
     localStorage.clear();
   });
 
-  it("toggles the read-only Ball overlay, persists showBallOverlay, and hides on Sideline View", async () => {
+  it("toggles the read-only Ball overlay across Main View and Sideline View, persists showBallOverlay, and hides outside Play Segments", async () => {
     const { container } = renderWorkspace("annotate", []);
     const monitor = container.querySelector<HTMLElement>('[data-panel="monitor"]')!;
     const toggle = within(monitor).getByRole("button", { name: "Ball" });
@@ -3487,14 +3526,31 @@ describe("Monitor Ball overlay", () => {
     expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").showBallOverlay).toBe(true);
     await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
 
-    const callsBeforeSideline = apiMocks.getBallTrackingFrames.mock.calls.length;
     fireEvent.keyDown(window, { key: "/" });
     const gotoInput = screen.getByLabelText("Go to a frame number, m:ss or h:mm:ss.sss");
     fireEvent.change(gotoInput, { target: { value: "250" } });
     fireEvent.submit(gotoInput.closest("form")!);
     await waitFor(() => expect(within(monitor).getByText("SIDELINE VIEW")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
+    expect(apiMocks.getBallTrackingFrames).toHaveBeenLastCalledWith(MATCH.id, 201, 400);
+    expect(container.querySelectorAll(".ball-trail-segment")).toHaveLength(1);
+    expect(container.querySelector(".ball-track-dot")?.getAttribute("data-interpolated")).toBe(
+      "false",
+    );
+
+    fireEvent.click(toggle);
     expect(container.querySelector(".ball-track-layer")).toBeNull();
-    expect(apiMocks.getBallTrackingFrames).toHaveBeenCalledTimes(callsBeforeSideline);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(container.querySelector(".ball-track-dot")).not.toBeNull());
+
+    const callsBeforeGap = apiMocks.getBallTrackingFrames.mock.calls.length;
+    fireEvent.keyDown(window, { key: "/" });
+    const gapInput = screen.getByLabelText("Go to a frame number, m:ss or h:mm:ss.sss");
+    fireEvent.change(gapInput, { target: { value: "500" } });
+    fireEvent.submit(gapInput.closest("form")!);
+    await waitFor(() => expect(within(monitor).getByText("NOT A PLAY SEGMENT")).toBeTruthy());
+    expect(container.querySelector(".ball-track-layer")).toBeNull();
+    expect(apiMocks.getBallTrackingFrames).toHaveBeenCalledTimes(callsBeforeGap);
   });
 
   it.each(["calibrate", "review"] as const)(
@@ -3588,7 +3644,7 @@ async function openBallTab() {
   const view = renderWorkspace("calibrate", []);
   fireEvent.click(screen.getByRole("tab", { name: "Ball" }));
   const panel = within(screen.getByRole("region", { name: "Ball Tracking" }));
-  await panel.findByText("1/3 tracked");
+  await panel.findByText("1/4 tracked");
   return { ...view, panel };
 }
 
@@ -3619,6 +3675,7 @@ describe("Calibrate Ball tab", () => {
     })),
     ball_spans: [
       { ...first, ...idleSpan },
+      { ...sideline, ...idleSpan },
       { ...third, ...idleSpan },
       { ...done, ...idleSpan, status: "done", tracked: true },
     ],
@@ -3660,14 +3717,19 @@ describe("Calibrate Ball tab", () => {
     localStorage.clear();
   });
 
-  it("lists Main View Play Segments only and shows nothing about Players", async () => {
+  it("lists Main View and Sideline View Play Segments and shows nothing about Players", async () => {
     const { panel } = await openBallTab();
 
-    const rows = within(panel.getByRole("list", { name: "Main View Play Segments" }))
+    const rows = within(panel.getByRole("list", { name: "Play Segments" }))
       .getAllByRole("listitem")
       .map((row) => row.querySelector("button")?.firstElementChild?.textContent);
-    expect(rows).toEqual(["Main View · 0–300", "Main View · 601–900", "Main View · 901–1100"]);
-    expect(panel.getByText("Sideline View Play Segments are not ball-tracked.")).toBeTruthy();
+    expect(rows).toEqual([
+      "Main View · 0–300",
+      "Sideline View · 301–600",
+      "Main View · 601–900",
+      "Main View · 901–1100",
+    ]);
+    expect(panel.queryByText(/Sideline View Play Segments are not ball-tracked/i)).toBeNull();
     expect(screen.queryByRole("region", { name: "Player Tracking" })).toBeNull();
     expect(screen.queryByText("Players not tracked for this Play Segment")).toBeNull();
   });
@@ -3753,14 +3815,14 @@ describe("Calibrate Ball tab", () => {
     expect(panel.getByRole("button", { name: "Track all untracked on cloud" })).toBeTruthy();
 
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
-    fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 601–900" }));
+    fireEvent.click(panel.getByRole("checkbox", { name: "Select Sideline View · 301–600" }));
     fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
 
     const dialog = within(await screen.findByRole("dialog", { name: "Track ball on cloud" }));
-    expect(dialog.getByText("Ball on 2 selected Main View Play Segments")).toBeTruthy();
+    expect(dialog.getByText("Ball on 2 selected Play Segments")).toBeTruthy();
     expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledExactlyOnceWith(
       MATCH.id,
-      { task_kind: "ball", segments: [first, third], priority_frame: 0 },
+      { task_kind: "ball", segments: [first, sideline], priority_frame: 0 },
       expect.any(AbortSignal),
     );
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
@@ -3771,22 +3833,32 @@ describe("Calibrate Ball tab", () => {
     );
     expect(apiMocks.trackPlayers).toHaveBeenCalledExactlyOnceWith(MATCH.id, {
       task_kind: "ball",
-      segments: [first, third],
+      segments: [first, sideline],
       priority_frame: 0,
       backend: "cloud",
     });
     expect(panel.getByRole("button", { name: "Track selected (0)" })).toBeTruthy();
   });
 
-  it("offers Track now for the playhead's untracked Main View Play Segment", async () => {
-    const { container } = await openBallTab();
+  it("offers Track now for the playhead's untracked Main View and Sideline View Play Segments", async () => {
+    const { container, panel, video } = await openBallTab();
     const calibration = within(container.querySelector<HTMLElement>('[data-panel="calibration"]')!);
 
     expect(calibration.getByText("Ball not tracked for this Play Segment")).toBeTruthy();
     fireEvent.click(calibration.getByRole("button", { name: "Track now" }));
-    expect(apiMocks.trackPlayers).toHaveBeenCalledExactlyOnceWith(MATCH.id, {
+    expect(apiMocks.trackPlayers).toHaveBeenLastCalledWith(MATCH.id, {
       task_kind: "ball",
       segments: [first],
+      front: true,
+    });
+
+    fireEvent.click(panel.getByTitle("Seek to Sideline View · 301–600"));
+    await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(sideline.start_frame));
+    expect(calibration.getByText("Ball not tracked for this Play Segment")).toBeTruthy();
+    fireEvent.click(calibration.getByRole("button", { name: "Track now" }));
+    expect(apiMocks.trackPlayers).toHaveBeenLastCalledWith(MATCH.id, {
+      task_kind: "ball",
+      segments: [sideline],
       front: true,
     });
   });

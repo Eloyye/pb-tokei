@@ -1,5 +1,5 @@
-"""Ball labelling for `pb-tokei annotate`: Label Clips and frame labels on Main View Play
-Segments, pre-filled with the cached `ball` Vision Task's points as proposals.
+"""Ball labelling for `pb-tokei annotate`: Label Clips and frame labels on Main View and
+Sideline View Play Segments, pre-filled with the cached `ball` Vision Task's points as proposals.
 
 Requests are parsed and checked here; `pb_tokei.ball_labels` stores what passes. A Match in the
 Gold Set is never labelled: it measures the system and must not train it. The test video shows no
@@ -35,7 +35,7 @@ from pb_tokei.ball_labels import (
     keyframe_source,
     split_of,
 )
-from pb_tokei.ball_tracking import BallTrackingCache
+from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
 from pb_tokei.vision_tasks.ball import BALL, BallPoint
 
@@ -140,6 +140,7 @@ class LabelClipIn(BaseModel):
 class LabelClipOut(BaseModel):
     start_frame: int
     end_frame: int
+    camera_view: CameraView
     finished: bool = Field(description="Whether every frame in the clip has a label.")
     labels: list[BallLabelOut]
     tags: list[HardCase] = Field(description="The clip's hard-case tags, sorted.")
@@ -150,6 +151,7 @@ class LabelClipOut(BaseModel):
         return cls(
             start_frame=labelled.clip.start_frame,
             end_frame=labelled.clip.end_frame,
+            camera_view=labelled.clip.camera_view,
             finished=labelled.finished,
             labels=[BallLabelOut.from_domain(label) for label in labelled.labels],
             tags=sorted(labelled.tags),
@@ -170,10 +172,11 @@ class TestVideoIn(BaseModel):
 
 
 class BallLabelSegmentOut(BaseModel):
-    """A Main View Play Segment, which Label Clips lie in."""
+    """A Main View or Sideline View Play Segment, which Label Clips lie in."""
 
     start_frame: int
     end_frame: int
+    camera_view: CameraView
     ball_tracked: bool = Field(description="Whether its ball points are cached as proposals.")
 
 
@@ -205,13 +208,13 @@ class BallProposalsOut(BaseModel):
 
 @dataclass(frozen=True)
 class BallLabelTarget:
-    """A Match's converted video and Main View Play Segments, cleared for labelling."""
+    """A Match's converted video and labellable Play Segments, cleared for labelling."""
 
     video_sha256: str
     segments: tuple[PlaySegment, ...]
 
     def segment_of(self, start_frame: int, end_frame: int) -> PlaySegment | None:
-        """The Main View Play Segment holding all of `start_frame..end_frame`."""
+        """The Play Segment holding all of `start_frame..end_frame`."""
         return next(
             (s for s in self.segments if s.start_frame <= start_frame and end_frame <= s.end_frame),
             None,
@@ -236,8 +239,8 @@ def ball_label_target(
         )
     if video_sha256 in gold_set_videos:
         raise HTTPException(status_code=409, detail=GOLD_SET_VIDEO_REFUSAL)
-    main_view = tuple(s for s in summary.play_segments if s.camera_view is CameraView.MAIN)
-    return BallLabelTarget(video_sha256, main_view)
+    trackable = tuple(s for s in summary.play_segments if s.camera_view in BALL_TRACKABLE_VIEWS)
+    return BallLabelTarget(video_sha256, trackable)
 
 
 class BallLabelService:
@@ -269,6 +272,7 @@ class BallLabelService:
                 BallLabelSegmentOut(
                     start_frame=s.start_frame,
                     end_frame=s.end_frame,
+                    camera_view=s.camera_view,
                     ball_tracked=self._cache.has(target.video_sha256, s),
                 )
                 for s in target.segments
@@ -325,7 +329,7 @@ class BallLabelService:
                 status_code=422,
                 detail=f"Ask for at most {MAX_LABEL_CLIP_FRAMES} frames of proposals at once",
             )
-        segment = self._main_view_segment(target, start_frame, end_frame)
+        segment = self._segment(target, start_frame, end_frame)
         with BallLabelStore.open(self._path) as store:
             hidden = store.is_test_video(target.video_sha256)
         if hidden:
@@ -369,17 +373,17 @@ class BallLabelService:
         body: LabelClipIn,
         write: Callable[[BallLabelStore, str, LabelClip], None],
     ) -> LabelClipOut:
-        """Checks a Label Clip lies in one labellable Main View Play Segment and is at most
+        """Checks a Label Clip lies in one labellable Play Segment and is at most
         `MAX_LABEL_CLIP_FRAMES` long, then writes it (409 when it overlaps another)."""
         if body.end_frame < body.start_frame:
             raise HTTPException(status_code=422, detail="A Label Clip can't end before it starts")
-        clip = LabelClip(body.start_frame, body.end_frame)
-        if clip.frame_count > MAX_LABEL_CLIP_FRAMES:
+        if body.end_frame - body.start_frame + 1 > MAX_LABEL_CLIP_FRAMES:
             raise HTTPException(
                 status_code=422,
                 detail=f"A Label Clip is at most {MAX_LABEL_CLIP_FRAMES} frames long",
             )
-        segment = self._main_view_segment(target, clip.start_frame, clip.end_frame)
+        segment = self._segment(target, body.start_frame, body.end_frame)
+        clip = LabelClip(body.start_frame, body.end_frame, segment.camera_view)
         with BallLabelStore.open(self._path) as store:
             if not store.is_test_video(target.video_sha256):
                 self._tracked_proposals(target.video_sha256, segment)
@@ -413,8 +417,8 @@ class BallLabelService:
             if segment is None:
                 raise HTTPException(
                     status_code=409,
-                    detail=f"Frame {frame} is no longer in a Main View Play Segment, so it has no "
-                    "proposal to label against",
+                    detail=f"Frame {frame} is no longer in a Main View or Sideline View Play "
+                    "Segment, so it has no proposal to label against",
                 )
             if segment not in cached:
                 cached[segment] = self._tracked_proposals(target.video_sha256, segment)
@@ -448,15 +452,14 @@ class BallLabelService:
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from None
 
-    def _main_view_segment(
-        self, target: BallLabelTarget, start_frame: int, end_frame: int
-    ) -> PlaySegment:
+    def _segment(self, target: BallLabelTarget, start_frame: int, end_frame: int) -> PlaySegment:
         segment = target.segment_of(start_frame, end_frame)
         if segment is None:
             raise HTTPException(
                 status_code=422,
-                detail=f"Frames {start_frame}-{end_frame} are not inside one Main View Play "
-                "Segment: ball labelling uses Main View Play Segments only",
+                detail=f"Frames {start_frame}-{end_frame} are not inside one Main View or "
+                "Sideline View Play Segment: ball labelling uses Main View and Sideline View "
+                "Play Segments only",
             )
         return segment
 
@@ -469,7 +472,7 @@ class BallLabelService:
         if ball is None:
             raise HTTPException(
                 status_code=409,
-                detail=f"Track the ball on the Main View Play Segment {segment.start_frame}-"
+                detail=f"Track the ball on Play Segment {segment.start_frame}-"
                 f"{segment.end_frame} first: labels correct the ball model's proposals",
             )
         return _to_proposals(ball.points)

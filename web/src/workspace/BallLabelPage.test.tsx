@@ -98,6 +98,7 @@ const MATCH: MatchDetail = {
 const PROPOSAL = { point: { x: 0.5, y: 0.25 }, confidence: 0.9 };
 
 const SEGMENT = { start_frame: 0, end_frame: 600, camera_view: "main" } as const;
+const SIDELINE_SEGMENT = { start_frame: 601, end_frame: 900, camera_view: "sideline" } as const;
 
 function ballTracking(span: Partial<TrackingSpanOut>): PlayerTrackingOut {
   return {
@@ -133,6 +134,7 @@ function clipOut(start: number, end: number, more: Partial<LabelClipOut> = {}): 
   return {
     start_frame: start,
     end_frame: end,
+    camera_view: "main",
     finished: false,
     labels: [],
     tags: [],
@@ -143,7 +145,7 @@ function clipOut(start: number, end: number, more: Partial<LabelClipOut> = {}): 
 
 function overview(more: Partial<BallLabels> = {}): BallLabels {
   return {
-    segments: [{ start_frame: 0, end_frame: 600, ball_tracked: true }],
+    segments: [{ start_frame: 0, end_frame: 600, camera_view: "main", ball_tracked: true }],
     clips: [clipOut(10, 12)],
     test_video: "none",
     test_video_match: null,
@@ -151,7 +153,9 @@ function overview(more: Partial<BallLabels> = {}): BallLabels {
   };
 }
 
-const UNTRACKED_SEGMENTS = [{ start_frame: 0, end_frame: 600, ball_tracked: false }];
+const UNTRACKED_SEGMENTS = [
+  { start_frame: 0, end_frame: 600, camera_view: "main" as const, ball_tracked: false },
+];
 
 function renderPage(match: MatchDetail = MATCH) {
   const view = render(
@@ -875,4 +879,159 @@ it("fits the timeline to the playhead's Label Clip with F, or to its Play Segmen
   await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(13));
   fireEvent.keyDown(window, { key: "f" });
   expectView(fitRange(0, 600, total));
+});
+
+it("shows Sideline View Play Segments in the timeline and Monitor and tracks them locally or on cloud", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: [
+        { ...SEGMENT, ball_tracked: true },
+        { ...SIDELINE_SEGMENT, ball_tracked: false },
+      ],
+      clips: [],
+    }),
+  );
+  const untrackedBoth: PlayerTrackingOut = {
+    ...ballTracking({}),
+    total_segments: 2,
+    ball_spans: [
+      ...ballTracking({}).ball_spans,
+      {
+        ...SIDELINE_SEGMENT,
+        tracked: false,
+        status: "pending",
+        item_id: null,
+        backend: null,
+        phase: null,
+        cancelling: false,
+        error: null,
+      },
+    ],
+  };
+  api.getPlayerTracking.mockResolvedValue(untrackedBoth);
+  api.trackPlayers.mockResolvedValue({
+    ...untrackedBoth,
+    ball_spans: [
+      untrackedBoth.ball_spans[0]!,
+      { ...untrackedBoth.ball_spans[1]!, status: "queued", item_id: "ball-side" },
+    ],
+  });
+  api.estimateCloudPlayerTracking.mockReturnValue(new Promise(() => {}));
+
+  const { container } = renderPage();
+  const video = await openVideo();
+
+  const bar = await screen.findByTitle(/^Sideline View Play Segment 601–900: Untracked/);
+  expect(bar.classList.contains("sideline")).toBe(true);
+  expect(bar.textContent).toContain("SIDE");
+
+  fireEvent.keyDown(window, { key: "/" });
+  const gotoInput = screen.getByLabelText("Go to a frame number, m:ss or h:mm:ss.sss");
+  fireEvent.change(gotoInput, { target: { value: "650" } });
+  fireEvent.submit(gotoInput.closest("form")!);
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(650));
+  const monitor = within(container.querySelector<HTMLElement>('[data-panel="monitor"]')!);
+  expect(monitor.getByText("SIDELINE VIEW")).toBeTruthy();
+
+  act(() => setComputeBackend("cloud"));
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "Track ball on cloud (601–900)" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Track ball on cloud" }));
+    expect(dialog.getByText("Ball on Sideline View · 601–900")).toBeTruthy();
+    expect(api.estimateCloudPlayerTracking).toHaveBeenCalledWith(
+      "match-ball",
+      { task_kind: "ball", segments: [SIDELINE_SEGMENT], priority_frame: null },
+      expect.any(AbortSignal),
+    );
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Track ball on cloud" })).toBeNull(),
+    );
+  } finally {
+    act(() => setComputeBackend("local"));
+    localStorage.clear();
+  }
+
+  fireEvent.click(await screen.findByRole("button", { name: "Track ball (601–900)" }));
+  expect(api.trackPlayers).toHaveBeenCalledExactlyOnceWith("match-ball", {
+    task_kind: "ball",
+    segments: [SIDELINE_SEGMENT],
+    backend: "local",
+  });
+  expect(await screen.findByTitle(/^Sideline View Play Segment 601–900: Queued/)).toBeTruthy();
+});
+
+it("draws a Label Clip on a tracked Sideline View Play Segment, tags it SIDE, and saves labels with proposals", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: [
+        { ...SEGMENT, ball_tracked: true },
+        { ...SIDELINE_SEGMENT, ball_tracked: true },
+      ],
+      clips: [],
+    }),
+  );
+  api.getPlayerTracking.mockResolvedValue({
+    ...ballTracking({}),
+    total_segments: 2,
+    ball_spans: [
+      ...ballTracking({}).ball_spans,
+      {
+        ...SIDELINE_SEGMENT,
+        tracked: true,
+        status: "done",
+        item_id: null,
+        backend: null,
+        phase: null,
+        cancelling: false,
+        error: null,
+      },
+    ],
+  });
+  let resolveAdd!: (value: LabelClipOut) => void;
+  api.addLabelClip.mockImplementation(
+    () =>
+      new Promise<LabelClipOut>((resolve) => {
+        resolveAdd = resolve;
+      }),
+  );
+
+  renderPage();
+  const video = await openVideo();
+  const bar = await screen.findByTitle(/^Sideline View Play Segment 601–900: Ball tracked/);
+  expect(bar.classList.contains("sideline")).toBe(true);
+  expect(bar.classList.contains("tracked")).toBe(true);
+
+  fireEvent.keyDown(window, { key: "/" });
+  const gotoInput = screen.getByLabelText("Go to a frame number, m:ss or h:mm:ss.sss");
+  fireEvent.change(gotoInput, { target: { value: "610" } });
+  fireEvent.submit(gotoInput.closest("form")!);
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(610));
+
+  fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(612));
+  fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
+
+  const clipButton = await screen.findByRole("button", { name: /^610–612/ });
+  expect(clipButton.textContent).toContain("0/3");
+  expect(clipButton.textContent).toContain("SIDE");
+
+  resolveAdd(clipOut(610, 612, { camera_view: "sideline", split: "val" }));
+  await waitFor(() => expect(clipButton.textContent).toContain("val"));
+  expect(api.addLabelClip).toHaveBeenCalledWith("match-ball", { start_frame: 610, end_frame: 612 });
+  await screen.findByText("0.500, 0.250 · 90%");
+
+  fireEvent.keyDown(window, { key: "a" });
+  await waitFor(() =>
+    expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
+      {
+        frame: 610,
+        label: { state: "visible", point: PROPOSAL.point, kind: "keyframe", mark: null },
+      },
+    ]),
+  );
+  expect(clipButton.textContent).toContain("1/3");
+  expect(clipButton.textContent).toContain("SIDE");
 });

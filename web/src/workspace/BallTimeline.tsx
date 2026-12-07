@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { LabelSplit } from "../api/client";
+import type { CameraView, LabelSplit } from "../api/client";
 import { type ClipRange, sameClip } from "../lib/ballLabels";
 import {
   binStates,
@@ -24,6 +24,7 @@ import {
   snapTargets,
 } from "../lib/ballTimeline";
 import { clampFrame, formatTimecode } from "../lib/frames";
+import { VIEW_LABELS, VIEW_TAGS } from "../lib/segments";
 import {
   centreOn,
   type FrameRange,
@@ -61,8 +62,9 @@ const FRAME_COLOURS: Record<FrameState, [string, number]> = {
 const FRAMES_TITLE =
   "Each frame of a Label Clip: Keyframe, filled, occluded, absent, unlabelled, or Suspect Frame (red)";
 
-/** A Main View Play Segment as the timeline shows it. */
+/** A Play Segment as the timeline shows it. */
 export interface TimelineSegment extends ClipRange {
+  camera_view: CameraView;
   tracked: boolean;
   /** Its ball tracking state in words: "Ball tracked", "Untracked", "Queued", … */
   status: string;
@@ -120,9 +122,10 @@ function spanStyle(view: FrameRange, range: ClipRange) {
 
 /**
  * The Label ball timeline: an overview, a ruler with the playhead, and three lanes. Segments shows
- * the Main View Play Segments by ball tracking state; Label Clips takes a drag or double-click to
- * draw a clip and an edge drag to resize one; Frames shows each clip frame's state. Left dragging
- * elsewhere scrubs, middle dragging pans and the wheel zooms, as on Annotate's Timeline.
+ * the Play Segments by Camera View and ball tracking state; Label Clips takes a drag or
+ * double-click to draw a clip and an edge drag to resize one; Frames shows each clip frame's
+ * state. Left dragging elsewhere scrubs, middle dragging pans and the wheel zooms, as on
+ * Annotate's Timeline.
  */
 export function BallTimeline({
   view,
@@ -148,7 +151,7 @@ export function BallTimeline({
   frame: number;
   totalFrames: number;
   playing: boolean;
-  /** Main View Play Segments, in frame order. */
+  /** Play Segments, in frame order. */
   segments: readonly TimelineSegment[];
   /** Label Clips, in frame order. */
   clips: readonly TimelineClip[];
@@ -561,7 +564,7 @@ export function BallTimeline({
           {...scrubSurface}
         >
           {segments.length === 0 && (
-            <span className="lane-empty">No Main View Play Segments: mark them in Calibrate</span>
+            <span className="lane-empty">No Play Segments: mark them in Calibrate</span>
           )}
           {segments.map((segment) => {
             const { start_frame: start, end_frame: end } = segment;
@@ -570,17 +573,18 @@ export function BallTimeline({
             const trackName = track && `${track.label} (${start}–${end})`;
             const trackRem = track ? labelWidthRem(track.label) + 0.5 : 0;
             const inline = track !== null && (room === null || room.widthRem >= trackRem + 2);
-            const title = `Main View Play Segment ${start}–${end}: ${segment.status}${segment.error ? ` (${segment.error})` : ""}`;
+            const tag = VIEW_TAGS[segment.camera_view];
+            const title = `${VIEW_LABELS[segment.camera_view]} Play Segment ${start}–${end}: ${segment.status}${segment.error ? ` (${segment.error})` : ""}`;
             return (
               <div
                 key={start}
-                className={`seg ball-seg ${segment.tracked ? "tracked" : "untracked"}`}
+                className={`seg ball-seg ${segment.camera_view} ${segment.tracked ? "tracked" : "untracked"}`}
                 style={spanStyle(view, segment)}
                 title={`${title}${track ? "; right-click to track its ball" : ""}`}
                 onContextMenu={(event) => onContextMenu?.(event, { kind: "segment", segment })}
               >
                 <BarLabel
-                  forms={[`MAIN · ${segment.status}`, "MAIN"]}
+                  forms={[`${tag} · ${segment.status}`, tag]}
                   room={room && inline ? { ...room, widthRem: room.widthRem - trackRem } : room}
                 />
                 {inline && track && (

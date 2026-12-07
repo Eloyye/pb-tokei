@@ -193,7 +193,8 @@ class BallTrackingService:
         start_frame: int,
         end_frame: int,
     ) -> BallTrackingFramesOut:
-        """Layer 2 ball points for `[start_frame, end_frame]` across tracked Main View segments."""
+        """Layer 2 ball points for `[start_frame, end_frame]` across tracked Main View and Sideline
+        View Play Segments."""
         if start_frame < 0 or end_frame < start_frame:
             raise ValueError(f"Invalid frame range: {start_frame}-{end_frame}")
         if end_frame - start_frame + 1 > MAX_BALL_FRAME_WINDOW:
@@ -201,7 +202,7 @@ class BallTrackingService:
 
         tracked = [
             seg
-            for seg in self._ball_cache.tracked_main_segments(video_sha256, segments)
+            for seg in self._ball_cache.tracked_segments(video_sha256, segments)
             if seg.end_frame >= start_frame and seg.start_frame <= end_frame
         ]
         if not tracked or video_sha256 is None:

@@ -17,9 +17,10 @@ import re
 import zipfile
 import zlib
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -82,6 +83,42 @@ STATIC_MIN_SPAN_FRAMES = 15
 STATIC_MIN_DETECTIONS = 10
 """Minimum detections in a static run or repeated static spot to drop it."""
 
+
+@dataclass(frozen=True)
+class BallSolverParams:
+    """Layer 2 linking, static-rejection, and gap-bridging thresholds for one Camera View."""
+
+    max_step_per_frame: float
+    max_gap_frames: int
+    max_gap_jump: float
+    min_track_detections: int
+    static_max_diameter: float
+    static_min_span_frames: int
+    static_min_detections: int
+
+
+_DEFAULT_SOLVER_PARAMS = BallSolverParams(
+    max_step_per_frame=MAX_STEP_PER_FRAME,
+    max_gap_frames=MAX_GAP_FRAMES,
+    max_gap_jump=MAX_GAP_JUMP,
+    min_track_detections=MIN_TRACK_DETECTIONS,
+    static_max_diameter=STATIC_MAX_DIAMETER,
+    static_min_span_frames=STATIC_MIN_SPAN_FRAMES,
+    static_min_detections=STATIC_MIN_DETECTIONS,
+)
+
+SOLVER_PARAMS: Mapping[CameraView, BallSolverParams] = MappingProxyType(
+    {
+        CameraView.MAIN: _DEFAULT_SOLVER_PARAMS,
+        # Sideline reuses Main thresholds per #255 model check; widening bridged decoy jumps.
+        CameraView.SIDELINE: _DEFAULT_SOLVER_PARAMS,
+    }
+)
+"""Layer 2 solver parameters per supported Camera View."""
+
+BALL_TRACKABLE_VIEWS: frozenset[CameraView] = frozenset(SOLVER_PARAMS)
+"""Camera Views accepted by ball tracking (Layer 1 and Layer 2) and ball labelling."""
+
 _LAYER2_KEY_RE = re.compile(r"[0-9a-f]{32}")
 _MAX_LAYER2_META_BYTES = 4_096
 _MAX_LAYER2_HEADER_BYTES = 65_536
@@ -120,10 +157,10 @@ class SolvedBallSegment:
         return self.points[idx]
 
 
-def _link_detections(segment: SegmentBall) -> list[_Track]:
+def _link_detections(segment: SegmentBall, params: BallSolverParams) -> list[_Track]:
     active: list[_Track] = []
     finished: list[_Track] = []
-    max_dt = MAX_GAP_FRAMES + 1
+    max_dt = params.max_gap_frames + 1
 
     for offset, point in enumerate(segment.points):
         if point is None:
@@ -145,7 +182,7 @@ def _link_detections(segment: SegmentBall) -> list[_Track]:
             if dt < 1 or dt > max_dt:
                 continue
             dist = math.hypot(point.x - last_pt.x, point.y - last_pt.y)
-            if dist > min(MAX_STEP_PER_FRAME * dt, MAX_GAP_JUMP):
+            if dist > min(params.max_step_per_frame * dt, params.max_gap_jump):
                 continue
             if len(track) >= 2:
                 prev_frame, prev_pt = track[-2]
@@ -169,9 +206,9 @@ def _link_detections(segment: SegmentBall) -> list[_Track]:
     return finished
 
 
-def _strip_static_sub_slices(track: _Track) -> list[_Track]:
+def _strip_static_sub_slices(track: _Track, params: BallSolverParams) -> list[_Track]:
     m = len(track)
-    if m < STATIC_MIN_DETECTIONS:
+    if m < params.static_min_detections:
         return [track]
 
     frames = [f for f, _ in track]
@@ -196,7 +233,7 @@ def _strip_static_sub_slices(track: _Track) -> list[_Track]:
                 nx_max = max(xs[max_x[0]], xs[nxt])
                 ny_min = min(ys[min_y[0]], ys[nxt])
                 ny_max = max(ys[max_y[0]], ys[nxt])
-            if math.hypot(nx_max - nx_min, ny_max - ny_min) > STATIC_MAX_DIAMETER:
+            if math.hypot(nx_max - nx_min, ny_max - ny_min) > params.static_max_diameter:
                 break
             while min_x and xs[min_x[-1]] >= xs[nxt]:
                 min_x.pop()
@@ -213,8 +250,8 @@ def _strip_static_sub_slices(track: _Track) -> list[_Track]:
             j = nxt
 
         if (
-            j - i + 1 >= STATIC_MIN_DETECTIONS
-            and frames[j] - frames[i] + 1 >= STATIC_MIN_SPAN_FRAMES
+            j - i + 1 >= params.static_min_detections
+            and frames[j] - frames[i] + 1 >= params.static_min_span_frames
         ):
             diff[i] += 1
             diff[j + 1] -= 1
@@ -238,7 +275,7 @@ def _strip_static_sub_slices(track: _Track) -> list[_Track]:
     if not kept:
         return []
     sub_tracks: list[_Track] = [[kept[0]]]
-    max_dt = MAX_GAP_FRAMES + 1
+    max_dt = params.max_gap_frames + 1
     for item in kept[1:]:
         if item[0] - sub_tracks[-1][-1][0] > max_dt:
             sub_tracks.append([item])
@@ -247,12 +284,12 @@ def _strip_static_sub_slices(track: _Track) -> list[_Track]:
     return sub_tracks
 
 
-def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
+def _drop_recurring_static_spots(tracks: list[_Track], params: BallSolverParams) -> list[_Track]:
     stationary: list[tuple[int, float, float]] = []
     for idx, track in enumerate(tracks):
         xs = [p.x for _, p in track]
         ys = [p.y for _, p in track]
-        if math.hypot(max(xs) - min(xs), max(ys) - min(ys)) <= STATIC_MAX_DIAMETER:
+        if math.hypot(max(xs) - min(xs), max(ys) - min(ys)) <= params.static_max_diameter:
             stationary.append((idx, sum(xs) / len(xs), sum(ys) / len(ys)))
 
     if not stationary:
@@ -272,7 +309,7 @@ def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
         if ra != rb:
             parent[rb] = ra
 
-    cell_size = STATIC_MAX_DIAMETER
+    cell_size = params.static_max_diameter
     cells: dict[tuple[int, int], list[int]] = {}
     for pos, (_, cx, cy) in enumerate(stationary):
         key = (math.floor(cx / cell_size), math.floor(cy / cell_size))
@@ -294,7 +331,7 @@ def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
                         continue
                     if (
                         math.hypot(ax - stationary[b][1], ay - stationary[b][2])
-                        <= STATIC_MAX_DIAMETER
+                        <= params.static_max_diameter
                     ):
                         union(a, b)
 
@@ -308,8 +345,8 @@ def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
         min_frame = min(tracks[i][0][0] for i in member_indices)
         max_frame = max(tracks[i][-1][0] for i in member_indices)
         if (
-            total_dets >= STATIC_MIN_DETECTIONS
-            and max_frame - min_frame + 1 >= STATIC_MIN_SPAN_FRAMES
+            total_dets >= params.static_min_detections
+            and max_frame - min_frame + 1 >= params.static_min_span_frames
         ):
             dropped.update(member_indices)
 
@@ -318,7 +355,7 @@ def _drop_recurring_static_spots(tracks: list[_Track]) -> list[_Track]:
     return [track for idx, track in enumerate(tracks) if idx not in dropped]
 
 
-def _resolve_overlaps(tracks: list[_Track]) -> list[_Track]:
+def _resolve_overlaps(tracks: list[_Track], params: BallSolverParams) -> list[_Track]:
     ordered = sorted(
         tracks,
         key=lambda t: (len(t), sum(p.confidence for _, p in t), -t[0][0]),
@@ -326,7 +363,7 @@ def _resolve_overlaps(tracks: list[_Track]) -> list[_Track]:
     )
     accepted: list[_Track] = []
     accepted_spans: list[tuple[int, int]] = []
-    max_dt = MAX_GAP_FRAMES + 1
+    max_dt = params.max_gap_frames + 1
 
     for track in ordered:
         remaining = [
@@ -334,7 +371,7 @@ def _resolve_overlaps(tracks: list[_Track]) -> list[_Track]:
             for item in track
             if not any(start <= item[0] <= end for start, end in accepted_spans)
         ]
-        if len(remaining) < MIN_TRACK_DETECTIONS:
+        if len(remaining) < params.min_track_detections:
             continue
 
         sub_tracks: list[_Track] = [[remaining[0]]]
@@ -349,7 +386,7 @@ def _resolve_overlaps(tracks: list[_Track]) -> list[_Track]:
                 sub_tracks[-1].append(item)
 
         for sub in sub_tracks:
-            if len(sub) >= MIN_TRACK_DETECTIONS:
+            if len(sub) >= params.min_track_detections:
                 accepted.append(sub)
                 accepted_spans.append((sub[0][0], sub[-1][0]))
 
@@ -372,22 +409,28 @@ def _project_to_court(
 
 
 def solve_segment_ball(
-    segment: SegmentBall, court_mapping: CourtMapping | None = None
+    segment: SegmentBall,
+    court_mapping: CourtMapping | None = None,
+    *,
+    camera_view: CameraView = CameraView.MAIN,
 ) -> SolvedBallSegment:
     """Builds Layer 2 ball tracks for one Play Segment from its Layer 1 detections."""
+    params = SOLVER_PARAMS.get(camera_view)
+    if params is None:
+        raise ValueError(f"Ball tracking is not supported for Camera View {camera_view.value!r}")
     n = segment.end_frame - segment.start_frame + 1
     if n <= 0:
         return SolvedBallSegment(segment.start_frame, segment.end_frame, ())
     if not segment.points:
         return SolvedBallSegment(segment.start_frame, segment.end_frame, (None,) * n)
 
-    linked = _link_detections(segment)
+    linked = _link_detections(segment, params)
     split: list[_Track] = []
     for track in linked:
-        split.extend(_strip_static_sub_slices(track))
-    non_static = _drop_recurring_static_spots(split)
-    surviving = [track for track in non_static if len(track) >= MIN_TRACK_DETECTIONS]
-    accepted = _resolve_overlaps(surviving)
+        split.extend(_strip_static_sub_slices(track, params))
+    non_static = _drop_recurring_static_spots(split, params)
+    surviving = [track for track in non_static if len(track) >= params.min_track_detections]
+    accepted = _resolve_overlaps(surviving, params)
 
     out: list[TrackedBallPoint | None] = [None] * n
     for track_id, track in enumerate(accepted, start=1):
@@ -404,7 +447,7 @@ def solve_segment_ball(
                 continue
             next_frame, next_pt = track[idx + 1]
             gap = next_frame - frame - 1
-            if 1 <= gap <= MAX_GAP_FRAMES:
+            if 1 <= gap <= params.max_gap_frames:
                 span = next_frame - frame
                 for step in range(1, span):
                     alpha = step / span
@@ -808,20 +851,27 @@ class BallTrackingCache:
     def has(self, video_sha256: str, segment: PlaySegment) -> bool:
         return self._path(video_sha256, segment).is_file()
 
-    def tracked_main_segments(
-        self, video_sha256: str | None, segments: Sequence[PlaySegment]
+    def tracked_segments(
+        self,
+        video_sha256: str | None,
+        segments: Sequence[PlaySegment],
+        *,
+        views: Collection[CameraView] = BALL_TRACKABLE_VIEWS,
     ) -> list[PlaySegment]:
-        """Main View Play Segments with cached Layer 1 ball points, sorted by `start_frame`."""
+        """Play Segments in `views` with cached Layer 1 ball points, sorted by `start_frame`."""
         if video_sha256 is None:
             return []
         return sorted(
-            (
-                seg
-                for seg in segments
-                if seg.camera_view is CameraView.MAIN and self.has(video_sha256, seg)
-            ),
+            (seg for seg in segments if seg.camera_view in views and self.has(video_sha256, seg)),
             key=lambda seg: seg.start_frame,
         )
+
+    def tracked_main_segments(
+        self, video_sha256: str | None, segments: Sequence[PlaySegment]
+    ) -> list[PlaySegment]:
+        """Main View Play Segments with cached Layer 1 ball points; ball events stay Main View
+        only until #306."""
+        return self.tracked_segments(video_sha256, segments, views=(CameraView.MAIN,))
 
     def get(self, video_sha256: str, segment: PlaySegment) -> SegmentBall | None:
         """The cached ball points for `segment`, or None if missing or invalid."""
@@ -880,7 +930,7 @@ class BallTrackingCache:
         landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
     ) -> SolvedBallSegment | None:
         """Returns cached Layer 2 tracks for `segment`, solving and caching them on miss."""
-        if segment.camera_view is not CameraView.MAIN:
+        if segment.camera_view not in BALL_TRACKABLE_VIEWS:
             return None
         if not self.has(video_sha256, segment):
             return None
@@ -907,7 +957,7 @@ class BallTrackingCache:
             if calibrations
             else None
         )
-        solved = solve_segment_ball(layer1, mapping)
+        solved = solve_segment_ball(layer1, mapping, camera_view=segment.camera_view)
         self.put_layer2(key, solved)
         return solved
 

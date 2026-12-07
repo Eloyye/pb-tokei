@@ -557,6 +557,7 @@ describe("syncing to the server", () => {
         {
           start_frame: 10,
           end_frame: 13,
+          camera_view: "main",
           finished: false,
           tags: ["serve", "fast"],
           split: "train",

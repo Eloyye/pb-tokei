@@ -103,7 +103,7 @@ from pb_tokei.annotate.players import (
     TrackPlayersIn,
 )
 from pb_tokei.ball_labels import default_ball_labels_path
-from pb_tokei.ball_tracking import default_ball_cache_dir
+from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, default_ball_cache_dir
 from pb_tokei.calibration import Matrix, assess
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
 from pb_tokei.cloud.cost import CloudBatchEstimate, CloudBatchRefusedError, CloudGuardrailsError
@@ -1259,12 +1259,13 @@ def _resolve_tracking_segments(
 ) -> tuple[_MatchVideoInputs, Path, list[PlaySegment]]:
     """The Play Segments to run, in timeline order with the playhead's first: the `wanted` ones,
     or all a Task Kind can run on when None. Player Tracking runs on mapped Play Segments, and
-    ball tracking on Main View ones, as it works in image space and needs no Calibration."""
+    ball tracking on Main View and Sideline View ones, as it works in image space and needs no
+    Calibration."""
     i = rally_log.motion_inputs(match_id)
     segments, video_path = i.segments, i.video_path
     if task_kind is TaskKind.BALL:
-        runnable = {s for s in segments if s.camera_view is CameraView.MAIN}
-        not_runnable = "Ball tracking runs on Main View Play Segments only"
+        runnable = {s for s in segments if s.camera_view in BALL_TRACKABLE_VIEWS}
+        not_runnable = "Ball tracking runs on Main View and Sideline View Play Segments only"
     else:
         runnable = rally_log.motion.mapped_play_segments(video_path, segments, i.calibrations)
         not_runnable = "This Play Segment needs a working Calibration"
@@ -2311,7 +2312,8 @@ def create_app(
         start_frame: int = Query(ge=0),
         end_frame: int = Query(ge=0),
     ) -> BallTrackingFramesOut:
-        """Windowed Layer 2 ball tracks and court projections on Main View Play Segments."""
+        """Windowed Layer 2 ball tracks and court projections on Main View and Sideline View Play
+        Segments."""
         i = rally_log.motion_inputs(match_id)
         try:
             return rally_log.ball.frames(
@@ -2358,7 +2360,8 @@ def create_app(
 
     @app.get("/api/matches/{match_id}/ball-labels", operation_id="getBallLabels")
     def get_ball_labels(match_id: UUID, rally_log: OpenLog) -> BallLabelsOut:
-        """The Main View Play Segments and Label Clips with their labels. 409 in the Gold Set."""
+        """The Main View and Sideline View Play Segments and Label Clips with their labels. 409 in
+        the Gold Set."""
         return rally_log.ball_labels.overview(rally_log.ball_label_target(match_id))
 
     @app.get("/api/matches/{match_id}/ball-labels/proposals", operation_id="getBallProposals")
@@ -2368,13 +2371,15 @@ def create_app(
         start_frame: int = Query(ge=0),
         end_frame: int = Query(ge=0),
     ) -> BallProposalsOut:
-        """The ball model's cached point on each frame, inside one Main View Play Segment."""
+        """The ball model's cached point on each frame, inside one Main View or Sideline View Play
+        Segment."""
         target = rally_log.ball_label_target(match_id)
         return rally_log.ball_labels.proposals(target, start_frame, end_frame)
 
     @app.post("/api/matches/{match_id}/ball-labels/clips", operation_id="addLabelClip")
     def add_label_clip(match_id: UUID, body: LabelClipIn, rally_log: OpenLog) -> LabelClipOut:
-        """Adds a Label Clip inside one Main View Play Segment. 409 if it overlaps another."""
+        """Adds a Label Clip inside one Main View or Sideline View Play Segment. 409 if it overlaps
+        another."""
         return rally_log.ball_labels.add_clip(rally_log.ball_label_target(match_id), body)
 
     @app.put(

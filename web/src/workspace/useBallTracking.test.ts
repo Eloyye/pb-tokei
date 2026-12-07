@@ -116,9 +116,10 @@ afterEach(() => {
 });
 
 describe("useBallTracking", () => {
-  it("fetches only when enabled, saved, and on a tracked Main View segment", async () => {
-    const trackedSpans = [ballSpan(MAIN_SEG, true)];
-    const untrackedSpans = [ballSpan(MAIN_SEG, false)];
+  it("fetches only when enabled, saved, and on a tracked Play Segment", async () => {
+    const trackedMainSpans = [ballSpan(MAIN_SEG, true), ballSpan(SIDELINE_SEG, false)];
+    const untrackedSpans = [ballSpan(MAIN_SEG, false), ballSpan(SIDELINE_SEG, false)];
+    const trackedSidelineSpans = [ballSpan(MAIN_SEG, false), ballSpan(SIDELINE_SEG, true)];
 
     interface Props {
       enabled: boolean;
@@ -143,7 +144,7 @@ describe("useBallTracking", () => {
         initialProps: {
           enabled: false,
           saveStatus: SAVED,
-          ballSpans: trackedSpans,
+          ballSpans: trackedMainSpans,
           frame: 50,
         } as Props,
       },
@@ -152,11 +153,11 @@ describe("useBallTracking", () => {
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSpans, frame: 350 });
+    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedMainSpans, frame: 350 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSpans, frame: 700 });
+    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedMainSpans, frame: 700 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
@@ -164,25 +165,52 @@ describe("useBallTracking", () => {
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    rerender({ enabled: true, saveStatus: SAVING, ballSpans: trackedSpans, frame: 50 });
+    rerender({ enabled: true, saveStatus: SAVING, ballSpans: trackedMainSpans, frame: 50 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
 
-    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSpans, frame: 50 });
+    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedMainSpans, frame: 50 });
     await waitFor(() => expect(result.current.currentPoint?.frame).toBe(50));
     expect(getBallTrackingFrames).toHaveBeenCalledExactlyOnceWith("match-1", 0, 300);
     expect(result.current.trail).toHaveLength(BALL_TRAIL_FRAMES + 1);
     expect(result.current.trail[0]?.frame).toBe(50 - BALL_TRAIL_FRAMES);
     expect(result.current.trail.at(-1)?.frame).toBe(50);
 
-    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSpans, frame: 10 });
+    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedMainSpans, frame: 10 });
     expect(getBallTrackingFrames).toHaveBeenCalledTimes(1);
     expect(result.current.currentPoint?.frame).toBe(10);
     expect(result.current.trail.map((p) => p.frame)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
-    rerender({ enabled: false, saveStatus: SAVED, ballSpans: trackedSpans, frame: 10 });
+    rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedSidelineSpans, frame: 350 });
+    await waitFor(() => expect(result.current.currentPoint?.frame).toBe(350));
+    expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
+    expect(getBallTrackingFrames).toHaveBeenLastCalledWith("match-1", 301, 600);
+    expect(result.current.trail).toHaveLength(BALL_TRAIL_FRAMES + 1);
+    expect(result.current.trail[0]?.frame).toBe(350 - BALL_TRAIL_FRAMES);
+    expect(result.current.trail.at(-1)?.frame).toBe(350);
+
+    rerender({ enabled: false, saveStatus: SAVED, ballSpans: trackedSidelineSpans, frame: 350 });
     expect(result.current).toEqual({ currentPoint: null, trail: [] });
-    expect(getBallTrackingFrames).toHaveBeenCalledTimes(1);
+    expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
+  });
+
+  it("fetches the Sideline View segment and bounds its trail across an adjacent Main/Sideline cut", async () => {
+    const bothTracked = [ballSpan(MAIN_SEG, true), ballSpan(SIDELINE_SEG, true)];
+
+    const { result, rerender } = renderHook(
+      ({ frame }: { frame: number }) =>
+        useBallTracking("match-1", true, SAVED, SEGMENTS, CALIBRATIONS, 1, bothTracked, frame),
+      { initialProps: { frame: 300 } },
+    );
+
+    await waitFor(() => expect(result.current.currentPoint?.frame).toBe(300));
+    expect(getBallTrackingFrames).toHaveBeenCalledExactlyOnceWith("match-1", 0, 300);
+
+    rerender({ frame: 305 });
+    await waitFor(() => expect(result.current.currentPoint?.frame).toBe(305));
+    expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
+    expect(getBallTrackingFrames).toHaveBeenLastCalledWith("match-1", 301, 600);
+    expect(result.current.trail.map((p) => p.frame)).toEqual([301, 302, 303, 304, 305]);
   });
 
   it("returns null currentPoint with recent trail when the playhead frame has no point", async () => {
@@ -549,6 +577,15 @@ describe("useBallEvents", () => {
     expect(result.current).toEqual([]);
 
     rerender({ enabled: true, saveStatus: SAVED, segments: SEGMENTS, ballSpans: untrackedBall });
+    expect(getBallTrackingEvents).not.toHaveBeenCalled();
+    expect(result.current).toEqual([]);
+
+    rerender({
+      enabled: true,
+      saveStatus: SAVED,
+      segments: SEGMENTS,
+      ballSpans: [ballSpan(MAIN_SEG, false), ballSpan(SIDELINE_SEG, true)],
+    });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
     expect(result.current).toEqual([]);
 

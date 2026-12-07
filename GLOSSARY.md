@@ -331,7 +331,7 @@ Careful manual annotation of a Match with no time limit, producing the Gold Set 
 The fixed group of Gold-Annotated Matches used only to measure the system, never to train it. A Match is in it when its Gold Set flag is set in Match set-up. Ball labelling refuses those Matches and their videos.
 
 **Label Clip**:
-A run of consecutive Main View frames on which the operator labels the ball as visible, occluded or absent, to train and test the ball model. It counts once every frame in it is labelled.
+A run of consecutive Main View or Sideline View frames on which the operator labels the ball as visible, occluded or absent, to train and test the ball model. It counts once every frame in it is labelled.
 _Avoid_: clip on its own (a Play Segment is not a clip)
 
 **Keyframe**:

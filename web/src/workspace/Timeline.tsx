@@ -7,14 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type {
-  BallEventOut,
-  CameraView,
-  Game,
-  PlaySegment,
-  Rally,
-  UnmappedRangeOut,
-} from "../api/client";
+import type { BallEventOut, Game, PlaySegment, Rally, UnmappedRangeOut } from "../api/client";
 import {
   moveRallyEdge,
   rallyEdgeBounds,
@@ -38,6 +31,7 @@ import {
   type PendingSegment,
   segmentEdgeBounds,
   VIEW_LABELS,
+  VIEW_TAGS,
 } from "../lib/segments";
 import {
   centreOn,
@@ -223,9 +217,6 @@ type TimelineDrag = { pointerId: number; clientX: number } & (
   | EdgeDrag
   | ({ kind: "pin" } & PinDrag)
 );
-
-/** The Segments lane's label for each Camera View, short enough to fit most Play Segments. */
-const VIEW_TAGS: Record<CameraView, string> = { main: "MAIN", sideline: "SIDE" };
 
 function preventMiddleDefault(event: MouseEvent<HTMLElement>) {
   if (event.button === MIDDLE_BUTTON) event.preventDefault();

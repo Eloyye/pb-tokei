@@ -306,7 +306,7 @@ _V1_SCHEMA = (
 )
 
 
-def test_a_v1_file_migrates_to_v2_keeping_sources_and_recording_the_v1_model(
+def test_a_v1_file_migrates_to_v3_keeping_sources_model_and_main_view(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / BALL_LABELS_FILE_NAME
@@ -337,7 +337,7 @@ def test_a_v1_file_migrates_to_v2_keeping_sources_and_recording_the_v1_model(
         [(version,)] = db.execute("SELECT value FROM meta WHERE key = 'schema_version'")
     db.close()
 
-    assert migrated == LabelledClip(LabelClip(10, 13), tuple(expected.values()))
+    assert migrated == LabelledClip(LabelClip(10, 13, CameraView.MAIN), tuple(expected.values()))
     assert [label.source for label in migrated.labels] == [
         LabelSource.CONFIRMED,
         LabelSource.CHANGED,
@@ -346,7 +346,128 @@ def test_a_v1_file_migrates_to_v2_keeping_sources_and_recording_the_v1_model(
     ]
     assert {label.proposal_model for label in migrated.labels} == {"wasb-sbdt/tennis"}
     assert reopened == LabelledClip(migrated.clip, migrated.labels, frozenset({HardCase.SERVE}))
-    assert version == SCHEMA_VERSION == 2
+    assert version == SCHEMA_VERSION == 3
+
+
+_V2_SCHEMA = (
+    "CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT",
+    """
+    CREATE TABLE clips (
+        video_sha256 TEXT NOT NULL,
+        start_frame INTEGER NOT NULL CHECK (start_frame >= 0),
+        end_frame INTEGER NOT NULL,
+        PRIMARY KEY (video_sha256, start_frame),
+        CHECK (end_frame >= start_frame)
+    ) STRICT
+    """,
+    """
+    CREATE TABLE labels (
+        video_sha256 TEXT NOT NULL,
+        frame INTEGER NOT NULL CHECK (frame >= 0),
+        state TEXT NOT NULL CHECK (state IN ('visible', 'occluded', 'absent')),
+        x REAL,
+        y REAL,
+        source TEXT NOT NULL
+            CHECK (source IN ('confirmed', 'changed', 'interpolated', 'bulk_accepted')),
+        proposal_x REAL,
+        proposal_y REAL,
+        proposal_confidence REAL,
+        proposal_model TEXT,
+        mark TEXT CHECK (mark IN ('contact', 'bounce')),
+        PRIMARY KEY (video_sha256, frame)
+    ) STRICT
+    """,
+    """
+    CREATE TABLE clip_tags (
+        video_sha256 TEXT NOT NULL,
+        start_frame INTEGER NOT NULL,
+        tag TEXT NOT NULL,
+        PRIMARY KEY (video_sha256, start_frame, tag)
+    ) STRICT
+    """,
+    """
+    CREATE TABLE test_video (
+        id INTEGER PRIMARY KEY CHECK (id = 0),
+        video_sha256 TEXT NOT NULL
+    ) STRICT
+    """,
+    "INSERT INTO meta VALUES ('schema_version', 2)",
+)
+
+
+def test_a_v2_file_migrates_to_v3_assigning_main_view_to_existing_clips(tmp_path: Path) -> None:
+    path = tmp_path / BALL_LABELS_FILE_NAME
+    with sqlite3.connect(path) as db:
+        for statement in _V2_SCHEMA:
+            db.execute(statement)
+        db.execute("INSERT INTO clips VALUES (?, 10, 11)", [SHA])
+        db.execute("INSERT INTO clip_tags VALUES (?, 10, 'fast')", [SHA])
+        db.execute(
+            "INSERT INTO labels VALUES "
+            "(?, 10, 'absent', NULL, NULL, 'changed', NULL, NULL, NULL, NULL, NULL)",
+            [SHA],
+        )
+        db.execute("INSERT INTO test_video VALUES (0, ?)", [SHA])
+    db.close()
+
+    with BallLabelStore.open(path) as store:
+        [migrated] = store.clips(SHA)
+        assert store.test_video() == SHA
+        store.add_clip(SHA, LabelClip(20, 22, CameraView.SIDELINE))
+        clips = store.clips(SHA)
+    with sqlite3.connect(path) as db:
+        [(version,)] = db.execute("SELECT value FROM meta WHERE key = 'schema_version'")
+    db.close()
+
+    assert migrated.clip == LabelClip(10, 11, CameraView.MAIN)
+    assert migrated.tags == frozenset({HardCase.FAST})
+    assert [label.frame for label in migrated.labels] == [10]
+    assert [c.clip for c in clips] == [
+        LabelClip(10, 11, CameraView.MAIN),
+        LabelClip(20, 22, CameraView.SIDELINE),
+    ]
+    assert version == SCHEMA_VERSION == 3
+
+
+def test_camera_view_round_trips_resizes_and_is_enforced_by_sqlite(tmp_path: Path) -> None:
+    path = tmp_path / BALL_LABELS_FILE_NAME
+    main_clip = LabelClip(10, 13, CameraView.MAIN)
+    side_clip = LabelClip(20, 23, CameraView.SIDELINE)
+
+    assert clip_id(SHA, LabelClip(10, 13, CameraView.MAIN)) == clip_id(
+        SHA, LabelClip(10, 13, CameraView.SIDELINE)
+    )
+    assert split_of(SHA, LabelClip(10, 13, CameraView.MAIN), None) == split_of(
+        SHA, LabelClip(10, 13, CameraView.SIDELINE), None
+    )
+
+    with BallLabelStore.open(path) as store:
+        store.add_clip(SHA, main_clip)
+        store.add_clip(SHA, side_clip)
+        store.add_clip(SHA, side_clip)
+        with pytest.raises(ClipOverlapError):
+            store.add_clip(SHA, LabelClip(20, 23, CameraView.MAIN))
+
+        store.resize_clip(SHA, 20, LabelClip(21, 24, CameraView.SIDELINE))
+        store.resize_clip(SHA, 20, LabelClip(21, 24, CameraView.SIDELINE))
+        with pytest.raises(ClipNotFoundError):
+            store.resize_clip(SHA, 20, LabelClip(21, 24, CameraView.MAIN))
+
+        reloaded_side = store.clip(SHA, 21)
+        assert reloaded_side is not None
+        assert reloaded_side.clip == LabelClip(21, 24, CameraView.SIDELINE)
+
+        store.resize_clip(SHA, 21, LabelClip(21, 24, CameraView.MAIN))
+        updated = store.clip(SHA, 21)
+        assert updated is not None
+        assert updated.clip == LabelClip(21, 24, CameraView.MAIN)
+
+    with sqlite3.connect(path) as db, pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO clips (video_sha256, start_frame, end_frame, camera_view) "
+            "VALUES (?, 30, 35, 'overhead')",
+            [SHA],
+        )
 
 
 def test_tags_round_trip_and_go_with_their_clip(tmp_path: Path) -> None:
@@ -461,7 +582,20 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
 
     with _client(db, tmp_path) as client:
         assert client.get(url).json() == {
-            "segments": [{"start_frame": 0, "end_frame": 16, "ball_tracked": True}],
+            "segments": [
+                {
+                    "start_frame": 0,
+                    "end_frame": 16,
+                    "camera_view": "main",
+                    "ball_tracked": True,
+                },
+                {
+                    "start_frame": 20,
+                    "end_frame": 36,
+                    "camera_view": "sideline",
+                    "ball_tracked": False,
+                },
+            ],
             "clips": [],
             "test_video": "none",
             "test_video_match": None,
@@ -469,14 +603,19 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
         proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 5})
         assert proposals.json()["proposals"] == [PROPOSED, None, PROPOSED, None]
 
-        for start, end in ((20, 25), (10, 18)):
+        for start, end in ((17, 19), (10, 18), (10, 25)):
             refused = client.post(f"{url}/clips", json={"start_frame": start, "end_frame": end})
             assert refused.status_code == 422
-            assert "Main View Play Segment" in refused.json()["detail"]
+            assert "Play Segment" in refused.json()["detail"]
+        untracked_sideline = client.post(f"{url}/clips", json={"start_frame": 20, "end_frame": 25})
+        assert untracked_sideline.status_code == 409
+        assert "Track the ball" in untracked_sideline.json()["detail"]
+
         added = client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
         assert added.json() == {
             "start_frame": 2,
             "end_frame": 4,
+            "camera_view": "main",
             "finished": False,
             "labels": [],
             "tags": [],
@@ -531,6 +670,7 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
     assert clip == {
         "start_frame": 2,
         "end_frame": 4,
+        "camera_view": "main",
         "finished": True,
         "labels": [
             {
@@ -754,11 +894,12 @@ def test_http_resizes_a_clip_inside_its_main_view_segment(tmp_path: Path) -> Non
         clips = client.get(url).json()["clips"]
 
     assert resized.status_code == 200
+    assert resized.json()["camera_view"] == "main"
     assert [label["frame"] for label in resized.json()["labels"]] == [3, 4]
     assert resized.json()["tags"] == ["serve"]
     assert resized.json()["split"] == split_of(sha256, LabelClip(3, 6), None)
     assert outside.status_code == 422
-    assert "Main View Play Segment" in outside.json()["detail"]
+    assert "Main View or Sideline View Play Segment" in outside.json()["detail"]
     assert (overlap.status_code, too_long.status_code, missing.status_code) == (409, 422, 404)
     assert (backwards.status_code, backwards_add.status_code) == (422, 422)
     assert [(c["start_frame"], c["end_frame"]) for c in clips] == [(3, 6), (8, 9)]
@@ -915,8 +1056,8 @@ def test_export_writes_finished_clips_and_skips_unfinished_and_gold_set_ones(
     assert {p.name for p in out.iterdir()} == {clip, "clips.csv"}
     split = split_of(sha256, LabelClip(2, 4), None)
     assert (out / "clips.csv").read_text() == (
-        "clip,video_sha256,video_path,start_frame,end_frame,width,height,split,tags\n"
-        f"{clip},{sha256},{conv.resolve()},2,4,160,90,{split},fast;serve\n"
+        "clip,video_sha256,video_path,start_frame,end_frame,width,height,split,tags,camera_view\n"
+        f"{clip},{sha256},{conv.resolve()},2,4,160,90,{split},fast;serve,main\n"
     )
     assert (out / clip / "Label.csv").read_text() == (
         "file name,visibility,x-coordinate,y-coordinate,source,mark\n"
@@ -976,7 +1117,7 @@ def test_export_puts_the_test_video_in_test_and_other_clips_in_their_hashed_spli
         split_of(OTHER_SHA, c.clip, SHA) for c in by_video[OTHER_SHA]
     ]
     assert ids[0] == clip_id(SHA, LabelClip(0, 0))
-    assert rows[1].endswith(",0,0,100,50,test,in_front_of_player")
+    assert rows[1].endswith(",0,0,100,50,test,in_front_of_player,main")
     assert (tmp_path / "out" / ids[0] / "Label.csv").read_text().splitlines()[1] == (
         "0000000.jpg,0,0,0,changed,"
     )
@@ -996,7 +1137,7 @@ def test_a_label_on_a_frame_no_longer_in_a_main_view_segment_is_refused(tmp_path
         cleared = client.put(f"{url}/frames", json=[{"frame": 3, "label": None}])
 
     assert relabel.status_code == 409
-    assert "no longer in a Main View Play Segment" in relabel.json()["detail"]
+    assert "no longer in a Main View or Sideline View Play Segment" in relabel.json()["detail"]
     assert cleared.status_code == 204
 
 
@@ -1074,3 +1215,116 @@ def test_the_gold_set_flag_over_http_keeps_review_and_can_be_cleared(tmp_path: P
     assert refused.status_code == 409
     assert (cleared.json()["gold_set"], cleared.json()["reviewed"]) == (False, True)
     assert allowed.status_code == 200
+
+
+def test_http_labels_resizes_and_exports_sideline_view_clips(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+
+    cache = BallTrackingCache(default_ball_cache_dir(db))
+    side_points = tuple(BallPoint(0.625, 0.375, 0.875) if f % 2 == 0 else None for f in range(17))
+    side_ball = SegmentBall(20, 36, DEFAULT_BALL_MODEL_ID, side_points, DeviceKind.CPU)
+    cache.put(
+        sha256,
+        SIDELINE_SEGMENT,
+        encode_payload(cache.request(sha256, SIDELINE_SEGMENT), side_ball),
+    )
+
+    with _client(db, tmp_path) as client:
+        overview = client.get(url).json()
+        assert overview["segments"] == [
+            {"start_frame": 0, "end_frame": 16, "camera_view": "main", "ball_tracked": True},
+            {"start_frame": 20, "end_frame": 36, "camera_view": "sideline", "ball_tracked": True},
+        ]
+
+        with RallyLog.open(db) as log:
+            log.replace_play_segments(
+                match_id,
+                (PlaySegment(0, 19, CameraView.MAIN), PlaySegment(20, 36, CameraView.SIDELINE)),
+            )
+        cross_view = client.post(f"{url}/clips", json={"start_frame": 18, "end_frame": 21})
+        assert cross_view.status_code == 422
+        with RallyLog.open(db) as log:
+            log.replace_play_segments(match_id, (MAIN_SEGMENT, SIDELINE_SEGMENT))
+
+        side_proposals = client.get(
+            f"{url}/proposals", params={"start_frame": 20, "end_frame": 22}
+        ).json()["proposals"]
+        assert side_proposals == [
+            {"point": {"x": 0.625, "y": 0.375}, "confidence": 0.875},
+            None,
+            {"point": {"x": 0.625, "y": 0.375}, "confidence": 0.875},
+        ]
+
+        main_added = client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 3})
+        side_added = client.post(f"{url}/clips", json={"start_frame": 20, "end_frame": 22})
+        assert main_added.status_code == 200 and main_added.json()["camera_view"] == "main"
+        assert side_added.status_code == 200 and side_added.json()["camera_view"] == "sideline"
+
+        assert (
+            client.put(
+                f"{url}/frames",
+                json=[
+                    {"frame": 2, "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}}},
+                    {"frame": 3, "label": {"state": "absent"}},
+                    {
+                        "frame": 20,
+                        "label": {"state": "visible", "point": {"x": 0.625, "y": 0.375}},
+                    },
+                    {"frame": 21, "label": {"state": "absent"}},
+                    {"frame": 22, "label": {"state": "visible", "point": {"x": 0.75, "y": 0.5}}},
+                ],
+            ).status_code
+            == 204
+        )
+        resized = client.put(f"{url}/clips/20", json={"start_frame": 21, "end_frame": 22})
+        assert resized.status_code == 200
+        assert resized.json()["camera_view"] == "sideline"
+        assert [label["source"] for label in resized.json()["labels"]] == ["confirmed", "changed"]
+        assert (
+            client.put(f"{url}/clips/21", json={"start_frame": 15, "end_frame": 22}).status_code
+            == 422
+        )
+
+    out = tmp_path / "export"
+    assert main(["ball-labels", "export", str(out), "--db", str(db)]) == 0
+    capsys.readouterr()
+    rows = (out / "clips.csv").read_text().splitlines()
+    assert rows[0].endswith(",camera_view")
+    views_by_range = {
+        (int(cols[3]), int(cols[4])): cols[-1] for cols in (row.split(",") for row in rows[1:])
+    }
+    assert views_by_range == {(2, 3): "main", (21, 22): "sideline"}
+
+
+def test_http_test_video_allows_sideline_clips_without_tracking(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    shutil.rmtree(default_ball_cache_dir(db))
+    url = f"/api/matches/{match_id}/ball-labels"
+
+    with _client(db, tmp_path) as client:
+        assert client.put(f"{url}/test-video", json={"test": True}).status_code == 200
+        added = client.post(f"{url}/clips", json={"start_frame": 22, "end_frame": 23})
+        assert added.status_code == 200
+        assert added.json()["camera_view"] == "sideline"
+        assert added.json()["split"] == "test"
+        assert (
+            client.put(
+                f"{url}/frames",
+                json=[
+                    {"frame": 22, "label": {"state": "visible", "point": {"x": 0.3, "y": 0.4}}},
+                    {"frame": 23, "label": {"state": "absent"}},
+                ],
+            ).status_code
+            == 204
+        )
+        [clip] = client.get(url).json()["clips"]
+
+    assert clip["camera_view"] == "sideline"
+    assert clip["finished"] is True
+    assert [(label["source"], label["proposal_model"]) for label in clip["labels"]] == [
+        ("changed", None),
+        ("changed", None),
+    ]
