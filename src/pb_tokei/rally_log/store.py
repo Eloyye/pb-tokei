@@ -20,6 +20,13 @@ from uuid import UUID
 import duckdb
 from pydantic import JsonValue
 
+from pb_tokei.database_paths import (
+    database_creation_path,
+    existing_database_path,
+    prepare_database_parent,
+    rally_log_workspace,
+)
+
 from .model import (
     UNKNOWN,
     Adjustment,
@@ -121,20 +128,19 @@ _MATCH_ORDER = (
 def stored_video_path(video_path: Path, db_path: Path) -> Path:
     """Path to record in a Rally Log for `video_path` (ADR 0007).
 
-    Relative to the Rally Log's directory when the video lives inside it; absolute otherwise.
-    Lexical paths are checked before symlink resolution so a symlinked `footage/` inside the
-    Rally Log's directory still records as `footage/...`.
+    Relative to the Rally Log's workspace when the video lives inside it; absolute otherwise.
+    Lexical paths are checked first so symlinked footage still records as `footage/...`.
     """
     lexical_video = Path(os.path.abspath(video_path))
-    lexical_dir = Path(os.path.abspath(db_path)).parent
+    lexical_dir = rally_log_workspace(db_path)
     try:
         return lexical_video.relative_to(lexical_dir)
     except ValueError:
         pass
 
     # Handle symlinked ancestors (e.g. /tmp -> /private/tmp on macOS) without dereferencing a
-    # symlinked `footage/` subdirectory inside the Rally Log's directory.
-    resolved_dir = db_path.resolve().parent
+    # symlinked `footage/` subdirectory inside the Rally Log's workspace.
+    resolved_dir = rally_log_workspace(db_path.resolve()).resolve()
     for ancestor in lexical_video.parents:
         if ancestor.resolve() == resolved_dir:
             return lexical_video.relative_to(ancestor)
@@ -147,10 +153,10 @@ def stored_video_path(video_path: Path, db_path: Path) -> Path:
 
 
 def resolve_video_path(stored_path: Path, db_path: Path) -> Path:
-    """Resolves a recorded `SourceVideo.path` against the Rally Log's directory (ADR 0007)."""
+    """Resolves a recorded `SourceVideo.path` against the Rally Log's workspace (ADR 0007)."""
     if stored_path.is_absolute():
         return stored_path
-    return Path(os.path.abspath(db_path.resolve().parent / stored_path))
+    return Path(os.path.abspath(rally_log_workspace(db_path.resolve()) / stored_path))
 
 
 class RecordNotFound(KeyError):
@@ -196,6 +202,12 @@ class RallyLog:
 
     @classmethod
     def open(cls, path: Path | str) -> Self:
+        if str(path) != ":memory:":
+            target = existing_database_path(Path(path))
+            if not target.exists():
+                target = database_creation_path(Path(path))
+                prepare_database_parent(target)
+            path = target
         with _CONNECT_LOCK:
             connection = duckdb.connect(str(path))
         try:
@@ -211,7 +223,8 @@ class RallyLog:
         """Whether the DuckDB file at `path` holds a Rally Log, checked without changing it
         (opening it would add the schema to any DuckDB file). Raises `duckdb.Error` if it can't
         be read as a DuckDB file."""
-        with _CONNECT_LOCK, duckdb.connect(str(path), read_only=True) as db:
+        target = existing_database_path(Path(path))
+        with _CONNECT_LOCK, duckdb.connect(str(target), read_only=True) as db:
             found = db.execute(
                 "SELECT 1 FROM duckdb_tables() WHERE table_name = 'matches'"
             ).fetchone()

@@ -45,6 +45,7 @@ import cv2
 import numpy as np
 
 from pb_tokei.calibration import Lens
+from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.rally_log import Calibration, CameraView, Landmark, PlaySegment
 
 if TYPE_CHECKING:
@@ -446,7 +447,7 @@ def _accepts_step(
 
 def default_cache_dir(db_path: Path) -> Path:
     """Where rebuildable Camera Motion caches live beside a Rally Log database."""
-    return db_path.parent / DEFAULT_CACHE_DIR_NAME / "camera_motion"
+    return rally_log_workspace(db_path) / DEFAULT_CACHE_DIR_NAME / "camera_motion"
 
 
 # --- Cache --------------------------------------------------------------------------------

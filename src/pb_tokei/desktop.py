@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from pb_tokei.annotate.frontend import UPDATE_COMMAND
+from pb_tokei.database_paths import existing_database_path
 from pb_tokei.process import CommandRunner
 
 DESKTOP_DIR = Path(__file__).resolve().parents[2] / "desktop"
@@ -37,7 +38,7 @@ def launch_desktop(
     cmd = ["bun", "run", "start"]
     if db_path is not None:
         # First `--` ends bun's flags; second tells electron-forge to forward `--db` to Electron.
-        cmd.extend(["--", "--", "--db", str(db_path.expanduser().resolve())])
+        cmd.extend(["--", "--", "--db", str(existing_database_path(db_path))])
 
     try:
         result = (

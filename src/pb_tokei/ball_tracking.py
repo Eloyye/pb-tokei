@@ -37,6 +37,7 @@ from pb_tokei.ball_events import (
 )
 from pb_tokei.calibration import CourtMapping, Matrix, calibration_at
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
+from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.rally_log import Calibration, CameraView, CourtPoint, ImagePoint, PlaySegment
 from pb_tokei.state import atomic_write_bytes
 from pb_tokei.vision_tasks.ball import (
@@ -773,7 +774,7 @@ def decode_layer2(
 
 def default_ball_cache_dir(db_path: Path) -> Path:
     """Ball tracking cache beside the Rally Log."""
-    return db_path.parent / DEFAULT_CACHE_DIR_NAME / BALL_CACHE_DIR_NAME
+    return rally_log_workspace(db_path) / DEFAULT_CACHE_DIR_NAME / BALL_CACHE_DIR_NAME
 
 
 class BallTrackingCache:

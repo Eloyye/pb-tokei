@@ -12,12 +12,14 @@ import datetime
 import json
 import math
 import shlex
+import shutil
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 from urllib.parse import unquote
 from uuid import UUID
@@ -111,6 +113,12 @@ from pb_tokei.convert import (
     cached_video_sha256,
     playable_path_for,
     video_sha256,
+)
+from pb_tokei.database_paths import (
+    database_creation_path,
+    existing_database_path,
+    prepare_database_parent,
+    rally_log_workspace,
 )
 from pb_tokei.events.compare import (
     CompareQuery,
@@ -964,7 +972,7 @@ class _OpenRallyLog:
             video.fix_command(summary.id, self.db_file),
             source_url=None if summary.source_video is None else summary.source_video.url,
             original_present=video.original_present,
-            footage_dir=self.db_file.parent / DEFAULT_FOOTAGE_DIR,
+            footage_dir=rally_log_workspace(self.db_file) / DEFAULT_FOOTAGE_DIR,
             source_video_path=video.source_path,
             video_frames=video_frames,
             games=games,
@@ -1201,6 +1209,22 @@ def _check_is_rally_log(path: Path) -> None:
         raise HTTPException(status_code=422, detail=f"Not a Rally Log: {path}")
 
 
+def _publish_new_rally_log(staged: Path, target: Path) -> None:
+    try:
+        target.hardlink_to(staged)
+    except FileExistsError:
+        raise
+    except OSError:
+        with staged.open("rb") as source:
+            destination = target.open("xb")
+            try:
+                with destination:
+                    shutil.copyfileobj(source, destination)
+            except OSError:
+                target.unlink(missing_ok=True)
+                raise
+
+
 def _select_segments(
     segments: Sequence[PlaySegment],
     runnable: set[PlaySegment],
@@ -1286,10 +1310,10 @@ def create_app(
 ) -> FastAPI:
     """Builds the app, serving the Rally Log at `db_path`, or none until one is chosen in the app.
 
-    Relative `SourceVideo.path` values are resolved against the Rally Log's directory (ADR 0007).
+    Relative `SourceVideo.path` values are resolved against the Rally Log's workspace (ADR 0007).
     """
     rally_logs = _RallyLogs(
-        None if db_path is None else db_path.resolve(),
+        None if db_path is None else existing_database_path(db_path),
         footage_runner=footage_runner,
         player_backend_factory=player_backend_factory,
         ball_backend_factory=ball_backend_factory,
@@ -1394,29 +1418,38 @@ def create_app(
         """
         current = rally_logs.current
         base = Path.cwd() if current is None else current.db_file.parent
-        target = (base / Path(body.path).expanduser()).resolve()
+        requested = base / Path(body.path).expanduser()
         if body.create:
-            if target.suffix != RALLY_LOG_SUFFIX:
-                target = target.with_name(target.name + RALLY_LOG_SUFFIX)
-            if target.exists():
-                raise HTTPException(status_code=409, detail=f"Already exists: {target}")
-            if not target.parent.is_dir():
-                raise HTTPException(status_code=422, detail=f"No such folder: {target.parent}")
+            if requested.suffix != RALLY_LOG_SUFFIX:
+                requested = requested.with_name(requested.name + RALLY_LOG_SUFFIX)
+            existing = existing_database_path(requested)
+            if existing.exists():
+                raise HTTPException(status_code=409, detail=f"Already exists: {existing}")
             try:
-                with RallyLog.open(target):
-                    pass
-            except duckdb.Error as exc:
-                target.unlink(missing_ok=True)
+                target = database_creation_path(requested)
+                prepare_database_parent(target)
+                if not target.parent.is_dir():
+                    raise HTTPException(status_code=422, detail=f"No such folder: {target.parent}")
+                with TemporaryDirectory(dir=target.parent, prefix=".rally-log-") as temp:
+                    staged = Path(temp) / target.name
+                    with RallyLog.open(staged):
+                        pass
+                    try:
+                        _publish_new_rally_log(staged, target)
+                    except FileExistsError:
+                        raise HTTPException(
+                            status_code=409, detail=f"Already exists: {target}"
+                        ) from None
+            except (duckdb.Error, OSError, ValueError) as exc:
                 raise HTTPException(
-                    status_code=422, detail=f"Couldn't create {target}: {exc}"
+                    status_code=422, detail=f"Couldn't create {requested}: {exc}"
                 ) from None
-        elif current is not None and target == current.db_file:
-            # Already open: keep its Camera Motion jobs running.
-            pass
-        elif not target.is_file():
-            raise HTTPException(status_code=404, detail=f"Rally Log not found: {target}")
         else:
-            _check_is_rally_log(target)
+            target = existing_database_path(requested)
+            if current is None or target != current.db_file:
+                if not target.is_file():
+                    raise HTTPException(status_code=404, detail=f"Rally Log not found: {target}")
+                _check_is_rally_log(target)
         rally_logs.switch(target)
         write_last_rally_log(target)
         return rally_log_out()

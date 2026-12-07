@@ -63,6 +63,26 @@ def test_desktop_expands_tilde_db_path(
     assert calls == [["bun", "run", "start", "--", "--", "--db", expected]]
 
 
+def test_desktop_passes_the_moved_rally_log_path_to_electron(
+    desktop_checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").touch()
+    (tmp_path / "src" / "pb_tokei").mkdir(parents=True)
+    managed = tmp_path / "databases"
+    managed.mkdir()
+    db = managed / "season.duckdb"
+    db.touch()
+    calls: list[list[str]] = []
+
+    def run(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    assert main(["desktop", "--db", "season.duckdb"], run=run) == 0
+    assert calls == [["bun", "run", "start", "--", "--", "--db", str(db.resolve())]]
+
+
 def test_desktop_propagates_nonzero_exit_code(desktop_checkout: Path) -> None:
     def run(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 42, stdout="", stderr="")

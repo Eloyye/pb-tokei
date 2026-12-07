@@ -8,6 +8,7 @@ __pycache__/
 footage/
 
 # Local Rally Logs, DuckDB sidecar files, and Roster Files.
+/databases/
 *.[dD][uU][cC][kK][dD][bB]
 *.[dD][uU][cC][kK][dD][bB].*
 rosters/
