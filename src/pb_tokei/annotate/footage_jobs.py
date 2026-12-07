@@ -200,6 +200,7 @@ class FootageJobService:
             return self._to_out_locked(job, cookies)
 
     def active_jobs(self) -> list[ActiveJob]:
+        """Running and queued jobs, each listed under the first Match it still serves."""
         jobs: list[ActiveJob] = []
         with self._lock:
             active = self._active
@@ -207,6 +208,7 @@ class FootageJobService:
                 active is not None
                 and not active.cancel.is_set()
                 and active.state in {FootageJobState.DOWNLOADING, FootageJobState.CONVERTING}
+                and (served := self._served_locked(active))
             ):
                 label = (
                     "Downloading footage"
@@ -215,19 +217,19 @@ class FootageJobService:
                 )
                 jobs.append(
                     ActiveJob(
-                        match_id=active.match_id,
+                        match_id=served[0],
                         label=label,
                         state=BackgroundJobState.RUNNING,
                     )
                 )
             for job in self._queue:
-                if not job.cancel.is_set():
+                if not job.cancel.is_set() and (served := self._served_locked(job)):
                     label = (
                         "Convert footage" if job.convert_source is not None else "Download footage"
                     )
                     jobs.append(
                         ActiveJob(
-                            match_id=job.match_id,
+                            match_id=served[0],
                             label=label,
                             state=BackgroundJobState.QUEUED,
                         )
