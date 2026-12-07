@@ -25,6 +25,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from pb_tokei.database_paths import (
+    database_creation_path,
+    existing_database_path,
+    open_or_create_database_path,
+    rally_log_workspace,
+)
 from pb_tokei.rally_log import CameraView
 
 BALL_LABELS_FILE_NAME = "ball_labels.sqlite"
@@ -38,8 +44,15 @@ model: it records what v1 used and must not follow a later default."""
 
 
 def default_ball_labels_path(db_path: Path) -> Path:
-    """The ball label file beside the Rally Log at `db_path`."""
-    return db_path.parent / BALL_LABELS_FILE_NAME
+    """Find the Ball Labels database for a Rally Log's workspace."""
+    requested = db_path.parent / BALL_LABELS_FILE_NAME
+    adjacent = existing_database_path(requested)
+    if adjacent.is_file():
+        return adjacent
+    legacy = rally_log_workspace(db_path) / BALL_LABELS_FILE_NAME
+    if legacy.is_file():
+        return legacy
+    return database_creation_path(requested)
 
 
 class LabelState(StrEnum):
@@ -423,6 +436,8 @@ class BallLabelStore:
     def open(cls, path: Path) -> Generator[BallLabelStore]:
         """Opens or creates the file at `path`. Raises `NewerBallLabelsError` for a file from a
         newer pb-tokei."""
+        if str(path) != ":memory:":
+            path = open_or_create_database_path(path)
         db = sqlite3.connect(path, timeout=10.0, autocommit=True)
         try:
             db.execute("PRAGMA journal_mode = WAL")

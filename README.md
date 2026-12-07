@@ -80,7 +80,17 @@ On macOS, you can run `uv run pb-tokei desktop` instead to open the [Desktop app
 
 ## Usage
 
-Commands that read or write the Rally Log (`annotate`, `match add`, `match list`, `match set-date`, `player set-gender`, `track`, `ball-labels export`, `download --match`) take `--db <path>`. When `--db` is omitted, they use the last Rally Log opened in `annotate`, falling back to `./rally_log.duckdb`, and print `Rally Log: <path>` to stderr so writes never go somewhere unexpected. Pass `--db <path>` to `match add` when creating a new Rally Log.
+Commands that read or write the Rally Log (`annotate`, `match add`, `match list`, `match set-date`, `player set-gender`, `track`, `ball-labels export`, `download --match`) take `--db <path>`. When `--db` is omitted, they use the last Rally Log opened in `annotate`, then try `./databases/rally_log.duckdb` in a source checkout and the legacy `./rally_log.duckdb`. They print the path they use to stderr. Pass `--db <path>` to `match add` when creating a Rally Log.
+
+New databases within a source checkout go into its ignored `databases/` directory. For example, `--db season.duckdb` creates `databases/season.duckdb`. Explicit paths outside the checkout are supported.
+
+To move existing databases, close pb-tokei and any other programs using the files, then run this from the checkout:
+
+```bash
+uv run pb-tokei dev move-databases
+```
+
+The command moves root-level SQLite and DuckDB files with their sidecars and stops if a destination already exists. Old `--db` paths and recent entries still find moved Rally Logs. Recorded footage and caches still use their original locations.
 
 ### Footage
 
@@ -126,7 +136,7 @@ To run Player Tracking on a serverless GPU, set it up in **Settings > Cloud GPU*
 
 ### Ball labels
 
-The annotation app's **Label ball** workspace labels the ball frame by frame in Label Clips, to train and test the ball model. Labels live in `ball_labels.sqlite` beside the Rally Log. To export every finished Label Clip, run:
+The annotation app's **Label ball** workspace labels the ball frame by frame in Label Clips, to train and test the ball model. Labels live in `ball_labels.sqlite` beside the Rally Log in `databases/`, or beside an external Rally Log. To export every finished Label Clip, run:
 
 ```bash
 uv run pb-tokei ball-labels export <out-dir> [--db <path>]
@@ -142,9 +152,9 @@ A local web app for Chrome. Home lists Matches and puts the one you were last wo
 uv run pb-tokei annotate [--db <path>] [--port 8000] [--no-browser]
 ```
 
-The app serves on `127.0.0.1` only, opens your browser, and shows the open Rally Log's filename in the header (full path on hover). `annotate` remembers the Rally Log it opens, and relative video paths are resolved relative to the Rally Log's directory ([ADR 0007](docs/adr/0007-relative-video-paths-follow-the-rally-log.md)), so `uv run pb-tokei annotate` reopens it from any directory with its videos playing. If a Match has no playable video, you can fetch and convert it from the app — or run the equivalent terminal command shown underneath ([ADR 0009](docs/adr/0009-the-annotation-app-may-fetch-footage.md)).
+The app serves on `127.0.0.1` only, opens your browser, and shows the open Rally Log's filename in the header (full path on hover). `annotate` remembers the Rally Log it opens, so `uv run pb-tokei annotate` reopens it from any directory. Relative video paths use the Rally Log's workspace, which is the checkout root for Rally Logs directly in `databases/` and the containing directory for external Rally Logs. If a Match has no playable video, you can fetch and convert it from the app or run the equivalent terminal command shown underneath. See [ADR 0007](docs/adr/0007-relative-video-paths-follow-the-rally-log.md) and [ADR 0009](docs/adr/0009-the-annotation-app-may-fetch-footage.md).
 
-Click the Rally Log's name in the header to switch Rally Log without restarting: pick one of the last 10 opened (missing files are listed but greyed out), type a path and **Open**, or type a path and **New Rally Log** to make an empty one there (`.duckdb` is added if missing). The desktop app replaces the path field with **Open…** and **New Rally Log…**, which use native file dialogs that start in the open Rally Log's folder ([ADR 0020](docs/adr/0020-a-narrow-preload-bridge-for-native-file-dialogs.md)). Home has a **New Match** button, and **Edit** on a Match changes or deletes its set-up. A relative path starts from the open Rally Log's folder. Unsaved edits are saved before the switch, which is refused while a save is failing. The app then goes Home on the new Rally Log and remembers it as the last one. When `annotate` finds no Rally Log at all (no `--db`, nothing remembered, no `./rally_log.duckdb`), it starts anyway and opens this picker. A `--db` path that doesn't exist is still an error.
+Click the Rally Log's name in the header to switch Rally Log without restarting. Pick one of the last 10 opened, type a path and click **Open**, or type a path and click **New Rally Log**. The app adds `.duckdb` if needed when creating a file and puts checkout-local files under `databases/`. The desktop app offers **Open…** and **New Rally Log…** native dialogs. Relative paths start in the open Rally Log's folder. Unsaved edits are saved before the switch, which is refused while a save is failing. The app then goes Home and remembers the new selection. If `annotate` finds no remembered or default Rally Log, it opens the picker. An explicit `--db` path must resolve to a file. See [ADR 0020](docs/adr/0020-a-narrow-preload-bridge-for-native-file-dialogs.md).
 
 The server has one Rally Log open at a time ([ADR 0008](docs/adr/0008-one-rally-log-per-annotation-server.md)). Other tabs still on the old Rally Log can't save to it any more. Their header shows **Rally Log switched elsewhere: reload**.
 

@@ -40,6 +40,7 @@ from scipy.optimize import linear_sum_assignment
 from pb_tokei.calibration import CourtMapping, Homography, Matrix
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME, CameraMotion, CameraMotionCache
 from pb_tokei.convert import TARGET_FPS
+from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.player_vision import (
     APPEARANCE_DIM,
     BOTTOM_EDGE_CROP_MARGIN,
@@ -157,7 +158,7 @@ _CERT_INFERRED = 2
 
 def default_player_cache_dir(db_path: Path) -> Path:
     """Where rebuildable Player Tracking caches live beside a Rally Log database (ADR 0012)."""
-    return db_path.parent / DEFAULT_CACHE_DIR_NAME / "player_tracking"
+    return rally_log_workspace(db_path) / DEFAULT_CACHE_DIR_NAME / "player_tracking"
 
 
 # --- Public data models -------------------------------------------------------------------

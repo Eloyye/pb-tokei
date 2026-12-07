@@ -13,6 +13,12 @@ from pathlib import Path
 
 import platformdirs
 
+from pb_tokei.database_paths import (
+    DATABASE_DIR_NAME,
+    database_creation_path,
+    existing_database_path,
+    project_root,
+)
 from pb_tokei.rally_log import DEFAULT_DB_PATH
 
 STATE_DIR_ENV = "PB_TOKEI_STATE_DIR"
@@ -117,7 +123,8 @@ def _cookies_spec(value: object) -> str | None:
 
 def read_last_rally_log() -> Path | None:
     """Returns the remembered Rally Log absolute path, or None if missing/corrupt."""
-    return _absolute_path(_read_state_dict(state_file()).get("last_rally_log"))
+    path = _absolute_path(_read_state_dict(state_file()).get("last_rally_log"))
+    return None if path is None else existing_database_path(path)
 
 
 def read_recent_rally_logs() -> list[Path]:
@@ -132,7 +139,10 @@ def read_recent_rally_logs() -> list[Path]:
     recent: list[Path] = []
     for entry in entries:
         path = _absolute_path(entry)
-        if path is not None and path not in recent:
+        if path is None:
+            continue
+        path = existing_database_path(path)
+        if path not in recent:
             recent.append(path)
     return recent[:RECENT_LIMIT]
 
@@ -183,28 +193,43 @@ def resolve_rally_log(
     Order:
     1. `explicit` (`--db`) if given (error if missing unless `allow_create` is True);
     2. the remembered Rally Log from per-user state, if it still exists;
-    3. `./rally_log.duckdb`, if it exists;
+    3. `databases/rally_log.duckdb` in a checkout, then `./rally_log.duckdb`, if either exists;
     4. otherwise raises `RallyLogNotFoundError` naming the paths tried.
     """
     if explicit is not None:
-        if not allow_create and not explicit.is_file():
-            raise RallyLogNotFoundError(f"Rally Log database not found: {explicit}")
-        return explicit.resolve()
+        target = existing_database_path(explicit)
+        if target.is_file():
+            return target
+        if allow_create:
+            try:
+                return database_creation_path(explicit)
+            except ValueError as exc:
+                raise RallyLogNotFoundError(str(exc)) from exc
+        raise RallyLogNotFoundError(f"Rally Log database not found: {explicit}")
 
     remembered = read_last_rally_log()
     if remembered is not None and remembered.is_file():
         return remembered.resolve()
 
-    local_default = (Path.cwd() / DEFAULT_DB_PATH).resolve()
-    if local_default.is_file():
-        return local_default
+    cwd = Path.cwd()
+    root = project_root(cwd)
+    defaults = [cwd / DEFAULT_DB_PATH]
+    if root is not None:
+        defaults.insert(0, root / DEFAULT_DB_PATH)
+        managed_default = root / DATABASE_DIR_NAME / DEFAULT_DB_PATH
+        with contextlib.suppress(ValueError):
+            defaults.insert(0, database_creation_path(managed_default))
+    default_paths = dict.fromkeys(defaults)
+    for default in default_paths:
+        if default.is_file():
+            return default.resolve()
+    tried = " and ".join(map(str, default_paths))
 
     if remembered is not None:
         raise RallyLogNotFoundError(
-            f"Rally Log database not found (tried remembered {remembered} and {local_default})"
+            f"Rally Log database not found (tried remembered {remembered} and {tried})"
         )
     hint = "pass --db <path> to create or select one" if allow_create else "pass --db <path>"
     raise RallyLogNotFoundError(
-        f"Rally Log database not found "
-        f"(no remembered Rally Log, and {local_default} does not exist; {hint})"
+        f"Rally Log database not found (no remembered Rally Log and no file at {tried}; {hint})"
     )

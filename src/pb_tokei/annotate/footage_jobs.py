@@ -25,6 +25,7 @@ from pb_tokei.convert import (
     convert_footage,
     video_sha256,
 )
+from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.footage import (
     DEFAULT_FOOTAGE_DIR,
     CommandCancelledError,
@@ -150,7 +151,7 @@ class FootageJobService:
         runner: CommandRunner | StreamRunner | None = None,
     ) -> None:
         self._db_file = db_file
-        self._footage_dir = db_file.parent / DEFAULT_FOOTAGE_DIR
+        self._footage_dir = rally_log_workspace(db_file) / DEFAULT_FOOTAGE_DIR
         self._runner = runner
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)

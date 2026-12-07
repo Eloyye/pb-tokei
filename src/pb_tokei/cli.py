@@ -35,6 +35,8 @@ from pb_tokei.convert import (
     playable_path_for,
     video_sha256,
 )
+from pb_tokei.database_migration import move_project_databases
+from pb_tokei.database_paths import DATABASE_DIR_NAME, rally_log_workspace
 from pb_tokei.footage import (
     DEFAULT_FOOTAGE_DIR,
     CommandRunner,
@@ -101,7 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Path to the Rally Log DuckDB file "
-            f"(default when --match is set: last opened in annotate, else {DEFAULT_DB_PATH})."
+            "(default when --match is set: last opened in annotate, then "
+            f"{DATABASE_DIR_NAME}/{DEFAULT_DB_PATH} in a checkout or {DEFAULT_DB_PATH})."
         ),
     )
     cookies_group = download.add_mutually_exclusive_group()
@@ -312,6 +315,10 @@ def build_parser() -> argparse.ArgumentParser:
         "update", help="Install web and desktop dependencies and rebuild a stale front end."
     )
     update.set_defaults(handler=_run_dev_update)
+    dev_commands.add_parser(
+        "move-databases",
+        help="Move the checkout's root-level databases into databases/ after closing the app.",
+    ).set_defaults(handler=_run_move_databases)
     return parser
 
 
@@ -322,7 +329,8 @@ def _db_argument(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Path to the Rally Log DuckDB file "
-            f"(default: last opened in annotate, else {DEFAULT_DB_PATH})."
+            "(default: last opened in annotate, then "
+            f"{DATABASE_DIR_NAME}/{DEFAULT_DB_PATH} in a checkout or {DEFAULT_DB_PATH})."
         ),
     )
 
@@ -464,7 +472,9 @@ def _run_download(
                 print(f"error: Match not found in {db_path}: {match_id}", file=sys.stderr)
                 return 1
         footage_dir = (
-            db_path.parent / DEFAULT_FOOTAGE_DIR if args.footage_dir is None else args.footage_dir
+            rally_log_workspace(db_path) / DEFAULT_FOOTAGE_DIR
+            if args.footage_dir is None
+            else args.footage_dir
         )
     else:
         footage_dir = DEFAULT_FOOTAGE_DIR if args.footage_dir is None else args.footage_dir
@@ -1412,6 +1422,21 @@ def _run_dev_update(*, run: CommandRunner | None) -> int:
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _run_move_databases(*, run: CommandRunner | None) -> int:
+    try:
+        moved = move_project_databases(Path.cwd())
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        for note in getattr(exc, "__notes__", ()):
+            print(note, file=sys.stderr)
+        return 1
+    for path in moved:
+        print(f"Moved {path.name} to {path}")
+    if not moved:
+        print("No databases in the project root to move.")
     return 0
 
 
