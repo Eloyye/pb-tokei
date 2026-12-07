@@ -879,7 +879,7 @@ export async function retryLayer2Solve(matchId: string): Promise<PlayerTrackingO
   return data;
 }
 
-/** Main View Play Segments and Label Clips with their labels; 409 for a Gold Set Match. */
+/** Play Segments and Label Clips with their labels; 409 for a Gold Set Match. */
 export async function getBallLabels(matchId: string, signal?: AbortSignal): Promise<BallLabels> {
   const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-labels", {
     params: { path: { match_id: matchId } },

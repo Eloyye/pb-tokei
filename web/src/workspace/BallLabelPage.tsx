@@ -15,6 +15,7 @@ import {
   type BallMark,
   type BallProposal,
   type BallProposals,
+  type CameraView,
   type ComputeBackend,
   deleteLabelClip,
   getBallLabels,
@@ -77,7 +78,7 @@ import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
 import { baseSizeToRem } from "../lib/layout";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { createSaveQueue, type SaveQueue, type SaveStatus } from "../lib/saveQueue";
-import { sameSegment } from "../lib/segments";
+import { sameSegment, VIEW_TAGS } from "../lib/segments";
 import { useSettings } from "../lib/settings";
 import { fitRange, type FrameRange, fullView, reconcileView } from "../lib/timeline";
 import { reportSaveStatus } from "../lib/unsavedChanges";
@@ -161,7 +162,7 @@ const PATH_FRAMES = 30;
 const MAX_WATCH_RATE = 0.5;
 const WATCH_HINT = `Watch every frame at ${MAX_WATCH_RATE}× or slower before accepting in bulk`;
 
-const START_HINT = "Mark a Label Clip on a Main View Play Segment: ⇧I at its start, ⇧O at its end";
+const START_HINT = "Mark a Label Clip on a Play Segment: ⇧I at its start, ⇧O at its end";
 const UNTRACKED_HINT =
   "Track the ball on this Play Segment first: Track ball on its bar in the timeline";
 const POLL_MS = 1000;
@@ -173,8 +174,12 @@ interface TestVideo {
   match: string | null;
 }
 
-/** Each saved Label Clip's split, by `clipKey`: it comes from the server, which computes it. */
-type Splits = ReadonlyMap<string, LabelSplit>;
+interface ClipMeta {
+  split: LabelSplit;
+  camera_view: CameraView;
+}
+
+type ClipMetaMap = ReadonlyMap<string, ClipMeta>;
 
 type SegmentCommand = { kind: "track" } | { kind: "fit" };
 
@@ -194,8 +199,8 @@ function proposalsKey(matchId: string, clip: ClipRange | undefined, tracked: boo
   return ["ball-proposals", matchId, clip?.start_frame, clip?.end_frame, tracked];
 }
 
-function splitsOf(clips: LabelClipOut[]): Splits {
-  return new Map(clips.map((c) => [clipKey(c), c.split]));
+function clipMetaOf(clips: LabelClipOut[]): ClipMetaMap {
+  return new Map(clips.map((c) => [clipKey(c), { split: c.split, camera_view: c.camera_view }]));
 }
 
 function testVideoOf(out: BallLabels): TestVideo {
@@ -203,7 +208,11 @@ function testVideoOf(out: BallLabels): TestVideo {
 }
 
 function playSegment(segment: BallLabelSegment): PlaySegment {
-  return { start_frame: segment.start_frame, end_frame: segment.end_frame, camera_view: "main" };
+  return {
+    start_frame: segment.start_frame,
+    end_frame: segment.end_frame,
+    camera_view: segment.camera_view,
+  };
 }
 
 /** An untracked Play Segment's ball tracking state. */
@@ -222,8 +231,8 @@ function untrackedStatus(span: TrackingSpanOut | undefined): string {
 }
 
 /**
- * Ball tracking for this Match's Main View Play Segments, polled while any of it is queued or
- * running, so a finished run shows up without a reload.
+ * Ball tracking for this Match's Play Segments, polled while any of it is queued or running, so a
+ * finished run shows up without a reload.
  */
 function useBallTracking(matchId: string) {
   const queryClient = useQueryClient();
@@ -292,7 +301,7 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
       match={match}
       segments={overview.data.segments}
       initial={fromServer(overview.data)}
-      initialSplits={splitsOf(overview.data.clips)}
+      initialClipMeta={clipMetaOf(overview.data.clips)}
       initialTestVideo={testVideoOf(overview.data)}
     />
   );
@@ -302,12 +311,12 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
  * Saves each Labelling by sending the server what changed since the last one it took. The
  * baseline moves on with each request that lands, so a save cut short resumes where it stopped.
  * Frames go in requests of at most `MAX_CLIP_FRAMES`. Each clip the server returns updates
- * `setSplits`.
+ * `setClipMeta`.
  */
 function useLabelSync(
   matchId: string,
   initial: Labelling,
-  setSplits: (update: (current: Splits) => Splits) => void,
+  setClipMeta: (update: (current: ClipMetaMap) => ClipMetaMap) => void,
 ): [SaveStatus, (next: Labelling) => void] {
   const [status, setStatus] = useState<SaveStatus>({ state: "saved" });
   const initialRef = useRef(initial);
@@ -317,7 +326,9 @@ function useLabelSync(
     const owner = {};
     let saved = initialRef.current;
     const clipSaved = (out: LabelClipOut) =>
-      setSplits((current) => new Map(current).set(clipKey(out), out.split));
+      setClipMeta((current) =>
+        new Map(current).set(clipKey(out), { split: out.split, camera_view: out.camera_view }),
+      );
     const queue = createSaveQueue<Labelling>(
       async (next) => {
         const plan = syncPlan(saved, next);
@@ -328,10 +339,10 @@ function useLabelSync(
         for (const { from_start, clip } of plan.resizeClips) {
           const out = await resizeLabelClip(matchId, from_start, clip);
           const from = saved.clips.find((c) => c.start_frame === from_start);
-          setSplits((current) => {
+          setClipMeta((current) => {
             const moved = new Map(current);
             if (from) moved.delete(clipKey(from));
-            return moved.set(clipKey(out), out.split);
+            return moved.set(clipKey(out), { split: out.split, camera_view: out.camera_view });
           });
           saved = withResize(saved, from_start, clip);
         }
@@ -370,7 +381,7 @@ function useLabelSync(
       if (queue.status().state !== "saved") reportSaveStatus(owner, { state: "saving" });
       void queue.settled().then(() => reportSaveStatus(owner, null));
     };
-  }, [matchId, setSplits]);
+  }, [matchId, setClipMeta]);
   return [status, (next) => queueRef.current?.push(next)];
 }
 
@@ -378,13 +389,13 @@ function BallLabeller({
   match,
   segments,
   initial,
-  initialSplits,
+  initialClipMeta,
   initialTestVideo,
 }: {
   match: MatchDetail;
   segments: BallLabelSegment[];
   initial: Labelling;
-  initialSplits: Splits;
+  initialClipMeta: ClipMetaMap;
   initialTestVideo: TestVideo;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -396,12 +407,12 @@ function BallLabeller({
   const [state, controls] = usePlayer(videoRef, match.video_frames, watchFrame);
   const { frame, speed, totalFrames, playing } = state;
   const [history, setHistory] = useState<History<Labelling>>(() => startHistory(initial));
-  const [splits, setSplits] = useState<Splits>(initialSplits);
+  const [clipMeta, setClipMeta] = useState<ClipMetaMap>(initialClipMeta);
   const [testVideo, setTestVideo] = useState<TestVideo>(initialTestVideo);
   const [testBusy, setTestBusy] = useState(false);
   /** While `H` is held the Monitor shows the bare picture, so markers don't hide the ball. */
   const markersHidden = useHeldKey("h");
-  const [saveStatus, save] = useLabelSync(match.id, initial, setSplits);
+  const [saveStatus, save] = useLabelSync(match.id, initial, setClipMeta);
   /** On the test video the model is never shown, and no Play Segment needs ball tracking. */
   const isTest = testVideo.state === "this";
   const [pendingStart, setPendingStart] = useState<number | null>(null);
@@ -433,7 +444,7 @@ function BallLabeller({
     setPreviousPosition(position);
     if (nextView !== view) setView(nextView);
   }
-  const watchedSplit = splitWatch && splits.get(clipKey(splitWatch.range));
+  const watchedSplit = splitWatch && clipMeta.get(clipKey(splitWatch.range))?.split;
   if (splitWatch && watchedSplit) {
     setSplitWatch(null);
     if (watchedSplit !== splitWatch.was) {
@@ -588,7 +599,7 @@ function BallLabeller({
       (out) => {
         setTestVideo(testVideoOf(out));
         if (test) setWatchPasses(new Map());
-        setSplits(splitsOf(out.clips));
+        setClipMeta(clipMetaOf(out.clips));
         setTestBusy(false);
         setMessage(
           test
@@ -604,17 +615,17 @@ function BallLabeller({
   };
 
   const markStart = () => {
-    if (!segment) return setMessage("The playhead is not on a Main View Play Segment");
+    if (!segment) return setMessage("The playhead is not on a Play Segment");
     if (!labellable(segment)) return setMessage(UNTRACKED_HINT);
     setPendingStart(frame);
     setMessage(`Label Clip starts at frame ${frame}: ⇧O at its end`);
   };
-  /** The labellable Main View Play Segment holding `range`, or why there is none. */
+  /** The labellable Play Segment holding `range`, or why there is none. */
   const segmentFor = (range: ClipRange): BallLabelSegment | string => {
     const inside = segments.find(
       (s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame,
     );
-    if (!inside) return "A Label Clip must lie inside one Main View Play Segment";
+    if (!inside) return "A Label Clip must lie inside one Play Segment";
     return labellable(inside) ? inside : UNTRACKED_HINT;
   };
 
@@ -662,7 +673,7 @@ function BallLabeller({
       const kept = new Set([...seen].filter((f) => inRange(range, f)));
       return kept.size > 0 ? next.set(clipKey(range), kept) : next;
     });
-    const was = splits.get(clipKey(from));
+    const was = clipMeta.get(clipKey(from))?.split;
     if (was) setSplitWatch({ range, was });
     setMessage(
       `Resized Label Clip ${rangeText(from)} to ${rangeText(range)}${lost > 0 ? `, deleting ${labelsText(lost)}` : ""}`,
@@ -685,7 +696,7 @@ function BallLabeller({
 
   const fitView = () => {
     const target = clip ?? segment;
-    if (!target) return setMessage("The playhead is not on a Main View Play Segment");
+    if (!target) return setMessage("The playhead is not on a Play Segment");
     setView(fitRange(target.start_frame, target.end_frame, totalFrames));
   };
 
@@ -707,6 +718,7 @@ function BallLabeller({
     return {
       start_frame: s.start_frame,
       end_frame: s.end_frame,
+      camera_view: s.camera_view,
       tracked,
       status: tracked ? "Ball tracked" : untrackedStatus(span),
       error: span?.error ?? null,
@@ -719,7 +731,7 @@ function BallLabeller({
     end_frame: c.end_frame,
     done: labelledCount(labelling, c),
     total: clipFrames(c),
-    split: splits.get(clipKey(c)),
+    split: clipMeta.get(clipKey(c))?.split,
     entry: nextUnlabelled(labelling, c, c.start_frame - 1) ?? c.start_frame,
   }));
   // Suspect Frames come from the playhead clip's review, and from other clips whose proposals are
@@ -885,7 +897,7 @@ function BallLabeller({
           gotoOpen={gotoOpen}
           onCloseGoto={() => setGotoOpen(false)}
           focused={false}
-          cameraView={segment ? "main" : null}
+          cameraView={segment ? segment.camera_view : null}
           overlay={
             rect && (
               <BallOverlay
@@ -957,7 +969,13 @@ function BallLabeller({
                   {labelling.clips.map((c) => {
                     const done = labelledCount(labelling, c);
                     const total = clipFrames(c);
-                    const split = splits.get(clipKey(c));
+                    const meta = clipMeta.get(clipKey(c));
+                    const split = meta?.split;
+                    const cameraView =
+                      meta?.camera_view ??
+                      segments.find(
+                        (s) => s.start_frame <= c.start_frame && c.end_frame <= s.end_frame,
+                      )?.camera_view;
                     return (
                       <li key={c.start_frame} className={c === clip ? "current" : undefined}>
                         <button
@@ -971,6 +989,7 @@ function BallLabeller({
                           <span className="mono">
                             {done}/{total}
                           </span>
+                          {cameraView && <span className="ball-view">{VIEW_TAGS[cameraView]}</span>}
                           {done === total && <span className="ball-finished">✓ finished</span>}
                           {split && <span className="ball-split">{split}</span>}
                           {c.tags.length > 0 && (

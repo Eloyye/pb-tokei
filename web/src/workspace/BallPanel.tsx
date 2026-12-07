@@ -17,8 +17,8 @@ import {
 } from "./TrackingSpanList";
 
 /**
- * Calibrate's Ball tab: ball tracking for the Main View Play Segments the operator ticks, or all
- * untracked ones.
+ * Calibrate's Ball tab: ball tracking for the Play Segments the operator ticks, or all untracked
+ * ones.
  */
 export function BallPanel({
   matchId,
@@ -93,10 +93,9 @@ export function BallPanel({
           Track all untracked{onBackend}
         </button>
       </div>
-      <p className="fit-summary">Sideline View Play Segments are not ball-tracked.</p>
-      {tracking && spans.length === 0 && <p className="empty">No Main View Play Segments</p>}
+      {tracking && spans.length === 0 && <p className="empty">No Play Segments</p>}
       <TrackingSpanList
-        label="Main View Play Segments"
+        label="Play Segments"
         matchId={matchId}
         spans={spans}
         queue={tracking?.queue ?? []}

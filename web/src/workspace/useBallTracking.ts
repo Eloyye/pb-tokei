@@ -9,7 +9,7 @@ import {
   type TrackingSpanOut,
 } from "../api/client";
 import type { SaveStatus } from "../lib/saveQueue";
-import { sameSegment, segmentAt } from "../lib/segments";
+import { sameSegment, segmentAt, segmentKey } from "../lib/segments";
 
 /** Frames behind the playhead drawn in the Monitor's ball trail (~0.5 s at 60 fps). */
 export const BALL_TRAIL_FRAMES = 30;
@@ -36,8 +36,8 @@ export interface BallTrackingState {
 const EMPTY_TRAIL: readonly BallTrackingFrameOut[] = [];
 
 /**
- * Fetches and caches windowed Layer 2 ball points for tracked Main View Play Segments, returning
- * the playhead's point and its trailing ~0.5 s path.
+ * Fetches and caches windowed Layer 2 ball points for tracked Play Segments, returning the
+ * playhead's point and its trailing ~0.5 s path.
  */
 export function useBallTracking(
   matchId: string,
@@ -61,17 +61,16 @@ export function useBallTracking(
   }, []);
 
   const activeSegment = segments ? segmentAt(segments, frame) : undefined;
-  const activeMainSegment = activeSegment?.camera_view === "main" ? activeSegment : undefined;
   const activeBallTracked =
-    activeMainSegment !== undefined &&
-    Boolean(ballSpans?.some((span) => span.tracked && sameSegment(span, activeMainSegment)));
+    activeSegment !== undefined &&
+    Boolean(ballSpans?.some((span) => span.tracked && sameSegment(span, activeSegment)));
 
   const trackedBallKey = useMemo(() => {
     if (!ballSpans) return "";
     return ballSpans
       .filter((span) => span.tracked)
       .toSorted((a, b) => a.start_frame - b.start_frame || a.end_frame - b.end_frame)
-      .map((span) => `${span.start_frame}-${span.end_frame}`)
+      .map(segmentKey)
       .join(",");
   }, [ballSpans]);
 
@@ -97,16 +96,16 @@ export function useBallTracking(
 
   let windowStart: number | null = null;
   let windowEnd: number | null = null;
-  if (activeMainSegment && activeBallTracked && scope !== null) {
-    const len = activeMainSegment.end_frame - activeMainSegment.start_frame + 1;
+  if (activeSegment && activeBallTracked && scope !== null) {
+    const len = activeSegment.end_frame - activeSegment.start_frame + 1;
     if (len <= BALL_WINDOW_SIZE) {
-      windowStart = activeMainSegment.start_frame;
-      windowEnd = activeMainSegment.end_frame;
+      windowStart = activeSegment.start_frame;
+      windowEnd = activeSegment.end_frame;
     } else {
-      const chunk = Math.floor((frame - activeMainSegment.start_frame) / BALL_WINDOW_SIZE);
-      const chunkStart = activeMainSegment.start_frame + chunk * BALL_WINDOW_SIZE;
-      windowStart = Math.max(activeMainSegment.start_frame, chunkStart - BALL_TRAIL_FRAMES);
-      windowEnd = Math.min(activeMainSegment.end_frame, chunkStart + BALL_WINDOW_SIZE - 1);
+      const chunk = Math.floor((frame - activeSegment.start_frame) / BALL_WINDOW_SIZE);
+      const chunkStart = activeSegment.start_frame + chunk * BALL_WINDOW_SIZE;
+      windowStart = Math.max(activeSegment.start_frame, chunkStart - BALL_TRAIL_FRAMES);
+      windowEnd = Math.min(activeSegment.end_frame, chunkStart + BALL_WINDOW_SIZE - 1);
     }
   }
   const windowKey =
@@ -177,7 +176,7 @@ export function useBallTracking(
   const loadedWindow = windowKey ? windows.get(windowKey) : undefined;
   if (
     !enabled ||
-    activeMainSegment === undefined ||
+    activeSegment === undefined ||
     loadedWindow === undefined ||
     frame < loadedWindow.startFrame ||
     frame > loadedWindow.endFrame
@@ -186,7 +185,7 @@ export function useBallTracking(
   }
 
   const currentPoint = loadedWindow.byFrame.get(frame) ?? null;
-  const trailStart = Math.max(activeMainSegment.start_frame, frame - BALL_TRAIL_FRAMES);
+  const trailStart = Math.max(activeSegment.start_frame, frame - BALL_TRAIL_FRAMES);
   const trail: BallTrackingFrameOut[] = [];
   for (let f = trailStart; f <= frame; f++) {
     const point = loadedWindow.byFrame.get(f);

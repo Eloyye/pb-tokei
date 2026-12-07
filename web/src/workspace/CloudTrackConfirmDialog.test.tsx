@@ -15,6 +15,11 @@ vi.mock("../api/client", async (importOriginal) => {
 import { estimateCloudPlayerTracking } from "../api/client";
 
 const SEGMENT: PlaySegment = { start_frame: 120, end_frame: 959, camera_view: "main" };
+const SIDELINE_SEGMENT: PlaySegment = {
+  start_frame: 1000,
+  end_frame: 1500,
+  camera_view: "sideline",
+};
 
 const ALLOWED_ESTIMATE: CloudBatchEstimate = {
   task_kind: "player_layer1",
@@ -127,7 +132,7 @@ describe("CloudTrackConfirmDialog", () => {
     renderDialog({ taskKind: "ball", segments: null, priorityFrame: 7 });
 
     expect(await screen.findByRole("dialog", { name: "Track ball on cloud" })).toBeTruthy();
-    expect(screen.getByText("Ball on all untracked Main View Play Segments")).toBeTruthy();
+    expect(screen.getByText("Ball on all untracked Play Segments")).toBeTruthy();
     expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
       "match-1",
       { task_kind: "ball", segments: null, priority_frame: 7 },
@@ -195,19 +200,55 @@ describe("CloudTrackConfirmDialog", () => {
     expect(screen.getByText("1 Play Segment · 140 sampled frames")).toBeTruthy();
   });
 
-  it("estimates a selection of ball Play Segments as one batch", async () => {
-    vi.mocked(estimateCloudPlayerTracking).mockResolvedValueOnce(ALLOWED_ESTIMATE);
-    const later = { start_frame: 2000, end_frame: 2400, camera_view: "main" as const };
-    renderDialog({ taskKind: "ball", segments: [SEGMENT, later], priorityFrame: 2100 });
+  it("estimates a single Sideline View ball Play Segment", async () => {
+    vi.mocked(estimateCloudPlayerTracking).mockResolvedValueOnce({
+      ...ALLOWED_ESTIMATE,
+      task_kind: "ball",
+      segment_count: 1,
+      skipped_segments: 0,
+      frames: 501,
+    });
+    renderDialog({ taskKind: "ball", segments: [SIDELINE_SEGMENT], priorityFrame: null });
 
     expect(await screen.findByRole("dialog", { name: "Track ball on cloud" })).toBeTruthy();
-    expect(screen.getByText("Ball on 2 selected Main View Play Segments")).toBeTruthy();
+    expect(screen.getByText("Ball on Sideline View · 1000–1500")).toBeTruthy();
+    expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
+      "match-1",
+      { task_kind: "ball", segments: [SIDELINE_SEGMENT], priority_frame: null },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("estimates a selection of ball Play Segments as one batch", async () => {
+    vi.mocked(estimateCloudPlayerTracking).mockResolvedValueOnce(ALLOWED_ESTIMATE);
+    renderDialog({ taskKind: "ball", segments: [SEGMENT, SIDELINE_SEGMENT], priorityFrame: 1200 });
+
+    expect(await screen.findByRole("dialog", { name: "Track ball on cloud" })).toBeTruthy();
+    expect(screen.getByText("Ball on 2 selected Play Segments")).toBeTruthy();
     expect(estimateCloudPlayerTracking).toHaveBeenCalledOnce();
     expect(estimateCloudPlayerTracking).toHaveBeenCalledWith(
       "match-1",
-      { task_kind: "ball", segments: [SEGMENT, later], priority_frame: 2100 },
+      { task_kind: "ball", segments: [SEGMENT, SIDELINE_SEGMENT], priority_frame: 1200 },
       expect.any(AbortSignal),
     );
+  });
+
+  it("shows the empty ball message when no untracked Play Segments are ready", async () => {
+    vi.mocked(estimateCloudPlayerTracking).mockResolvedValueOnce({
+      ...ALLOWED_ESTIMATE,
+      task_kind: "ball",
+      segment_count: 0,
+      skipped_segments: 0,
+      frames: 0,
+      estimated_cost_usd: 0,
+      estimated_wall_seconds: 0,
+    });
+    renderDialog({ taskKind: "ball", segments: null, priorityFrame: 0 });
+
+    expect(
+      await screen.findByText("No untracked Play Segments are ready to run on cloud."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Track on cloud" })).toBeNull();
   });
 
   it("handles zero runnable Play Segments and estimate fetch failures without a submit button", async () => {

@@ -271,7 +271,8 @@ export interface paths {
     };
     /**
      * Get Ball Labels
-     * @description The Main View Play Segments and Label Clips with their labels. 409 in the Gold Set.
+     * @description The Main View and Sideline View Play Segments and Label Clips with their labels. 409 in
+     *     the Gold Set.
      */
     get: operations["getBallLabels"];
     put?: never;
@@ -293,7 +294,8 @@ export interface paths {
     put?: never;
     /**
      * Add Label Clip
-     * @description Adds a Label Clip inside one Main View Play Segment. 409 if it overlaps another.
+     * @description Adds a Label Clip inside one Main View or Sideline View Play Segment. 409 if it overlaps
+     *     another.
      */
     post: operations["addLabelClip"];
     delete?: never;
@@ -376,7 +378,8 @@ export interface paths {
     };
     /**
      * Get Ball Proposals
-     * @description The ball model's cached point on each frame, inside one Main View Play Segment.
+     * @description The ball model's cached point on each frame, inside one Main View or Sideline View Play
+     *     Segment.
      */
     get: operations["getBallProposals"];
     put?: never;
@@ -418,7 +421,8 @@ export interface paths {
     };
     /**
      * Get Ball Tracking Frames
-     * @description Windowed Layer 2 ball tracks and court projections on Main View Play Segments.
+     * @description Windowed Layer 2 ball tracks and court projections on Main View and Sideline View Play
+     *     Segments.
      */
     get: operations["getBallTrackingFrames"];
     put?: never;
@@ -1252,7 +1256,7 @@ export interface components {
     };
     /**
      * BallLabelSegmentOut
-     * @description A Main View Play Segment, which Label Clips lie in.
+     * @description A Main View or Sideline View Play Segment, which Label Clips lie in.
      */
     BallLabelSegmentOut: {
       /**
@@ -1260,6 +1264,7 @@ export interface components {
        * @description Whether its ball points are cached as proposals.
        */
       ball_tracked: boolean;
+      camera_view: components["schemas"]["CameraView"];
       /** End Frame */
       end_frame: number;
       /** Start Frame */
@@ -1620,7 +1625,7 @@ export interface components {
        */
       segments?: components["schemas"]["TrackingSegment"][] | null;
       /**
-       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View Play Segment.
+       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View and Sideline View Play Segment.
        * @default player_layer1
        */
       task_kind: components["schemas"]["TaskKind"];
@@ -2135,6 +2140,7 @@ export interface components {
     };
     /** LabelClipOut */
     LabelClipOut: {
+      camera_view: components["schemas"]["CameraView"];
       /** End Frame */
       end_frame: number;
       /**
@@ -2828,7 +2834,7 @@ export interface components {
     PlayerTrackingOut: {
       /**
        * Ball Spans
-       * @description Ball tracking status for each Main View Play Segment, in timeline order.
+       * @description Ball tracking status for each Main View and Sideline View Play Segment, in timeline order.
        */
       ball_spans: components["schemas"]["TrackingSpanOut"][];
       device: components["schemas"]["DeviceKind"] | null;
@@ -3516,7 +3522,7 @@ export interface components {
        */
       segments?: components["schemas"]["TrackingSegment"][] | null;
       /**
-       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View Play Segment.
+       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View and Sideline View Play Segment.
        * @default player_layer1
        */
       task_kind: components["schemas"]["TaskKind"];

@@ -28,12 +28,12 @@ type SubmitState = { kind: "idle" } | { kind: "submitting" } | { kind: "error"; 
 
 const ALL_UNTRACKED = {
   player_layer1: "All untracked mapped Play Segments",
-  ball: "Ball on all untracked Main View Play Segments",
+  ball: "Ball on all untracked Play Segments",
 } satisfies Record<TaskKind, string>;
 
 const NONE_READY = {
   player_layer1: "No untracked mapped Play Segments are ready to run on cloud.",
-  ball: "No untracked Main View Play Segments are ready to run on cloud.",
+  ball: "No untracked Play Segments are ready to run on cloud.",
 } satisfies Record<TaskKind, string>;
 
 const TITLES = {
@@ -60,7 +60,7 @@ function targetDescription({ taskKind, segments }: CloudTrackTarget): string {
   const what =
     segments.length === 1 && only
       ? `${VIEW_LABELS[only.camera_view]} · ${only.start_frame}–${only.end_frame}`
-      : `${segments.length} selected ${taskKind === "ball" ? "Main View " : ""}Play Segments`;
+      : `${segments.length} selected Play Segments`;
   return taskKind === "ball" ? `Ball on ${what}` : what;
 }
 

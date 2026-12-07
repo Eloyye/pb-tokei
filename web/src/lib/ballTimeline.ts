@@ -15,9 +15,8 @@ import type { SnapTarget } from "./timeline";
 export type ClipEdge = "start" | "end";
 
 /**
- * The frames a Label Clip may take around `frame`: its Main View Play Segment between the clips
- * either side, ignoring the clip starting at `exceptStart`. Null outside every segment, or on a
- * clip.
+ * The frames a Label Clip may take around `frame`: its Play Segment between the clips either side,
+ * ignoring the clip starting at `exceptStart`. Null outside every segment, or on a clip.
  */
 export function roomAround(
   segments: readonly ClipRange[],

@@ -79,9 +79,9 @@ function renderPanel(ballSpans: TrackingSpanOut[]) {
   return { onTrack, rerender: (status: PlayerTrackingOut | null) => rerender(panel(status)) };
 }
 
-const checkbox = (start: number) =>
+const checkbox = (start: number, view: "Main View" | "Sideline View" = "Main View") =>
   screen.queryByRole<HTMLInputElement>("checkbox", {
-    name: `Select Main View · ${start}–${start + 9}`,
+    name: `Select ${view} · ${start}–${start + 9}`,
   });
 
 const trackSelected = (count: number) =>
@@ -156,4 +156,35 @@ it("drops a ticked row from the selection once it leaves the selectable rows", (
   expect(checkbox(0)!.checked).toBe(false);
   expect(checkbox(10)!.checked).toBe(true);
   expect(trackSelected(1)).toBeTruthy();
+});
+
+it("selects and submits Main View and Sideline View spans with their Camera Views", () => {
+  const { onTrack } = renderPanel([
+    ballSpan(0, "pending"),
+    ballSpan(10, "pending", { camera_view: "sideline" }),
+    ballSpan(20, "done", { camera_view: "sideline" }),
+  ]);
+
+  expect(screen.getByText("1/3 tracked")).toBeTruthy();
+  expect(screen.queryByText(/Sideline View Play Segments are not ball-tracked/i)).toBeNull();
+  expect(checkbox(20, "Sideline View")).toBeNull();
+
+  fireEvent.click(checkbox(10, "Sideline View")!);
+  fireEvent.click(checkbox(0, "Main View")!);
+  fireEvent.click(trackSelected(2));
+
+  expect(onTrack).toHaveBeenCalledOnce();
+  expect(onTrack.mock.calls[0]?.slice(0, 2)).toEqual([
+    [
+      { start_frame: 0, end_frame: 9, camera_view: "main" },
+      { start_frame: 10, end_frame: 19, camera_view: "sideline" },
+    ],
+    "local",
+  ]);
+});
+
+it("shows an empty Play Segments message when there are no spans", () => {
+  renderPanel([]);
+  expect(screen.getByText("No Play Segments")).toBeTruthy();
+  expect(screen.queryByText(/Sideline View Play Segments are not ball-tracked/i)).toBeNull();
 });

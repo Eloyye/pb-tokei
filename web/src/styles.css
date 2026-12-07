@@ -3638,6 +3638,10 @@ fieldset.transport-group {
   background: var(--seg-main);
 }
 
+.ball-seg.tracked.sideline {
+  background: var(--seg-side);
+}
+
 .ball-seg.untracked {
   background: repeating-linear-gradient(
     -45deg,
@@ -3916,9 +3920,14 @@ fieldset.transport-group {
   color: var(--warn);
 }
 
+.ball-view,
 .ball-split,
 .ball-tags {
   color: var(--dim);
+}
+
+.ball-view {
+  font-family: var(--mono);
 }
 
 .ball-tags {
