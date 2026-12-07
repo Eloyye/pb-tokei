@@ -120,6 +120,8 @@ export const FRAME_STATES = [
   "filled",
   "occluded",
   "absent",
+  "accept_ball",
+  "accept_absent",
   "unlabelled",
   "suspect",
 ] as const;
@@ -148,21 +150,29 @@ const BY_SOURCE: Record<FrameLabel["source"], FrameState> = {
 
 /**
  * Each frame of `clip` as an index into `FRAME_STATES`. An unlabelled frame is `suspect` when its
- * index in the clip is in `suspects`.
+ * index in the clip is in `suspects`, and `accept_ball` or `accept_absent` when `accepting` (the
+ * Accept preview) holds the label bulk accept would give it.
  */
 export function frameStates(
   labelling: Labelling,
   clip: ClipRange,
   suspects?: ReadonlySet<number>,
+  accepting?: ReadonlyMap<number, FrameLabel>,
 ): Uint8Array {
   const states = new Uint8Array(clipFrames(clip));
   for (let index = 0; index < states.length; index++) {
-    const label = labelling.labels.get(clip.start_frame + index);
+    const frame = clip.start_frame + index;
+    const label = labelling.labels.get(frame);
+    const accepted = accepting?.get(frame);
     const state: FrameState = label
       ? (BY_BALL[label.state] ?? BY_SOURCE[label.source])
       : suspects?.has(index)
         ? "suspect"
-        : "unlabelled";
+        : accepted
+          ? accepted.state === "absent"
+            ? "accept_absent"
+            : "accept_ball"
+          : "unlabelled";
     states[index] = STATE_INDEX[state];
   }
   return states;

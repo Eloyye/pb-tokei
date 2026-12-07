@@ -420,6 +420,7 @@ it("saves the clamped Rallies width and the active Court slot's orientation", ()
       computeBackend: "local",
       audio: { volume: 1, muted: false },
       showBallOverlay: true,
+      showAcceptPreview: false,
     });
     initial.unmount();
 

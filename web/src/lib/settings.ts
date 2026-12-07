@@ -69,6 +69,8 @@ export interface Settings {
   readonly computeBackend: ComputeBackend;
   readonly audio: AudioSettings;
   readonly showBallOverlay: boolean;
+  /** Label ball draws the labels bulk accept would write in place of the model's proposals. */
+  readonly showAcceptPreview: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -83,6 +85,7 @@ export const DEFAULT_SETTINGS: Settings = {
   computeBackend: "local",
   audio: DEFAULT_AUDIO,
   showBallOverlay: true,
+  showAcceptPreview: false,
 };
 
 function parseJson(stored: string | null): unknown {
@@ -191,6 +194,10 @@ function parseSettings(stored: string | null): Settings {
       typeof record.showBallOverlay === "boolean"
         ? record.showBallOverlay
         : DEFAULT_SETTINGS.showBallOverlay,
+    showAcceptPreview:
+      typeof record.showAcceptPreview === "boolean"
+        ? record.showAcceptPreview
+        : DEFAULT_SETTINGS.showAcceptPreview,
   };
 }
 
@@ -425,6 +432,14 @@ export function toggleBallOverlay(): void {
     ...settings,
     showBallOverlay: !settings.showBallOverlay,
   }));
+}
+
+export function setShowAcceptPreview(showAcceptPreview: boolean): void {
+  updateSettings((settings) =>
+    settings.showAcceptPreview === showAcceptPreview
+      ? settings
+      : { ...settings, showAcceptPreview },
+  );
 }
 
 export function resetLayout(): void {

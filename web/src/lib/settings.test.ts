@@ -35,6 +35,7 @@ describe("Settings parsing", () => {
         computeBackend: "local",
         audio: { volume: 1, muted: false },
         showBallOverlay: true,
+        showAcceptPreview: false,
         collapsedCalibrateSections: [],
       });
     },
@@ -66,6 +67,7 @@ describe("Settings parsing", () => {
       computeBackend: "cloud",
       audio: { volume: 1, muted: false },
       showBallOverlay: true,
+      showAcceptPreview: false,
       collapsedCalibrateSections: ["anchors", "ball-tracking"],
     });
   });
@@ -256,6 +258,22 @@ describe("Settings parsing", () => {
     expect(result.current.audio).toEqual({ volume: 0.25, muted: true });
   });
 
+  it("parses and persists showAcceptPreview, off unless stored as true", async () => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, showAcceptPreview: true }));
+    const initial = await import("./settings");
+    expect(renderHook(initial.useSettings).result.current.showAcceptPreview).toBe(true);
+
+    vi.resetModules();
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, showAcceptPreview: "true" }));
+    const { setShowAcceptPreview, useSettings } = await import("./settings");
+    const { result } = renderHook(useSettings);
+    expect(result.current.showAcceptPreview).toBe(false);
+
+    act(() => setShowAcceptPreview(true));
+    expect(result.current.showAcceptPreview).toBe(true);
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").showAcceptPreview).toBe(true);
+  });
+
   it("parses, toggles, persists, and syncs showBallOverlay", async () => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({ version: 1, showBallOverlay: false }));
     const initial = await import("./settings");
@@ -327,6 +345,7 @@ describe("Layout migration", () => {
       computeBackend: "local",
       audio: { volume: 1, muted: false },
       showBallOverlay: true,
+      showAcceptPreview: false,
     };
 
     expect(result.current).toEqual(migrated);

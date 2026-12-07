@@ -344,16 +344,34 @@ export function advance(clip: ClipRange, frame: number): number {
   return Math.min(frame + 1, clip.end_frame);
 }
 
-export function bulkAccept(
+/** What bulk accept would do to a clip. */
+export interface AcceptPreview {
+  /** The labels it would add, by frame. */
+  labels: ReadonlyMap<number, FrameLabel>;
+  /** Unlabelled Suspect Frames it would leave for labelling by hand. */
+  left: number;
+}
+
+/**
+ * What bulk accept would do to `clip`: each unlabelled frame outside the suspect set takes its
+ * proposal as a visible point, or absent where the model found nothing, and each unlabelled
+ * Suspect Frame is left. Adds nothing when the review doesn't cover the clip.
+ */
+export function acceptPreview(
   labelling: Labelling,
   clip: ClipRange,
   { proposals, suspectIndices }: ProposalReview,
-): Labelling {
-  if (proposals.length !== clipFrames(clip)) return labelling;
-  const labels = new Map(labelling.labels);
+): AcceptPreview {
+  const labels = new Map<number, FrameLabel>();
+  let left = 0;
+  if (proposals.length !== clipFrames(clip)) return { labels, left };
   for (const [index, proposal] of proposals.entries()) {
     const frame = clip.start_frame + index;
-    if (suspectIndices.has(index) || labels.has(frame)) continue;
+    if (labelling.labels.has(frame)) continue;
+    if (suspectIndices.has(index)) {
+      left++;
+      continue;
+    }
     labels.set(frame, {
       state: proposal ? "visible" : "absent",
       point: proposal?.point ?? null,
@@ -361,7 +379,17 @@ export function bulkAccept(
       mark: null,
     });
   }
-  return labels.size > labelling.labels.size ? { ...labelling, labels } : labelling;
+  return { labels, left };
+}
+
+export function bulkAccept(
+  labelling: Labelling,
+  clip: ClipRange,
+  review: ProposalReview,
+): Labelling {
+  const { labels } = acceptPreview(labelling, clip, review);
+  if (labels.size === 0) return labelling;
+  return { ...labelling, labels: new Map([...labelling.labels, ...labels]) };
 }
 
 /** The next unlabelled frame after `frame`, with Suspect Frames first. Wraps within the clip. */
