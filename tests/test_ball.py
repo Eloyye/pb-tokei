@@ -1587,3 +1587,44 @@ def test_layer2_sideline_projects_with_calibration_and_lens_and_solves_without_o
     assert key_side_none != key_main_none
     assert ball_layer2_cache_key(play_seg, l1_key, (main_cal,), None) == key_side_none
     assert ball_layer2_cache_key(play_seg, l1_key, (sideline_cal,), None) != key_side_none
+
+
+def test_cache_load_or_solve_forwards_camera_view_and_tracked_segments_filters_and_sorts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "e" * 64
+    cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    fast_raw = _moving_segment(0, 6, x0=0.10, dx=0.10, y0=0.50)
+    side_seg = PlaySegment(0, 5, CameraView.SIDELINE)
+    main_seg = PlaySegment(0, 5, CameraView.MAIN)
+    cache.put(sha, side_seg, encode_payload(cache.request(sha, side_seg), fast_raw))
+
+    wider_side: BallSolverParams = replace(
+        SOLVER_PARAMS[CameraView.SIDELINE],
+        max_step_per_frame=0.12,
+        max_gap_jump=0.42,
+    )
+    monkeypatch.setattr(
+        ball_tracking,
+        "SOLVER_PARAMS",
+        {CameraView.MAIN: SOLVER_PARAMS[CameraView.MAIN], CameraView.SIDELINE: wider_side},
+    )
+
+    solved_side = cache.load_or_solve_segment(sha, side_seg, (), None)
+    solved_main = cache.load_or_solve_segment(sha, main_seg, (), None)
+    assert solved_side is not None and solved_main is not None
+    assert all((p := solved_side.point_at(f)) is not None and p.track_id == 1 for f in range(6))
+    assert all(p is None for p in solved_main.points)
+
+    side_uncached = PlaySegment(80, 85, CameraView.SIDELINE)
+    main_cached = PlaySegment(50, 55, CameraView.MAIN)
+    side_cached = PlaySegment(10, 15, CameraView.SIDELINE)
+    for seg in (main_cached, side_cached):
+        raw = _moving_segment(seg.start_frame, 6, x0=0.20, dx=0.04, y0=0.50)
+        cache.put(sha, seg, encode_payload(cache.request(sha, seg), raw))
+
+    ordered = [side_uncached, main_cached, side_cached]
+    assert cache.tracked_segments(sha, ordered) == [side_cached, main_cached]
+    assert cache.tracked_main_segments(sha, ordered) == [main_cached]
+    assert cache.tracked_segments(None, ordered) == []
+    assert cache.tracked_main_segments(None, ordered) == []

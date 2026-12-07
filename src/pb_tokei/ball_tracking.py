@@ -17,7 +17,7 @@ import re
 import zipfile
 import zlib
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -97,26 +97,21 @@ class BallSolverParams:
     static_min_detections: int
 
 
+_DEFAULT_SOLVER_PARAMS = BallSolverParams(
+    max_step_per_frame=MAX_STEP_PER_FRAME,
+    max_gap_frames=MAX_GAP_FRAMES,
+    max_gap_jump=MAX_GAP_JUMP,
+    min_track_detections=MIN_TRACK_DETECTIONS,
+    static_max_diameter=STATIC_MAX_DIAMETER,
+    static_min_span_frames=STATIC_MIN_SPAN_FRAMES,
+    static_min_detections=STATIC_MIN_DETECTIONS,
+)
+
 SOLVER_PARAMS: Mapping[CameraView, BallSolverParams] = MappingProxyType(
     {
-        CameraView.MAIN: BallSolverParams(
-            max_step_per_frame=MAX_STEP_PER_FRAME,
-            max_gap_frames=MAX_GAP_FRAMES,
-            max_gap_jump=MAX_GAP_JUMP,
-            min_track_detections=MIN_TRACK_DETECTIONS,
-            static_max_diameter=STATIC_MAX_DIAMETER,
-            static_min_span_frames=STATIC_MIN_SPAN_FRAMES,
-            static_min_detections=STATIC_MIN_DETECTIONS,
-        ),
-        CameraView.SIDELINE: BallSolverParams(
-            max_step_per_frame=MAX_STEP_PER_FRAME,
-            max_gap_frames=MAX_GAP_FRAMES,
-            max_gap_jump=MAX_GAP_JUMP,
-            min_track_detections=MIN_TRACK_DETECTIONS,
-            static_max_diameter=STATIC_MAX_DIAMETER,
-            static_min_span_frames=STATIC_MIN_SPAN_FRAMES,
-            static_min_detections=STATIC_MIN_DETECTIONS,
-        ),
+        CameraView.MAIN: _DEFAULT_SOLVER_PARAMS,
+        # Sideline reuses Main thresholds per #255 model check; widening bridged decoy jumps.
+        CameraView.SIDELINE: _DEFAULT_SOLVER_PARAMS,
     }
 )
 """Layer 2 solver parameters per supported Camera View."""
@@ -857,35 +852,26 @@ class BallTrackingCache:
         return self._path(video_sha256, segment).is_file()
 
     def tracked_segments(
-        self, video_sha256: str | None, segments: Sequence[PlaySegment]
+        self,
+        video_sha256: str | None,
+        segments: Sequence[PlaySegment],
+        *,
+        views: Collection[CameraView] = BALL_TRACKABLE_VIEWS,
     ) -> list[PlaySegment]:
-        """Play Segments in `BALL_TRACKABLE_VIEWS` with cached Layer 1 ball points, sorted by
-        `start_frame`."""
+        """Play Segments in `views` with cached Layer 1 ball points, sorted by `start_frame`."""
         if video_sha256 is None:
             return []
         return sorted(
-            (
-                seg
-                for seg in segments
-                if seg.camera_view in BALL_TRACKABLE_VIEWS and self.has(video_sha256, seg)
-            ),
+            (seg for seg in segments if seg.camera_view in views and self.has(video_sha256, seg)),
             key=lambda seg: seg.start_frame,
         )
 
     def tracked_main_segments(
         self, video_sha256: str | None, segments: Sequence[PlaySegment]
     ) -> list[PlaySegment]:
-        """Main View Play Segments with cached Layer 1 ball points, sorted by `start_frame`."""
-        if video_sha256 is None:
-            return []
-        return sorted(
-            (
-                seg
-                for seg in segments
-                if seg.camera_view is CameraView.MAIN and self.has(video_sha256, seg)
-            ),
-            key=lambda seg: seg.start_frame,
-        )
+        """Main View Play Segments with cached Layer 1 ball points; ball events stay Main View
+        only until #306."""
+        return self.tracked_segments(video_sha256, segments, views=(CameraView.MAIN,))
 
     def get(self, video_sha256: str, segment: PlaySegment) -> SegmentBall | None:
         """The cached ball points for `segment`, or None if missing or invalid."""
