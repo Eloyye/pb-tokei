@@ -1,6 +1,6 @@
 # A Calibration anchors a moving camera; Tracking follows the camera from it
 
-_Extended by [ADR 0010](0010-painted-lines-outrank-clicks-in-camera-motion.md): the clicks seed a registration against the painted lines on the reference frame too; and by [ADR 0011](0011-camera-motion-carries-the-lens.md): Camera Motion carries the lens's distortion into each frame's court mapping._
+_Extended by [ADR 0010](0010-painted-lines-outrank-clicks-in-camera-motion.md): the clicks seed a registration against the painted lines on the reference frame too; by [ADR 0011](0011-camera-motion-carries-the-lens.md): Camera Motion carries the lens's distortion into each frame's court mapping; and by [ADR 0026](0026-the-main-view-is-tracked-by-features-against-its-reference-frame.md): the Main View is matched by features straight to its reference frame._
 
 Broadcast cameras, especially the Sideline View, pan and zoom during a Play Segment (and the Main View can drift slightly over the course of a Match), so one fixed mapping per Calibration is wrong away from its reference frame. An operator still clicks Landmarks only to anchor a Calibration on its reference frame. Tracking then estimates **Camera Motion** — registering every frame of the Play Segment to that Calibration's reference frame by chaining image-wide homographies and refining against the visible white court lines — and composes the result with the Landmark fit. This is valid because a broadcast camera rotates and zooms about a fixed point, so frames are related by an image-wide homography.
 
@@ -14,7 +14,7 @@ Recomputing registration on every `CourtMapping.at` call is too slow, so per-fra
 ## Consequences
 
 - `CourtMapping.at(frame)` depends on the frame, not just on which Calibration is in effect.
-- Both Sideline View and Main View use the same Camera Motion tracking; a steady camera simply produces near-identity transforms with minimal work.
+- Both Sideline View and Main View get Camera Motion. The Main View is tracked as a fixed camera ([ADR 0026](0026-the-main-view-is-tracked-by-features-against-its-reference-frame.md)).
 - Per-frame Camera Motion is derived data: cached outside the Rally Log, rebuildable on demand, never edited by operators, and never read by Event Processing.
 - A frame that cannot be registered (below feature-inlier or court-line agreement thresholds, e.g. on a cut inside a mis-marked Play Segment, a whip pan, or severe motion blur) has no court mapping, so its positions are Unknown rather than wrong. The Calibrate workspace highlights unmapped frames so the operator can fix the Play Segment or re-anchor there.
 - Extra Calibrations inside a Play Segment become re-anchors after a tracking failure, not the normal way to follow a panning or zooming camera.
