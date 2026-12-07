@@ -512,6 +512,60 @@ def test_game_4_warns_once_one_franchise_has_won_games_1_to_3(client: TestClient
     assert warning(game_4) == "Miami Pickleball Club"
 
 
+def end_early(db: Path, match_id: str, kind: AdjustmentKind, *, team_a_ends: bool) -> None:
+    """Ends a Match by one Team's Retirement or Forfeit after a Done Rally that Team won, so the
+    Match goes to the other Team only if the Adjustment counts."""
+    with RallyLog.open(db) as log:
+        mid = MatchId(UUID(match_id))
+        teams = log.get_match_roster(mid)
+        ending_team = teams.team_a_id if team_a_ends else teams.team_b_id
+        rally = Rally(1, status=RallyStatus.DONE, winner_id=observed(ending_team))
+        ending = Adjustment(kind, ending_team, after_rally=1)
+        log.replace_games(mid, (Game(1, (rally,), adjustments=(ending,)),))
+
+
+def test_game_4_warns_when_games_1_to_3_end_by_retirement_or_forfeit(
+    client: TestClient, db: Path
+) -> None:
+    game_1, game_2, game_3, game_4 = create(client)
+
+    def warning() -> str | None:
+        return client.get(f"/api/matches/{game_4}").json()["swept_by"]
+
+    # Miami won the last Rally of Games 1 and 2 but retired or forfeited, so Dallas won them.
+    end_early(db, game_1, AdjustmentKind.RETIREMENT, team_a_ends=False)
+    end_early(db, game_2, AdjustmentKind.FORFEIT, team_a_ends=False)
+    record_winner(db, game_3, team_a_wins=True)
+    assert warning() == "Dallas Flash"
+
+    end_early(db, game_3, AdjustmentKind.FORFEIT, team_a_ends=True)
+    assert warning() is None  # 2-1: Game 4 is played
+
+    end_early(db, game_1, AdjustmentKind.RETIREMENT, team_a_ends=True)
+    end_early(db, game_2, AdjustmentKind.RETIREMENT, team_a_ends=True)
+    assert warning() == "Miami Pickleball Club"
+
+
+def test_game_4_does_not_warn_when_one_of_games_1_to_3_is_missing(
+    client: TestClient, db: Path
+) -> None:
+    game_1, game_2, game_3, game_4 = create(client)
+    for match_id in (game_1, game_2, game_3):
+        record_winner(db, match_id, team_a_wins=True)
+    assert client.get(f"/api/matches/{game_4}").json()["swept_by"] == "Dallas Flash"
+
+    # Game 3 stays in the Franchise Match without a Position, so no Match is Game 3.
+    response = client.patch(f"/api/matches/{game_3}", json={"franchise_position": None})
+    assert response.status_code == 200, response.text
+    assert client.get(f"/api/matches/{game_4}").json()["swept_by"] is None
+
+    # Without Game 1 at all.
+    assert client.patch(f"/api/matches/{game_3}", json={"franchise_position": 3}).status_code == 200
+    assert client.get(f"/api/matches/{game_4}").json()["swept_by"] == "Dallas Flash"
+    assert client.delete(f"/api/matches/{game_1}").status_code == 200
+    assert client.get(f"/api/matches/{game_4}").json()["swept_by"] is None
+
+
 def test_positions_carry_their_discipline() -> None:
     assert [p.discipline for p in FranchisePosition] == [
         Discipline.MENS_DOUBLES,
