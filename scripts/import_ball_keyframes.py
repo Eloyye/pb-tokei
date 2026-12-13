@@ -100,8 +100,15 @@ def insert_clips(
             staged.add_clip(sha, labelled.clip)
             staged.put_labels(sha, {label.frame: label for label in labelled.labels})
     db.execute("ATTACH DATABASE ? AS batch", [str(path)])
-    db.execute("INSERT INTO main.clips SELECT * FROM batch.clips")
-    db.execute("INSERT INTO main.labels SELECT * FROM batch.labels")
+    clip_columns = "video_sha256, start_frame, end_frame, camera_view"
+    label_columns = (
+        "video_sha256, frame, state, x, y, source, proposal_x, proposal_y, "
+        "proposal_confidence, proposal_model, mark"
+    )
+    db.execute(f"INSERT INTO main.clips ({clip_columns}) SELECT {clip_columns} FROM batch.clips")
+    db.execute(
+        f"INSERT INTO main.labels ({label_columns}) SELECT {label_columns} FROM batch.labels"
+    )
 
 
 def import_batch(

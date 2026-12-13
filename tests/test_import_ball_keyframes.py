@@ -51,11 +51,14 @@ def test_preview_import_and_retry(tmp_path: Path) -> None:
     with RallyLog.open(db) as log:
         assert log.get_play_segments(match_id) == (PlaySegment(0, 3, CameraView.MAIN),)
 
-    for _ in range(2):
+    for added in (5, 0):
         result = _run(db, [clip], "--apply")
         assert result.returncode == 0, result.stderr
+        assert f"added {added} frames" in result.stdout
     clip["keyframes"][1]["x"] = 0.4
-    assert _run(db, [clip], "--apply").returncode != 0
+    refused = _run(db, [clip], "--apply")
+    assert refused.returncode == 2
+    assert "Refusing to overwrite existing Label Clip" in refused.stderr
     with RallyLog.open(db) as log:
         assert log.get_play_segments(match_id) == (
             PlaySegment(0, 3, CameraView.MAIN),
@@ -72,8 +75,19 @@ def test_preview_import_and_retry(tmp_path: Path) -> None:
         assert all(label.proposal_model is None for label in saved.labels)
 
 
-@pytest.mark.parametrize("failure", ["gap", "segment", "overlap", "gold", "test", "hash", "bounds"])
-def test_invalid_batch_saves_nothing(tmp_path: Path, failure: str) -> None:
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("gap", "advance by 1 to 6 frames"),
+        ("segment", "Play Segments overlap"),
+        ("overlap", "Overlapping Label Clip"),
+        ("gold", "Protected Gold Set or test video"),
+        ("test", "Protected Gold Set or test video"),
+        ("hash", "No matching converted video"),
+        ("bounds", "Frame 12 outside"),
+    ],
+)
+def test_invalid_batch_saves_nothing(tmp_path: Path, failure: str, expected: str) -> None:
     db = tmp_path / "training.duckdb"
     match_id, clip = _batch(db)
     labels = default_ball_labels_path(db)
@@ -97,7 +111,7 @@ def test_invalid_batch_saves_nothing(tmp_path: Path, failure: str) -> None:
             other["keyframes"][0]["frame"] = 12
     result = _run(db, [clip, other], "--apply")
     assert result.returncode == 2, result.stderr
-    assert "error:" in result.stderr
+    assert expected in result.stderr
     with RallyLog.open(db) as log:
         assert log.get_play_segments(match_id) == (PlaySegment(0, 3, CameraView.MAIN),)
     with BallLabelStore.open(labels) as store:
@@ -113,7 +127,9 @@ def test_shared_video_has_one_total_and_one_gold_exclusion(tmp_path: Path) -> No
         log.set_match_video_frames(second_id, 12)
         log.set_match_video_sha256(second_id, clip["video_sha256"])
         log.set_match_gold_set(second_id, True)
-    assert _run(db, [clip], "--apply").returncode == 2
+    protected = _run(db, [clip], "--apply")
+    assert protected.returncode == 2
+    assert "Protected Gold Set or test video" in protected.stderr
     with RallyLog.open(db) as log:
         log.set_match_gold_set(second_id, False)
     other = {
