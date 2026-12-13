@@ -144,6 +144,34 @@ uv run pb-tokei ball-labels export <out-dir> [--db <path>]
 
 The export follows TrackNet's CSV layout. `<out-dir>/clips.csv` lists each clip with its video's sha256, path and frame size. `<out-dir>/<clip>/Label.csv` has one row per frame: the frame's file name (frame 12345 is `0012345.jpg`; frames are referenced, not extracted), the visibility (1 visible, 3 occluded, 0 absent) and the ball's pixel coordinates. Unfinished clips and every video of a Gold Set Match are skipped, and stderr says so. Export into a new or empty directory.
 
+#### Import reviewed ball keyframes
+
+In a checkout with Bun, put one object per Label Clip in a JSON array. Use the Match ID and the converted video's SHA-256 from the Rally Log. Use absolute frame numbers and coordinates between 0 and 1, measured from the top left.
+
+```json
+[
+  {
+    "match_id": "12345678-1234-1234-1234-123456789abc",
+    "video_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "camera_view": "sideline",
+    "keyframes": [
+      {"frame": 120, "x": 0.32, "y": 0.41},
+      {"frame": 126, "x": 0.36, "y": 0.38}
+    ]
+  }
+]
+```
+
+Choose live play in one view, `main` or `sideline`. Split clips at cuts or when the ball disappears. Place visible keyframes one to six frames apart, closer at turns. Label ball's fill runs between the first and last points, inclusive. The import records no model proposals.
+
+Close the annotation app. Preview the added frames by video and view. Matches that share a video share one total.
+
+```bash
+uv run python scripts/import_ball_keyframes.py clips.json --db databases/ball_training.duckdb
+```
+
+Repeat with `--apply` to save. The importer adds a matching Play Segment if needed, skips identical clips and refuses conflicts, Gold Set videos and the test video. An interrupted import can leave new Play Segments. Repeat the same command to reuse them. To edit an imported clip in the app, run **Track ball** for its segment first.
+
 ### Annotation app
 
 A local web app for Chrome. Home lists Matches and puts the one you were last working on first, as the Continue Match. Each Match opens in a Premiere-style workspace (Calibrate, Annotate, Review), with the Match's 60 fps video, a Timeline and keyboard playback:
