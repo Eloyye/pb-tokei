@@ -332,6 +332,32 @@ describe("EditMatchPage", () => {
     );
   });
 
+  it.each([
+    { discipline: "womens_doubles" as const, expected: "Game 1 · Women's Doubles" },
+    { discipline: "mens_doubles" as const, expected: "Game 2 · Men's Doubles" },
+  ])("offers $expected for a $discipline MLP Match", async ({ discipline, expected }) => {
+    vi.mocked(getMatch).mockResolvedValue(
+      makeDetail({
+        tournament: "MLP Dallas 2026",
+        tournament_id: "t-mlp",
+        tour: "mlp",
+        discipline,
+        franchise_match_id: "fm-1",
+        franchise_a: "Dallas Flash",
+        franchise_b: "Miami Pickleball Club",
+        franchise_a_id: "f-dallas",
+        franchise_b_id: "f-miami",
+      }),
+    );
+
+    renderEditPage();
+    const position = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Position" });
+    expect(Array.from(position.options, (option) => option.textContent)).toStrictEqual([
+      "No Position",
+      expected,
+    ]);
+  });
+
   describe("moving a Match into a Franchise Match where its Position is taken", () => {
     const mlpMatch = makeDetail({
       tournament: "MLP Dallas 2026",

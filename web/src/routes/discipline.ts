@@ -14,8 +14,8 @@ export const DISCIPLINE_LIST: readonly Discipline[] = [
 
 /** Each Position of a Franchise Match is played in one Discipline. */
 export const POSITION_DISCIPLINES = {
-  1: "mens_doubles",
-  2: "womens_doubles",
+  1: "womens_doubles",
+  2: "mens_doubles",
   3: "mixed_doubles",
   4: "mixed_doubles",
 } as const satisfies Record<FranchisePosition, Discipline>;

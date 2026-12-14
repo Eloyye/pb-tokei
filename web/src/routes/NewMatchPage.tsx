@@ -8,7 +8,6 @@ import {
   createMatch,
   type CreateMatchIn,
   type Discipline,
-  type FranchisePosition,
   type Gender,
   getRallyLog,
   getRoster,
@@ -28,24 +27,11 @@ import {
 import { type EditableRecord, EditRecordDialog } from "./EditRecordDialog";
 import { FranchiseLineupFields } from "./FranchiseLineupFields";
 import {
-  EMPTY_LINEUP,
+  createInitialFranchiseDraft,
+  type FranchiseMatchDraft,
   franchiseMatchPlayers,
-  franchisePositions,
-  type Lineup,
-  LINEUP_ROLE_KEYS,
-  LINEUP_ROLES,
-  lineupAssignments,
-  lineupSlotNeedsValidation,
-  lineupUsage,
-  type MatchupAssignment,
-  type MatchupAssignments,
-  matchupUsage,
-  type Overrides,
-  resolveMatchup,
-  seatGender,
-  seatOf,
-  type Side,
-  SIDES,
+  mapRosterSlots,
+  validateFranchiseDraft,
 } from "./franchiseLineup";
 import { isValidMatchDate } from "./matchDate";
 import { NameField } from "./NameField";
@@ -65,6 +51,9 @@ type FourSlots = [PlayerSlotState, PlayerSlotState, PlayerSlotState, PlayerSlotS
 type FourNotices = [string | null, string | null, string | null, string | null];
 type FourForced = [Gender | null, Gender | null, Gender | null, Gender | null];
 type PlayerRecord = Extract<EditableRecord, { kind: "player" }>;
+type EditingTarget =
+  | { readonly scope: "franchise"; readonly record: PlayerRecord }
+  | { readonly scope: "match-slot"; readonly slotIndex: number; readonly record: PlayerRecord };
 
 const TOURS: Tour[] = ["ppa", "app", "mlp"];
 const EMPTY_SLOTS: FourSlots = [
@@ -74,6 +63,16 @@ const EMPTY_SLOTS: FourSlots = [
   EMPTY_PLAYER_SLOT,
 ];
 const EMPTY_NOTICES: FourNotices = [null, null, null, null];
+
+function toPlayerRecord(player: RosterPlayerOption): PlayerRecord {
+  return {
+    kind: "player",
+    id: player.id,
+    name: player.name,
+    handedness: player.handedness,
+    gender: player.gender,
+  };
+}
 
 function slotTeamLabel(index: number): "Team A" | "Team B" {
   return index < 2 ? "Team A" : "Team B";
@@ -93,37 +92,6 @@ function unconfirmNearMatch(slot: PlayerSlotState): PlayerSlotState {
 
 function resetNearMatchConfirmations(slots: FourSlots): FourSlots {
   return slots.map(unconfirmNearMatch) as FourSlots;
-}
-
-function mapLineups(
-  lineups: Record<Side, Lineup>,
-  update: (slot: PlayerSlotState) => PlayerSlotState,
-): Record<Side, Lineup> {
-  function mapLineup(lineup: Lineup): Lineup {
-    const slots = { ...lineup.slots };
-    for (const role of LINEUP_ROLE_KEYS) slots[role] = update(slots[role]);
-    return { ...lineup, slots };
-  }
-  return { a: mapLineup(lineups.a), b: mapLineup(lineups.b) };
-}
-
-function mapOverrides(
-  overrides: Overrides,
-  update: (slot: PlayerSlotState) => PlayerSlotState,
-): Overrides {
-  function mapAssignment(assignment: MatchupAssignment): MatchupAssignment {
-    return typeof assignment === "string" ? assignment : update(assignment);
-  }
-  const next: Overrides = {};
-  for (const [position, [a1, a2, b1, b2]] of Object.entries(overrides)) {
-    next[Number(position) as FranchisePosition] = [
-      mapAssignment(a1),
-      mapAssignment(a2),
-      mapAssignment(b1),
-      mapAssignment(b2),
-    ];
-  }
-  return next;
 }
 
 function clearSlotDraftGenders(slots: FourSlots): FourSlots {
@@ -251,22 +219,14 @@ function NewMatchForm({
   const [slotNotices, setSlotNotices] = useState<FourNotices>(EMPTY_NOTICES);
   const [franchiseA, setFranchiseA] = useState("");
   const [franchiseB, setFranchiseB] = useState("");
-  const [lineups, setLineups] = useState<Record<Side, Lineup>>({
-    a: EMPTY_LINEUP,
-    b: EMPTY_LINEUP,
-  });
-  const [overrides, setOverrides] = useState<Overrides>({});
-  // Game 4 is set up unless the operator knows it wasn't played: adding it later needs Edit Match.
-  const [includeFourth, setIncludeFourth] = useState(true);
+  const [franchiseDraft, setFranchiseDraft] = useState<FranchiseMatchDraft>(
+    createInitialFranchiseDraft,
+  );
   const [footage, setFootage] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  // The slot whose Player is being edited; null for an MLP lineup or Game slot.
-  const [editingTarget, setEditingTarget] = useState<{
-    slotIndex: number | null;
-    record: PlayerRecord;
-  } | null>(null);
+  const [editingTarget, setEditingTarget] = useState<EditingTarget | null>(null);
 
   function invalidateCreated() {
     void queryClient.invalidateQueries({ queryKey: ["matches"], exact: true });
@@ -279,8 +239,7 @@ function NewMatchForm({
     // A Player may have changed since this form opened.
     if (error instanceof ApiError && error.status === 422) {
       setSlots((current) => resetNearMatchConfirmations(current));
-      setLineups((current) => mapLineups(current, unconfirmNearMatch));
-      setOverrides((current) => mapOverrides(current, unconfirmNearMatch));
+      setFranchiseDraft((current) => mapRosterSlots(current, unconfirmNearMatch));
       void queryClient.invalidateQueries({ queryKey: ["roster", path], exact: true });
     }
   }
@@ -308,11 +267,6 @@ function NewMatchForm({
       ? firstTournament
       : undefined);
   const tour = tournament?.tour ?? tourChoice;
-  const positions = franchisePositions(includeFourth);
-  const matchups = positions.map((position) => ({
-    position,
-    slots: resolveMatchup(overrides[position] ?? lineupAssignments(position, lineups), lineups),
-  }));
 
   const forcedGenders = forcedGendersFor(slots, roster.players, disciplineHelper);
   const effectiveGenders = slots.map((slot, index) =>
@@ -357,31 +311,16 @@ function NewMatchForm({
     });
   }
 
-  function changeOverride(position: FranchisePosition, next: MatchupAssignments | null) {
-    setValidationError(null);
-    setOverrides((current) => {
-      const copy = { ...current };
-      if (next) copy[position] = next;
-      else delete copy[position];
-      return copy;
-    });
+  function openEditFranchisePlayer(player: RosterPlayerOption) {
+    setEditingTarget({ scope: "franchise", record: toPlayerRecord(player) });
   }
 
-  function openEditPlayer(slotIndex: number | null, player: RosterPlayerOption) {
-    setEditingTarget({
-      slotIndex,
-      record: {
-        kind: "player",
-        id: player.id,
-        name: player.name,
-        handedness: player.handedness,
-        gender: player.gender,
-      },
-    });
+  function openEditSlotPlayer(slotIndex: number, player: RosterPlayerOption) {
+    setEditingTarget({ scope: "match-slot", slotIndex, record: toPlayerRecord(player) });
   }
 
   function handlePlayerSaved(
-    target: { slotIndex: number | null; record: PlayerRecord },
+    target: EditingTarget,
     message: string,
     savedId: string,
     savedName: string,
@@ -389,16 +328,17 @@ function NewMatchForm({
     setEditingTarget(null);
     setStatusMessage(message);
 
-    const slotIndex = target.slotIndex;
-    if (savedId !== target.record.id && slotIndex === null) {
-      // Merged: the lineups and Games hold the Player it was merged into.
-      const merged = (slot: PlayerSlotState): PlayerSlotState =>
-        slot.kind === "existing" && slot.id === target.record.id
-          ? { kind: "existing", id: savedId, backfillGender: "" }
-          : slot;
-      setLineups((current) => mapLineups(current, merged));
-      setOverrides((current) => mapOverrides(current, merged));
-    } else if (savedId !== target.record.id && slotIndex !== null) {
+    const merged = savedId !== target.record.id;
+    if (merged && target.scope === "franchise") {
+      setFranchiseDraft((current) =>
+        mapRosterSlots(current, (slot) =>
+          slot.kind === "existing" && slot.id === target.record.id
+            ? { kind: "existing", id: savedId, backfillGender: "" }
+            : slot,
+        ),
+      );
+    } else if (merged && target.scope === "match-slot") {
+      const { slotIndex } = target;
       const conflictIndex = slots.findIndex(
         (slot, index) => index !== slotIndex && slot.kind === "existing" && slot.id === savedId,
       );
@@ -440,39 +380,6 @@ function NewMatchForm({
       if (problem) return problem;
     }
     if (derived.error) return derived.error;
-    return null;
-  }
-
-  /** Why the lineups and Games can't be submitted yet, or null when they are ready. */
-  function validateLineups(): string | null {
-    for (const side of SIDES) {
-      const lineup = lineups[side];
-      for (const role of LINEUP_ROLE_KEYS) {
-        const slot = lineup.slots[role];
-        if (!lineupSlotNeedsValidation(role, slot)) continue;
-        const problem = slotProblem(slot, {
-          players: roster.players,
-          others: lineupUsage(lineups, { side, role }),
-          gender: effectiveSlotGender(slot, roster.players, LINEUP_ROLES[role].gender),
-          missing: "Choose or create every Player in both lineups.",
-          duplicate: "A Player can't be in a lineup twice.",
-        });
-        if (problem) return problem;
-      }
-    }
-    for (const { position, slots: gameSlots } of matchups) {
-      if (!overrides[position]) continue;
-      for (let index = 0; index < gameSlots.length; index++) {
-        const slot = gameSlots[index]!;
-        const problem = slotProblem(slot, {
-          players: roster.players,
-          others: matchupUsage(gameSlots, index),
-          gender: effectiveSlotGender(slot, roster.players, seatGender(position, seatOf(index))),
-          missing: `Choose or create every Player of Game ${position}.`,
-        });
-        if (problem) return problem;
-      }
-    }
     return null;
   }
 
@@ -529,9 +436,9 @@ function NewMatchForm({
     if (!error) {
       if (!franchiseAText || !franchiseBText) error = "Enter both Franchise names.";
       else if (franchiseAText === franchiseBText) error = "A Franchise can't play itself.";
-      else error = validateLineups();
+      else error = validateFranchiseDraft(franchiseDraft, roster.players);
     }
-    const built = error ? null : franchiseMatchPlayers(matchups, roster.players, lineups);
+    const built = error ? null : franchiseMatchPlayers(franchiseDraft, roster.players);
     if (built && "error" in built) error = built.error;
     setValidationError(error);
     if (error || !built || "error" in built) return;
@@ -651,20 +558,16 @@ function NewMatchForm({
                 </section>
                 <FranchiseLineupFields
                   franchiseNames={{ a: franchiseA, b: franchiseB }}
-                  lineups={lineups}
-                  overrides={overrides}
-                  includeFourth={includeFourth}
+                  draft={franchiseDraft}
                   players={roster.players}
                   showValidation={submitted}
                   rosterFetching={rosterFetching}
                   disabled={pending}
-                  onChangeLineup={(side, next) => {
+                  onChangeDraft={(next) => {
                     setValidationError(null);
-                    setLineups((current) => ({ ...current, [side]: next }));
+                    setFranchiseDraft(next);
                   }}
-                  onChangeOverride={changeOverride}
-                  onIncludeFourthChange={setIncludeFourth}
-                  onEditPlayer={(player) => openEditPlayer(null, player)}
+                  onEditPlayer={openEditFranchisePlayer}
                 />
               </>
             ) : (
@@ -682,7 +585,7 @@ function NewMatchForm({
                     rosterFetching={rosterFetching}
                     disabled={pending}
                     onChangeSlot={updateSlot}
-                    onEditPlayer={openEditPlayer}
+                    onEditPlayer={openEditSlotPlayer}
                   />
                   <TeamFields
                     side="B"
@@ -696,7 +599,7 @@ function NewMatchForm({
                     rosterFetching={rosterFetching}
                     disabled={pending}
                     onChangeSlot={updateSlot}
-                    onEditPlayer={openEditPlayer}
+                    onEditPlayer={openEditSlotPlayer}
                   />
                 </div>
 

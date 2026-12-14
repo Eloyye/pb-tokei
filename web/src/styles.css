@@ -584,13 +584,238 @@ h1 {
   color: var(--dim);
 }
 
-.lineup-pair {
+.lineup-backup-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.375rem;
+  padding-left: 0.5rem;
+  border-left: 2px solid var(--line-2);
+}
+
+.lineup-backup-remove {
+  align-self: start;
+  height: 2rem;
+  margin-top: 1.3125rem;
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+}
+
+.lineup-backup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
   margin-top: 0.75rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--line);
+}
+
+.lineup-backup-add {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
 }
 
 .franchise-games {
   display: grid;
-  gap: 0.5rem;
+  gap: 0.625rem;
+}
+
+.franchise-games-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+
+.franchise-games-title {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.franchise-games-hint {
+  margin: 0;
+  color: var(--dim);
+  font-size: 0.75rem;
+}
+
+.franchise-pool {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.5rem 0 0.375rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--app);
+}
+
+.franchise-pool-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 2.25rem;
+}
+
+.franchise-pool-side {
+  display: grid;
+  align-content: start;
+  gap: 0.375rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  background: var(--panel);
+}
+
+.franchise-pool-side.team-a {
+  border-top: 2px solid var(--team-a);
+}
+
+.franchise-pool-side.team-b {
+  border-top: 2px solid var(--team-b);
+}
+
+.franchise-pool-head {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  color: var(--dim);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.franchise-pool-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.franchise-pool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.franchise-pool-empty {
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.75rem;
+}
+
+.roster-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  max-width: 100%;
+  min-height: 1.75rem;
+  padding: 0.1875rem 0.4375rem;
+  border: 1px solid var(--line-2);
+  border-radius: 0.1875rem;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: grab;
+  user-select: none;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    opacity 120ms ease;
+}
+
+.roster-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+
+.roster-chip:active:not(:disabled) {
+  cursor: grabbing;
+}
+
+.roster-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.roster-chip.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.roster-chip.is-eligible {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.roster-chip.is-ineligible {
+  opacity: 0.42;
+}
+
+.roster-chip.is-dragging {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+.roster-chip-grip,
+.game-seat-grip {
+  flex: none;
+  color: var(--faint);
+  font-size: 0.6875rem;
+  letter-spacing: -0.06em;
+  line-height: 1;
+}
+
+.gender-mark {
+  flex: none;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.gender-mark.gender-w {
+  color: var(--gender-w);
+}
+
+.gender-mark.gender-m {
+  color: var(--gender-m);
+}
+
+.roster-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.roster-chip-games {
+  flex: none;
+  padding: 0.0625rem 0.25rem;
+  border-radius: 0.125rem;
+  background: var(--header);
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  line-height: 1;
+}
+
+.roster-chip-games.is-bench {
+  color: var(--faint);
+}
+
+.franchise-board-status {
+  display: block;
+  margin-top: 0.375rem;
+  min-height: 1.125rem;
+  color: var(--dim);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}
+
+.franchise-board-status.is-active {
+  color: var(--accent);
+  font-weight: 500;
 }
 
 .franchise-game {
@@ -600,6 +825,10 @@ h1 {
   border: 1px solid var(--line);
   border-radius: 0.25rem;
   background: var(--panel);
+}
+
+.franchise-game.is-excluded {
+  background: var(--header);
 }
 
 .franchise-game-head {
@@ -612,32 +841,160 @@ h1 {
   font-weight: 600;
 }
 
-.franchise-game-head .button {
-  margin-left: auto;
-}
-
 .franchise-game-toggle {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
+  margin-left: auto;
   color: var(--dim);
 }
 
-.franchise-game-teams {
-  margin: 0.375rem 0 0;
+.franchise-game-excluded {
+  margin: 0.5rem 0 0;
   color: var(--dim);
 }
 
-.franchise-game-team .new-match-player-slot + .new-match-player-slot {
+.franchise-game-matchup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.375rem;
   margin-top: 0.5rem;
 }
 
-.game-lineup-picker {
-  margin-top: 0.25rem;
+.franchise-game-vs {
+  color: var(--faint);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-align: center;
+  text-transform: uppercase;
 }
 
-.franchise-game .new-match-teams {
-  margin-top: 0.625rem;
+.franchise-game-side {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.franchise-game-side-label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  color: var(--dim);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.franchise-game-side-label span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.franchise-game-seats {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.game-seat {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2.125rem;
+  padding: 0.125rem 0.25rem 0.125rem 0.125rem;
+  border: 1px solid var(--line-2);
+  border-radius: 0.1875rem;
+  background: var(--app);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    opacity 120ms ease;
+}
+
+.game-seat.is-empty {
+  border-style: dashed;
+  border-color: var(--line-2);
+  background: var(--header);
+}
+
+.game-seat.is-invalid {
+  border-color: var(--fail);
+  background: var(--fail-soft);
+}
+
+.game-seat.is-eligible {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.game-seat.is-over {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.game-seat.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.game-seat.is-ineligible {
+  opacity: 0.42;
+}
+
+.game-seat.is-dragging {
+  opacity: 0.45;
+}
+
+.game-seat-tile {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  min-height: 1.75rem;
+  padding: 0.125rem 0.375rem;
+  border: 0;
+  border-radius: 0.125rem;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: grab;
+  user-select: none;
+}
+
+.game-seat.is-empty .game-seat-tile {
+  cursor: pointer;
+}
+
+.game-seat-tile:active:not(:disabled) {
+  cursor: grabbing;
+}
+
+.game-seat-tile:disabled {
+  cursor: default;
+}
+
+.game-seat-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-seat-placeholder {
+  color: var(--dim);
+  font-size: 0.75rem;
+}
+
+.game-seat-clear {
+  flex: none;
 }
 
 .new-match-discipline {
@@ -1320,8 +1677,18 @@ h1 {
 
 @media (max-width: 650px) {
   .new-match-tournament,
-  .new-match-teams {
+  .new-match-teams,
+  .franchise-pool-columns,
+  .franchise-game-matchup {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .franchise-pool {
+    position: static;
+  }
+
+  .franchise-game-vs {
+    text-align: left;
   }
 }
 
