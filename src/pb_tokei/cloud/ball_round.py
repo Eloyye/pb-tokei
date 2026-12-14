@@ -6,7 +6,7 @@ import sqlite3
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import duckdb
@@ -30,7 +30,7 @@ from pb_tokei.cloud.cost import (
 )
 from pb_tokei.cloud.r2 import R2ObjectStore
 from pb_tokei.convert import playable_path_for, video_sha256
-from pb_tokei.rally_log import resolve_video_path
+from pb_tokei.rally_log import CameraView, resolve_video_path
 from pb_tokei.vision_tasks.ball import FRAMES_PER_WINDOW, INPUT_HEIGHT, INPUT_WIDTH
 from pb_tokei.vision_tasks.request import TaskKind
 
@@ -57,11 +57,19 @@ def plan_round(db_path: Path, tournament: str) -> dict[Path, list[TrainingClip]]
             FROM matches m JOIN tournaments t ON t.id = m.tournament_id
             WHERE source_video_sha256 IS NOT NULL ORDER BY 2
         """).fetchall()
+        views = db.execute("""
+            SELECT DISTINCT m.source_video_sha256, p.start_frame, p.end_frame, p.camera_view
+            FROM play_segments p JOIN matches m ON m.id = p.match_id
+            WHERE m.source_video_sha256 IS NOT NULL ORDER BY ALL
+        """).fetchall()
     gold = {sha for _, sha, _, is_gold in rows if is_gold}
     test = {sha for name, sha, _, _ in rows if name == tournament}
     if not test or test & gold:
         raise ValueError(f"No eligible test tournament named {tournament!r} outside the Gold Set")
     footage = {sha: path for _, sha, path, _ in rows if sha not in gold}
+    segments: dict[str, list[tuple[int, int, CameraView]]] = {}
+    for sha, start, end, view in views:
+        segments.setdefault(sha, []).append((start, end, CameraView(view)))
     plan: dict[Path, list[TrainingClip]] = {}
     uri = default_ball_labels_path(db_path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as labels:
@@ -78,6 +86,7 @@ def plan_round(db_path: Path, tournament: str) -> dict[Path, list[TrainingClip]]
             for labelled in store.clips(sha):
                 if not labelled.finished:
                     continue
+                labelled = _with_segment_view(labelled, segments.get(sha, []))
                 clip = labelled.clip
                 plan.setdefault(video, []).append(
                     TrainingClip(
@@ -89,6 +98,22 @@ def plan_round(db_path: Path, tournament: str) -> dict[Path, list[TrainingClip]]
                     )
                 )
     return plan
+
+
+def _with_segment_view(
+    labelled: LabelledClip, segments: list[tuple[int, int, CameraView]]
+) -> LabelledClip:
+    """`labelled` under its Play Segment's Camera View. The Rally Log decides the view, and a
+    Label Clip can hold a stale one."""
+    clip = labelled.clip
+    for start, end, view in segments:
+        if start <= clip.start_frame and clip.end_frame <= end and view is not clip.camera_view:
+            print(
+                f"Label Clip {clip.start_frame}-{clip.end_frame} is marked {clip.camera_view}, "
+                f"but its Play Segment is {view}: using {view}"
+            )
+            return replace(labelled, clip=replace(clip, camera_view=view))
+    return labelled
 
 
 def check_budget(train: int, test: int, limit: float) -> float:
@@ -129,8 +154,13 @@ def prepare_round(
         totals[Split.TRAIN], totals[Split.TEST], load_cloud_guardrails().max_batch_cost_usd
     )
     print(f"Estimated {DEFAULT_GPU} GPU cost: ${estimate:.2f}", flush=True)
-    if dry_run:
-        return clips
+    if not dry_run:
+        upload_clips(plan, cache)
+    return clips
+
+
+def upload_clips(plan: dict[Path, list[TrainingClip]], cache: Path) -> None:
+    """Checks each video against its labels' hash, then uploads the clips missing from R2."""
     for video, group in plan.items():
         digest = video_sha256(video)
         if any(
@@ -151,8 +181,7 @@ def prepare_round(
             upload_clip(store, cut)
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        tasks = ((video, c) for video, group in plan.items() for c in group)
+        tasks = [(video, c) for video, group in plan.items() for c in group]
         for i, _ in enumerate(pool.map(upload, tasks), 1):
-            if i % 25 == 0 or i == len(clips):
-                print(f"Ready in R2: {i}/{len(clips)} clips", flush=True)
-    return clips
+            if i % 25 == 0 or i == len(tasks):
+                print(f"Ready in R2: {i}/{len(tasks)} clips", flush=True)

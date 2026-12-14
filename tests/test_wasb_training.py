@@ -5,7 +5,16 @@ import pytest
 import torch
 
 from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelSource, LabelState
-from pb_tokei.cloud.wasb_training import Window, heatmap_loss, run_round, windows
+from pb_tokei.cloud import wasb_training
+from pb_tokei.cloud.wasb_training import (
+    Window,
+    heatmap_loss,
+    repeated_frames,
+    replay_checkpoints,
+    run_round,
+    top_peaks,
+    windows,
+)
 from pb_tokei.vision_tasks.ball import INPUT_HEIGHT, INPUT_WIDTH, heatmap_peak, preprocess_window
 
 
@@ -74,3 +83,39 @@ def test_no_local_fallback(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(RuntimeError, match="CUDA"):
         run_round([], 3)
+    with pytest.raises(RuntimeError, match="CUDA"):
+        replay_checkpoints([], "a" * 64)
+
+
+def test_replay_refuses_a_checkpoint_whose_bytes_changed(monkeypatch):
+    class Store:
+        def get(self, key):
+            return b"tampered"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: None)
+    monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
+    monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: Store())
+    with pytest.raises(ValueError, match="has sha256"):
+        replay_checkpoints([], "a" * 64)
+
+
+def test_top_peaks_start_with_the_detection_and_skip_its_shoulders():
+    heatmap = np.zeros((INPUT_HEIGHT, INPUT_WIDTH), dtype=np.float32)
+    heatmap[100, 200] = 0.9
+    heatmap[100, 206] = 0.8
+    heatmap[50, 60] = 0.6
+    heatmap[0, 511] = 0.04
+    peaks = top_peaks(heatmap, 1920, 1080)
+    assert peaks[0] == heatmap_peak(heatmap, 1920, 1080)
+    assert [p.confidence for p in peaks] == pytest.approx([0.9, 0.6])
+    assert heatmap[100, 200] == np.float32(0.9)
+
+
+def test_repeated_frames_compare_across_windows_within_one_clip():
+    def clip(name, levels):
+        frames = [np.full((18, 32, 3), level, np.uint8) for level in levels]
+        return windows(name, enumerate(frames), [_label(i) for i in range(len(levels))])
+
+    data = [*clip("a", [10, 10, 40, 40, 80]), *clip("b", [80])]
+    assert repeated_frames(data) == {"a": [False, True, False, True, False], "b": [False]}

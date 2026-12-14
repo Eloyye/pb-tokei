@@ -155,3 +155,18 @@ The estimate uses the L4 inference time above. It allows three forward passes pe
 If the terminal disconnects after submission, repeat the command with `--resume` with the same database. The command saves the latest Modal call ID per database path and tournament under `.pb-tokei-cache/ball-rounds/` in the Rally Log workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
 
 The report compares the tennis checkpoint and the fine-tuned model on identical test clips. It gives precision, recall and F1 for raw detections and solved tracks. A hit lies within four pixels at 512 × 288. A misplaced detection counts as both a false positive and a miss. An absent frame can produce a false positive. Occluded frames contribute neither loss nor score. The 95% intervals resample whole clips 2,000 times. With few clips, they describe only the observed footage.
+
+### Diagnose a round
+
+Use the checkpoint's full SHA-256 from the round report. Add `--dry-run` to see the GPU estimate first.
+
+```bash
+uv run pb-tokei ball-labels diagnose --db databases/ball_training.duckdb \
+  --test-tournament "PPA Brisbane Australia 2026" --checkpoint <sha256>
+```
+
+The first run replays the tennis checkpoint and the round's checkpoint on the held-out clips with one Modal L4. The worker checks both hashes before it predicts. The command caches the heatmap peaks as `replay-<clips>.json` beside the round report, so later runs need no GPU, even after you correct a label.
+
+The command prints counts for each checkpoint and Camera View. It scores the raw detections, the solver without the isolated-jump rule, and the current solver. It also counts hits from interpolation, points off filled-in labels, hits at each frame lag, and wrong points that share a spot at least ten times. The `spots_` rows ignore those spots. They use the test labels to find the spots, so treat the rows as a limit and not as a score.
+
+`diagnosis.json` beside the round report lists each wrong frame. Keep it and the replay file private.

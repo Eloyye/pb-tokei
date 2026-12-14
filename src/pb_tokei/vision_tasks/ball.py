@@ -384,15 +384,19 @@ def preprocess_window(frames_bgr: Sequence[np.ndarray]) -> np.ndarray:
 
 def heatmap_peak(heatmap: np.ndarray, width: int, height: int) -> BallPoint | None:
     """The ball on a frame of `width` x `height` from its (288, 512) sigmoid heatmap: the peak,
-    if it exceeds `SCORE_THRESHOLD`, mapped back through the inverse of the input affine.
+    if it exceeds `SCORE_THRESHOLD`."""
+    peak = heatmap_argmax(heatmap, width, height)
+    return peak if peak.confidence > SCORE_THRESHOLD else None
+
+
+def heatmap_argmax(heatmap: np.ndarray, width: int, height: int) -> BallPoint:
+    """The heatmap's highest point, mapped back through the inverse of the input affine.
 
     Heatmap pixel `(col, row)` maps to frame pixel `(x, y)`, and its centre to `(x + 0.5) /
     width, (y + 0.5) / height` in normalised coordinates.
     """
     row, col = np.unravel_index(int(np.argmax(heatmap)), heatmap.shape)
     score = float(heatmap[row, col])
-    if not score > SCORE_THRESHOLD:
-        return None
     k = _scale(width, height)
     x = (float(col) - INPUT_WIDTH / 2) / k + width / 2
     y = (float(row) - INPUT_HEIGHT / 2) / k + height / 2

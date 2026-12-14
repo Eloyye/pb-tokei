@@ -1,0 +1,305 @@
+"""Why the detector and tracker miss on held-out Label Clips, from one replay per checkpoint."""
+
+from __future__ import annotations
+
+import math
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from enum import StrEnum
+
+from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelState
+from pb_tokei.ball_tracking import (
+    SOLVER_PARAMS,
+    STATIC_MIN_DETECTIONS,
+    BallSolverParams,
+    TrackedBallPoint,
+    solve_segment_ball,
+)
+from pb_tokei.cloud.ball_round import TrainingClip
+from pb_tokei.cloud.ball_scores import RADIUS_PX, count_hits, summary
+from pb_tokei.player_vision import DeviceKind
+from pb_tokei.rally_log import CameraView
+from pb_tokei.vision_tasks.ball import (
+    INPUT_HEIGHT,
+    INPUT_WIDTH,
+    SCORE_THRESHOLD,
+    BallPoint,
+    SegmentBall,
+)
+
+type Point = BallPoint | TrackedBallPoint | ImagePoint
+
+SPOT_RADIUS_PX = 2 * RADIUS_PX
+TURN_SPAN_FRAMES = 3
+TURN_MIN_DEGREES = 60
+TURN_MIN_TRAVEL_PX = 3
+LAGS = range(-4, 5)
+
+
+class Outcome(StrEnum):
+    """What a detection is, judged by the frame's label."""
+
+    HIT = "hit"
+    MISS = "miss"
+    QUIET = "quiet"
+    """No detection on a frame with no ball."""
+    STATIC_DECOY = "static_decoy"
+    """A wrong point on a spot that draws at least `STATIC_MIN_DETECTIONS` wrong points in the
+    same video and Camera View."""
+    MISPLACED = "misplaced"
+    FALSE_ALARM = "false_alarm"
+
+
+def distance_px(a: Point, b: Point) -> float:
+    return math.hypot((a.x - b.x) * INPUT_WIDTH, (a.y - b.y) * INPUT_HEIGHT)
+
+
+def is_hit(label: BallLabel, point: Point | None) -> bool:
+    return (
+        label.state is LabelState.VISIBLE
+        and point is not None
+        and label.point is not None
+        and distance_px(point, label.point) <= RADIUS_PX
+    )
+
+
+def static_spots(wrong: Sequence[BallPoint]) -> list[BallPoint]:
+    """Spots that keep drawing wrong points, busiest first."""
+    left = list(wrong)
+    spots: list[BallPoint] = []
+    while left:
+        near = {
+            p: sum(distance_px(p, q) <= SPOT_RADIUS_PX for q in left) for p in dict.fromkeys(left)
+        }
+        spot = max(near, key=near.__getitem__)
+        if near[spot] < STATIC_MIN_DETECTIONS:
+            break
+        spots.append(spot)
+        left = [p for p in left if distance_px(p, spot) > SPOT_RADIUS_PX]
+    return spots
+
+
+def outcome(label: BallLabel, point: BallPoint | None, spots: Sequence[BallPoint]) -> Outcome:
+    absent = label.state is LabelState.ABSENT
+    if point is None:
+        return Outcome.QUIET if absent else Outcome.MISS
+    if is_hit(label, point):
+        return Outcome.HIT
+    if any(distance_px(point, spot) <= SPOT_RADIUS_PX for spot in spots):
+        return Outcome.STATIC_DECOY
+    return Outcome.FALSE_ALARM if absent else Outcome.MISPLACED
+
+
+def is_turn(labels: Sequence[BallLabel], i: int) -> bool:
+    """Whether the labelled path bends sharply at `i`, as at a contact or bounce. Clips without
+    contact and bounce marks have no better record of them."""
+    if i < TURN_SPAN_FRAMES or i + TURN_SPAN_FRAMES >= len(labels):
+        return False
+    a, b, c = (labels[i + k].point for k in (-TURN_SPAN_FRAMES, 0, TURN_SPAN_FRAMES))
+    if a is None or b is None or c is None:
+        return False
+    before = ((b.x - a.x) * INPUT_WIDTH, (b.y - a.y) * INPUT_HEIGHT)
+    after = ((c.x - b.x) * INPUT_WIDTH, (c.y - b.y) * INPUT_HEIGHT)
+    travel = math.hypot(*before), math.hypot(*after)
+    if min(travel) < TURN_MIN_TRAVEL_PX:
+        return False
+    cosine = (before[0] * after[0] + before[1] * after[1]) / (travel[0] * travel[1])
+    return math.degrees(math.acos(max(-1.0, min(1.0, cosine)))) >= TURN_MIN_DEGREES
+
+
+def without_jump_rule(params: BallSolverParams) -> BallSolverParams:
+    """The solver before #325: no detection is confident enough to trigger the rule."""
+    return replace(params, path_min_confidence=math.inf)
+
+
+@dataclass(frozen=True)
+class _Clip:
+    item: TrainingClip
+    peaks: list[list[BallPoint]]
+    repeated: list[bool]
+
+    @property
+    def view(self) -> CameraView:
+        return self.item.labelled.clip.camera_view
+
+    @property
+    def labels(self) -> tuple[BallLabel, ...]:
+        return self.item.labelled.labels
+
+    @property
+    def detections(self) -> list[BallPoint | None]:
+        return [
+            peaks[0] if peaks and peaks[0].confidence > SCORE_THRESHOLD else None
+            for peaks in self.peaks
+        ]
+
+    def solve(
+        self, points: Sequence[BallPoint | None], params: BallSolverParams
+    ) -> tuple[TrackedBallPoint | None, ...]:
+        clip = self.item.labelled.clip
+        segment = SegmentBall(
+            clip.start_frame, clip.end_frame, "replay", tuple(points), DeviceKind.CUDA
+        )
+        return solve_segment_ball(segment, camera_view=self.view, params=params).points
+
+
+def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
+    """Aggregate counts per model and Camera View, and one private record per wrong frame."""
+    report: dict = {"sha256": replay["sha256"], "views": {}, "frames": []}
+    for model, predicted in replay["peaks"].items():
+        groups: dict[tuple[str, CameraView], list[_Clip]] = defaultdict(list)
+        for item in clips:
+            peaks = [[BallPoint(*p) for p in frame] for frame in predicted[item.id]]
+            clip = _Clip(item, peaks, replay["repeated"][item.id])
+            if not len(clip.labels) == len(clip.peaks) == len(clip.repeated):
+                raise ValueError(f"{item.id} has labels and predictions for different frames")
+            groups[item.id.split("_")[0], clip.view].append(clip)
+        by_view: dict[str, list[dict]] = defaultdict(list)
+        for (_, view), group in groups.items():
+            wrong = [
+                p
+                for c in group
+                for label, p in zip(c.labels, c.detections, strict=True)
+                if p and label.state is not LabelState.OCCLUDED and not is_hit(label, p)
+            ]
+            spots = static_spots(wrong)
+            for c in group:
+                entry, frames = _diagnose_clip(c, spots)
+                by_view[view.value].append(entry)
+                report["frames"].extend({"model": model, "view": view.value} | f for f in frames)
+        for view, entries in by_view.items():
+            report["views"].setdefault(view, {})[model] = {
+                "clips": entries,
+                **{
+                    key: dict(sum((Counter(e[key]) for e in entries), Counter()))
+                    for key in ("outcomes", "rule", "tracked", "off_label", "decoy_ball", "lag")
+                },
+                "scores": {
+                    name: summary([e["counts"][name] for e in entries])
+                    for name in entries[0]["counts"]
+                },
+            }
+    return report
+
+
+def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dict]]:
+    labels, detections = c.labels, c.detections
+    params = SOLVER_PARAMS[c.view]
+    previous = c.solve(detections, without_jump_rule(params))
+    current = c.solve(detections, params)
+
+    def off_spots(p: BallPoint | None) -> bool:
+        return p is not None and all(distance_px(p, s) > SPOT_RADIUS_PX for s in spots)
+
+    no_decoys = [p if off_spots(p) else None for p in detections]
+    next_peaks = [next((p for p in peaks if off_spots(p)), None) for peaks in c.peaks]
+    next_peaks = [p if p and p.confidence > SCORE_THRESHOLD else None for p in next_peaks]
+    counts = {
+        "raw": detections,
+        "previous_solver": previous,
+        "jump_rule_solver": current,
+        "spots_dropped_then_solved": c.solve(no_decoys, params),
+        "spots_masked_raw": next_peaks,
+        "spots_masked_then_solved": c.solve(next_peaks, params),
+    }
+    outcomes: Counter[str] = Counter()
+    rule: Counter[str] = Counter()
+    tracked: Counter[str] = Counter()
+    off_label: Counter[str] = Counter()
+    decoy_ball: Counter[str] = Counter()
+    lag: Counter[str] = Counter()
+    frames: list[dict] = []
+    for i, label in enumerate(labels):
+        if label.state is LabelState.OCCLUDED:
+            continue
+        point, old, new = detections[i], previous[i], current[i]
+        result = outcome(label, point, spots)
+        outcomes[result] += 1
+        turn = any(is_turn(labels, j) for j in range(max(0, i - 3), min(len(labels), i + 4)))
+        changed = (old and (old.x, old.y)) != (new and (new.x, new.y))
+        effect = is_hit(label, new) - is_hit(label, old)
+        if changed:
+            rule["changed"] += 1
+            rule["helped" if effect > 0 else "hurt" if effect < 0 else "same_verdict"] += 1
+            if turn:
+                rule["changed_near_turn"] += 1
+                rule["hurt_near_turn"] += effect < 0
+        if new:
+            kind = "interpolated" if new.interpolated else "detected"
+            tracked[kind] += 1
+            tracked[f"{kind}_hits"] += is_hit(label, new)
+            tracked["decoys_kept"] += not new.interpolated and result is Outcome.STATIC_DECOY
+        if point and (new is None or new.interpolated):
+            tracked["dropped"] += 1
+            tracked["dropped_hits"] += result is Outcome.HIT
+        if point and label.point and off_spots(point):
+            source = "keyframe" if label.is_keyframe else "filled"
+            key = f"{source}_{'repeated' if c.repeated[i] else 'new'}_frame"
+            off_label[key] += 1
+            off_label[f"{key}_off"] += result is Outcome.MISPLACED
+        rank = next((n for n, p in enumerate(c.peaks[i], 1) if is_hit(label, p)), None)
+        if result is Outcome.STATIC_DECOY:
+            above = rank is not None and c.peaks[i][rank - 1].confidence > SCORE_THRESHOLD
+            decoy_ball[
+                "ball_absent"
+                if label.point is None
+                else "ball_above_threshold"
+                if above
+                else "ball_below_threshold"
+                if rank
+                else "no_ball_peak"
+            ] += 1
+        for k in LAGS:
+            if point and 0 <= i + k < len(labels) and is_hit(labels[i + k], point):
+                lag[str(k)] += 1
+        if changed or result not in (Outcome.HIT, Outcome.QUIET):
+            frames.append(
+                {
+                    "clip": c.item.id,
+                    "frame": label.frame,
+                    "outcome": result.value,
+                    "label_source": label.source.value,
+                    "repeated": c.repeated[i],
+                    "near_turn": turn,
+                    "ball_peak_rank": rank,
+                    "label": _pixels(label.point),
+                    "detection": _pixels(point),
+                    "previous_solver": _pixels(old),
+                    "jump_rule_solver": _pixels(new),
+                }
+            )
+    entry = {
+        "id": c.item.id,
+        "counts": {name: count_hits(labels, points) for name, points in counts.items()},
+        "outcomes": outcomes,
+        "rule": rule,
+        "tracked": tracked,
+        "off_label": off_label,
+        "decoy_ball": decoy_ball,
+        "lag": lag,
+        "spots": [_pixels(s) for s in spots],
+    }
+    return entry, frames
+
+
+def _pixels(point: Point | None) -> list[float] | None:
+    if point is None:
+        return None
+    return [round(point.x * INPUT_WIDTH, 1), round(point.y * INPUT_HEIGHT, 1)]
+
+
+def print_diagnosis(report: dict) -> None:
+    """Counts only. Frame numbers stay in the private report."""
+    for view, models in report["views"].items():
+        for model, d in models.items():
+            print(f"\n{model} {view}: {len(d['clips'])} clips")
+            for name, s in d["scores"].items():
+                print(
+                    f"  {name:26} hits {s['hits']:5} of {s['detections']:5} points, "
+                    f"{s['visible']} visible: P {s['precision']:.4f} R {s['recall']:.4f} "
+                    f"F1 {s['f1']:.4f}"
+                )
+            for key in ("outcomes", "rule", "tracked", "off_label", "decoy_ball", "lag"):
+                values = ", ".join(f"{k} {v}" for k, v in d[key].items())
+                print(f"  {key}: {values or 'none'}")

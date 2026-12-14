@@ -451,9 +451,11 @@ def solve_segment_ball(
     court_mapping: CourtMapping | None = None,
     *,
     camera_view: CameraView = CameraView.MAIN,
+    params: BallSolverParams | None = None,
 ) -> SolvedBallSegment:
-    """Builds Layer 2 ball tracks for one Play Segment from its Layer 1 detections."""
-    params = SOLVER_PARAMS.get(camera_view)
+    """Builds Layer 2 ball tracks for one Play Segment from its Layer 1 detections. `params`
+    replaces the Camera View's own thresholds, to compare solvers on the same detections."""
+    params = params or SOLVER_PARAMS.get(camera_view)
     if params is None:
         raise ValueError(f"Ball tracking is not supported for Camera View {camera_view.value!r}")
     n = segment.end_frame - segment.start_frame + 1

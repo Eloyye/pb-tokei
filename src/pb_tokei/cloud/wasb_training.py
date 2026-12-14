@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import random
@@ -33,6 +34,14 @@ _SIGMA = 1.5
 _POSITIVE_WEIGHT = 2.0
 _LEARNING_RATE = 1e-4
 _SEED = 294
+
+REPLAY_PEAKS = 5
+REPLAY_FLOOR = 0.05
+REPLAY_SEPARATION_PX = 8
+"""Twice the scoring radius, so two peaks never describe the same object."""
+
+REPEATED_FRAME_STEP = 0.0026
+"""Mean change per normalised channel below which a frame repeats the last: 0.15 of 255 levels."""
 
 type Predictions = dict[str, list[ball.BallPoint | None]]
 
@@ -159,17 +168,86 @@ def _fit(net: WasbHRNet, data: list[Window], epochs: int) -> list[float]:
 
 
 @torch.inference_mode()
-def _predict(net: WasbHRNet, data: list[Window]) -> Predictions:
+def _heatmaps(net: WasbHRNet, data: list[Window]) -> Iterator[tuple[Window, np.ndarray]]:
+    """Each labelled frame's sigmoid heatmap, in frame order within a clip."""
     net.eval()
-    predictions: Predictions = {}
     for batch in batched(data, _BATCH_SIZE, strict=False):
         heatmaps = torch.sigmoid(net(_inputs(batch))).cpu().numpy()
         for w, maps in zip(batch, heatmaps, strict=True):
-            points = predictions.setdefault(w.clip_id, [])
             for heatmap, label in zip(maps, w.labels, strict=True):
                 if label is not None:
-                    points.append(ball.heatmap_peak(heatmap, w.width, w.height))
+                    yield w, heatmap
+
+
+def _predict(net: WasbHRNet, data: list[Window]) -> Predictions:
+    predictions: Predictions = {}
+    for w, heatmap in _heatmaps(net, data):
+        predictions.setdefault(w.clip_id, []).append(ball.heatmap_peak(heatmap, w.width, w.height))
     return predictions
+
+
+def top_peaks(heatmap: np.ndarray, width: int, height: int) -> list[ball.BallPoint]:
+    """Up to `REPLAY_PEAKS` separate peaks above `REPLAY_FLOOR`, highest first. The first is the
+    detector's own point whenever it exceeds the detection threshold."""
+    rest = heatmap.copy()
+    peaks: list[ball.BallPoint] = []
+    while len(peaks) < REPLAY_PEAKS:
+        peak = ball.heatmap_argmax(rest, width, height)
+        if peak.confidence <= REPLAY_FLOOR:
+            break
+        peaks.append(peak)
+        row, col = np.unravel_index(int(np.argmax(rest)), rest.shape)
+        r = REPLAY_SEPARATION_PX
+        rest[max(0, row - r) : row + r + 1, max(0, col - r) : col + r + 1] = 0
+    return peaks
+
+
+def repeated_frames(data: list[Window]) -> dict[str, list[bool]]:
+    """Which frames repeat the one before, as 50 fps footage converted to 60 fps does."""
+    result: dict[str, list[bool]] = {}
+    previous: dict[str, np.ndarray] = {}
+    for w in data:
+        for image, label in zip(np.split(w.images, ball.FRAMES_PER_WINDOW), w.labels, strict=True):
+            if label is None:
+                continue
+            last = previous.get(w.clip_id)
+            repeated = last is not None and np.abs(image - last).mean() < REPEATED_FRAME_STEP
+            result.setdefault(w.clip_id, []).append(bool(repeated))
+            previous[w.clip_id] = image
+    return result
+
+
+def replay_checkpoints(clips: list[TrainingClip], sha256: str) -> dict:
+    """Both checkpoints' top heatmap peaks on every frame of `clips`, with their checked hashes."""
+    if not torch.cuda.is_available():
+        raise RuntimeError("Ball replay requires a CUDA GPU on Modal")
+    started = time.monotonic()
+    base = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    tennis = ball.ensure_weights(base, default_model_cache_dir())
+    store = R2ObjectStore.from_config(R2Config.from_env())
+    weights = store.get(f"ball-training/{sha256}/weights.pth")
+    if (digest := hashlib.sha256(weights).hexdigest()) != sha256:
+        raise ValueError(f"Checkpoint {sha256} in R2 has sha256 {digest}")
+    data = _load(store, clips)
+    net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
+    models: dict[str, dict[str, list[list[list[float]]]]] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        trained = Path(tmp) / "weights.pth"
+        trained.write_bytes(weights)
+        for name, path in (("baseline", tennis), ("trained", trained)):
+            ball.load_checkpoint(net, path, "cuda")
+            frames = models.setdefault(name, {})
+            for w, heatmap in _heatmaps(net, data):
+                frames.setdefault(w.clip_id, []).append(
+                    [[p.x, p.y, p.confidence] for p in top_peaks(heatmap, w.width, w.height)]
+                )
+    return {
+        "sha256": {"baseline": base.sha256, "trained": digest},
+        "gpu": torch.cuda.get_device_name(),
+        "gpu_seconds": time.monotonic() - started,
+        "peaks": models,
+        "repeated": repeated_frames(data),
+    }
 
 
 def run_round(
