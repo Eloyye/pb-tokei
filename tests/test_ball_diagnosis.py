@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from fake_cloud import FakeObjectStore
 from modal.exception import Error as ModalError
 
@@ -353,8 +354,51 @@ def test_compare_refuses_rounds_trained_differently(compare, capsys):
     assert sent == []
 
 
+def test_compare_refuses_a_setting_only_a_later_round_has(compare, capsys):
+    code, sent = compare(_round_report(SHA, 294), _round_report(OTHER_SHA, 295, warmup_steps=100))
+    assert code == 1
+    assert "differ in warmup_steps" in capsys.readouterr().err
+    assert sent == []
+
+
+def test_compare_accepts_rounds_from_different_gpus(compare):
+    code, _ = compare(_round_report(SHA, 294, gpu="L4"), _round_report(OTHER_SHA, 295, gpu="A10"))
+    assert code == 0
+
+
 def test_compare_needs_each_rounds_report(compare, capsys):
     code, sent = compare(_round_report(SHA, 294), {"sha256": OTHER_SHA, "missing": True})
     assert code == 1
     assert f"No round report for {OTHER_SHA}" in capsys.readouterr().err
     assert sent == []
+
+
+def test_load_report_reads_r2_once(tmp_path, monkeypatch):
+    store = FakeObjectStore()
+    store.put(f"ball-training/{SHA}/report.json", json.dumps(_round_report(SHA, 294)).encode())
+    monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", lambda: store)
+    db = tmp_path / "training.duckdb"
+    first = modal_training.load_report(db, SHA)
+    monkeypatch.setattr(
+        modal_training.R2ObjectStore, "from_settings", lambda: pytest.fail("Read R2 again")
+    )
+    assert modal_training.load_report(db, SHA) == first
+
+
+def test_load_report_refuses_another_rounds_report(tmp_path):
+    db = tmp_path / "training.duckdb"
+    path = tmp_path / ".pb-tokei-cache" / "ball-rounds" / SHA / "report.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_round_report(OTHER_SHA, 294)))
+    with pytest.raises(ValueError, match="describes another checkpoint"):
+        modal_training.load_report(db, SHA)
+
+
+def test_load_report_explains_an_r2_failure(tmp_path, monkeypatch):
+    class Offline:
+        def get(self, key: str) -> bytes:
+            raise EndpointConnectionError(endpoint_url="https://r2.example")
+
+    monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", Offline)
+    with pytest.raises(RuntimeError, match="Could not read the round report"):
+        modal_training.load_report(tmp_path / "training.duckdb", SHA)

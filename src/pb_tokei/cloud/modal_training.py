@@ -202,7 +202,8 @@ def compare_rounds(db_path: Path, sha256s: list[str]) -> None:
         _check_sha256(sha)
     reports = [load_report(db_path, sha) for sha in sha256s]
     shared, *others = (_shared_setup(r) for r in reports)
-    differ = [k for k in shared if any(o.get(k) != shared[k] for o in others)]
+    keys = shared.keys() | {k for o in others for k in o}
+    differ = sorted(k for k in keys if any(o.get(k) != shared.get(k) for o in others))
     if differ:
         raise ValueError(f"The rounds can't be compared: they differ in {', '.join(differ)}")
     clips = {split: len(ids) for split, ids in shared.pop("clips").items()}
@@ -234,7 +235,7 @@ def compare_rounds(db_path: Path, sha256s: list[str]) -> None:
 
 def _shared_setup(report: dict) -> dict:
     """Everything that must match for two rounds' scores to be comparable."""
-    varies = ("seed", "decoy_windows", "epoch_bce")
+    varies = ("seed", "decoy_windows", "epoch_bce", "gpu")
     settings = {
         k: v
         for k, v in report["settings"].items()

@@ -53,6 +53,8 @@ TURN_SPAN_FRAMES = 3
 TURN_MIN_DEGREES = 60
 TURN_MIN_TRAVEL_PX = 3
 LAGS = range(-4, 5)
+COUNTERS = ("outcomes", "rule", "tracked", "off_label", "ball_peak", "lag")
+"""What each clip counts, summed and printed per model and Camera View."""
 
 
 class Outcome(StrEnum):
@@ -188,7 +190,7 @@ def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
                 "clips": entries,
                 **{
                     key: dict(sum((Counter(e[key]) for e in entries), Counter()))
-                    for key in ("outcomes", "rule", "tracked", "off_label", "ball_peak", "lag")
+                    for key in COUNTERS
                 },
                 "spot_vs_ball": _spot_vs_ball(contests[view]),
                 "scores": {
@@ -369,14 +371,7 @@ def print_diagnosis(report: dict) -> None:
                     f"{s['visible']} visible: P {s['precision']:.4f} R {s['recall']:.4f} "
                     f"F1 {s['f1']:.4f}"
                 )
-            for key in (
-                "outcomes",
-                "rule",
-                "tracked",
-                "off_label",
-                "ball_peak",
-                "lag",
-            ):
+            for key in COUNTERS:
                 values = ", ".join(f"{k} {v}" for k, v in d[key].items())
                 print(f"  {key}: {values or 'none'}")
             for spot, v in d["spot_vs_ball"].items():

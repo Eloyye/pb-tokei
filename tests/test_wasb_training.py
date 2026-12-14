@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 
 import numpy as np
 import pytest
@@ -125,6 +126,25 @@ def test_checkpoint_change_reads_batchnorm_in_the_old_scale():
     assert change["bn_mean_shift_p50"] == pytest.approx(0.5, rel=1e-4)
     assert change["bn_var_ratio_p50"] == pytest.approx(0.25, rel=1e-4)
     assert checkpoint_change(_state(), _state())["bn_mean_shift_p95"] == 0
+
+
+def test_checkpoint_change_keeps_the_quantiles_in_order():
+    after = _state() | {
+        "bn.running_mean": torch.tensor([0.0, 1.0, 2.0, 4.0]),
+        "bn.running_var": torch.tensor([1.0, 4.0, 8.0, 16.0]),
+    }
+    change = checkpoint_change(_state(), after)
+    assert change["bn_mean_shift_p50"] == pytest.approx(0.75, rel=1e-4)
+    assert change["bn_mean_shift_p95"] == pytest.approx(1.85, rel=1e-4)
+    assert change["bn_var_ratio_p5"] == pytest.approx(0.3625, rel=1e-4)
+    assert change["bn_var_ratio_p50"] == pytest.approx(1.5, rel=1e-4)
+    assert change["bn_var_ratio_p95"] == pytest.approx(3.7, rel=1e-4)
+
+
+def test_checkpoint_change_survives_a_channel_that_never_fired():
+    change = checkpoint_change(_state(var=0.0), _state(mean=1.0, var=0.0))
+    assert all(math.isfinite(v) for v in change.values())
+    assert change["bn_var_ratio_p50"] == 1
 
 
 def test_checkpoint_change_rejects_another_architecture():
