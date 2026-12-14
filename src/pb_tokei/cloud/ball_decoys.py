@@ -75,7 +75,7 @@ def _paste(group: list[Window], crops: list[np.ndarray], rng: random.Random) -> 
 
 
 def training_decoys(windows: list[Window], rng: random.Random) -> int:
-    """Skip tails whose masked context can hide a previous label."""
+    """Paste clusters in place and return the number of complete windows changed."""
     crops = _crops(windows)
     full = [w for w in windows if None not in w.labels]
     if not full:
@@ -87,7 +87,7 @@ def training_decoys(windows: list[Window], rng: random.Random) -> int:
 
 
 def validation_decoys(windows: list[Window]) -> dict[str, list[ImagePoint]]:
-    """Each clip gets the same cluster in every run, including its masked tail."""
+    """Paste one fixed cluster per clip in place and return its normalised ball centres."""
     clips: dict[str, list[Window]] = {}
     for w in windows:
         clips.setdefault(w.clip_id, []).append(w)

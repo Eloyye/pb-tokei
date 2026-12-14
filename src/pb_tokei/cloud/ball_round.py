@@ -43,10 +43,13 @@ WINDOW_BYTES = FRAMES_PER_WINDOW * 3 * INPUT_HEIGHT * INPUT_WIDTH * 4
 
 @dataclass(frozen=True)
 class RoundOptions:
-    exclude: str | None = None
+    exclude_tournament: str | None = None
     seed: int = 294
     decoys: bool = False
-    stress: bool = False
+    score_decoys: bool = False
+
+
+DEFAULT_OPTIONS = RoundOptions()
 
 
 @dataclass(frozen=True)
@@ -59,7 +62,7 @@ class TrainingClip:
 
 
 def plan_round(
-    db_path: Path, tournament: str, exclude: str | None = None
+    db_path: Path, tournament: str, options: RoundOptions = DEFAULT_OPTIONS
 ) -> dict[Path, list[TrainingClip]]:
     with duckdb.connect(db_path, read_only=True) as db:
         rows = db.execute("""
@@ -77,6 +80,7 @@ def plan_round(
     if not test or test & gold:
         raise ValueError(f"No eligible test tournament named {tournament!r} outside the Gold Set")
     skipped = gold
+    exclude = options.exclude_tournament
     if exclude is not None:
         excluded = {sha for name, sha, _, _ in rows if name == exclude}
         if not excluded:
@@ -154,12 +158,12 @@ def prepare_round(
     cache: Path,
     *,
     dry_run: bool,
-    exclude: str | None = None,
-    stress: bool = False,
+    options: RoundOptions = DEFAULT_OPTIONS,
 ) -> list[TrainingClip]:
-    plan = plan_round(db_path, tournament, exclude)
+    plan = plan_round(db_path, tournament, options)
     clips = [c for group in plan.values() for c in group]
     totals: dict[Split, int] = {}
+    resident_windows = 0
     for split in (Split.TRAIN, Split.TEST):
         group = [c for c in clips if c.split == split]
         views: Counter[str] = Counter()
@@ -170,11 +174,15 @@ def prepare_round(
             windows += (clip.frame_count + FRAMES_PER_WINDOW - 1) // FRAMES_PER_WINDOW
         if not any(label.state is LabelState.VISIBLE for c in group for label in c.labelled.labels):
             raise ValueError(f"No visible ball in finished {split.value} clips")
-        if windows * WINDOW_BYTES > HOST_MEMORY_MIB * 2**20 * 0.75:
-            raise ValueError(f"{split.value} windows exceed the Modal worker's memory budget")
+        if options.score_decoys:
+            resident_windows += windows * (2 if split is Split.TEST else 1)
+        else:
+            resident_windows = max(resident_windows, windows)
+        if resident_windows * WINDOW_BYTES > HOST_MEMORY_MIB * 2**20 * 0.75:
+            raise ValueError("Round windows exceed the Modal worker's memory budget")
         totals[split] = views.total()
         print(f"{split.value}: {len(group)} clips, {totals[split]} frames {dict(views)}")
-    test_frames = totals[Split.TEST] * (2 if stress else 1)
+    test_frames = totals[Split.TEST] * (2 if options.score_decoys else 1)
     estimate = check_budget(
         totals[Split.TRAIN], test_frames, load_cloud_guardrails().max_batch_cost_usd
     )

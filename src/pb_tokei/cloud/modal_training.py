@@ -16,6 +16,7 @@ from pb_tokei.ball_labels import Split
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
 from pb_tokei.cloud.ball_diagnosis import REPLAY_SETTINGS, diagnose, print_diagnosis
 from pb_tokei.cloud.ball_round import (
+    DEFAULT_OPTIONS,
     EPOCHS,
     HOST_MEMORY_MIB,
     TIMEOUT_SECONDS,
@@ -156,7 +157,7 @@ def run(
         raise ValueError("--seed must be a non-negative 63-bit integer")
     cache = rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
     key = f"{db_path.resolve()}\0{tournament}"
-    if options != RoundOptions():
+    if options != DEFAULT_OPTIONS:
         key += "\0" + json.dumps(asdict(options), sort_keys=True)
     identity = hashlib.sha256(key.encode()).hexdigest()
     job = cache / identity / "call-id"
@@ -172,8 +173,7 @@ def run(
                 tournament,
                 cache,
                 dry_run=dry_run,
-                exclude=options.exclude,
-                stress=options.stress,
+                options=options,
             )
             if dry_run:
                 return
@@ -187,7 +187,7 @@ def run(
         raise RuntimeError(f"Cloud training failed ({type(exc).__name__}): {exc}") from exc
     if report["test_tournament"] != tournament:
         raise ValueError("The resumed job used a different test tournament")
-    if report.get("options", asdict(RoundOptions())) != asdict(options):
+    if report.get("options", asdict(DEFAULT_OPTIONS)) != asdict(options):
         raise ValueError("The resumed job used different round options")
     path = cache / report["sha256"] / "report.json"
     atomic_write_text(path, json.dumps(report, indent=2) + "\n", prefix=".report-")

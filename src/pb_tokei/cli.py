@@ -840,10 +840,10 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
     from pb_tokei.cloud.modal_training import run
 
     options = RoundOptions(
-        exclude=args.exclude_tournament,
+        exclude_tournament=args.exclude_tournament,
         seed=RoundOptions.seed if args.seed is None else args.seed,
         decoys=args.decoys,
-        stress=args.score_decoys,
+        score_decoys=args.score_decoys,
     )
     return _ball_training(
         args,

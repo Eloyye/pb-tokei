@@ -10,7 +10,7 @@ import tempfile
 import time
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from pathlib import Path
 
@@ -266,6 +266,12 @@ def run_round(
     store = R2ObjectStore.from_config(R2Config.from_env())
     train = _load(store, [c for c in clips if c.split is Split.TRAIN])
     augmented = training_decoys(train, random.Random(options.seed)) if options.decoys else 0
+    held_out = [c for c in clips if c.split is Split.TEST]
+    test = None
+    if options.score_decoys:
+        test = _load(store, held_out)
+        pasted = [replace(w, images=w.images.copy()) for w in test]
+        clusters = validation_decoys(pasted)
     fit_start = time.monotonic()
     losses = _fit(net, train, epochs, options.seed)
     fit_seconds = time.monotonic() - fit_start
@@ -273,7 +279,8 @@ def run_round(
 
     out = io.BytesIO()
     torch.save({"model_state_dict": net.state_dict()}, out)
-    test = _load(store, [c for c in clips if c.split is Split.TEST])
+    if test is None:
+        test = _load(store, held_out)
     predict_start = time.monotonic()
     trained = _predict(net, test)
     trained_seconds = time.monotonic() - predict_start
@@ -283,11 +290,10 @@ def run_round(
     baseline = _predict(tennis, test)
     baseline_seconds = time.monotonic() - baseline_start
     scores = {"baseline": evaluate(clips, baseline), "trained": evaluate(clips, trained)}
-    if options.stress:
-        clusters = validation_decoys(test)
+    if options.score_decoys:
         scores["pasted"] = {
-            "baseline": evaluate(clips, _predict(tennis, test), clusters),
-            "trained": evaluate(clips, _predict(net, test), clusters),
+            "baseline": evaluate(clips, _predict(tennis, pasted), clusters),
+            "trained": evaluate(clips, _predict(net, pasted), clusters),
         }
     settings = {
         "base_model": ball.DEFAULT_BALL_MODEL_ID,
