@@ -401,7 +401,7 @@ gender = "female"
 # franchise_a = ""
 # franchise_b = ""
 # id = ""            # only to pick one of two meetings of these Franchises at the Tournament
-# position = 1       # optional Game 1-4: 1 Men's, 2 Women's, 3 and 4 Mixed Doubles
+# position = 1       # optional Game 1-4: 1 Women's, 2 Men's, 3 and 4 Mixed Doubles
 
 # Optional; or attach it later with `pb-tokei download <url> --match <id>`.
 # [video]

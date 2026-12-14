@@ -1,5 +1,6 @@
 """MLP Franchise Matches: set up in one go, Positions 1-4, and the Game 4 sweep warning."""
 
+import hashlib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -35,13 +36,13 @@ from pb_tokei.rally_log import (
     new_id,
     observed,
 )
-from pb_tokei.rally_log.schema import matches_table
+from pb_tokei.rally_log.schema import SCHEMA_FINGERPRINT, STATEMENTS, matches_table
 from pb_tokei.roster import RosterError, parse_roster, set_up_match
 
 DALLAS = ("Ben Johns", "Dan Kim", "Anna Bright", "Cara Lee")  # men, then women
 MIAMI = ("Eli Ford", "Gus Hart", "Fay Lin", "Hana Ito")
-MEN_DOUBLES = {"position": 1, "team_a": [0, 1], "team_b": [4, 5]}
-WOMEN_DOUBLES = {"position": 2, "team_a": [2, 3], "team_b": [6, 7]}
+WOMEN_DOUBLES = {"position": 1, "team_a": [2, 3], "team_b": [6, 7]}
+MEN_DOUBLES = {"position": 2, "team_a": [0, 1], "team_b": [4, 5]}
 MIXED_3 = {"position": 3, "team_a": [0, 2], "team_b": [4, 6]}
 MIXED_4 = {"position": 4, "team_a": [1, 3], "team_b": [5, 7]}
 
@@ -73,7 +74,7 @@ def franchise_match(**overrides: Any) -> dict[str, Any]:
         "tournament": MLP["name"],
         **DALLAS_VS_MIAMI,
         "players": lineup(),
-        "matches": [MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3, MIXED_4],
+        "matches": [WOMEN_DOUBLES, MEN_DOUBLES, MIXED_3, MIXED_4],
         **overrides,
     }
 
@@ -97,7 +98,7 @@ def assert_nothing_written(db: Path) -> None:
 
 @pytest.mark.parametrize(
     "matches",
-    [[MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3], [MIXED_4, MIXED_3, WOMEN_DOUBLES, MEN_DOUBLES]],
+    [[WOMEN_DOUBLES, MEN_DOUBLES, MIXED_3], [MIXED_4, MIXED_3, MEN_DOUBLES, WOMEN_DOUBLES]],
     ids=["three", "four"],
 )
 def test_one_call_sets_up_a_franchise_match_and_its_matches(
@@ -109,8 +110,8 @@ def test_one_call_sets_up_a_franchise_match_and_its_matches(
     created = response.json()
     detail = [client.get(f"/api/matches/{match_id}").json() for match_id in created["match_ids"]]
     assert [(m["franchise_position"], m["discipline"]) for m in detail] == [
-        (1, "mens_doubles"),
-        (2, "womens_doubles"),
+        (1, "womens_doubles"),
+        (2, "mens_doubles"),
         (3, "mixed_doubles"),
         (4, "mixed_doubles"),
     ][: len(matches)]
@@ -119,7 +120,8 @@ def test_one_call_sets_up_a_franchise_match_and_its_matches(
     assert all(
         (m["franchise_a"], m["franchise_b"]) == tuple(DALLAS_VS_MIAMI.values()) for m in detail
     )
-    assert detail[0]["team_a"] == ["Ben Johns", "Dan Kim"]
+    assert detail[0]["team_a"] == ["Anna Bright", "Cara Lee"]
+    assert detail[1]["team_a"] == ["Ben Johns", "Dan Kim"]
     assert detail[2]["team_a"] == ["Anna Bright", "Ben Johns"]
     assert detail[2]["team_b"] == ["Eli Ford", "Fay Lin"]
     with RallyLog.open(db) as log:
@@ -151,36 +153,36 @@ def test_a_franchise_match_fetches_its_shared_footage_once(db: Path) -> None:
         (
             {
                 "matches": [
-                    MEN_DOUBLES,
-                    {"position": 2, "team_a": [0, 1], "team_b": [4, 5]},
+                    WOMEN_DOUBLES,
+                    {"position": 2, "team_a": [2, 3], "team_b": [6, 7]},
                     MIXED_3,
                     MIXED_4,
                 ]
             },
-            "Game 2 is Women's Doubles, but its Players form Men's Doubles",
+            "Game 2 is Men's Doubles, but its Players form Women's Doubles",
         ),
         (
-            {"matches": [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "team_b": [6, 7]}]},
+            {"matches": [WOMEN_DOUBLES, MEN_DOUBLES, {**MIXED_3, "team_b": [6, 7]}]},
             "Invalid Match lineup: Mixed Doubles vs Women's Doubles",
         ),
-        ({"matches": [MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3, MIXED_3]}, "Game 3 is listed twice"),
-        ({"matches": [MEN_DOUBLES, MIXED_3, MIXED_4]}, "A Franchise Match needs Game 2"),
+        ({"matches": [WOMEN_DOUBLES, MEN_DOUBLES, MIXED_3, MIXED_3]}, "Game 3 is listed twice"),
+        ({"matches": [WOMEN_DOUBLES, MIXED_3, MIXED_4]}, "A Franchise Match needs Game 2"),
         (
-            {"matches": [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "team_b": [0, 6]}]},
+            {"matches": [WOMEN_DOUBLES, MEN_DOUBLES, {**MIXED_3, "team_b": [0, 6]}]},
             "a Player can't appear twice in a Match",
         ),
         (
-            {"matches": [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "team_b": [5, 3]}]},
+            {"matches": [WOMEN_DOUBLES, MEN_DOUBLES, {**MIXED_3, "team_b": [5, 3]}]},
             "a Player can't play for both Franchises",
         ),
         (
-            {"matches": [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "team_b": [4, 9]}]},
+            {"matches": [WOMEN_DOUBLES, MEN_DOUBLES, {**MIXED_3, "team_b": [4, 9]}]},
             "Game 3 names a Player who is not listed",
         ),
         (
             {
                 "players": [*lineup(), lineup()[3]],
-                "matches": [MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3, {**MIXED_4, "team_a": [1, 8]}],
+                "matches": [WOMEN_DOUBLES, MEN_DOUBLES, MIXED_3, {**MIXED_4, "team_a": [1, 8]}],
             },
             "a Player can't be listed twice",
         ),
@@ -203,7 +205,7 @@ def test_an_invalid_franchise_match_is_refused_without_writing(
 
 @pytest.mark.parametrize("position", [0, 5])
 def test_a_position_outside_1_to_4_is_refused(client: TestClient, db: Path, position: int) -> None:
-    matches = [MEN_DOUBLES, WOMEN_DOUBLES, {**MIXED_3, "position": position}]
+    matches = [WOMEN_DOUBLES, MEN_DOUBLES, {**MIXED_3, "position": position}]
     response = client.post("/api/franchise-matches", json=franchise_match(matches=matches))
 
     assert response.status_code == 422
@@ -265,7 +267,7 @@ def test_edit_match_places_a_match_only_in_a_free_position_of_its_discipline(
 ) -> None:
     fm_id = client.post(
         "/api/franchise-matches",
-        json=franchise_match(matches=[MEN_DOUBLES, WOMEN_DOUBLES, MIXED_3]),
+        json=franchise_match(matches=[WOMEN_DOUBLES, MEN_DOUBLES, MIXED_3]),
     ).json()["id"]
     legacy = legacy_mixed_match(db)
     url = f"/api/matches/{legacy}"
@@ -273,7 +275,7 @@ def test_edit_match_places_a_match_only_in_a_free_position_of_its_discipline(
 
     wrong_discipline = client.patch(url, json={"franchise_position": 1})
     assert wrong_discipline.status_code == 422
-    assert "Game 1 is Men's Doubles" in wrong_discipline.json()["detail"]
+    assert "Game 1 is Women's Doubles" in wrong_discipline.json()["detail"]
 
     move = {"franchise_match": {**DALLAS_VS_MIAMI, "id": fm_id}}
     taken = client.patch(url, json={**move, "franchise_position": 3})
@@ -316,17 +318,17 @@ def test_a_gender_edit_that_breaks_a_positions_discipline_is_refused(
     client: TestClient, db: Path
 ) -> None:
     match_ids = create(client)
-    ben = next(
+    anna = next(
         p["id"]
         for p in client.get(f"/api/matches/{match_ids[0]}").json()["players"]
-        if p["name"] == "Ben Johns"
+        if p["name"] == "Anna Bright"
     )
 
-    response = client.patch(f"/api/players/{ben}", json={"gender": "female"})
+    response = client.patch(f"/api/players/{anna}", json={"gender": "male"})
 
     assert response.status_code == 422
     assert "invalid Discipline" in response.json()["detail"]
-    assert client.get(f"/api/matches/{match_ids[0]}").json()["discipline"] == "mens_doubles"
+    assert client.get(f"/api/matches/{match_ids[0]}").json()["discipline"] == "womens_doubles"
 
 
 def test_the_database_holds_one_match_per_position(db: Path, client: TestClient) -> None:
@@ -367,7 +369,7 @@ def test_a_roster_file_can_place_its_match(db: Path) -> None:
         with pytest.raises(RosterError, match="Game 3 of that Franchise Match already has a Match"):
             set_up_match(log, again)
 
-    with pytest.raises(RosterError, match="Game 1 is Men's Doubles, but its Players form Mixed"):
+    with pytest.raises(RosterError, match="Game 1 is Women's Doubles, but its Players form Mixed"):
         parse_roster(
             roster_toml(
                 tournament=MLP,
@@ -437,6 +439,165 @@ def _matches_schema(path: Path) -> tuple[list[tuple[Any, ...]], list[tuple[Any, 
             ).fetchall()
         )
     return columns, constraints
+
+
+def _stamp_revision_1(path: Path) -> None:
+    rev1_fingerprint = hashlib.sha256("\n".join(["1", *STATEMENTS]).encode()).hexdigest()
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("UPDATE schema_stamp SET schema_fingerprint = ?", [rev1_fingerprint])
+
+
+def _set_positions(path: Path, updates: list[tuple[MatchId, int]]) -> None:
+    with duckdb.connect(str(path)) as conn:
+        for match_id, _ in updates:
+            conn.execute("UPDATE matches SET franchise_position = NULL WHERE id = ?", [match_id])
+        for match_id, position in updates:
+            conn.execute(
+                "UPDATE matches SET franchise_position = ? WHERE id = ?",
+                [position, match_id],
+            )
+
+
+def test_revision_2_migration_swaps_pre_fix_gender_positions_and_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "rev1_full.duckdb"
+    RallyLog.open(path).close()
+    with TestClient(create_app(path), base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        womens_id, mens_id, mixed3_id, mixed4_id = [MatchId(UUID(mid)) for mid in create(client)]
+
+    _set_positions(path, [(mens_id, 1), (womens_id, 2)])
+    _stamp_revision_1(path)
+
+    with RallyLog.open(path) as log:
+        assert log.load_match(womens_id).franchise_position is FranchisePosition.FIRST
+        assert log.load_match(mens_id).franchise_position is FranchisePosition.SECOND
+        assert log.load_match(mixed3_id).franchise_position is FranchisePosition.THIRD
+        assert log.load_match(mixed4_id).franchise_position is FranchisePosition.FOURTH
+
+    with duckdb.connect(str(path), read_only=True) as conn:
+        assert conn.execute("SELECT schema_fingerprint FROM schema_stamp").fetchall() == [
+            (SCHEMA_FINGERPRINT,)
+        ]
+
+    with RallyLog.open(path) as log:
+        assert log.load_match(womens_id).franchise_position is FranchisePosition.FIRST
+        assert log.load_match(mens_id).franchise_position is FranchisePosition.SECOND
+    _stamp_revision_1(path)
+    with RallyLog.open(path) as log:
+        assert log.load_match(womens_id).franchise_position is FranchisePosition.FIRST
+        assert log.load_match(mens_id).franchise_position is FranchisePosition.SECOND
+        assert log.load_match(mixed3_id).franchise_position is FranchisePosition.THIRD
+        assert log.load_match(mixed4_id).franchise_position is FranchisePosition.FOURTH
+
+
+def test_revision_2_migration_handles_partial_franchise_matches(tmp_path: Path) -> None:
+    path = tmp_path / "rev1_partial.duckdb"
+    men_a = (("Ben Johns", "right", "male"), ("Dan Kim", "right", "male"))
+    men_b = (("Eli Ford", "right", "male"), ("Gus Hart", "right", "male"))
+    women_a = (("Anna Bright", "right", "female"), ("Cara Lee", "right", "female"))
+    women_b = (("Fay Lin", "right", "female"), ("Hana Ito", "right", "female"))
+    with RallyLog.open(path) as log:
+        only_mens = set_up_match(
+            log,
+            parse_roster(
+                roster_toml(
+                    tournament=MLP,
+                    team_a=men_a,
+                    team_b=men_b,
+                    franchise_match={**DALLAS_VS_MIAMI, "id": str(uuid4()), "position": 2},
+                )
+            ),
+        ).id
+        only_womens = set_up_match(
+            log,
+            parse_roster(
+                roster_toml(
+                    tournament=MLP,
+                    team_a=women_a,
+                    team_b=women_b,
+                    franchise_match={**DALLAS_VS_MIAMI, "id": str(uuid4()), "position": 1},
+                )
+            ),
+        ).id
+
+    _set_positions(path, [(only_mens, 1), (only_womens, 2)])
+    _stamp_revision_1(path)
+
+    with RallyLog.open(path) as log:
+        assert log.load_match(only_mens).franchise_position is FranchisePosition.SECOND
+        assert log.load_match(only_womens).franchise_position is FranchisePosition.FIRST
+
+
+def test_revision_2_migration_leaves_new_order_franchise_matches_unchanged(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "rev1_new_order.duckdb"
+    RallyLog.open(path).close()
+    with TestClient(create_app(path), base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        womens_id, mens_id, mixed3_id, mixed4_id = [MatchId(UUID(mid)) for mid in create(client)]
+
+    _stamp_revision_1(path)
+
+    with RallyLog.open(path) as log:
+        assert log.load_match(womens_id).franchise_position is FranchisePosition.FIRST
+        assert log.load_match(mens_id).franchise_position is FranchisePosition.SECOND
+        assert log.load_match(mixed3_id).franchise_position is FranchisePosition.THIRD
+        assert log.load_match(mixed4_id).franchise_position is FranchisePosition.FOURTH
+
+
+def test_revision_2_migration_skips_move_when_target_position_is_occupied(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "rev1_occupied.duckdb"
+    men_a = (("Ben Johns", "right", "male"), ("Dan Kim", "right", "male"))
+    men_b = (("Eli Ford", "right", "male"), ("Gus Hart", "right", "male"))
+    mixed_a = (("Ben Johns", "right", "male"), ("Anna Bright", "right", "female"))
+    mixed_b = (("Eli Ford", "right", "male"), ("Fay Lin", "right", "female"))
+    blocked_fm = str(uuid4())
+    free_fm = str(uuid4())
+    with RallyLog.open(path) as log:
+        blocked_mens = set_up_match(
+            log,
+            parse_roster(
+                roster_toml(
+                    tournament=MLP,
+                    team_a=men_a,
+                    team_b=men_b,
+                    franchise_match={**DALLAS_VS_MIAMI, "id": blocked_fm, "position": 2},
+                )
+            ),
+        ).id
+        occupying_mixed = set_up_match(
+            log,
+            parse_roster(
+                roster_toml(
+                    tournament=MLP,
+                    team_a=mixed_a,
+                    team_b=mixed_b,
+                    franchise_match={**DALLAS_VS_MIAMI, "id": blocked_fm, "position": 3},
+                )
+            ),
+        ).id
+        free_mens = set_up_match(
+            log,
+            parse_roster(
+                roster_toml(
+                    tournament=MLP,
+                    team_a=men_a,
+                    team_b=men_b,
+                    franchise_match={**DALLAS_VS_MIAMI, "id": free_fm, "position": 2},
+                )
+            ),
+        ).id
+
+    _set_positions(path, [(blocked_mens, 1), (occupying_mixed, 2), (free_mens, 1)])
+    _stamp_revision_1(path)
+
+    with RallyLog.open(path) as log:
+        assert log.load_match(blocked_mens).franchise_position is FranchisePosition.FIRST
+        assert log.load_match(occupying_mixed).franchise_position is FranchisePosition.SECOND
+        assert log.load_match(free_mens).franchise_position is FranchisePosition.SECOND
 
 
 # --- The Game 4 sweep warning -------------------------------------------------------------
@@ -568,8 +729,8 @@ def test_game_4_does_not_warn_when_one_of_games_1_to_3_is_missing(
 
 def test_positions_carry_their_discipline() -> None:
     assert [p.discipline for p in FranchisePosition] == [
-        Discipline.MENS_DOUBLES,
         Discipline.WOMENS_DOUBLES,
+        Discipline.MENS_DOUBLES,
         Discipline.MIXED_DOUBLES,
         Discipline.MIXED_DOUBLES,
     ]

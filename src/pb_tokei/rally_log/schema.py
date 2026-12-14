@@ -536,6 +536,66 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_players(db)
     _migrate_game_bounds(db)
     _migrate_tournament_rulebooks(db)
+    _migrate_mlp_gender_positions(db)
+
+
+def _migrate_mlp_gender_positions(db: duckdb.DuckDBPyConnection) -> None:
+    candidates = db.execute(
+        """
+        SELECT m.id, m.franchise_match_id, m.franchise_position
+        FROM matches m
+        JOIN teams ta ON ta.id = m.team_a_id
+        JOIN teams tb ON tb.id = m.team_b_id
+        JOIN players pa1 ON pa1.id = ta.player_low_id
+        JOIN players pa2 ON pa2.id = ta.player_high_id
+        JOIN players pb1 ON pb1.id = tb.player_low_id
+        JOIN players pb2 ON pb2.id = tb.player_high_id
+        WHERE m.franchise_position IN (1, 2)
+          AND (
+              (
+                  m.franchise_position = 1
+                  AND pa1.gender = 'male'
+                  AND pa2.gender = 'male'
+                  AND pb1.gender = 'male'
+                  AND pb2.gender = 'male'
+              )
+              OR (
+                  m.franchise_position = 2
+                  AND pa1.gender = 'female'
+                  AND pa2.gender = 'female'
+                  AND pb1.gender = 'female'
+                  AND pb2.gender = 'female'
+              )
+          )
+        """
+    ).fetchall()
+    if not candidates:
+        return
+    moves = [(match_id, fm_id, 2 if pos == 1 else 1) for match_id, fm_id, pos in candidates]
+    moving_ids = {match_id for match_id, _, _ in moves}
+    all_pos = db.execute(
+        "SELECT id, franchise_match_id, franchise_position FROM matches "
+        "WHERE franchise_position IN (1, 2)"
+    ).fetchall()
+    occupied = {(fm_id, pos) for match_id, fm_id, pos in all_pos if match_id not in moving_ids}
+    safe_moves = [
+        (match_id, target) for match_id, fm_id, target in moves if (fm_id, target) not in occupied
+    ]
+    if not safe_moves:
+        return
+    db.execute("BEGIN TRANSACTION")
+    try:
+        for match_id, _ in safe_moves:
+            db.execute("UPDATE matches SET franchise_position = NULL WHERE id = ?", [match_id])
+        for match_id, target in safe_moves:
+            db.execute(
+                "UPDATE matches SET franchise_position = ? WHERE id = ?",
+                [target, match_id],
+            )
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    db.execute("COMMIT")
 
 
 def _migrate_tournament_rulebooks(db: duckdb.DuckDBPyConnection) -> None:
@@ -943,7 +1003,7 @@ MATCH_CONTENT_TABLES = [
 
 # --- Schema stamp (ADR 0021) --------------------------------------------------------------
 
-SCHEMA_REVISION = 1
+SCHEMA_REVISION = 2
 """Bump when a migration changes stored data without changing `STATEMENTS`."""
 
 SCHEMA_FINGERPRINT = hashlib.sha256(
