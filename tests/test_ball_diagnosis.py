@@ -75,10 +75,12 @@ def test_separates_a_recurring_decoy_from_other_errors():
         "miss_ball_below_threshold": 1,
     }
     assert view["spot_vs_ball"] == {
-        "frames": 10,
-        "spot_higher": 10,
-        "median_spot_confidence": 0.9,
-        "median_ball_confidence": 0.8,
+        "102.4,57.6": {
+            "frames": 10,
+            "spot_higher": 10,
+            "median_spot_confidence": 0.9,
+            "median_ball_confidence": 0.8,
+        }
     }
     assert view["scores"]["raw"]["hits"] == 3
     assert view["scores"]["spots_masked_raw"]["hits"] == 9
@@ -91,14 +93,16 @@ def test_a_spot_below_ten_errors_is_not_a_decoy():
     assert view["outcomes"] == {"misplaced": 9}
 
 
-def test_spot_vs_ball_counts_the_frames_the_ball_wins():
-    labels = [_label(i, _x(i)) for i in range(14)]
+def test_spot_vs_ball_keeps_spots_apart_and_counts_the_frames_the_ball_wins():
+    other = [0.2, 0.8, 0.95]
+    labels = [_label(i, _x(i)) for i in range(24)]
     peaks = [[TRAY, [_x(i), 0.5, 0.7]] for i in range(10)]
     peaks += [[[_x(i), 0.5, 0.95], TRAY] for i in range(10, 14)]
+    peaks += [[other, [_x(i), 0.5, 0.7]] for i in range(14, 24)]
     view = diagnose([_clip(labels)], _replay(peaks))["views"]["sideline"]["trained"]
-    assert view["outcomes"] == {"static_decoy": 10, "hit": 4}
-    assert view["spot_vs_ball"]["frames"] == 14
-    assert view["spot_vs_ball"]["spot_higher"] == 10
+    assert view["outcomes"] == {"static_decoy": 20, "hit": 4}
+    won = {spot: (v["frames"], v["spot_higher"]) for spot, v in view["spot_vs_ball"].items()}
+    assert sorted(won.values()) == [(10, 10), (14, 10)]
 
 
 def test_off_label_counts_split_filled_frames_that_repeat():

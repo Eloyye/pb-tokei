@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from statistics import median
+from typing import NamedTuple
 
 from pb_tokei.ball_labels import BallLabel, LabelState
 from pb_tokei.ball_tracking import (
@@ -148,6 +149,14 @@ class _Clip:
         return solve_segment_ball(segment, camera_view=self.view, params=params).points
 
 
+class _Contest(NamedTuple):
+    """A frame where a recurring spot and the ball both have a peak."""
+
+    spot: BallPoint
+    spot_confidence: float
+    ball_confidence: float
+
+
 def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
     """Aggregate counts per model and Camera View, and one private record per wrong frame."""
     report: dict = {"sha256": replay["sha256"], "views": {}, "frames": []}
@@ -160,7 +169,7 @@ def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
                 raise ValueError(f"{item.id} has labels and predictions for different frames")
             groups[item.id.split("_")[0], clip.view].append(clip)
         by_view: dict[str, list[dict]] = defaultdict(list)
-        pairs: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        contests: dict[str, list[_Contest]] = defaultdict(list)
         for (_, view), group in groups.items():
             wrong = [
                 p
@@ -170,9 +179,9 @@ def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
             ]
             spots = static_spots(wrong)
             for c in group:
-                entry, frames, confidences = _diagnose_clip(c, spots)
+                entry, frames, found = _diagnose_clip(c, spots)
                 by_view[view.value].append(entry)
-                pairs[view.value].extend(confidences)
+                contests[view.value].extend(found)
                 report["frames"].extend({"model": model, "view": view.value} | f for f in frames)
         for view, entries in by_view.items():
             report["views"].setdefault(view, {})[model] = {
@@ -181,7 +190,7 @@ def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
                     key: dict(sum((Counter(e[key]) for e in entries), Counter()))
                     for key in ("outcomes", "rule", "tracked", "off_label", "ball_peak", "lag")
                 },
-                "spot_vs_ball": _spot_vs_ball(pairs[view]),
+                "spot_vs_ball": _spot_vs_ball(contests[view]),
                 "scores": {
                     name: summary([e["counts"][name] for e in entries])
                     for name in entries[0]["counts"]
@@ -190,16 +199,20 @@ def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
     return report
 
 
-def _spot_vs_ball(pairs: Sequence[tuple[float, float]]) -> dict:
-    """On frames where a recurring spot and the ball both have a peak, which one is higher."""
-    if not pairs:
-        return {}
-    spot, ball = zip(*pairs, strict=True)
+def _spot_vs_ball(contests: Sequence[_Contest]) -> dict:
+    """For each recurring spot, on the frames where it and the ball both have a peak, how often
+    the spot's is higher and how confident each one is."""
+    by_spot: dict[str, list[_Contest]] = defaultdict(list)
+    for c in contests:
+        by_spot[f"{c.spot.x * INPUT_WIDTH:.1f},{c.spot.y * INPUT_HEIGHT:.1f}"].append(c)
     return {
-        "frames": len(pairs),
-        "spot_higher": sum(s > b for s, b in pairs),
-        "median_spot_confidence": round(median(spot), 3),
-        "median_ball_confidence": round(median(ball), 3),
+        spot: {
+            "frames": len(group),
+            "spot_higher": sum(c.spot_confidence > c.ball_confidence for c in group),
+            "median_spot_confidence": round(median(c.spot_confidence for c in group), 3),
+            "median_ball_confidence": round(median(c.ball_confidence for c in group), 3),
+        }
+        for spot, group in by_spot.items()
     }
 
 
@@ -229,10 +242,8 @@ def report_differences(diagnosis: dict, published: dict) -> list[str]:
     return differences
 
 
-def _diagnose_clip(
-    c: _Clip, spots: Sequence[BallPoint]
-) -> tuple[dict, list[dict], list[tuple[float, float]]]:
-    """The clip's counts, its wrong frames, and each frame's recurring-spot and ball confidence."""
+def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dict], list[_Contest]]:
+    """The clip's counts, its wrong frames, and where a recurring spot met the ball."""
     labels, detections = c.labels, c.detections
     params = SOLVER_PARAMS[c.view]
     previous = c.solve(detections, without_jump_rule(params))
@@ -257,7 +268,7 @@ def _diagnose_clip(
     tracked: Counter[str] = Counter()
     off_label: Counter[str] = Counter()
     ball_peak: Counter[str] = Counter()
-    pairs: list[tuple[float, float]] = []
+    contests: list[_Contest] = []
     lag: Counter[str] = Counter()
     frames: list[dict] = []
     for i, label in enumerate(labels):
@@ -301,9 +312,10 @@ def _diagnose_clip(
                 else "ball_below_threshold"
             )
             ball_peak[f"{result}_{where}"] += 1
-        spot = next((p for p in c.peaks[i] if p != ball and not off_spots(p)), None)
-        if ball and spot:
-            pairs.append((spot.confidence, ball.confidence))
+        rival = next((p for p in c.peaks[i] if p != ball and not off_spots(p)), None)
+        if ball and rival:
+            spot = min(spots, key=lambda s: distance_px(rival, s))
+            contests.append(_Contest(spot, rival.confidence, ball.confidence))
         for k in LAGS:
             if point and 0 <= i + k < len(labels) and is_hit(labels[i + k], point):
                 lag[str(k)] += 1
@@ -334,7 +346,7 @@ def _diagnose_clip(
         "lag": lag,
         "spots": [_pixels(s) for s in spots],
     }
-    return entry, frames, pairs
+    return entry, frames, contests
 
 
 def _pixels(point: Point | None) -> list[float] | None:
@@ -360,8 +372,13 @@ def print_diagnosis(report: dict) -> None:
                 "tracked",
                 "off_label",
                 "ball_peak",
-                "spot_vs_ball",
                 "lag",
             ):
                 values = ", ".join(f"{k} {v}" for k, v in d[key].items())
                 print(f"  {key}: {values or 'none'}")
+            for spot, v in d["spot_vs_ball"].items():
+                print(
+                    f"  spot at {spot}: higher than the ball on {v['spot_higher']} of "
+                    f"{v['frames']} frames, median confidence {v['median_spot_confidence']:.3f} "
+                    f"against {v['median_ball_confidence']:.3f}"
+                )
