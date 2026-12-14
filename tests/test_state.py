@@ -23,6 +23,7 @@ from pb_tokei.state import (
     read_cookies_from_browser,
     read_last_rally_log,
     read_recent_rally_logs,
+    remove_recent_rally_log,
     resolve_rally_log,
     state_dir,
     state_file,
@@ -439,6 +440,37 @@ def test_recent_rally_logs_read_an_older_state_file_and_skip_bad_entries(tmp_pat
 
     state_file().write_text(json.dumps({"recent_rally_logs": "not a list"}))
     assert read_recent_rally_logs() == []
+
+
+def test_remove_recent_rally_log_updates_recent_and_last_idempotently(tmp_path: Path) -> None:
+    a = tmp_path / "a.duckdb"
+    b = tmp_path / "b.duckdb"
+    gone = tmp_path / "gone.duckdb"
+    a.write_bytes(b"")
+    b.write_bytes(b"")
+    for path in (gone, a, b):
+        write_last_rally_log(path)
+    assert read_recent_rally_logs() == [b.resolve(), a.resolve(), gone.resolve()]
+    assert read_last_rally_log() == b.resolve()
+
+    # Removing a non-last entry (including a missing file) keeps last_rally_log intact.
+    assert remove_recent_rally_log(gone) is True
+    assert read_recent_rally_logs() == [b.resolve(), a.resolve()]
+    assert read_last_rally_log() == b.resolve()
+
+    assert remove_recent_rally_log(a) is True
+    assert read_recent_rally_logs() == [b.resolve()]
+    assert read_last_rally_log() == b.resolve()
+
+    # Removing the last_rally_log entry clears last_rally_log so it isn't re-added.
+    assert remove_recent_rally_log(b) is True
+    assert read_recent_rally_logs() == []
+    assert read_last_rally_log() is None
+
+    # Removing an absent path is idempotent.
+    assert remove_recent_rally_log(tmp_path / "never.duckdb") is True
+    assert read_recent_rally_logs() == []
+    assert read_last_rally_log() is None
 
 
 def test_bare_cli_still_prints_help_and_exits_with_error(

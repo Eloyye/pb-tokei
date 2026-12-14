@@ -1097,7 +1097,32 @@ export interface paths {
      *     one doesn't exist, 409 if a new one's file already exists.
      */
     post: operations["openRallyLog"];
-    delete?: never;
+    /**
+     * Delete Rally Log
+     * @description Permanently deletes a Rally Log's `.duckdb` file (and DuckDB WAL sidecar) from disk
+     *     and removes it from the recent list.
+     */
+    delete: operations["deleteRallyLog"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/rally-log/recent": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Forget Recent Rally Log
+     * @description Removes a Rally Log from the recent list without touching its file on disk.
+     */
+    delete: operations["forgetRecentRallyLog"];
     options?: never;
     head?: never;
     patch?: never;
@@ -6283,6 +6308,68 @@ export interface operations {
         "application/json": components["schemas"]["OpenRallyLogIn"];
       };
     };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RallyLogOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  deleteRallyLog: {
+    parameters: {
+      query: {
+        path: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RallyLogOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  forgetRecentRallyLog: {
+    parameters: {
+      query: {
+        path: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
     responses: {
       /** @description Successful Response */
       200: {

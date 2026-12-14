@@ -14,8 +14,8 @@ import math
 import shlex
 import shutil
 import threading
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -223,6 +223,7 @@ from pb_tokei.rulebooks import RULEBOOKS, FailedChallengePolicy, TechnicalFoulEf
 from pb_tokei.state import (
     read_cookies_from_browser,
     read_recent_rally_logs,
+    remove_recent_rally_log,
     write_cookies_from_browser,
     write_last_rally_log,
 )
@@ -842,12 +843,19 @@ class _OpenRallyLog:
             default_ball_labels_path(db_file), self.players.ball_cache, self.video_match_name
         )
         self._hasher = _VideoHasher(self._record_video_sha256)
+        self._io_cond = threading.Condition()
+        self._closed = False
+        self._active_io = 0
 
     def close(self) -> None:
         self.motion.close()
         self.footage.close()
         self.players.close()
         self._hasher.close()
+        with self._io_cond:
+            self._closed = True
+            while self._active_io > 0:
+                self._io_cond.wait()
 
     def video(self, summary: MatchSummary) -> _VideoState:
         """The Match's video on disk. A converted video this process has not hashed yet gets
@@ -1047,10 +1055,30 @@ class _OpenRallyLog:
             mid, video_path, video.sha256, roster, segments, calibrations, anchors, team_ends
         )
 
+    @contextmanager
+    def _open_db(self) -> Generator[RallyLog]:
+        """Opens the DuckDB file while preventing `close()` from returning mid-operation and
+        refusing to recreate a closed or deleted file."""
+        with self._io_cond:
+            if self._closed:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This Rally Log was closed or deleted; reload",
+                )
+            self._active_io += 1
+        try:
+            with RallyLog.open(self.db_file) as log:
+                yield log
+        finally:
+            with self._io_cond:
+                self._active_io -= 1
+                if self._active_io == 0:
+                    self._io_cond.notify_all()
+
     def run[T](self, action: Callable[[RallyLog], T]) -> T:
         """Runs an action on the Rally Log: 404 for a missing record, 409 for an exact-name
-        conflict, 422 for invalid data."""
-        with RallyLog.open(self.db_file) as log:
+        conflict or closed log, 422 for invalid data."""
+        with self._open_db() as log:
             try:
                 return action(log)
             except RecordNotFound as exc:
@@ -1063,7 +1091,7 @@ class _OpenRallyLog:
     def run_match_write[T](self, action: Callable[[RallyLog], T]) -> T:
         """Runs a workspace Rally Log write serialized with Match set-up edits and deletes so a
         stale snapshot cannot commit against a replaced Player or deleted Match (ADR 0016)."""
-        with match_write_lock, RallyLog.open(self.db_file) as log:
+        with match_write_lock, self._open_db() as log:
             try:
                 return action(log)
             except MatchNotFound:
@@ -1126,16 +1154,15 @@ class _RallyLogs:
         self._player_backend_factory = player_backend_factory
         self._ball_backend_factory = ball_backend_factory
         self._cloud_factory = cloud_factory
-        self._current = (
-            None
-            if db_file is None
-            else _OpenRallyLog(
-                db_file,
-                footage_runner=footage_runner,
-                player_backend_factory=player_backend_factory,
-                ball_backend_factory=ball_backend_factory,
-                cloud_factory=cloud_factory,
-            )
+        self._current = None if db_file is None else self._open(db_file)
+
+    def _open(self, db_file: Path) -> _OpenRallyLog:
+        return _OpenRallyLog(
+            db_file,
+            footage_runner=self._footage_runner,
+            player_backend_factory=self._player_backend_factory,
+            ball_backend_factory=self._ball_backend_factory,
+            cloud_factory=self._cloud_factory,
         )
 
     @property
@@ -1148,16 +1175,50 @@ class _RallyLogs:
             old = self._current
             if old is not None and old.db_file == db_file:
                 return
-            new = _OpenRallyLog(
-                db_file,
-                footage_runner=self._footage_runner,
-                player_backend_factory=self._player_backend_factory,
-                ball_backend_factory=self._ball_backend_factory,
-                cloud_factory=self._cloud_factory,
-            )
+            new = self._open(db_file)
             if old is not None:
                 old.close()
             self._current = new
+
+    def forget_recent(self, target: Path) -> None:
+        """Removes `target` from the recent list unless it is the open Rally Log."""
+        with self._lock:
+            if self._current is not None and self._current.db_file == target:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Can't remove the open Rally Log from recent; "
+                        "switch to another one or delete it."
+                    ),
+                )
+            remove_recent_rally_log(target)
+
+    def delete(self, target: Path) -> None:
+        """Permanently deletes `target` (and its DuckDB WAL sidecar) and removes it from recent."""
+        with self._lock:
+            was_open = self._current is not None and self._current.db_file == target
+            if not was_open and target not in read_recent_rally_logs():
+                raise HTTPException(
+                    status_code=404, detail=f"Rally Log not in recent list: {target}"
+                )
+            if not target.is_file():
+                raise HTTPException(status_code=404, detail=f"Rally Log not found: {target}")
+            if not was_open:
+                _check_is_rally_log(target)
+            else:
+                assert self._current is not None
+                self._current.close()
+                self._current = None
+            try:
+                target.unlink()
+                target.with_name(target.name + ".wal").unlink(missing_ok=True)
+            except OSError as exc:
+                if was_open and target.is_file():
+                    self._current = self._open(target)
+                raise HTTPException(
+                    status_code=422, detail=f"Couldn't delete {target}: {exc}"
+                ) from None
+            remove_recent_rally_log(target)
 
     def close(self) -> None:
         with self._lock:
@@ -1452,6 +1513,31 @@ def create_app(
                 _check_is_rally_log(target)
         rally_logs.switch(target)
         write_last_rally_log(target)
+        return rally_log_out()
+
+    def _resolve_absolute_rally_log_path(path: str) -> Path:
+        raw = Path(path).expanduser()
+        if not raw.is_absolute():
+            raise HTTPException(status_code=422, detail=f"Rally Log path must be absolute: {path}")
+        return existing_database_path(raw)
+
+    @app.delete("/api/rally-log/recent", operation_id="forgetRecentRallyLog")
+    def forget_recent_rally_log(
+        path: Annotated[str, Query(min_length=1)],
+    ) -> RallyLogOut:
+        """Removes a Rally Log from the recent list without touching its file on disk."""
+        target = _resolve_absolute_rally_log_path(path)
+        rally_logs.forget_recent(target)
+        return rally_log_out()
+
+    @app.delete("/api/rally-log", operation_id="deleteRallyLog")
+    def delete_rally_log(
+        path: Annotated[str, Query(min_length=1)],
+    ) -> RallyLogOut:
+        """Permanently deletes a Rally Log's `.duckdb` file (and DuckDB WAL sidecar) from disk
+        and removes it from the recent list."""
+        target = _resolve_absolute_rally_log_path(path)
+        rally_logs.delete(target)
         return rally_log_out()
 
     # --- Players and Teams ---------------------------------------------------------------

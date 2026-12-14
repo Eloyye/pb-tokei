@@ -4632,11 +4632,18 @@ fieldset.transport-group {
   list-style: none;
 }
 
-.picker-recent button {
+.picker-recent-row {
   display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+}
+
+.picker-recent-open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
   align-items: baseline;
   gap: 0.5rem;
-  width: 100%;
   padding: 0.3125rem 0.5rem;
   text-align: left;
   color: var(--text);
@@ -4646,16 +4653,71 @@ fieldset.transport-group {
   cursor: pointer;
 }
 
-.picker-recent button:hover:not(:disabled) {
+.picker-recent-open:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
-.picker-recent button:disabled {
+.picker-recent-open:disabled {
   cursor: default;
 }
 
-.picker-recent button:disabled .mono {
+.picker-recent-open:disabled .mono {
   color: var(--dim);
+}
+
+.picker-recent-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.picker-row-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  padding: 0;
+  color: var(--dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.1875rem;
+  cursor: pointer;
+}
+
+.picker-row-action:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--raised);
+  border-color: var(--line-2);
+}
+
+.picker-row-action-danger:hover:not(:disabled) {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 50%, transparent);
+}
+
+.picker-row-action:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.picker-confirm {
+  padding: 0.625rem 0.75rem;
+  background: var(--raised);
+  border: 1px solid color-mix(in srgb, var(--fail) 55%, transparent);
+  border-radius: 0.25rem;
+}
+
+.picker-confirm-path {
+  color: var(--dim);
+  font-size: 0.6875rem;
+  overflow-wrap: anywhere;
+}
+
+.picker-confirm-detail {
+  color: var(--dim);
+  font-size: 0.75rem;
 }
 
 .picker-folder {

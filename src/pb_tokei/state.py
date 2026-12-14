@@ -163,6 +163,31 @@ def write_last_rally_log(db_path: Path) -> bool:
         return _write_state_dict(target, payload)
 
 
+def remove_recent_rally_log(db_path: Path) -> bool:
+    """Atomically removes `db_path` from the per-user recent list, and clears `last_rally_log`
+    when it names the same Rally Log.
+
+    Returns True on success. On failure, prints a warning to stderr and returns False.
+    """
+    state_target = state_file()
+    target = existing_database_path(db_path)
+    with _state_lock:
+        payload = _read_state_dict(state_target)
+        raw = payload.get("recent_rally_logs")
+        if isinstance(raw, list):
+            kept: list[object] = []
+            for entry in raw:
+                path = _absolute_path(entry)
+                if path is not None and existing_database_path(path) == target:
+                    continue
+                kept.append(entry)
+            payload["recent_rally_logs"] = kept
+        last = _absolute_path(payload.get("last_rally_log"))
+        if last is not None and existing_database_path(last) == target:
+            payload.pop("last_rally_log", None)
+        return _write_state_dict(state_target, payload)
+
+
 def read_cookies_from_browser() -> str | None:
     """Returns the remembered browser cookie spec for the annotation app, or None."""
     return _cookies_spec(_read_state_dict(state_file()).get("cookies_from_browser"))

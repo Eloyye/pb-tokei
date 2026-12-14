@@ -1,10 +1,20 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { openRallyLog, type RallyLogInfo } from "../api/client";
+import {
+  deleteRallyLog,
+  forgetRecentRallyLog,
+  openRallyLog,
+  type RallyLogInfo,
+} from "../api/client";
 import { flushOperatorTimeBeforeSwitch, waitUntilSaved } from "../lib/unsavedChanges";
 import { nativeRallyLogPicker } from "./desktopBridge";
 import { announceRallyLogSwitch, rallyLogFileName, rallyLogFolder } from "./rallyLog";
+
+type PickerPhase =
+  | { kind: "idle" }
+  | { kind: "confirm-delete"; path: string }
+  | { kind: "busy"; message: string };
 
 /**
  * Switches the app to another Rally Log, or a new one, without restarting the server. Queued
@@ -24,7 +34,7 @@ export function RallyLogPicker({
   const navigate = useNavigate();
   const openPath = rallyLog?.path ?? null;
   const [field, setField] = useState(() => (openPath === null ? "" : rallyLogFolder(openPath)));
-  const [busy, setBusy] = useState<string | null>(null);
+  const [phase, setPhase] = useState<PickerPhase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [pickNative] = useState(nativeRallyLogPicker);
 
@@ -39,23 +49,57 @@ export function RallyLogPicker({
     }
   }, []);
 
+  const adoptRallyLog = async (info: RallyLogInfo) => {
+    announceRallyLogSwitch();
+    queryClient.setQueryData(["rally-log"], info);
+    await navigate({ to: "/" });
+    await queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== "rally-log" });
+  };
+
   const choose = async (path: string, create: boolean) => {
     setError(null);
     try {
-      setBusy("Saving changes…");
+      setPhase({ kind: "busy", message: "Saving changes…" });
       await waitUntilSaved();
-      setBusy(create ? "Creating…" : "Opening…");
+      setPhase({ kind: "busy", message: create ? "Creating…" : "Opening…" });
       await flushOperatorTimeBeforeSwitch();
       const info = await openRallyLog(path, create);
-      announceRallyLogSwitch();
-      queryClient.setQueryData(["rally-log"], info);
-      await navigate({ to: "/" });
-      await queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== "rally-log" });
+      await adoptRallyLog(info);
       onClose();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setBusy(null);
+      setPhase({ kind: "idle" });
+    }
+  };
+
+  const forget = async (path: string) => {
+    setError(null);
+    setPhase({ kind: "busy", message: "Removing…" });
+    try {
+      const info = await forgetRecentRallyLog(path);
+      queryClient.setQueryData(["rally-log"], info);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPhase({ kind: "idle" });
+    }
+  };
+
+  const deleteFile = async (path: string) => {
+    setError(null);
+    setPhase({ kind: "busy", message: "Deleting…" });
+    try {
+      const info = await deleteRallyLog(path);
+      if (info.path !== openPath) {
+        await adoptRallyLog(info);
+      } else {
+        queryClient.setQueryData(["rally-log"], info);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPhase({ kind: "idle" });
     }
   };
 
@@ -71,7 +115,9 @@ export function RallyLogPicker({
     if (picked !== null) await choose(picked, create);
   };
 
-  const disabled = busy !== null;
+  const busy = phase.kind === "busy" ? phase.message : null;
+  const disabled = phase.kind === "busy";
+  const confirmingOpen = phase.kind === "confirm-delete" && phase.path === openPath;
   const hasPath = field.trim() !== "";
 
   return (
@@ -81,7 +127,12 @@ export function RallyLogPicker({
       aria-labelledby="picker-title"
       onClose={onClose}
       onCancel={(event) => {
-        if (disabled) event.preventDefault();
+        if (phase.kind === "busy") {
+          event.preventDefault();
+        } else if (phase.kind === "confirm-delete") {
+          event.preventDefault();
+          setPhase({ kind: "idle" });
+        }
       }}
     >
       <header>
@@ -107,15 +158,17 @@ export function RallyLogPicker({
             <ul className="picker-recent">
               {rallyLog.recent.map((recent) => {
                 const isOpen = recent.path === openPath;
+                const name = rallyLogFileName(recent.path);
                 return (
-                  <li key={recent.path}>
+                  <li key={recent.path} className="picker-recent-row">
                     <button
                       type="button"
+                      className="picker-recent-open"
                       title={recent.path}
                       disabled={disabled || isOpen || !recent.exists}
                       onClick={() => void choose(recent.path, false)}
                     >
-                      <span className="mono">{rallyLogFileName(recent.path)}</span>
+                      <span className="mono">{name}</span>
                       <span className="picker-folder">{rallyLogFolder(recent.path)}</span>
                       {isOpen ? (
                         <span className="pill pill-ready">open</span>
@@ -123,10 +176,66 @@ export function RallyLogPicker({
                         <span className="pill pill-missing">missing</span>
                       ) : null}
                     </button>
+                    <div className="picker-recent-actions">
+                      {!isOpen && (
+                        <button
+                          type="button"
+                          className="picker-row-action"
+                          aria-label={`Remove ${name} from recent`}
+                          title={
+                            recent.exists ? "Remove from recent (keeps file)" : "Remove from recent"
+                          }
+                          disabled={disabled}
+                          onClick={() => void forget(recent.path)}
+                        >
+                          <RemoveIcon />
+                        </button>
+                      )}
+                      {recent.exists && (
+                        <button
+                          type="button"
+                          className="picker-row-action picker-row-action-danger"
+                          aria-label={`Delete ${name}`}
+                          title="Delete Rally Log file"
+                          disabled={disabled}
+                          onClick={() => {
+                            setError(null);
+                            setPhase({ kind: "confirm-delete", path: recent.path });
+                          }}
+                        >
+                          <TrashIcon />
+                        </button>
+                      )}
+                    </div>
                   </li>
                 );
               })}
             </ul>
+          </section>
+        )}
+
+        {phase.kind === "confirm-delete" && (
+          <section className="edit-dialog-confirm picker-confirm" aria-label="Confirm deletion">
+            <p>
+              Delete <strong>{rallyLogFileName(phase.path)}</strong> from disk?
+            </p>
+            <p className="picker-confirm-path mono">{phase.path}</p>
+            <p className="picker-confirm-detail">
+              This permanently deletes the <code>.duckdb</code> file and can&apos;t be undone.
+              {confirmingOpen ? " The open Rally Log will be closed." : ""}
+            </p>
+            <div className="edit-dialog-actions">
+              <button type="button" className="button" onClick={() => setPhase({ kind: "idle" })}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="button danger"
+                onClick={() => void deleteFile(phase.path)}
+              >
+                Delete file
+              </button>
+            </div>
           </section>
         )}
 
@@ -203,5 +312,43 @@ export function RallyLogPicker({
         )}
       </div>
     </dialog>
+  );
+}
+
+function RemoveIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 4.25h11" />
+      <path d="M6 4.25V2.75a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5" />
+      <path d="M4 4.25l.7 9a1.25 1.25 0 0 0 1.25 1.15h4.1a1.25 1.25 0 0 0 1.25-1.15l.7-9" />
+      <path d="M6.5 7v4.25M9.5 7v4.25" />
+    </svg>
   );
 }
