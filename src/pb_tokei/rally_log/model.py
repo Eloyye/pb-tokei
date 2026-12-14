@@ -136,8 +136,8 @@ class FranchisePosition(IntEnum):
 
 
 _POSITION_DISCIPLINES: dict[FranchisePosition, Discipline] = {
-    FranchisePosition.FIRST: Discipline.MENS_DOUBLES,
-    FranchisePosition.SECOND: Discipline.WOMENS_DOUBLES,
+    FranchisePosition.FIRST: Discipline.WOMENS_DOUBLES,
+    FranchisePosition.SECOND: Discipline.MENS_DOUBLES,
     FranchisePosition.THIRD: Discipline.MIXED_DOUBLES,
     FranchisePosition.FOURTH: Discipline.MIXED_DOUBLES,
 }
