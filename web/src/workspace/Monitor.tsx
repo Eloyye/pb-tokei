@@ -285,6 +285,7 @@ function PlaybackGroup({
   controls: PlayerControls;
   disabled: boolean;
 }) {
+  const speedOpenedByPointer = useRef(false);
   const { audio } = useSettings();
   const effectiveMuted = isEffectivelyMuted(audio);
   const displayedVolume = audio.muted ? 0 : audio.volume;
@@ -293,25 +294,30 @@ function PlaybackGroup({
 
   return (
     <div className="transport-group playback-group">
-      <fieldset className="transport-group" aria-label="Playback speed">
+      <select
+        className="speed-select mono"
+        aria-label="Playback speed"
+        title="Playback speed"
+        disabled={disabled}
+        value={state.speed}
+        onPointerDown={() => {
+          speedOpenedByPointer.current = true;
+        }}
+        onBlur={() => {
+          speedOpenedByPointer.current = false;
+        }}
+        onChange={(event) => {
+          const speed = SPEEDS[event.currentTarget.selectedIndex];
+          if (speed !== undefined) controls.setSpeed(speed);
+          if (speedOpenedByPointer.current) event.currentTarget.blur();
+        }}
+      >
         {SPEEDS.map((speed) => (
-          <button
-            key={speed}
-            type="button"
-            className="icon-button mono"
-            disabled={disabled}
-            aria-pressed={state.speed === speed}
-            style={
-              state.speed === speed
-                ? { color: "var(--text)", background: "var(--raised)" }
-                : undefined
-            }
-            onClick={() => controls.setSpeed(speed)}
-          >
+          <option key={speed} value={speed}>
             {speed}×
-          </button>
+          </option>
         ))}
-      </fieldset>
+      </select>
       <button
         type="button"
         className="icon-button"
