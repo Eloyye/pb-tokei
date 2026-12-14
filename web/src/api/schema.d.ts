@@ -1098,11 +1098,31 @@ export interface paths {
      */
     post: operations["openRallyLog"];
     /**
-     * Remove Rally Log
-     * @description Removes a Rally Log from the recent list, or with `delete_file` permanently deletes
-     *     its `.duckdb` file (and DuckDB WAL sidecar) from disk and removes it from recent.
+     * Delete Rally Log
+     * @description Permanently deletes a Rally Log's `.duckdb` file (and DuckDB WAL sidecar) from disk
+     *     and removes it from the recent list.
      */
-    delete: operations["removeRallyLog"];
+    delete: operations["deleteRallyLog"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/rally-log/recent": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Forget Recent Rally Log
+     * @description Removes a Rally Log from the recent list without touching its file on disk.
+     */
+    delete: operations["forgetRecentRallyLog"];
     options?: never;
     head?: never;
     patch?: never;
@@ -6309,11 +6329,41 @@ export interface operations {
       };
     };
   };
-  removeRallyLog: {
+  deleteRallyLog: {
     parameters: {
       query: {
         path: string;
-        delete_file?: boolean;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RallyLogOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  forgetRecentRallyLog: {
+    parameters: {
+      query: {
+        path: string;
       };
       header?: never;
       path?: never;

@@ -21,13 +21,20 @@ vi.mock("../api/client", async (importOriginal) => ({
   ...(await importOriginal<Client>()),
   getRallyLog: vi.fn<Client["getRallyLog"]>(),
   openRallyLog: vi.fn<Client["openRallyLog"]>(),
-  removeRallyLog: vi.fn<Client["removeRallyLog"]>(),
+  forgetRecentRallyLog: vi.fn<Client["forgetRecentRallyLog"]>(),
+  deleteRallyLog: vi.fn<Client["deleteRallyLog"]>(),
   getMatch: vi.fn<Client["getMatch"]>(),
   getTabRallyLog: vi.fn<Client["getTabRallyLog"]>(() => null),
   subscribeTabRallyLog: vi.fn<Client["subscribeTabRallyLog"]>(() => () => {}),
 }));
 
-import { getRallyLog, getTabRallyLog, openRallyLog, removeRallyLog } from "../api/client";
+import {
+  deleteRallyLog,
+  forgetRecentRallyLog,
+  getRallyLog,
+  getTabRallyLog,
+  openRallyLog,
+} from "../api/client";
 
 const ONE = "/data/one.duckdb";
 const TWO = "/data/two.duckdb";
@@ -214,7 +221,7 @@ describe("Rally Log picker", () => {
   });
 
   it("removes a missing entry from recent without closing the picker", async () => {
-    vi.mocked(removeRallyLog).mockResolvedValue({
+    vi.mocked(forgetRecentRallyLog).mockResolvedValue({
       path: ONE,
       recent: [
         { path: ONE, exists: true },
@@ -226,13 +233,13 @@ describe("Rally Log picker", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove gone.duckdb from recent" }));
 
-    await waitFor(() => expect(removeRallyLog).toHaveBeenCalledWith(GONE, false));
+    await waitFor(() => expect(forgetRecentRallyLog).toHaveBeenCalledWith(GONE));
     await waitFor(() => expect(within(dialog).queryByTitle(GONE)).toBeNull());
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
   it("removes an existing non-open entry from recent without closing the picker", async () => {
-    vi.mocked(removeRallyLog).mockResolvedValue({
+    vi.mocked(forgetRecentRallyLog).mockResolvedValue({
       path: ONE,
       recent: [
         { path: ONE, exists: true },
@@ -244,13 +251,13 @@ describe("Rally Log picker", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove two.duckdb from recent" }));
 
-    await waitFor(() => expect(removeRallyLog).toHaveBeenCalledWith(TWO, false));
+    await waitFor(() => expect(forgetRecentRallyLog).toHaveBeenCalledWith(TWO));
     await waitFor(() => expect(within(dialog).queryByTitle(TWO)).toBeNull());
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
   it("confirms before deleting a non-open Rally Log file and allows cancelling", async () => {
-    vi.mocked(removeRallyLog).mockResolvedValue({
+    vi.mocked(deleteRallyLog).mockResolvedValue({
       path: ONE,
       recent: [
         { path: ONE, exists: true },
@@ -264,7 +271,7 @@ describe("Rally Log picker", () => {
     const confirm = within(dialog).getByRole("region", { name: "Confirm deletion" });
     expect(confirm.textContent).toContain("Delete two.duckdb from disk?");
     expect(confirm.textContent).toContain(TWO);
-    expect(removeRallyLog).not.toHaveBeenCalled();
+    expect(deleteRallyLog).not.toHaveBeenCalled();
 
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(within(dialog).queryByRole("region", { name: "Confirm deletion" })).toBeNull();
@@ -272,7 +279,7 @@ describe("Rally Log picker", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete two.duckdb" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete file" }));
 
-    await waitFor(() => expect(removeRallyLog).toHaveBeenCalledWith(TWO, true));
+    await waitFor(() => expect(deleteRallyLog).toHaveBeenCalledWith(TWO));
     await waitFor(() => expect(within(dialog).queryByTitle(TWO)).toBeNull());
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
@@ -285,7 +292,7 @@ describe("Rally Log picker", () => {
         { path: GONE, exists: false },
       ],
     };
-    vi.mocked(removeRallyLog).mockImplementation(async () => {
+    vi.mocked(deleteRallyLog).mockImplementation(async () => {
       vi.mocked(getRallyLog).mockResolvedValue(afterDelete);
       return afterDelete;
     });
@@ -298,7 +305,7 @@ describe("Rally Log picker", () => {
 
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete file" }));
 
-    await waitFor(() => expect(removeRallyLog).toHaveBeenCalledWith(ONE, true));
+    await waitFor(() => expect(deleteRallyLog).toHaveBeenCalledWith(ONE));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(
@@ -307,7 +314,7 @@ describe("Rally Log picker", () => {
   });
 
   it("shows an alert when removing or deleting a Rally Log fails", async () => {
-    vi.mocked(removeRallyLog).mockRejectedValue(new ApiError(503, "Rally Log unavailable: busy"));
+    vi.mocked(deleteRallyLog).mockRejectedValue(new ApiError(503, "Rally Log unavailable: busy"));
     renderShell();
     const dialog = await openPicker();
 
@@ -316,6 +323,52 @@ describe("Rally Log picker", () => {
 
     expect((await screen.findByRole("alert")).textContent).toBe("Rally Log unavailable: busy");
     expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("dismisses only the delete confirmation on dialog cancel without closing the picker", async () => {
+    renderShell();
+    const dialog = await openPicker();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete two.duckdb" }));
+    expect(within(dialog).getByRole("region", { name: "Confirm deletion" })).toBeTruthy();
+
+    const cancelEvent = new Event("cancel", { cancelable: true });
+    fireEvent(dialog, cancelEvent);
+
+    expect(cancelEvent.defaultPrevented).toBe(true);
+    expect(within(dialog).queryByRole("region", { name: "Confirm deletion" })).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("prevents closing the picker on dialog cancel while a removal is in flight", async () => {
+    let finish!: (info: RallyLogInfo) => void;
+    vi.mocked(forgetRecentRallyLog).mockImplementation(
+      () =>
+        new Promise<RallyLogInfo>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderShell();
+    const dialog = await openPicker();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove two.duckdb from recent" }));
+    expect(await within(dialog).findByText("Removing…")).toBeTruthy();
+
+    const cancelEvent = new Event("cancel", { cancelable: true });
+    fireEvent(dialog, cancelEvent);
+
+    expect(cancelEvent.defaultPrevented).toBe(true);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    await act(async () =>
+      finish({
+        path: ONE,
+        recent: [
+          { path: ONE, exists: true },
+          { path: GONE, exists: false },
+        ],
+      }),
+    );
   });
 });
 

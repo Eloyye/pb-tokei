@@ -1,14 +1,19 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { openRallyLog, type RallyLogInfo, removeRallyLog } from "../api/client";
+import {
+  deleteRallyLog,
+  forgetRecentRallyLog,
+  openRallyLog,
+  type RallyLogInfo,
+} from "../api/client";
 import { flushOperatorTimeBeforeSwitch, waitUntilSaved } from "../lib/unsavedChanges";
 import { nativeRallyLogPicker } from "./desktopBridge";
 import { announceRallyLogSwitch, rallyLogFileName, rallyLogFolder } from "./rallyLog";
 
 type PickerPhase =
   | { kind: "idle" }
-  | { kind: "confirm-delete"; path: string; isOpen: boolean }
+  | { kind: "confirm-delete"; path: string }
   | { kind: "busy"; message: string };
 
 /**
@@ -44,6 +49,13 @@ export function RallyLogPicker({
     }
   }, []);
 
+  const adoptRallyLog = async (info: RallyLogInfo) => {
+    announceRallyLogSwitch();
+    queryClient.setQueryData(["rally-log"], info);
+    await navigate({ to: "/" });
+    await queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== "rally-log" });
+  };
+
   const choose = async (path: string, create: boolean) => {
     setError(null);
     try {
@@ -52,10 +64,7 @@ export function RallyLogPicker({
       setPhase({ kind: "busy", message: create ? "Creating…" : "Opening…" });
       await flushOperatorTimeBeforeSwitch();
       const info = await openRallyLog(path, create);
-      announceRallyLogSwitch();
-      queryClient.setQueryData(["rally-log"], info);
-      await navigate({ to: "/" });
-      await queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== "rally-log" });
+      await adoptRallyLog(info);
       onClose();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -64,16 +73,26 @@ export function RallyLogPicker({
     }
   };
 
-  const remove = async (path: string, deleteFile: boolean, isOpen: boolean) => {
+  const forget = async (path: string) => {
     setError(null);
-    setPhase({ kind: "busy", message: deleteFile ? "Deleting…" : "Removing…" });
+    setPhase({ kind: "busy", message: "Removing…" });
     try {
-      const info = await removeRallyLog(path, deleteFile);
-      if (isOpen) {
-        announceRallyLogSwitch();
-        queryClient.setQueryData(["rally-log"], info);
-        await navigate({ to: "/" });
-        await queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== "rally-log" });
+      const info = await forgetRecentRallyLog(path);
+      queryClient.setQueryData(["rally-log"], info);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPhase({ kind: "idle" });
+    }
+  };
+
+  const deleteFile = async (path: string) => {
+    setError(null);
+    setPhase({ kind: "busy", message: "Deleting…" });
+    try {
+      const info = await deleteRallyLog(path);
+      if (info.path !== openPath) {
+        await adoptRallyLog(info);
       } else {
         queryClient.setQueryData(["rally-log"], info);
       }
@@ -98,6 +117,7 @@ export function RallyLogPicker({
 
   const busy = phase.kind === "busy" ? phase.message : null;
   const disabled = phase.kind === "busy";
+  const confirmingOpen = phase.kind === "confirm-delete" && phase.path === openPath;
   const hasPath = field.trim() !== "";
 
   return (
@@ -166,7 +186,7 @@ export function RallyLogPicker({
                             recent.exists ? "Remove from recent (keeps file)" : "Remove from recent"
                           }
                           disabled={disabled}
-                          onClick={() => void remove(recent.path, false, false)}
+                          onClick={() => void forget(recent.path)}
                         >
                           Remove
                         </button>
@@ -180,7 +200,7 @@ export function RallyLogPicker({
                           disabled={disabled}
                           onClick={() => {
                             setError(null);
-                            setPhase({ kind: "confirm-delete", path: recent.path, isOpen });
+                            setPhase({ kind: "confirm-delete", path: recent.path });
                           }}
                         >
                           Delete
@@ -202,7 +222,7 @@ export function RallyLogPicker({
             <p className="picker-confirm-path mono">{phase.path}</p>
             <p className="picker-confirm-detail">
               This permanently deletes the <code>.duckdb</code> file and can&apos;t be undone.
-              {phase.isOpen ? " The open Rally Log will be closed." : ""}
+              {confirmingOpen ? " The open Rally Log will be closed." : ""}
             </p>
             <div className="edit-dialog-actions">
               <button type="button" className="button" onClick={() => setPhase({ kind: "idle" })}>
@@ -211,7 +231,7 @@ export function RallyLogPicker({
               <button
                 type="button"
                 className="button danger"
-                onClick={() => void remove(phase.path, true, phase.isOpen)}
+                onClick={() => void deleteFile(phase.path)}
               >
                 Delete file
               </button>

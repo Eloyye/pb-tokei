@@ -23,9 +23,11 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (input: Request) => {
       requests.push(input);
-      const body = new URL(input.url).pathname.endsWith("/rally-log")
-        ? { path: rallyLogPath, recent: [] }
-        : [];
+      const { pathname } = new URL(input.url);
+      const body =
+        pathname === "/api/rally-log" || pathname === "/api/rally-log/recent"
+          ? { path: rallyLogPath, recent: [] }
+          : [];
       return new Response(JSON.stringify(body), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -109,24 +111,55 @@ describe("the tab's Rally Log", () => {
     expect(requests.at(-1)!.headers.get("X-Rally-Log")).toBe(encodeURIComponent(TWO));
   });
 
-  it("removes or deletes a Rally Log and clears tabRallyLog when the open one is deleted", async () => {
+  it("forgets a recent Rally Log or deletes a file, clearing tabRallyLog when the open one is deleted", async () => {
     const client = await freshClient();
     await client.getRallyLog();
 
-    await client.removeRallyLog(TWO, false);
+    await client.forgetRecentRallyLog(TWO);
     let request = requests.at(-1)!;
     expect(request.method).toBe("DELETE");
-    expect(new URL(request.url).pathname).toBe("/api/rally-log");
+    expect(new URL(request.url).pathname).toBe("/api/rally-log/recent");
     expect(new URL(request.url).searchParams.get("path")).toBe(TWO);
-    expect(new URL(request.url).searchParams.get("delete_file")).toBe("false");
     expect(client.getTabRallyLog()).toBe(ONE);
 
     rallyLogPath = null;
-    await client.removeRallyLog(ONE, true);
+    await client.deleteRallyLog(ONE);
     request = requests.at(-1)!;
+    expect(request.method).toBe("DELETE");
+    expect(new URL(request.url).pathname).toBe("/api/rally-log");
     expect(new URL(request.url).searchParams.get("path")).toBe(ONE);
-    expect(new URL(request.url).searchParams.get("delete_file")).toBe("true");
     expect(client.getTabRallyLog()).toBeNull();
+  });
+
+  it("throws ApiError when forgetting or deleting a Rally Log fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async (input: Request) =>
+          new Response(
+            JSON.stringify({
+              detail:
+                new URL(input.url).pathname === "/api/rally-log/recent"
+                  ? "Can't remove the open Rally Log from recent"
+                  : "Rally Log not found",
+            }),
+            {
+              status: new URL(input.url).pathname === "/api/rally-log/recent" ? 409 : 404,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+      ),
+    );
+    const client = await freshClient();
+
+    await expect(client.forgetRecentRallyLog(ONE)).rejects.toMatchObject({
+      status: 409,
+      message: "Can't remove the open Rally Log from recent",
+    });
+    await expect(client.deleteRallyLog(TWO)).rejects.toMatchObject({
+      status: 404,
+      message: "Rally Log not found",
+    });
   });
 
   it("is adopted from the server when no Rally Log was open before", async () => {

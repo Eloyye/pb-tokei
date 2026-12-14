@@ -2629,19 +2629,19 @@ def test_remove_from_recent_keeps_file_and_refuses_open_log(
     write_last_rally_log(db)
 
     # Removing the open Rally Log from recent without deleting is 409.
-    open_res = client.delete("/api/rally-log", params={"path": str(db)})
+    open_res = client.delete("/api/rally-log/recent", params={"path": str(db)})
     assert open_res.status_code == 409
 
     # Removing a missing entry and an existing non-open entry removes both from recent
     # without touching the file on disk.
-    res_gone = client.delete("/api/rally-log", params={"path": str(gone)})
+    res_gone = client.delete("/api/rally-log/recent", params={"path": str(gone)})
     assert res_gone.status_code == 200
     assert [r["path"] for r in res_gone.json()["recent"]] == [
         str(db.resolve()),
         str(other.resolve()),
     ]
 
-    res_other = client.delete("/api/rally-log", params={"path": str(other)})
+    res_other = client.delete("/api/rally-log/recent", params={"path": str(other)})
     assert res_other.status_code == 200
     assert res_other.json() == {
         "path": str(db.resolve()),
@@ -2664,7 +2664,7 @@ def test_delete_non_open_rally_log_removes_file_and_wal_leaving_open_log_intact(
     write_last_rally_log(other)
     write_last_rally_log(db)
 
-    res = client.delete("/api/rally-log", params={"path": str(other), "delete_file": "true"})
+    res = client.delete("/api/rally-log", params={"path": str(other)})
 
     assert res.status_code == 200
     assert res.json() == {
@@ -2684,11 +2684,13 @@ def test_delete_open_rally_log_closes_it_cancels_jobs_and_clears_last(
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
         write_last_rally_log(db)
         job = _BlockingTrack(client, db, tmp_path, monkeypatch)
+        wal = db.with_name(db.name + ".wal")
+        wal.write_bytes(b"wal")
         with ThreadPoolExecutor(max_workers=1) as executor:
             delete_future = executor.submit(
                 client.delete,
                 "/api/rally-log",
-                params={"path": str(db), "delete_file": "true"},
+                params={"path": str(db)},
             )
             try:
                 assert job.cancels[0].wait(timeout=5.0)
@@ -2700,8 +2702,30 @@ def test_delete_open_rally_log_closes_it_cancels_jobs_and_clears_last(
         assert res.json() == {"path": None, "recent": []}
         assert client.get("/api/rally-log").json() == {"path": None, "recent": []}
         assert not db.exists()
+        assert not wal.exists()
         assert read_last_rally_log() is None
         assert client.get("/api/matches").status_code == 409
+
+
+def test_delete_open_rally_log_reopens_on_unlink_failure(
+    client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_match(db)
+    write_last_rally_log(db)
+    real_unlink = Path.unlink
+
+    def fail_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == db.resolve():
+            raise PermissionError("file is locked")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+
+    res = client.delete("/api/rally-log", params={"path": str(db)})
+
+    assert res.status_code == 422
+    assert db.is_file()
+    assert client.get("/api/rally-log").json()["path"] == str(db.resolve())
 
 
 def test_delete_rally_log_validation_and_origin_guards(
@@ -2718,37 +2742,32 @@ def test_delete_rally_log_validation_and_origin_guards(
     write_last_rally_log(db)
 
     # 404 when deleting a file not in recent list or a missing file.
-    assert (
-        client.delete(
-            "/api/rally-log", params={"path": str(unlisted), "delete_file": "true"}
-        ).status_code
-        == 404
-    )
+    assert client.delete("/api/rally-log", params={"path": str(unlisted)}).status_code == 404
     assert unlisted.is_file()
-    assert (
-        client.delete(
-            "/api/rally-log", params={"path": str(gone), "delete_file": "true"}
-        ).status_code
-        == 404
-    )
+    assert client.delete("/api/rally-log", params={"path": str(gone)}).status_code == 404
 
     # 422 when path is relative or file is not a valid Rally Log.
-    assert client.delete("/api/rally-log", params={"path": "relative.duckdb"}).status_code == 422
     assert (
-        client.delete(
-            "/api/rally-log", params={"path": str(not_a_log), "delete_file": "true"}
-        ).status_code
+        client.delete("/api/rally-log/recent", params={"path": "relative.duckdb"}).status_code
         == 422
     )
+    assert client.delete("/api/rally-log", params={"path": "relative.duckdb"}).status_code == 422
+    assert client.delete("/api/rally-log", params={"path": str(not_a_log)}).status_code == 422
     assert not_a_log.is_file()
 
     # 403 when Origin header is invalid.
-    bad_origin = client.delete(
+    bad_origin_recent = client.delete(
+        "/api/rally-log/recent",
+        params={"path": str(gone)},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_origin_recent.status_code == 403
+    bad_origin_delete = client.delete(
         "/api/rally-log",
         params={"path": str(gone)},
         headers={"Origin": "https://evil.example"},
     )
-    assert bad_origin.status_code == 403
+    assert bad_origin_delete.status_code == 403
 
 
 # --- CLI ----------------------------------------------------------------------------------
