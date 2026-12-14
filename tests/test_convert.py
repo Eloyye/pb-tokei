@@ -277,6 +277,41 @@ def test_convert_footage_retries_with_libx264_when_the_hardware_drops_frames(
     assert set(tmp_path.iterdir()) == {source, result.output_path}
 
 
+@pytest.mark.parametrize(
+    ("returncode", "stdout"),
+    [
+        (1, '{"streams": [{"nb_frames": "597", "duration": "10.0"}]}'),
+        (0, ""),
+        (0, "[]"),
+        (0, '{"streams": []}'),
+        (0, '{"streams": [{"nb_frames": "N/A", "duration": "10.0"}]}'),
+        (0, '{"streams": [{"nb_frames": "597"}]}'),
+    ],
+    ids=["probe-failed", "empty", "not-an-object", "no-stream", "no-count", "no-duration"],
+)
+def test_convert_footage_keeps_the_encode_with_a_warning_when_drops_cannot_be_checked(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, returncode: int, stdout: str
+) -> None:
+    source = tmp_path / "clip.mkv"
+    source.write_bytes(b"original")
+    fake = FakeFfmpeg()
+
+    def run(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "ffprobe" and args[-1] != str(source):
+            return subprocess.CompletedProcess(
+                list(args), returncode, stdout=stdout, stderr="probe error"
+            )
+        return fake(args)
+
+    result = convert_footage(source, run=run)
+
+    assert result.output_path.read_bytes() == fake.output_bytes
+    assert len(fake.encode_calls) == 1
+    assert "for dropped frames" in caplog.text
+    assert f"exited with {returncode}" in caplog.text
+    assert "probe error" in caplog.text
+
+
 @pytest.mark.parametrize("cancel_after", ["ffprobe", "failed encode", "successful encode"])
 def test_convert_footage_cancellation_preserves_previous_output_and_skips_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_after: str

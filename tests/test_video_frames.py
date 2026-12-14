@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
 
 import cv2
@@ -14,6 +14,7 @@ import pytest
 from pb_tokei.camera_motion import register_frames_to_reference, video_frame_count
 from pb_tokei.cloud.clips import cut_play_segment
 from pb_tokei.convert import FootageConversionError, convert_footage
+from pb_tokei.frame_reader import FrameReader
 from pb_tokei.player_vision import PlayerTrackingError
 from pb_tokei.vision_tasks.frames import read_frames
 from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
@@ -44,16 +45,19 @@ def _number(frame: np.ndarray) -> int:
     )
 
 
-def _encode(path: Path, frames: Iterable[np.ndarray], *, gap: range, b_frames: int) -> Path:
-    """Encodes 60 fps `frames` as `convert` does, then drops `gap` before the encoder and leaves
+def _encode(
+    path: Path, frames: Iterable[np.ndarray], *, dropped: Collection[int], b_frames: int
+) -> Path:
+    """Encodes 60 fps `frames` as `convert` does, then drops frames before the encoder and leaves
     the other timestamps alone, as VideoToolbox did to a converted broadcast."""
     images = list(frames)
+    keep = "*".join(f"not(eq(n,{n}))" for n in dropped)
     height, width = images[0].shape[:2]
     subprocess.run(
         [
             *("ffmpeg", "-nostdin", "-y", "-loglevel", "error"),
             *("-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", "60"),
-            *("-i", "pipe:0", "-vf", f"select='not(between(n,{gap.start},{gap.stop - 1}))'"),
+            *("-i", "pipe:0", "-vf", f"select='{keep}'"),
             *("-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p"),
             *("-g", "30", "-keyint_min", "30", "-sc_threshold", "0", "-bf", str(b_frames)),
             *("-video_track_timescale", "15360", "-movflags", "+faststart+negative_cts_offsets"),
@@ -68,7 +72,7 @@ def _encode(path: Path, frames: Iterable[np.ndarray], *, gap: range, b_frames: i
 @pytest.fixture(scope="module", params=[0, 3], ids=["no-b-frames", "b-frames"])
 def gapped_video(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Path:
     path = tmp_path_factory.mktemp("gapped") / "match.60fps.mp4"
-    return _encode(path, map(_numbered_frame, range(TOTAL)), gap=GAP, b_frames=request.param)
+    return _encode(path, map(_numbered_frame, range(TOTAL)), dropped=GAP, b_frames=request.param)
 
 
 def _request(start: int, end: int, *, frame_offset: int = 0) -> VisionTaskRequest:
@@ -105,6 +109,33 @@ def test_read_frames_skips_unwanted_frames_across_the_gap(gapped_video: Path) ->
     numbers = _read_numbers(_request(190, 210), gapped_video, wanted)
 
     assert numbers == {n: SHOWN[n] for n in wanted}
+
+
+@pytest.mark.parametrize(
+    "dropped",
+    [(100,), (60, 61, 100, 101, 102), (60, 62)],
+    ids=["one-frame", "two-gaps", "one-frame-between-gaps"],
+)
+def test_frame_reader_finds_every_frame_by_seeking_and_by_reading_on(
+    tmp_path: Path, dropped: tuple[int, ...]
+) -> None:
+    total = 120
+    video = _encode(
+        tmp_path / "v.mp4", map(_numbered_frame, range(total)), dropped=dropped, b_frames=3
+    )
+    shown: list[int] = []
+    for n in range(total):
+        shown.append(shown[-1] if n in dropped else n)
+
+    with FrameReader(video) as reader:
+        in_order = [reader.read() for _ in range(total)]
+        assert [None if f is None else _number(f) for f in in_order] == shown
+        assert reader.read() is None
+        for n in reversed(range(total)):
+            reader.seek(n)
+            frame = reader.read()
+            assert frame is not None
+            assert _number(frame) == shown[n], n
 
 
 def test_read_frames_past_the_end_is_an_error(gapped_video: Path) -> None:
@@ -154,7 +185,7 @@ def test_camera_motion_registers_the_frame_shown_at_each_frame_time(tmp_path: Pa
     coarse = rng.integers(0, 255, (45, 140, 3), dtype=np.uint8)
     world = cv2.resize(coarse, (1120, 360), interpolation=cv2.INTER_NEAREST)
     video = _encode(
-        tmp_path / "pan.60fps.mp4", map(_panned_frame(world), range(TOTAL)), gap=GAP, b_frames=0
+        tmp_path / "pan.60fps.mp4", map(_panned_frame(world), range(TOTAL)), dropped=GAP, b_frames=0
     )
 
     to_reference = register_frames_to_reference(video, 100, [195, 205])

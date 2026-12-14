@@ -481,7 +481,7 @@ def _dropped_frames(converted: Path, runner: StreamRunner, cancel: threading.Eve
     """How many 60 fps frames `converted`'s duration has room for but the file doesn't hold.
 
     VideoToolbox sometimes drops frames while ffmpeg still exits with 0, which leaves a timestamp
-    gap. A duration or frame count ffprobe can't read counts as none dropped.
+    gap. If ffprobe can't read the duration or frame count, the encode is kept with a warning.
     """
     args = [
         "ffprobe",
@@ -498,11 +498,18 @@ def _dropped_frames(converted: Path, runner: StreamRunner, cancel: threading.Eve
     result = runner(args, cancel=cancel)
     if cancel is not None and cancel.is_set():
         raise CommandCancelledError("Command cancelled")
-    try:
-        stream = json.loads(result.stdout)["streams"][0]
-        return max(0, round(float(stream["duration"]) * TARGET_FPS) - int(stream["nb_frames"]))
-    except ValueError, KeyError, IndexError, TypeError:
-        return 0
+    if result.returncode == 0:
+        with contextlib.suppress(ValueError, KeyError, IndexError, TypeError):
+            stream = json.loads(result.stdout)["streams"][0]
+            return max(0, round(float(stream["duration"]) * TARGET_FPS) - int(stream["nb_frames"]))
+    logger.warning(
+        "Could not check %s for dropped frames: ffprobe exited with %s and printed %r. %s",
+        converted,
+        result.returncode,
+        result.stdout,
+        (result.stderr or "").strip(),
+    )
+    return 0
 
 
 def _parse_probe_output(stdout: str) -> _MediaProbe:

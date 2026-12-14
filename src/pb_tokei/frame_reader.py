@@ -25,6 +25,9 @@ class FrameReader:
     `grab` moves to the next frame number and `retrieve` decodes the frame shown there. Frames
     missing from the file repeat the one before them, as a player keeps it on screen.
     Check `is_open` before reading: a video that can't be opened doesn't raise.
+
+    `_next` is the frame number `grab` moves to next, and `_at` the one `_cap` is really on. After
+    `grab` returns `n`, `_at` is `n`, or past `n` inside a gap, where `_held` is the frame shown.
     """
 
     def __init__(self, path: Path) -> None:
