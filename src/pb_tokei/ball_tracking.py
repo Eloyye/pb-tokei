@@ -60,7 +60,7 @@ BALL_CACHE_DIR_NAME = "ball_tracking"
 LAYER2_PAYLOAD_VERSION = 1
 """Bump whenever the Layer 2 cache layout changes, so older files are rejected."""
 
-LAYER2_METHOD_VERSION = 1
+LAYER2_METHOD_VERSION = 2
 """Bump whenever the Layer 2 solver changes, so cached ball tracks rebuild."""
 
 MAX_STEP_PER_FRAME = 0.08
@@ -96,6 +96,12 @@ class BallSolverParams:
     static_max_diameter: float
     static_min_span_frames: int
     static_min_detections: int
+    path_min_confidence: float = 0.8
+    path_tolerance: float = 0.015
+    path_reject_factor: float = 2.0
+
+    def max_jump(self, dt: int) -> float:
+        return min(self.max_step_per_frame * dt, self.max_gap_jump)
 
 
 _DEFAULT_SOLVER_PARAMS = BallSolverParams(
@@ -158,6 +164,36 @@ class SolvedBallSegment:
         return self.points[idx]
 
 
+def _prediction_error(track: _Track, frame: int, point: BallPoint) -> float:
+    prev_frame, prev = track[-2]
+    last_frame, last = track[-1]
+    scale = (frame - last_frame) / (last_frame - prev_frame)
+    return math.hypot(
+        point.x - (last.x + (last.x - prev.x) * scale),
+        point.y - (last.y + (last.y - prev.y) * scale),
+    )
+
+
+def _returns_to_path(
+    segment: SegmentBall, track: _Track, frame: int, params: BallSolverParams
+) -> bool:
+    """Can the next confident point bridge this spike along the incoming trajectory?"""
+    last_frame, last = track[-1]
+    if min(last.confidence, track[-2][1].confidence) < params.path_min_confidence:
+        return False
+    end = min(segment.end_frame, last_frame + params.max_gap_frames + 1)
+    for future in range(frame + 1, end + 1):
+        point = segment.points[future - segment.start_frame]
+        if point is not None:
+            return (
+                point.confidence >= params.path_min_confidence
+                and math.hypot(point.x - last.x, point.y - last.y)
+                <= params.max_jump(future - last_frame)
+                and _prediction_error(track, future, point) <= params.path_tolerance
+            )
+    return False
+
+
 def _link_detections(segment: SegmentBall, params: BallSolverParams) -> list[_Track]:
     active: list[_Track] = []
     finished: list[_Track] = []
@@ -183,14 +219,15 @@ def _link_detections(segment: SegmentBall, params: BallSolverParams) -> list[_Tr
             if dt < 1 or dt > max_dt:
                 continue
             dist = math.hypot(point.x - last_pt.x, point.y - last_pt.y)
-            if dist > min(params.max_step_per_frame * dt, params.max_gap_jump):
+            if dist > params.max_jump(dt):
                 continue
             if len(track) >= 2:
-                prev_frame, prev_pt = track[-2]
-                step_dt = last_frame - prev_frame
-                pred_x = last_pt.x + (last_pt.x - prev_pt.x) * (dt / step_dt)
-                pred_y = last_pt.y + (last_pt.y - prev_pt.y) * (dt / step_dt)
-                pred_dist = math.hypot(point.x - pred_x, point.y - pred_y)
+                pred_dist = _prediction_error(track, frame, point)
+                if (
+                    pred_dist > params.path_reject_factor * params.path_tolerance
+                    and _returns_to_path(segment, track, frame, params)
+                ):
+                    continue
             else:
                 pred_dist = dist
             key = (pred_dist, dt, -len(track))

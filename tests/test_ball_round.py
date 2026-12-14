@@ -1,0 +1,218 @@
+import json
+from contextlib import nullcontext
+from pathlib import Path
+
+import duckdb
+import pytest
+from fake_cloud import FakeObjectStore
+from modal.exception import OutputExpiredError
+
+from pb_tokei import main
+from pb_tokei.ball_labels import (
+    BallLabel,
+    BallLabelStore,
+    ImagePoint,
+    LabelClip,
+    LabelledClip,
+    LabelSource,
+    LabelState,
+    Split,
+    default_ball_labels_path,
+)
+from pb_tokei.cloud import ball_round, modal_training
+from pb_tokei.cloud.ball_round import TrainingClip, check_budget, plan_round, prepare_round
+from pb_tokei.cloud.ball_scores import Counts, count_hits, evaluate, summary
+from pb_tokei.cloud.clips import FootageClip, clip_key
+from pb_tokei.cloud.cost import CloudGuardrails
+from pb_tokei.convert import video_sha256
+from pb_tokei.rally_log import CameraView
+from pb_tokei.vision_tasks.ball import BallPoint
+
+
+def visible(frame: int) -> BallLabel:
+    return BallLabel(
+        frame, LabelState.VISIBLE, ImagePoint(0.5, 0.5), LabelSource.CHANGED, None, None
+    )
+
+
+def test_whole_video_holdout_and_gold_exclusion_even_for_shared_footage(tmp_path: Path):
+    db_path = tmp_path / "training.duckdb"
+    with duckdb.connect(db_path) as db:
+        db.execute(
+            "create table tournaments as select * from (values (1,'Brisbane'),(2,'B')) t(id,name)"
+        )
+        db.execute("""create table matches (tournament_id integer, source_video_sha256 varchar,
+                    source_video_path varchar, gold_set boolean)""")
+        for tournament, key, gold in [
+            (1, "a", False),
+            (2, "a", False),
+            (2, "b", False),
+            (2, "c", True),
+            (2, "c", False),
+        ]:
+            db.execute(
+                "insert into matches values (?,?,?,?)", [tournament, key * 64, key + ".webm", gold]
+            )
+    with BallLabelStore.open(default_ball_labels_path(db_path)) as store:
+        for key in "abcd":
+            store.add_clip(key * 64, LabelClip(10, 10))
+            store.put_labels(key * 64, {10: visible(10)})
+            store.add_clip(key * 64, LabelClip(20, 21))
+    clips = [c for group in plan_round(db_path, "Brisbane").values() for c in group]
+    assert [(c.id, c.split) for c in clips] == [
+        ("aaaaaaaaaaaa_10_10", Split.TEST),
+        ("bbbbbbbbbbbb_10_10", Split.TRAIN),
+    ]
+    with pytest.raises(ValueError, match="test tournament"):
+        plan_round(db_path, "Bris")
+    with BallLabelStore.open(default_ball_labels_path(db_path)) as store:
+        store.set_test_video("b" * 64, True)
+    with pytest.raises(ValueError, match="reserved"):
+        plan_round(db_path, "Brisbane")
+
+
+def test_guardrails_apply_before_upload():
+    assert 0 < check_budget(12569, 3751, 2.00) < 2.00
+    with pytest.raises(ValueError):
+        check_budget(12569, 3751, 0.01)
+    with pytest.raises(ValueError):
+        check_budget(500000, 3751, 1000)
+
+
+def test_hits_use_model_pixels_and_ignore_occlusions():
+    labels = [
+        visible(0),
+        visible(1),
+        visible(2),
+        BallLabel(3, LabelState.ABSENT, None, LabelSource.CHANGED, None, None),
+        BallLabel(4, LabelState.OCCLUDED, None, LabelSource.CHANGED, None, None),
+    ]
+    hit = BallPoint(0.5 + 4 / 512, 0.5, 0.9)
+    miss = BallPoint(0.5, 0.5 + 5 / 288, 0.9)
+    assert count_hits(labels, [hit, miss, None, hit, hit]) == Counts(1, 3, 3)
+    with pytest.raises(ValueError):
+        count_hits(labels, [hit])
+
+
+def test_report_separates_views_and_raw_from_solved_points():
+    def item(view: CameraView, split: Split) -> TrainingClip:
+        labelled = LabelledClip(LabelClip(0, 4, view), tuple(visible(i) for i in range(5)))
+        return TrainingClip(view.value, "key", 0, labelled, split)
+
+    clips = [
+        item(CameraView.MAIN, Split.TEST),
+        item(CameraView.SIDELINE, Split.TEST),
+        item(CameraView.MAIN, Split.TRAIN),
+    ]
+    point = BallPoint(0.5, 0.5, 0.95)
+    scores = evaluate(clips, {"main": [point, point, None, point, point], "sideline": [None] * 5})
+    assert scores["main"]["raw"]["recall"] == 0.8
+    assert scores["main"]["tracked"]["f1"] == 1
+    assert scores["sideline"]["tracked"]["f1"] == 0
+    assert scores["all"]["tracked"]["f1"] == pytest.approx(2 / 3)
+    assert scores["all"]["tracked"]["f1_clip_bootstrap_95"] == [0, 1]
+
+
+def test_bootstrap_resamples_whole_clips_with_unequal_frame_counts():
+    clips = [Counts(1, 3, 2), Counts(17, 19, 21), Counts(5, 10, 10)]
+    result = summary(clips)
+    assert result["f1"] == pytest.approx(46 / 65)
+    assert result["f1_clip_bootstrap_95"] == pytest.approx([0.4, 0.85])
+    assert result == summary(clips)
+    assert summary(clips[:1])["f1_clip_bootstrap_95"] == pytest.approx([0.4, 0.4])
+
+
+def test_round_checks_both_splits_and_footage_before_upload(tmp_path, monkeypatch):
+    db = tmp_path / "training.duckdb"
+    train = tmp_path / "train.mp4"
+    test = tmp_path / "test.mp4"
+    train.write_bytes(b"train")
+    test.write_bytes(b"test")
+
+    def item(path, split, label):
+        key = clip_key(video_sha256(path), 0, 0)
+        return TrainingClip(path.stem, key, 0, LabelledClip(LabelClip(0, 0), (label,)), split)
+
+    a = item(train, Split.TRAIN, visible(0))
+    b = item(test, Split.TEST, visible(0))
+    plan = {train: [a], test: [b]}
+    monkeypatch.setattr(ball_round, "plan_round", lambda *_: plan)
+    monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
+    monkeypatch.setattr(
+        ball_round.R2ObjectStore, "from_settings", lambda: pytest.fail("R2 accessed")
+    )
+    monkeypatch.setattr(modal_training.app, "run", lambda **_: pytest.fail("Modal accessed"))
+    modal_training.run(db, "Example", dry_run=True, resume=False)
+    plan[test] = [
+        item(
+            test, Split.TEST, BallLabel(0, LabelState.ABSENT, None, LabelSource.CHANGED, None, None)
+        )
+    ]
+    with pytest.raises(ValueError, match="No visible"):
+        prepare_round(db, "Example", tmp_path, dry_run=False)
+    plan[test] = [b]
+    with monkeypatch.context() as small:
+        small.setattr(ball_round, "HOST_MEMORY_MIB", 1)
+        with pytest.raises(ValueError, match="memory budget"):
+            prepare_round(db, "Example", tmp_path, dry_run=False)
+    train.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="does not match"):
+        prepare_round(db, "Example", tmp_path, dry_run=False)
+    train.write_bytes(b"train")
+    store = FakeObjectStore()
+    monkeypatch.setattr(ball_round.R2ObjectStore, "from_settings", lambda: store)
+    store.put(a.key, b"existing")
+    monkeypatch.setattr(
+        ball_round, "cut_play_segment", lambda *_: FootageClip(test, "wrong-key", 0)
+    )
+    with pytest.raises(ValueError, match="changed before upload"):
+        prepare_round(db, "Example", tmp_path, dry_run=False)
+    assert store.objects == {a.key: b"existing"}
+    store.put(b.key, b"existing")
+    assert prepare_round(db, "Example", tmp_path, dry_run=False) == [a, b]
+
+
+def test_resume_from_another_directory_handles_mismatch_and_expired_call(
+    tmp_path, monkeypatch, capsys
+):
+    db = tmp_path / "training.duckdb"
+    db.touch()
+    report = {
+        "sha256": "b" * 64,
+        "test_tournament": "Example",
+        "weights": "weights.pth",
+        "settings": {"gpu": "L4", "gpu_seconds": 3},
+        "baseline": {},
+        "trained": {},
+    }
+
+    class Call:
+        object_id = "fc-test"
+
+        def get(self):
+            return report
+
+    monkeypatch.setattr(modal_training, "prepare_round", lambda *args, **kwargs: [])
+    monkeypatch.setattr(modal_training.app, "run", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(modal_training.train, "spawn", lambda *_: Call())
+    monkeypatch.setattr(
+        modal_training.modal.FunctionCall, "from_id", lambda key: {"fc-test": Call()}[key]
+    )
+    args = ["ball-labels", "round", "--db", str(db), "--test-tournament", "Example"]
+    assert main(args) == 0
+    path = tmp_path / ".pb-tokei-cache" / "ball-rounds" / report["sha256"] / "report.json"
+    assert json.loads(path.read_text()) == report
+    monkeypatch.chdir(tmp_path.parent)
+    args.append("--resume")
+    assert main(args) == 0
+    report["test_tournament"] = "Other"
+    assert main(args) == 1
+    assert "different test tournament" in capsys.readouterr().err
+    assert json.loads(path.read_text())["test_tournament"] == "Example"
+
+    def expired(key):
+        raise OutputExpiredError("expired")
+
+    monkeypatch.setattr(modal_training.modal.FunctionCall, "from_id", expired)
+    assert main(args) == 1
+    assert "OutputExpiredError" in capsys.readouterr().err

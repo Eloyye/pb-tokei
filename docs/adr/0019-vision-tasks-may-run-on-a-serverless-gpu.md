@@ -72,3 +72,5 @@ The job timeout and the refusal threshold are settings in `pb_tokei.cloud`. The 
 
 - Existing Layer 1 cache entries keyed by name, size and mtime no longer match and are recomputed once.
 - The operator needs credentials for the bucket and the GPU platform before **Track on cloud** works. Local tracking needs neither.
+
+[ADR 0027](0027-ball-training-on-modal.md) covers cloud-only ball training and private checkpoints.

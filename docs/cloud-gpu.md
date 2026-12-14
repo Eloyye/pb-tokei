@@ -136,3 +136,22 @@ Measured on 3 December 2026 with Modal 1.7 on an L4: ball tracking on cloud for 
 | Wall-clock time for the batch | 283 s |
 
 GPU-seconds time the Vision Task itself, decode included, from after the model loads until the payload is ready, as for `player_layer1`. Cold starts are not in them. The time per frame barely varies with segment length, so `FIXED_GPU_SECONDS_PER_FRAME` uses 0.014 s for `ball`. What bounds it (video decode, preprocessing on the CPU, or the model) was not profiled.
+
+## Train the ball detector
+
+From the checkout with the Rally Log, its companion `ball_labels.sqlite` and converted footage, preview the split and GPU estimate.
+
+```bash
+uv run pb-tokei ball-labels round --db databases/ball_training.duckdb \
+  --test-tournament "PPA Brisbane Australia 2026" --dry-run
+```
+
+Remove `--dry-run` to upload the ranges to private R2 and send the labels to Modal. The command needs the Modal profile, local R2 credentials and worker secret above. It launches a separate app on one L4. It leaves the deployed vision worker and the app's selected detector unchanged.
+
+The [Training Round](adr/0027-ball-training-on-modal.md) reads both databases without changing them. The exact tournament name selects the test videos by hash. All other eligible videos in this Rally Log supply training clips, including clips that the standard export would reserve for validation. A different reserved test video in the same data stops the round. The command skips unfinished clips and Gold Set videos.
+
+The estimate uses the L4 inference time above. It allows three forward passes per training frame per epoch for forward and backward work and two per test frame for both checkpoints. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over 90 minutes, and splits that need over 48 GiB of preprocessed images. Modal enforces the 90-minute timeout.
+
+If the terminal disconnects after submission, repeat the command with `--resume` with the same database. The command saves the latest Modal call ID per database path and tournament under `.pb-tokei-cache/ball-rounds/` in the Rally Log workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
+
+The report compares the tennis checkpoint and the fine-tuned model on identical test clips. It gives precision, recall and F1 for raw detections and solved tracks. A hit lies within four pixels at 512 × 288. A misplaced detection counts as both a false positive and a miss. An absent frame can produce a false positive. Occluded frames contribute neither loss nor score. The 95% intervals resample whole clips 2,000 times. With few clips, they describe only the observed footage.

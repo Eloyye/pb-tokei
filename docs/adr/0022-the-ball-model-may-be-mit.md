@@ -19,3 +19,5 @@ The `ball` Task Kind may use WASB-SBDT. The rule from ADR 0012 still holds for e
 
 - Replacing the stand-in with pickleball weights changes the model ID and the pinned entry in `BALL_WEIGHTS`. The cache key holds the model ID, so old payloads are never reused.
 - Any further non-Apache, non-BSD model needs its own ADR.
+
+[ADR 0027](0027-ball-training-on-modal.md) covers cloud-only ball training and private checkpoints.

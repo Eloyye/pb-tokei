@@ -1,0 +1,158 @@
+"""A fixed-epoch ball training round, with a whole tournament held out by video hash."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+
+import duckdb
+
+from pb_tokei.ball_labels import (
+    SCHEMA_VERSION,
+    BallLabelStore,
+    LabelledClip,
+    LabelState,
+    Split,
+    clip_id,
+    default_ball_labels_path,
+)
+from pb_tokei.cloud.clips import clip_frame_offset, clip_key, cut_play_segment, upload_clip
+from pb_tokei.cloud.cost import (
+    DEFAULT_COLD_START_SECONDS,
+    DEFAULT_GPU,
+    FIXED_GPU_SECONDS_PER_FRAME,
+    GPU_PRICE_PER_SECOND_USD,
+    load_cloud_guardrails,
+)
+from pb_tokei.cloud.r2 import R2ObjectStore
+from pb_tokei.convert import playable_path_for, video_sha256
+from pb_tokei.rally_log import resolve_video_path
+from pb_tokei.vision_tasks.ball import FRAMES_PER_WINDOW, INPUT_HEIGHT, INPUT_WIDTH
+from pb_tokei.vision_tasks.request import TaskKind
+
+EPOCHS = 3
+TIMEOUT_SECONDS = 5400
+MAX_ROUND_USD = 5.0
+HOST_MEMORY_MIB = 65536
+WINDOW_BYTES = FRAMES_PER_WINDOW * 3 * INPUT_HEIGHT * INPUT_WIDTH * 4
+
+
+@dataclass(frozen=True)
+class TrainingClip:
+    id: str
+    key: str
+    offset: int
+    labelled: LabelledClip
+    split: Split
+
+
+def plan_round(db_path: Path, tournament: str) -> dict[Path, list[TrainingClip]]:
+    with duckdb.connect(db_path, read_only=True) as db:
+        rows = db.execute("""
+            SELECT DISTINCT t.name, source_video_sha256, source_video_path, gold_set
+            FROM matches m JOIN tournaments t ON t.id = m.tournament_id
+            WHERE source_video_sha256 IS NOT NULL ORDER BY 2
+        """).fetchall()
+    gold = {sha for _, sha, _, is_gold in rows if is_gold}
+    test = {sha for name, sha, _, _ in rows if name == tournament}
+    if not test or test & gold:
+        raise ValueError(f"No eligible test tournament named {tournament!r} outside the Gold Set")
+    footage = {sha: path for _, sha, path, _ in rows if sha not in gold}
+    plan: dict[Path, list[TrainingClip]] = {}
+    uri = default_ball_labels_path(db_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as labels:
+        labels.execute("BEGIN")
+        version = labels.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if version != (SCHEMA_VERSION,):
+            raise ValueError("Open the labels with a matching version of Label ball first")
+        store = BallLabelStore(labels)
+        reserved = store.test_video()
+        if reserved in footage and reserved not in test:
+            raise ValueError("A different video is reserved for testing in Label ball")
+        for sha, path in footage.items():
+            video = playable_path_for(resolve_video_path(Path(path), db_path))
+            for labelled in store.clips(sha):
+                if not labelled.finished:
+                    continue
+                clip = labelled.clip
+                plan.setdefault(video, []).append(
+                    TrainingClip(
+                        clip_id(sha, clip),
+                        clip_key(sha, clip.start_frame, clip.end_frame),
+                        clip_frame_offset(clip.start_frame),
+                        labelled,
+                        Split.TEST if sha in test else Split.TRAIN,
+                    )
+                )
+    return plan
+
+
+def check_budget(train: int, test: int, limit: float) -> float:
+    forward_equivalents = 3 * EPOCHS * train + 2 * test
+    seconds = (
+        DEFAULT_COLD_START_SECONDS
+        + FIXED_GPU_SECONDS_PER_FRAME[TaskKind.BALL] * forward_equivalents
+    )
+    estimate = seconds * GPU_PRICE_PER_SECOND_USD[DEFAULT_GPU]
+    if estimate > min(MAX_ROUND_USD, limit) or seconds > TIMEOUT_SECONDS:
+        raise ValueError(
+            f"Round exceeds the GPU budget or timeout ({seconds:.0f}s, ${estimate:.2f})"
+        )
+    return estimate
+
+
+def prepare_round(
+    db_path: Path, tournament: str, cache: Path, *, dry_run: bool
+) -> list[TrainingClip]:
+    plan = plan_round(db_path, tournament)
+    clips = [c for group in plan.values() for c in group]
+    totals: dict[Split, int] = {}
+    for split in (Split.TRAIN, Split.TEST):
+        group = [c for c in clips if c.split == split]
+        views: Counter[str] = Counter()
+        windows = 0
+        for c in group:
+            clip = c.labelled.clip
+            views[clip.camera_view.value] += clip.frame_count
+            windows += (clip.frame_count + FRAMES_PER_WINDOW - 1) // FRAMES_PER_WINDOW
+        if not any(label.state is LabelState.VISIBLE for c in group for label in c.labelled.labels):
+            raise ValueError(f"No visible ball in finished {split.value} clips")
+        if windows * WINDOW_BYTES > HOST_MEMORY_MIB * 2**20 * 0.75:
+            raise ValueError(f"{split.value} windows exceed the Modal worker's memory budget")
+        totals[split] = views.total()
+        print(f"{split.value}: {len(group)} clips, {totals[split]} frames {dict(views)}")
+    estimate = check_budget(
+        totals[Split.TRAIN], totals[Split.TEST], load_cloud_guardrails().max_batch_cost_usd
+    )
+    print(f"Estimated {DEFAULT_GPU} GPU cost: ${estimate:.2f}", flush=True)
+    if dry_run:
+        return clips
+    for video, group in plan.items():
+        digest = video_sha256(video)
+        if any(
+            c.key != clip_key(digest, c.labelled.clip.start_frame, c.labelled.clip.end_frame)
+            for c in group
+        ):
+            raise ValueError(f"Converted footage does not match the labelled video: {video}")
+
+    store = R2ObjectStore.from_settings()
+
+    def upload(item: tuple[Path, TrainingClip]) -> None:
+        video, c = item
+        clip = c.labelled.clip
+        if not store.exists(c.key):
+            cut = cut_play_segment(video, clip.start_frame, clip.end_frame, cache)
+            if cut.key != c.key:
+                raise ValueError("Video changed before upload")
+            upload_clip(store, cut)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        tasks = ((video, c) for video, group in plan.items() for c in group)
+        for i, _ in enumerate(pool.map(upload, tasks), 1):
+            if i % 25 == 0 or i == len(clips):
+                print(f"Ready in R2: {i}/{len(clips)} clips", flush=True)
+    return clips

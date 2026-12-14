@@ -233,7 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ball_labels = subparsers.add_parser(
-        "ball-labels", help="Export the ball labels made in the annotation app."
+        "ball-labels", help="Manage ball labels and train the detector on Modal."
     )
     ball_labels_commands = ball_labels.add_subparsers(dest="ball_labels_command", required=True)
     export = ball_labels_commands.add_parser(
@@ -246,6 +246,15 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("out_dir", type=Path, help="Directory to write clips.csv and the clips to.")
     _db_argument(export)
     export.set_defaults(handler=_ball_labels_export)
+    training = ball_labels_commands.add_parser(
+        "round", help="Fine-tune WASB on Modal and compare both views on a held-out tournament."
+    )
+    _db_argument(training)
+    training.add_argument("--test-tournament", required=True, help="Exact tournament name.")
+    mode = training.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Show frame counts and GPU estimate.")
+    mode.add_argument("--resume", action="store_true", help="Fetch the last submitted round.")
+    training.set_defaults(handler=_ball_labels_round)
     recheck = ball_labels_commands.add_parser(
         "recheck",
         help=(
@@ -796,6 +805,22 @@ def _run_annotate(args: argparse.Namespace) -> int:
             on_started=None if db_path is None else lambda: write_last_rally_log(db_path),
         )
     except FrontEndNotBuiltError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _ball_labels_round(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from pb_tokei.cloud.modal_training import run
+
+    db_path = _resolve_cli_db(args.db)
+    if db_path is None:
+        return 1
+    try:
+        run(db_path, args.test_tournament, dry_run=args.dry_run, resume=args.resume)
+    except (duckdb.Error, sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

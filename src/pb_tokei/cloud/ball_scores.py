@@ -1,0 +1,77 @@
+"""Paired detector and tracker scores on held-out Label Clips."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import NamedTuple
+
+import numpy as np
+
+from pb_tokei.ball_labels import BallLabel, LabelState, Split
+from pb_tokei.ball_tracking import TrackedBallPoint, solve_segment_ball
+from pb_tokei.cloud.ball_round import TrainingClip
+from pb_tokei.player_vision import DeviceKind
+from pb_tokei.vision_tasks.ball import INPUT_HEIGHT, INPUT_WIDTH, BallPoint, SegmentBall
+
+RADIUS_PX = 4
+
+
+class Counts(NamedTuple):
+    hits: int
+    detections: int
+    visible: int
+
+
+def count_hits(
+    labels: Sequence[BallLabel], points: Sequence[BallPoint | TrackedBallPoint | None]
+) -> Counts:
+    hits = detections = visible = 0
+    for label, point in zip(labels, points, strict=True):
+        if label.state is LabelState.OCCLUDED:
+            continue
+        detections += point is not None
+        visible += label.state is LabelState.VISIBLE
+        if point is not None and label.point is not None:
+            dx = (point.x - label.point.x) * INPUT_WIDTH
+            dy = (point.y - label.point.y) * INPUT_HEIGHT
+            hits += math.hypot(dx, dy) <= RADIUS_PX
+    return Counts(hits, detections, visible)
+
+
+def summary(counts: list[Counts]) -> dict:
+    hits, detections, visible = map(int, np.sum(counts, axis=0))
+    rng = np.random.default_rng(294)
+    samples = rng.choice(np.asarray(counts), size=(2000, len(counts)), axis=0).sum(axis=1)
+    f1 = 2 * samples[:, 0] / np.maximum(1, samples[:, 1] + samples[:, 2])
+    return {
+        "clips": len(counts),
+        "hits": hits,
+        "detections": detections,
+        "visible": visible,
+        "precision": hits / max(1, detections),
+        "recall": hits / max(1, visible),
+        "f1": 2 * hits / max(1, detections + visible),
+        "f1_clip_bootstrap_95": np.quantile(f1, [0.025, 0.975]).tolist(),
+    }
+
+
+def evaluate(clips: list[TrainingClip], predictions: dict[str, list[BallPoint | None]]) -> dict:
+    raw: dict[str, list[Counts]] = {}
+    tracked: dict[str, list[Counts]] = {}
+    for item in clips:
+        if item.split is not Split.TEST:
+            continue
+        clip = item.labelled.clip
+        points = predictions[item.id]
+        segment = SegmentBall(
+            clip.start_frame, clip.end_frame, "round", tuple(points), DeviceKind.CUDA
+        )
+        labels = item.labelled.labels
+        detected = count_hits(labels, points)
+        solved = solve_segment_ball(segment, camera_view=clip.camera_view)
+        linked = count_hits(labels, solved.points)
+        for group in (clip.camera_view.value, "all"):
+            raw.setdefault(group, []).append(detected)
+            tracked.setdefault(group, []).append(linked)
+    return {key: {"raw": summary(raw[key]), "tracked": summary(tracked[key])} for key in raw}
