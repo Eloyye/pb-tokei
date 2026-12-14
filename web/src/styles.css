@@ -1698,6 +1698,7 @@ button.panel-tab {
   border-color: var(--fail);
 }
 
+/* Size the transport against the monitor, which can move to the side panel. */
 [data-panel="monitor"] {
   container-type: inline-size;
 }
@@ -1729,6 +1730,8 @@ button.panel-tab {
   height: 1.125rem;
 }
 
+/* Reserve the wider playback group's width on both sides of Annotate's seven buttons.
+   Below that minimum the controls need their own row, including in the side panel. */
 @container (width < 51rem) {
   .transport {
     display: flex;
