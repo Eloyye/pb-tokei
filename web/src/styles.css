@@ -4673,8 +4673,12 @@ fieldset.transport-group {
 }
 
 .picker-row-action {
-  padding: 0.25rem 0.4375rem;
-  font-size: 0.6875rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  padding: 0;
   color: var(--dim);
   background: transparent;
   border: 1px solid transparent;

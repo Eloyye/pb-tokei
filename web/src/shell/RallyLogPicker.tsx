@@ -188,7 +188,7 @@ export function RallyLogPicker({
                           disabled={disabled}
                           onClick={() => void forget(recent.path)}
                         >
-                          Remove
+                          <RemoveIcon />
                         </button>
                       )}
                       {recent.exists && (
@@ -203,7 +203,7 @@ export function RallyLogPicker({
                             setPhase({ kind: "confirm-delete", path: recent.path });
                           }}
                         >
-                          Delete
+                          <TrashIcon />
                         </button>
                       )}
                     </div>
@@ -312,5 +312,43 @@ export function RallyLogPicker({
         )}
       </div>
     </dialog>
+  );
+}
+
+function RemoveIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 4.25h11" />
+      <path d="M6 4.25V2.75a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5" />
+      <path d="M4 4.25l.7 9a1.25 1.25 0 0 0 1.25 1.15h4.1a1.25 1.25 0 0 0 1.25-1.15l.7-9" />
+      <path d="M6.5 7v4.25M9.5 7v4.25" />
+    </svg>
   );
 }
