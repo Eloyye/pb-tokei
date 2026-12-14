@@ -264,6 +264,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also score both checkpoints with a fixed cluster in each held-out clip.",
     )
+    training.add_argument(
+        "--blank-scoreboards",
+        type=Path,
+        metavar="BOXES",
+        help=(
+            "Paint over each video's scoreboard in training and scoring. BOXES is a JSON file "
+            "with one hand-drawn box per video."
+        ),
+    )
     mode = training.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Show frame counts and GPU estimate.")
     mode.add_argument("--resume", action="store_true", help="Fetch the last submitted round.")
@@ -851,19 +860,21 @@ def _run_annotate(args: argparse.Namespace) -> int:
 
 
 def _ball_labels_round(args: argparse.Namespace) -> int:
-    from pb_tokei.cloud.ball_round import RoundOptions
+    from pb_tokei.cloud.ball_round import RoundOptions, load_scoreboards
     from pb_tokei.cloud.modal_training import run
 
-    options = RoundOptions(
-        exclude_tournament=args.exclude_tournament,
-        seed=RoundOptions.seed if args.seed is None else args.seed,
-        decoys=args.decoys,
-        score_decoys=args.score_decoys,
-    )
-    return _ball_training(
-        args,
-        lambda db: run(db, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume),
-    )
+    def command(db: Path) -> None:
+        boxes = args.blank_scoreboards
+        options = RoundOptions(
+            exclude_tournament=args.exclude_tournament,
+            seed=RoundOptions.seed if args.seed is None else args.seed,
+            decoys=args.decoys,
+            score_decoys=args.score_decoys,
+            scoreboards=None if boxes is None else load_scoreboards(boxes),
+        )
+        run(db, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
+
+    return _ball_training(args, command)
 
 
 def _ball_labels_diagnose(args: argparse.Namespace) -> int:

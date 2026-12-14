@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import math
 import sqlite3
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -14,6 +17,7 @@ import duckdb
 from pb_tokei.ball_labels import (
     SCHEMA_VERSION,
     BallLabelStore,
+    ImagePoint,
     LabelledClip,
     LabelState,
     Split,
@@ -38,7 +42,33 @@ EPOCHS = 3
 TIMEOUT_SECONDS = 5400
 MAX_ROUND_USD = 5.0
 HOST_MEMORY_MIB = 65536
+SCOREBOARD_MARGIN_PX = 4
+"""Keeps the blanked pixels off a labelled ball: a ball's radius plus the box's rounding."""
 WINDOW_BYTES = FRAMES_PER_WINDOW * 3 * INPUT_HEIGHT * INPUT_WIDTH * 4
+
+
+@dataclass(frozen=True)
+class ScoreboardBox:
+    """The part of a video's frames its scoreboard covers, in normalised image coordinates."""
+
+    left: float
+    top: float
+    right: float
+    bottom: float
+
+    def __post_init__(self) -> None:
+        if not (0 <= self.left < self.right <= 1 and 0 <= self.top < self.bottom <= 1):
+            raise ValueError(f"A scoreboard box needs 0 <= left < right <= 1, and so on: {self}")
+
+    def distance_px(self, point: ImagePoint) -> float:
+        """How far `point` lies outside the box in the model's input, or 0 inside it."""
+        dx = max(self.left - point.x, 0, point.x - self.right) * INPUT_WIDTH
+        dy = max(self.top - point.y, 0, point.y - self.bottom) * INPUT_HEIGHT
+        return math.hypot(dx, dy)
+
+
+type Scoreboards = Mapping[str, ScoreboardBox]
+"""Each video's box, by the video's sha256."""
 
 
 @dataclass(frozen=True)
@@ -47,6 +77,8 @@ class RoundOptions:
     seed: int = 294
     decoys: bool = False
     score_decoys: bool = False
+    scoreboards: Scoreboards | None = None
+    """Where to blank every frame, in training and in scoring. None leaves the frames as filmed."""
 
 
 DEFAULT_OPTIONS = RoundOptions()
@@ -59,6 +91,37 @@ class TrainingClip:
     offset: int
     labelled: LabelledClip
     split: Split
+
+    @property
+    def video_sha256(self) -> str:
+        return self.key.split("/")[1]
+
+
+def parse_scoreboards(boxes: Mapping[str, Mapping[str, float]]) -> Scoreboards:
+    try:
+        return {sha: ScoreboardBox(**box) for sha, box in boxes.items()}
+    except (AttributeError, TypeError) as exc:
+        raise ValueError(
+            "Scoreboard boxes need left, top, right and bottom under each video's sha256"
+        ) from exc
+
+
+def load_scoreboards(path: Path) -> Scoreboards:
+    return parse_scoreboards(json.loads(path.read_text()))
+
+
+def check_scoreboards(clips: Iterable[TrainingClip], scoreboards: Scoreboards) -> None:
+    """Raises unless every clip's video has a box and no box touches a labelled ball."""
+    for c in clips:
+        box = scoreboards.get(c.video_sha256)
+        if box is None:
+            raise ValueError(f"No scoreboard box for video {c.video_sha256}")
+        for label in c.labelled.labels:
+            if label.point and box.distance_px(label.point) <= SCOREBOARD_MARGIN_PX:
+                raise ValueError(
+                    f"The scoreboard box for video {c.video_sha256} covers the ball labelled on "
+                    f"frame {label.frame}"
+                )
 
 
 def plan_round(
@@ -162,6 +225,9 @@ def prepare_round(
 ) -> list[TrainingClip]:
     plan = plan_round(db_path, tournament, options)
     clips = [c for group in plan.values() for c in group]
+    if options.scoreboards is not None:
+        check_scoreboards(clips, options.scoreboards)
+        print(f"Blanking the scoreboard in {len(plan)} videos")
     totals: dict[Split, int] = {}
     resident_windows = 0
     for split in (Split.TRAIN, Split.TEST):

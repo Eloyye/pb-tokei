@@ -163,9 +163,17 @@ Remove `--dry-run` to run the control. Add `--decoys` to train with still-ball c
 
 `--score-decoys` adds a second evaluation of both checkpoints with one fixed cluster per held-out Label Clip. The private report adds `pasted` scores for each Camera View. For both raw detections and tracks, `cluster_rate` is the share of all frames with a point within four pixels of any pasted ball. Each frame counts at most once.
 
+Add `--blank-scoreboards boxes.json` to paint over each video's scoreboard with the mean input colour, in training and in scoring. A person draws one box per video before the round and does not look at predictions. The file gives each video's SHA-256 and its box as fractions of the frame's width and height:
+
+```json
+{"<video sha256>": {"left": 0.03, "top": 0.05, "right": 0.28, "bottom": 0.16}}
+```
+
+Every video in the round needs a box. The command refuses a box that comes within four model pixels of a labelled ball. It can't see whether the box covers the whole scoreboard, so check that in every Label Clip. The report records the boxes under `options`. Without the flag, the round uses the frames as filmed.
+
 The estimate uses the L4 inference time above. It allows three forward passes per training frame per epoch for forward and backward work and two per test frame for both checkpoints. With `--score-decoys`, it allows four passes per test frame. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over 90 minutes, and rounds that need over 48 GiB of preprocessed images at once. With `--score-decoys`, this includes training windows and both copies of the held-out windows. The worker checks cluster placement before fitting. Modal enforces the 90-minute timeout.
 
-If the terminal disconnects after submission, repeat the command with `--resume` and the same options. The command saves the latest Modal call ID for each combination of database path, tournaments, seed and decoy flags under `.pb-tokei-cache/ball-rounds/` in the Rally Log workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
+If the terminal disconnects after submission, repeat the command with `--resume` and the same options. The command saves the latest Modal call ID for each combination of database path, tournaments, seed, decoy flags and scoreboard boxes under `.pb-tokei-cache/ball-rounds/` in the Rally Log workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
 
 The report compares the tennis checkpoint and the fine-tuned model on identical test clips. It gives precision, recall and F1 for raw detections and solved tracks. A hit lies within four pixels at 512 × 288. A misplaced detection counts as both a false positive and a miss. An absent frame can produce a false positive. Occluded frames contribute neither loss nor score. The 95% intervals resample whole clips 2,000 times. With few clips, they describe only the observed footage.
 
@@ -178,7 +186,7 @@ uv run pb-tokei ball-labels diagnose --db databases/ball_training.duckdb \
   --test-tournament "PPA Brisbane Australia 2026" --checkpoint <sha256>
 ```
 
-The first run replays the tennis checkpoint and the round's checkpoint on the held-out clips with one Modal L4. The worker checks both hashes before it predicts. The command caches the heatmap peaks as `replay-<clips>.json` beside the round report, so later runs need no GPU, even after you correct a label.
+The first run replays the tennis checkpoint and the round's checkpoint on the held-out clips with one Modal L4. The worker checks both hashes before it predicts. If the round blanked scoreboards, the replay blanks the boxes in its report. The command caches the heatmap peaks as `replay-<clips>.json` beside the round report, so later runs need no GPU, even after you correct a label.
 
 The command compares the replay with the round's own report, which it fetches from R2 if this computer has no copy. It names each count that differs. A difference means that the clips, Camera Views, labels or scoring changed since the round, so explain it before you read the rest.
 
@@ -197,4 +205,4 @@ uv run pb-tokei ball-labels compare --db databases/ball_training.duckdb \
   --checkpoint <sha256> --checkpoint <sha256>
 ```
 
-The command stops if the rounds differ in clips, test tournament or training settings. It ignores the seed and the decoys, which it prints with each round's epoch losses and F1. A Modal worker without a GPU then checks each checkpoint's hash and measures how far its weights and BatchNorm statistics moved from the tennis checkpoint and from the other rounds.
+The command stops if the rounds differ in clips, test tournament, scoreboard boxes or training settings. It ignores the seed and the decoys, which it prints with each round's epoch losses and F1. A Modal worker without a GPU then checks each checkpoint's hash and measures how far its weights and BatchNorm statistics moved from the tennis checkpoint and from the other rounds.
