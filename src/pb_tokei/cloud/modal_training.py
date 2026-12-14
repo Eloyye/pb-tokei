@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import asdict
 from pathlib import Path
 
 import modal
@@ -15,9 +16,11 @@ from pb_tokei.ball_labels import Split
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
 from pb_tokei.cloud.ball_diagnosis import REPLAY_SETTINGS, diagnose, print_diagnosis
 from pb_tokei.cloud.ball_round import (
+    DEFAULT_OPTIONS,
     EPOCHS,
     HOST_MEMORY_MIB,
     TIMEOUT_SECONDS,
+    RoundOptions,
     TrainingClip,
     check_budget,
     plan_round,
@@ -44,13 +47,13 @@ REPLAY_TIMEOUT_SECONDS = 1200
     max_containers=1,
     secrets=[modal.Secret.from_name(WORKER_SECRET)],
 )
-def train(clips: list[TrainingClip], tournament: str) -> dict:
+def train(clips: list[TrainingClip], tournament: str, options: RoundOptions) -> dict:
     from pb_tokei.ball_tracking import LAYER2_METHOD_VERSION
-    from pb_tokei.cloud.ball_scores import RADIUS_PX, evaluate
+    from pb_tokei.cloud.ball_scores import RADIUS_PX
     from pb_tokei.cloud.r2 import R2Config
     from pb_tokei.cloud.wasb_training import run_round
 
-    weights, baseline, trained, settings = run_round(clips, EPOCHS)
+    weights, scores, settings = run_round(clips, EPOCHS, options)
     digest = hashlib.sha256(weights).hexdigest()
     prefix = f"ball-training/{digest}"
     store = R2ObjectStore.from_config(R2Config.from_env())
@@ -66,8 +69,8 @@ def train(clips: list[TrainingClip], tournament: str) -> dict:
             split.value: [c.id for c in clips if c.split is split]
             for split in (Split.TRAIN, Split.TEST)
         },
-        "baseline": evaluate(clips, baseline),
-        "trained": evaluate(clips, trained),
+        "options": asdict(options),
+        **scores,
     }
     store.put(f"{prefix}/report.json", json.dumps(report, allow_nan=False).encode())
     return report
@@ -147,9 +150,16 @@ def diagnose_round(db_path: Path, tournament: str, sha256: str, *, dry_run: bool
     print(f"\nPrivate frame-level report: {path}")
 
 
-def run(db_path: Path, tournament: str, *, dry_run: bool, resume: bool) -> None:
+def run(
+    db_path: Path, tournament: str, options: RoundOptions, *, dry_run: bool, resume: bool
+) -> None:
+    if not 0 <= options.seed < 2**63:
+        raise ValueError("--seed must be a non-negative 63-bit integer")
     cache = rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
-    identity = hashlib.sha256(f"{db_path.resolve()}\0{tournament}".encode()).hexdigest()
+    key = f"{db_path.resolve()}\0{tournament}"
+    if options != DEFAULT_OPTIONS:
+        key += "\0" + json.dumps(asdict(options), sort_keys=True)
+    identity = hashlib.sha256(key.encode()).hexdigest()
     job = cache / identity / "call-id"
     try:
         if resume:
@@ -158,12 +168,18 @@ def run(db_path: Path, tournament: str, *, dry_run: bool, resume: bool) -> None:
             call = modal.FunctionCall.from_id(job.read_text().strip())
             report = call.get()
         else:
-            clips = prepare_round(db_path, tournament, cache, dry_run=dry_run)
+            clips = prepare_round(
+                db_path,
+                tournament,
+                cache,
+                dry_run=dry_run,
+                options=options,
+            )
             if dry_run:
                 return
             job.parent.mkdir(parents=True, exist_ok=True)
             with modal.enable_output(), app.run(detach=True):
-                call = train.spawn(clips, tournament)
+                call = train.spawn(clips, tournament, options)
                 atomic_write_text(job, call.object_id, prefix=".call-")
                 print(f"Modal call: {call.object_id}", flush=True)
                 report = call.get()
@@ -171,6 +187,8 @@ def run(db_path: Path, tournament: str, *, dry_run: bool, resume: bool) -> None:
         raise RuntimeError(f"Cloud training failed ({type(exc).__name__}): {exc}") from exc
     if report["test_tournament"] != tournament:
         raise ValueError("The resumed job used a different test tournament")
+    if report.get("options", asdict(DEFAULT_OPTIONS)) != asdict(options):
+        raise ValueError("The resumed job used different round options")
     path = cache / report["sha256"] / "report.json"
     atomic_write_text(path, json.dumps(report, indent=2) + "\n", prefix=".report-")
     print(f"Report: {path}")
@@ -183,4 +201,11 @@ def run(db_path: Path, tournament: str, *, dry_run: bool, resume: bool) -> None:
             print(
                 f"{model} {view}: raw F1 {raw['f1']:.4f}, tracked P {tracked['precision']:.4f} "
                 f"R {tracked['recall']:.4f} F1 {tracked['f1']:.4f}"
+            )
+        for view, scores in report.get("pasted", {}).get(model, {}).items():
+            raw = scores["raw"]
+            tracked = scores["tracked"]
+            print(
+                f"{model} {view} pasted: raw F1 {raw['f1']:.4f}, tracked F1 {tracked['f1']:.4f}, "
+                f"on cluster: raw {raw['cluster_rate']:.2%}, tracked {tracked['cluster_rate']:.2%}"
             )

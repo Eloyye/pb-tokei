@@ -251,6 +251,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _db_argument(training)
     training.add_argument("--test-tournament", required=True, help="Exact tournament name.")
+    training.add_argument(
+        "--exclude-tournament",
+        help="Omit all videos of this tournament from the round. Use its exact name.",
+    )
+    training.add_argument("--seed", type=int, help="Training seed (default: 294).")
+    training.add_argument(
+        "--decoys", action="store_true", help="Paste still-ball clusters into training windows."
+    )
+    training.add_argument(
+        "--score-decoys",
+        action="store_true",
+        help="Also score both checkpoints with a fixed cluster in each held-out clip.",
+    )
     mode = training.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Show frame counts and GPU estimate.")
     mode.add_argument("--resume", action="store_true", help="Fetch the last submitted round.")
@@ -823,11 +836,18 @@ def _run_annotate(args: argparse.Namespace) -> int:
 
 
 def _ball_labels_round(args: argparse.Namespace) -> int:
+    from pb_tokei.cloud.ball_round import RoundOptions
     from pb_tokei.cloud.modal_training import run
 
+    options = RoundOptions(
+        exclude_tournament=args.exclude_tournament,
+        seed=RoundOptions.seed if args.seed is None else args.seed,
+        decoys=args.decoys,
+        score_decoys=args.score_decoys,
+    )
     return _ball_training(
         args,
-        lambda db: run(db, args.test_tournament, dry_run=args.dry_run, resume=args.resume),
+        lambda db: run(db, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume),
     )
 
 

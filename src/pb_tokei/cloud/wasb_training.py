@@ -10,36 +10,34 @@ import tempfile
 import time
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 from torch.nn.functional import binary_cross_entropy_with_logits
 
-from pb_tokei.ball_labels import BallLabel, LabelState, Split
+from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelState, Split
+from pb_tokei.cloud.ball_decoys import training_decoys, validation_decoys
 from pb_tokei.cloud.ball_diagnosis import (
     REPEATED_FRAME_STEP,
     REPLAY_FLOOR,
     REPLAY_PEAKS,
     REPLAY_SEPARATION_PX,
 )
+from pb_tokei.cloud.ball_round import RoundOptions, TrainingClip
+from pb_tokei.cloud.ball_scores import evaluate
 from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
 from pb_tokei.player_vision import default_model_cache_dir
 from pb_tokei.vision_tasks import ball
 from pb_tokei.vision_tasks.frames import read_frames
 from pb_tokei.vision_tasks.hrnet import WasbHRNet
 
-if TYPE_CHECKING:
-    from pb_tokei.cloud.ball_round import TrainingClip
-
 _BATCH_SIZE = 8
 _SIGMA = 1.5
 _POSITIVE_WEIGHT = 2.0
 _LEARNING_RATE = 1e-4
-_SEED = 294
 
 type Predictions = dict[str, list[ball.BallPoint | None]]
 
@@ -51,6 +49,12 @@ class Window:
     width: int
     height: int
     labels: tuple[BallLabel | None, ...]
+
+    def input_xy(self, point: ImagePoint) -> tuple[float, float]:
+        scale = ball.INPUT_WIDTH / max(self.width, self.height)
+        x = ball.INPUT_WIDTH / 2 + ((point.x - 0.5) * self.width - 0.5) * scale
+        y = ball.INPUT_HEIGHT / 2 + ((point.y - 0.5) * self.height - 0.5) * scale
+        return x, y
 
 
 def windows(
@@ -99,9 +103,7 @@ def _target(window: Window, label: BallLabel | None) -> tuple[float, float, bool
         return 0, 0, False, False
     if label.point is None:
         return 0, 0, False, True
-    scale = ball.INPUT_WIDTH / max(window.width, window.height)
-    x = ball.INPUT_WIDTH / 2 + ((label.point.x - 0.5) * window.width - 0.5) * scale
-    y = ball.INPUT_HEIGHT / 2 + ((label.point.y - 0.5) * window.height - 0.5) * scale
+    x, y = window.input_xy(label.point)
     return x, y, True, True
 
 
@@ -127,7 +129,7 @@ def _inputs(batch: Sequence[Window]) -> torch.Tensor:
     return images.to("cuda", memory_format=torch.channels_last)
 
 
-def _fit(net: WasbHRNet, data: list[Window], epochs: int) -> list[float]:
+def _fit(net: WasbHRNet, data: list[Window], epochs: int, seed: int) -> list[float]:
     data = [
         w
         for w in data
@@ -135,7 +137,7 @@ def _fit(net: WasbHRNet, data: list[Window], epochs: int) -> list[float]:
     ]
     if not data:
         raise ValueError("No supervised training frames")
-    rng = random.Random(_SEED)
+    rng = random.Random(seed)
     optimizer = torch.optim.AdamW(net.parameters(), lr=_LEARNING_RATE)
     net.train()
     losses = []
@@ -249,39 +251,56 @@ def replay_checkpoints(clips: list[TrainingClip], sha256: str) -> dict:
 
 
 def run_round(
-    clips: list[TrainingClip], epochs: int
-) -> tuple[bytes, Predictions, Predictions, dict]:
+    clips: list[TrainingClip], epochs: int, options: RoundOptions
+) -> tuple[bytes, dict, dict]:
     if not torch.cuda.is_available():
         raise RuntimeError("Ball training requires a CUDA GPU on Modal")
     if epochs < 1:
         raise ValueError("Training requires at least one epoch")
     started = time.monotonic()
-    torch.manual_seed(_SEED)
+    torch.manual_seed(options.seed)
     weights = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
     checkpoint = ball.ensure_weights(weights, default_model_cache_dir())
     net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
     ball.load_checkpoint(net, checkpoint, "cuda")
     store = R2ObjectStore.from_config(R2Config.from_env())
     train = _load(store, [c for c in clips if c.split is Split.TRAIN])
+    augmented = training_decoys(train, random.Random(options.seed)) if options.decoys else 0
+    held_out = [c for c in clips if c.split is Split.TEST]
+    test = None
+    if options.score_decoys:
+        test = _load(store, held_out)
+        pasted = [replace(w, images=w.images.copy()) for w in test]
+        clusters = validation_decoys(pasted)
     fit_start = time.monotonic()
-    losses = _fit(net, train, epochs)
+    losses = _fit(net, train, epochs, options.seed)
     fit_seconds = time.monotonic() - fit_start
     del train
 
     out = io.BytesIO()
     torch.save({"model_state_dict": net.state_dict()}, out)
-    test = _load(store, [c for c in clips if c.split is Split.TEST])
+    if test is None:
+        test = _load(store, held_out)
     predict_start = time.monotonic()
     trained = _predict(net, test)
     trained_seconds = time.monotonic() - predict_start
-    ball.load_checkpoint(net, checkpoint, "cuda")
+    tennis = WasbHRNet().cuda().to(memory_format=torch.channels_last)
+    ball.load_checkpoint(tennis, checkpoint, "cuda")
     baseline_start = time.monotonic()
-    baseline = _predict(net, test)
+    baseline = _predict(tennis, test)
+    baseline_seconds = time.monotonic() - baseline_start
+    scores = {"baseline": evaluate(clips, baseline), "trained": evaluate(clips, trained)}
+    if options.score_decoys:
+        scores["pasted"] = {
+            "baseline": evaluate(clips, _predict(tennis, pasted), clusters),
+            "trained": evaluate(clips, _predict(net, pasted), clusters),
+        }
     settings = {
         "base_model": ball.DEFAULT_BALL_MODEL_ID,
         "base_sha256": weights.sha256,
         "gpu": torch.cuda.get_device_name(),
-        "seed": _SEED,
+        "seed": options.seed,
+        "decoy_windows": augmented,
         "epochs": epochs,
         "optimizer": "AdamW",
         "learning_rate": _LEARNING_RATE,
@@ -292,7 +311,7 @@ def run_round(
         "epoch_bce": losses,
         "fit_seconds": fit_seconds,
         "trained_inference_seconds": trained_seconds,
-        "baseline_inference_seconds": time.monotonic() - baseline_start,
+        "baseline_inference_seconds": baseline_seconds,
         "gpu_seconds": time.monotonic() - started,
     }
-    return out.getvalue(), baseline, trained, settings
+    return out.getvalue(), scores, settings

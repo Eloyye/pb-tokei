@@ -148,11 +148,24 @@ uv run pb-tokei ball-labels round --db databases/ball_training.duckdb \
 
 Remove `--dry-run` to upload the ranges to private R2 and send the labels to Modal. The command needs the Modal profile, local R2 credentials and worker secret above. It launches a separate app on one L4. It leaves the deployed vision worker and the app's selected detector unchanged.
 
-The [Training Round](adr/0027-ball-training-on-modal.md) reads both databases without changing them. The exact tournament name selects the test videos by hash. All other eligible videos in this Rally Log supply training clips, including clips that the standard export would reserve for validation. A different reserved test video in the same data stops the round. The command skips unfinished clips and Gold Set videos.
+The [Training Round](adr/0027-ball-training-on-modal.md) reads both databases without changing them. The exact tournament name selects the test videos by hash. By default, all other eligible videos supply training clips, including those that the standard export would reserve for validation. The command skips unfinished clips and Gold Set videos. A different reserved test video stops the round unless you exclude it.
 
-The estimate uses the L4 inference time above. It allows three forward passes per training frame per epoch for forward and backward work and two per test frame for both checkpoints. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over 90 minutes, and splits that need over 48 GiB of preprocessed images. Modal enforces the 90-minute timeout.
+To validate on APP Arizona and leave Brisbane out of the entire round, run the following command.
 
-If the terminal disconnects after submission, repeat the command with `--resume` with the same database. The command saves the latest Modal call ID per database path and tournament under `.pb-tokei-cache/ball-rounds/` in the Rally Log workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
+```bash
+uv run pb-tokei ball-labels round --db databases/ball_training.duckdb \
+  --test-tournament "APP Arizona Open 2026" \
+  --exclude-tournament "PPA Brisbane Australia 2026" \
+  --seed 294 --score-decoys --dry-run
+```
+
+Remove `--dry-run` to run the control. Add `--decoys` to train with still-ball clusters. Repeat both with seeds 295 and 296 for the [decoy experiment](ball-decoys.md). Exclusion applies to every copy of a video with the same hash. The command rejects an unknown tournament or a hash shared by the held-out and excluded tournaments.
+
+`--score-decoys` adds a second evaluation of both checkpoints with one fixed cluster per held-out Label Clip. The private report adds `pasted` scores for each Camera View. For both raw detections and tracks, `cluster_rate` is the share of all frames with a point within four pixels of any pasted ball. Each frame counts at most once.
+
+The estimate uses the L4 inference time above. It allows three forward passes per training frame per epoch for forward and backward work and two per test frame for both checkpoints. With `--score-decoys`, it allows four passes per test frame. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over 90 minutes, and rounds that need over 48 GiB of preprocessed images at once. With `--score-decoys`, this includes training windows and both copies of the held-out windows. The worker checks cluster placement before fitting. Modal enforces the 90-minute timeout.
+
+If the terminal disconnects after submission, repeat the command with `--resume` and the same options. The command saves the latest Modal call ID for each combination of database path, tournaments, seed and decoy flags under `.pb-tokei-cache/ball-rounds/` in the Rally Log workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
 
 The report compares the tennis checkpoint and the fine-tuned model on identical test clips. It gives precision, recall and F1 for raw detections and solved tracks. A hit lies within four pixels at 512 × 288. A misplaced detection counts as both a false positive and a miss. An absent frame can produce a false positive. Occluded frames contribute neither loss nor score. The 95% intervals resample whole clips 2,000 times. With few clips, they describe only the observed footage.
 

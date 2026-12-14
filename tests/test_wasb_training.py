@@ -84,7 +84,7 @@ def test_training_target_matches_decoder_on_a_four_by_three_source():
 def test_no_local_fallback(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(RuntimeError, match="CUDA"):
-        run_round([], 3)
+        run_round([], 3, wasb_training.RoundOptions())
     with pytest.raises(RuntimeError, match="CUDA"):
         replay_checkpoints([], "a" * 64)
 
