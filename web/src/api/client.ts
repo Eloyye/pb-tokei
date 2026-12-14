@@ -100,6 +100,16 @@ export async function openRallyLog(path: string, create: boolean): Promise<Rally
   return data;
 }
 
+/** Removes a Rally Log from the recent list, or permanently deletes its file from disk. */
+export async function removeRallyLog(path: string, deleteFile: boolean): Promise<RallyLogInfo> {
+  const { data, error, response } = await api.DELETE("/api/rally-log", {
+    params: { query: { path, delete_file: deleteFile } },
+  });
+  if (data === undefined) throw apiError(response, error);
+  if (data.path !== tabRallyLog) setTabRallyLog(data.path);
+  return data;
+}
+
 export async function getCloudStorage(signal?: AbortSignal): Promise<CloudStorageSettings> {
   const { data, error, response } = await api.GET("/api/cloud-storage", { signal });
   if (data === undefined) throw apiError(response, error);

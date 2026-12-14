@@ -109,6 +109,26 @@ describe("the tab's Rally Log", () => {
     expect(requests.at(-1)!.headers.get("X-Rally-Log")).toBe(encodeURIComponent(TWO));
   });
 
+  it("removes or deletes a Rally Log and clears tabRallyLog when the open one is deleted", async () => {
+    const client = await freshClient();
+    await client.getRallyLog();
+
+    await client.removeRallyLog(TWO, false);
+    let request = requests.at(-1)!;
+    expect(request.method).toBe("DELETE");
+    expect(new URL(request.url).pathname).toBe("/api/rally-log");
+    expect(new URL(request.url).searchParams.get("path")).toBe(TWO);
+    expect(new URL(request.url).searchParams.get("delete_file")).toBe("false");
+    expect(client.getTabRallyLog()).toBe(ONE);
+
+    rallyLogPath = null;
+    await client.removeRallyLog(ONE, true);
+    request = requests.at(-1)!;
+    expect(new URL(request.url).searchParams.get("path")).toBe(ONE);
+    expect(new URL(request.url).searchParams.get("delete_file")).toBe("true");
+    expect(client.getTabRallyLog()).toBeNull();
+  });
+
   it("is adopted from the server when no Rally Log was open before", async () => {
     rallyLogPath = null;
     const client = await freshClient();

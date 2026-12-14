@@ -1097,7 +1097,12 @@ export interface paths {
      *     one doesn't exist, 409 if a new one's file already exists.
      */
     post: operations["openRallyLog"];
-    delete?: never;
+    /**
+     * Remove Rally Log
+     * @description Removes a Rally Log from the recent list, or with `delete_file` permanently deletes
+     *     its `.duckdb` file (and DuckDB WAL sidecar) from disk and removes it from recent.
+     */
+    delete: operations["removeRallyLog"];
     options?: never;
     head?: never;
     patch?: never;
@@ -6283,6 +6288,38 @@ export interface operations {
         "application/json": components["schemas"]["OpenRallyLogIn"];
       };
     };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RallyLogOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  removeRallyLog: {
+    parameters: {
+      query: {
+        path: string;
+        delete_file?: boolean;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
     responses: {
       /** @description Successful Response */
       200: {
