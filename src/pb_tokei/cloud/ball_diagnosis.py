@@ -312,10 +312,13 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
                 else "ball_below_threshold"
             )
             ball_peak[f"{result}_{where}"] += 1
-        rival = next((p for p in c.peaks[i] if p != ball and not off_spots(p)), None)
-        if ball and rival:
-            spot = min(spots, key=lambda s: distance_px(rival, s))
-            contests.append(_Contest(spot, rival.confidence, ball.confidence))
+        if ball:
+            rivals: dict[BallPoint, float] = {}
+            for p in c.peaks[i]:
+                spot = min(spots, key=lambda s: distance_px(p, s), default=None)
+                if p != ball and spot and distance_px(p, spot) <= SPOT_RADIUS_PX:
+                    rivals.setdefault(spot, p.confidence)
+            contests += [_Contest(spot, rival, ball.confidence) for spot, rival in rivals.items()]
         for k in LAGS:
             if point and 0 <= i + k < len(labels) and is_hit(labels[i + k], point):
                 lag[str(k)] += 1

@@ -98,11 +98,11 @@ def test_spot_vs_ball_keeps_spots_apart_and_counts_the_frames_the_ball_wins():
     labels = [_label(i, _x(i)) for i in range(24)]
     peaks = [[TRAY, [_x(i), 0.5, 0.7]] for i in range(10)]
     peaks += [[[_x(i), 0.5, 0.95], TRAY] for i in range(10, 14)]
-    peaks += [[other, [_x(i), 0.5, 0.7]] for i in range(14, 24)]
+    peaks += [[other, TRAY, [_x(i), 0.5, 0.7]] for i in range(14, 24)]
     view = diagnose([_clip(labels)], _replay(peaks))["views"]["sideline"]["trained"]
     assert view["outcomes"] == {"static_decoy": 20, "hit": 4}
     won = {spot: (v["frames"], v["spot_higher"]) for spot, v in view["spot_vs_ball"].items()}
-    assert sorted(won.values()) == [(10, 10), (14, 10)]
+    assert sorted(won.values()) == [(10, 10), (24, 20)]
 
 
 def test_off_label_counts_split_filled_frames_that_repeat():
