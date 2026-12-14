@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 
 import modal
+from botocore.exceptions import BotoCoreError, ClientError
+from modal.exception import Error as ModalError
 
+from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
 from pb_tokei.cloud.ball_round import (
     EPOCHS,
     HOST_MEMORY_MIB,
@@ -16,6 +19,7 @@ from pb_tokei.cloud.ball_round import (
     prepare_round,
 )
 from pb_tokei.cloud.modal_worker import GPU, WORKER_SECRET, image
+from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.state import atomic_write_text
 
 app = modal.App("pb-tokei-ball-training")
@@ -61,21 +65,27 @@ def train(clips: list[TrainingClip], tournament: str) -> dict:
 
 
 def run(db_path: Path, tournament: str, *, dry_run: bool, resume: bool) -> None:
-    cache = Path(".pb-tokei-cache") / "ball-rounds"
+    cache = rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
     identity = hashlib.sha256(f"{db_path.resolve()}\0{tournament}".encode()).hexdigest()
     job = cache / identity / "call-id"
-    if resume:
-        call = modal.FunctionCall.from_id(job.read_text().strip())
-        report = call.get()
-    else:
-        clips = prepare_round(db_path, tournament, cache, dry_run=dry_run)
-        if dry_run:
-            return
-        with modal.enable_output(), app.run(detach=True):
-            call = train.spawn(clips, tournament)
-            atomic_write_text(job, call.object_id, prefix=".call-")
-            print(f"Modal call: {call.object_id}", flush=True)
+    try:
+        if resume:
+            if not job.is_file():
+                raise ValueError("No saved training round for this database and tournament")
+            call = modal.FunctionCall.from_id(job.read_text().strip())
             report = call.get()
+        else:
+            clips = prepare_round(db_path, tournament, cache, dry_run=dry_run)
+            if dry_run:
+                return
+            job.parent.mkdir(parents=True, exist_ok=True)
+            with modal.enable_output(), app.run(detach=True):
+                call = train.spawn(clips, tournament)
+                atomic_write_text(job, call.object_id, prefix=".call-")
+                print(f"Modal call: {call.object_id}", flush=True)
+                report = call.get()
+    except (ModalError, BotoCoreError, ClientError) as exc:
+        raise RuntimeError(f"Cloud training failed ({type(exc).__name__}): {exc}") from exc
     if report["test_tournament"] != tournament:
         raise ValueError("The resumed job used a different test tournament")
     path = cache / report["sha256"] / "report.json"

@@ -98,6 +98,7 @@ class BallSolverParams:
     static_min_detections: int
     path_min_confidence: float = 0.8
     path_tolerance: float = 0.015
+    path_reject_factor: float = 2.0
 
     def max_jump(self, dt: int) -> float:
         return min(self.max_step_per_frame * dt, self.max_gap_jump)
@@ -176,6 +177,7 @@ def _prediction_error(track: _Track, frame: int, point: BallPoint) -> float:
 def _returns_to_path(
     segment: SegmentBall, track: _Track, frame: int, params: BallSolverParams
 ) -> bool:
+    """Can the next confident point bridge this spike along the incoming trajectory?"""
     last_frame, last = track[-1]
     if min(last.confidence, track[-2][1].confidence) < params.path_min_confidence:
         return False
@@ -221,8 +223,9 @@ def _link_detections(segment: SegmentBall, params: BallSolverParams) -> list[_Tr
                 continue
             if len(track) >= 2:
                 pred_dist = _prediction_error(track, frame, point)
-                if pred_dist > 2 * params.path_tolerance and _returns_to_path(
-                    segment, track, frame, params
+                if (
+                    pred_dist > params.path_reject_factor * params.path_tolerance
+                    and _returns_to_path(segment, track, frame, params)
                 ):
                     continue
             else:

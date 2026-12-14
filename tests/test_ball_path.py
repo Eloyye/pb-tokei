@@ -63,3 +63,25 @@ def test_an_uncertain_return_cannot_overrule_a_detection() -> None:
     assert at_turn is not None and not at_turn.interpolated
     recovered = solved.point_at(44)
     assert recovered is not None and recovered.track_id == at_turn.track_id
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [],
+        [None] * 5 + [BallPoint(0.28, 0.4, 0.95)],
+        [BallPoint(0.16, 0.46, 0.95), BallPoint(0.18, 0.4, 0.95)],
+    ],
+)
+def test_terminal_late_or_repeated_deviation_is_not_an_isolated_spike(tail):
+    points = (
+        BallPoint(0.1, 0.4, 0.95),
+        BallPoint(0.12, 0.4, 0.95),
+        BallPoint(0.14, 0.46, 0.99),
+        *tail,
+    )
+    solved = solve_segment_ball(
+        SegmentBall(0, len(points) - 1, "fake-ball", points, DeviceKind.CPU)
+    )
+    point = solved.point_at(2)
+    assert point is not None and not point.interpolated and point.y == 0.46
