@@ -1,6 +1,6 @@
 ---
 name: deliver
-description: "Take a feature, bug fix, or GitHub issue from prompt to a reviewed, green PR with live end-to-end proof. Use for /deliver or 'deliver this'."
+description: "Take a feature, bug fix, or GitHub issue from prompt to a reviewed, green PR, with a demo video for UI changes. Use for /deliver or 'deliver this'."
 disable-model-invocation: true
 ---
 
@@ -38,22 +38,19 @@ Wait for the `claude-review` check to finish, then read its summary comment and 
 
 **Done:** every review finding is fixed or answered, and CI is green again after the fixes.
 
-## 6. Prove it end to end
+## 6. Demo the UI change
 
-Run the real system with no mocks, stubs, or fixtures standing in for the code under change. Prove two paths:
+**Skip this step if the change doesn't touch UI.** Go straight to the report; no proof is needed for backend, CLI, config, or other non-UI work.
+
+For a UI change, run the real app with no mocks, stubs, or fixtures standing in for the code under change. Record a short video or GIF showing two paths:
 
 - **Happy path**: the behaviour the prompt asked for.
 - **One error case**: a realistic bad input or failure, and the behaviour the code gives for it.
 
-Capture the evidence by kind:
+Post it as a `## Demo` comment on the PR, and put the recording in your final report to the user.
 
-- **UI**: live screenshots of the running app, one per path, showing the result on screen.
-- **Non-UI**: the exact command, its verbatim output, and the state change it caused (a file, a database row, an API response, before and after).
-
-Post the evidence as a `## Proof` comment on the PR. For screenshots, put the images in your final report to the user, and describe each one in the PR comment.
-
-**Done:** both paths are proven on the PR's head commit, and the proof comment is posted.
+**Done:** for a UI change, both paths are demoed on the PR's head commit and the comment is posted. For anything else, this step was skipped.
 
 ## Report
 
-End with the PR URL, the CI state, the review findings and what you did about each, and the proof for both paths.
+End with the PR URL, the CI state, the review findings and what you did about each, and, for a UI change, the demo.
