@@ -3505,6 +3505,8 @@ describe("Monitor Ball overlay", () => {
     const { container } = renderWorkspace("annotate", []);
     const monitor = container.querySelector<HTMLElement>('[data-panel="monitor"]')!;
     const toggle = within(monitor).getByRole("button", { name: "Ball" });
+    expect(toggle.textContent).toBe("");
+    expect(toggle.querySelector("svg path")?.getAttribute("d")).toBeTruthy();
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.keyDown(window, { key: "ArrowRight" });

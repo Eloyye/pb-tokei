@@ -65,45 +65,47 @@ describe("Monitor PlaybackGroup", () => {
   it.each([
     { label: "standard (Calibrate/Review)", annotate: undefined },
     { label: "Annotate", annotate: makeAnnotate() },
-  ])(
-    "renders speed buttons, mute toggle, and volume slider in $label transport",
-    ({ annotate }) => {
-      const controls = makeControls();
-      render(
-        <Monitor
-          match={MATCH}
-          src="/video.mp4"
-          title="Monitor"
-          videoRef={createRef()}
-          state={makeState({ speed: 0.5 })}
-          controls={controls}
-          gotoOpen={false}
-          onCloseGoto={vi.fn<() => void>()}
-          focused={false}
-          cameraView={null}
-          annotate={annotate}
-        />,
-      );
+  ])("renders a speed menu, mute toggle, and volume slider in $label transport", ({ annotate }) => {
+    const controls = makeControls();
+    render(
+      <Monitor
+        match={MATCH}
+        src="/video.mp4"
+        title="Monitor"
+        videoRef={createRef()}
+        state={makeState({ speed: 0.5 })}
+        controls={controls}
+        gotoOpen={false}
+        onCloseGoto={vi.fn<() => void>()}
+        focused={false}
+        cameraView={null}
+        annotate={annotate}
+      />,
+    );
 
-      const speedGroup = screen.getByRole("group", { name: "Playback speed" });
-      expect(speedGroup).toBeTruthy();
-      for (const speed of SPEEDS) {
-        const button = screen.getByRole("button", { name: `${speed}×` });
-        expect(button.getAttribute("aria-pressed")).toBe(String(speed === 0.5));
-      }
+    const menu = screen.getByRole("combobox", { name: "Playback speed" }) as HTMLSelectElement;
+    expect(menu.value).toBe("0.5");
+    expect(Array.from(menu.options, (option) => option.text)).toEqual(
+      SPEEDS.map((speed) => `${speed}×`),
+    );
 
-      fireEvent.click(screen.getByRole("button", { name: "0.25×" }));
-      expect(controls.setSpeed).toHaveBeenCalledWith(0.25);
+    menu.focus();
+    fireEvent.change(menu, { target: { value: "2" } });
+    expect(document.activeElement).toBe(menu);
 
-      const muteButton = screen.getByRole("button", { name: "Mute" });
-      expect(muteButton.getAttribute("aria-pressed")).toBe("false");
-      expect(muteButton.getAttribute("title")).toBe("Mute");
+    fireEvent.pointerDown(menu);
+    fireEvent.change(menu, { target: { value: "0.25" } });
+    expect(document.activeElement).not.toBe(menu);
+    expect(controls.setSpeed).toHaveBeenCalledWith(0.25);
 
-      const slider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
-      expect(slider.value).toBe("1");
-      expect(slider.getAttribute("aria-valuetext")).toBe("100%");
-    },
-  );
+    const muteButton = screen.getByRole("button", { name: "Mute" });
+    expect(muteButton.getAttribute("aria-pressed")).toBe("false");
+    expect(muteButton.getAttribute("title")).toBe("Mute");
+
+    const slider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
+    expect(slider.value).toBe("1");
+    expect(slider.getAttribute("aria-valuetext")).toBe("100%");
+  });
 
   it("updates and persists volume and mute state from the transport controls", () => {
     render(
@@ -179,11 +181,8 @@ describe("Monitor PlaybackGroup", () => {
       </QueryClientProvider>,
     );
 
-    for (const speed of SPEEDS) {
-      expect(
-        (screen.getByRole("button", { name: `${speed}×` }) as HTMLButtonElement).disabled,
-      ).toBe(true);
-    }
+    const menu = screen.getByRole("combobox", { name: "Playback speed" }) as HTMLSelectElement;
+    expect(menu.disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Mute" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement).disabled).toBe(
       true,

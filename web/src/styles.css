@@ -1698,13 +1698,17 @@ button.panel-tab {
   border-color: var(--fail);
 }
 
+/* Size the transport against the monitor, which can move to the side panel. */
+[data-panel="monitor"] {
+  container-type: inline-size;
+}
+
 .transport {
   flex: none;
   min-height: 2.125rem;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr max-content 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 0.125rem 0.5rem;
   padding: 0.1875rem 0.5rem;
   border-top: 1px solid var(--line);
@@ -1714,6 +1718,31 @@ button.panel-tab {
   display: flex;
   align-items: center;
   gap: 0.125rem;
+}
+
+.transport-controls {
+  justify-content: center;
+  gap: 0.375rem;
+}
+
+.transport-controls svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+/* Reserve the wider playback group's width on both sides of Annotate's seven buttons.
+   Below that minimum the controls need their own row, including in the side panel. */
+@container (width < 39rem) {
+  .transport {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+
+  .transport-controls {
+    order: -1;
+    flex-basis: 100%;
+  }
 }
 
 .playback-group {
@@ -1729,16 +1758,27 @@ button.panel-tab {
   cursor: pointer;
 }
 
-.volume-slider:disabled {
+.volume-slider:disabled,
+.speed-select:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-fieldset.transport-group {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
+.speed-select {
+  width: 4.5rem;
+  height: 1.5rem;
+  padding-inline: 0.25rem;
   border: 0;
+  border-radius: 0.25rem;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 0.75rem;
+  text-align: center;
+  cursor: pointer;
+}
+
+.speed-select:enabled:hover {
+  background: var(--hover);
 }
 
 .transport-group.end {
@@ -1794,8 +1834,7 @@ fieldset.transport-group {
 }
 
 [data-panel="monitor"].area-side .transport {
-  grid-template-columns: auto auto;
-  justify-content: space-between;
+  justify-content: center;
   padding-inline: 0.25rem;
   white-space: nowrap;
 }
