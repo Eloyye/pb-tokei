@@ -7,9 +7,11 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from statistics import median
 
 from pb_tokei.ball_labels import BallLabel, LabelState
 from pb_tokei.ball_tracking import (
+    LAYER2_METHOD_VERSION,
     SOLVER_PARAMS,
     STATIC_MIN_DETECTIONS,
     BallSolverParams,
@@ -17,7 +19,15 @@ from pb_tokei.ball_tracking import (
     solve_segment_ball,
 )
 from pb_tokei.cloud.ball_round import TrainingClip
-from pb_tokei.cloud.ball_scores import RADIUS_PX, Point, count_hits, distance_px, is_hit, summary
+from pb_tokei.cloud.ball_scores import (
+    RADIUS_PX,
+    Counts,
+    Point,
+    count_hits,
+    distance_px,
+    is_hit,
+    summary,
+)
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import (
@@ -150,6 +160,7 @@ def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
                 raise ValueError(f"{item.id} has labels and predictions for different frames")
             groups[item.id.split("_")[0], clip.view].append(clip)
         by_view: dict[str, list[dict]] = defaultdict(list)
+        pairs: dict[str, list[tuple[float, float]]] = defaultdict(list)
         for (_, view), group in groups.items():
             wrong = [
                 p
@@ -159,16 +170,18 @@ def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
             ]
             spots = static_spots(wrong)
             for c in group:
-                entry, frames = _diagnose_clip(c, spots)
+                entry, frames, confidences = _diagnose_clip(c, spots)
                 by_view[view.value].append(entry)
+                pairs[view.value].extend(confidences)
                 report["frames"].extend({"model": model, "view": view.value} | f for f in frames)
         for view, entries in by_view.items():
             report["views"].setdefault(view, {})[model] = {
                 "clips": entries,
                 **{
                     key: dict(sum((Counter(e[key]) for e in entries), Counter()))
-                    for key in ("outcomes", "rule", "tracked", "off_label", "decoy_ball", "lag")
+                    for key in ("outcomes", "rule", "tracked", "off_label", "ball_peak", "lag")
                 },
+                "spot_vs_ball": _spot_vs_ball(pairs[view]),
                 "scores": {
                     name: summary([e["counts"][name] for e in entries])
                     for name in entries[0]["counts"]
@@ -177,7 +190,49 @@ def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
     return report
 
 
-def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dict]]:
+def _spot_vs_ball(pairs: Sequence[tuple[float, float]]) -> dict:
+    """On frames where a recurring spot and the ball both have a peak, which one is higher."""
+    if not pairs:
+        return {}
+    spot, ball = zip(*pairs, strict=True)
+    return {
+        "frames": len(pairs),
+        "spot_higher": sum(s > b for s, b in pairs),
+        "median_spot_confidence": round(median(spot), 3),
+        "median_ball_confidence": round(median(ball), 3),
+    }
+
+
+def report_differences(diagnosis: dict, published: dict) -> list[str]:
+    """Where the replay's counts differ from the round's own report, whose clips, views, labels or
+    scoring must then have changed. Tracked counts compare only under the same solver version."""
+    series = {"raw": "raw"}
+    if published["layer2_version"] == LAYER2_METHOD_VERSION:
+        series["tracked"] = "jump_rule_solver"
+    differences = []
+    for view, models in diagnosis["views"].items():
+        for model, d in models.items():
+            scores = published[model].get(view)
+            if scores is None:
+                differences.append(f"{model} {view}: not in the round report")
+                continue
+            for name, replayed in series.items():
+                was, now = (
+                    tuple(s[k] for k in ("clips", *Counts._fields))
+                    for s in (scores[name], d["scores"][replayed])
+                )
+                if was != now:
+                    differences.append(
+                        f"{model} {view} {name}: clips, hits, points and visible were {was}, "
+                        f"now {now}"
+                    )
+    return differences
+
+
+def _diagnose_clip(
+    c: _Clip, spots: Sequence[BallPoint]
+) -> tuple[dict, list[dict], list[tuple[float, float]]]:
+    """The clip's counts, its wrong frames, and each frame's recurring-spot and ball confidence."""
     labels, detections = c.labels, c.detections
     params = SOLVER_PARAMS[c.view]
     previous = c.solve(detections, without_jump_rule(params))
@@ -201,7 +256,8 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
     rule: Counter[str] = Counter()
     tracked: Counter[str] = Counter()
     off_label: Counter[str] = Counter()
-    decoy_ball: Counter[str] = Counter()
+    ball_peak: Counter[str] = Counter()
+    pairs: list[tuple[float, float]] = []
     lag: Counter[str] = Counter()
     frames: list[dict] = []
     for i, label in enumerate(labels):
@@ -233,17 +289,21 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
             off_label[key] += 1
             off_label[f"{key}_off"] += result is Outcome.MISPLACED
         rank = next((n for n, p in enumerate(c.peaks[i], 1) if is_hit(label, p)), None)
-        if result is Outcome.STATIC_DECOY:
-            above = rank is not None and c.peaks[i][rank - 1].confidence > SCORE_THRESHOLD
-            decoy_ball[
+        ball = c.peaks[i][rank - 1] if rank else None
+        if result not in (Outcome.HIT, Outcome.QUIET, Outcome.FALSE_ALARM):
+            where = (
                 "ball_absent"
                 if label.point is None
-                else "ball_above_threshold"
-                if above
-                else "ball_below_threshold"
-                if rank
                 else "no_ball_peak"
-            ] += 1
+                if ball is None
+                else "ball_above_threshold"
+                if ball.confidence > SCORE_THRESHOLD
+                else "ball_below_threshold"
+            )
+            ball_peak[f"{result}_{where}"] += 1
+        spot = next((p for p in c.peaks[i] if p != ball and not off_spots(p)), None)
+        if ball and spot:
+            pairs.append((spot.confidence, ball.confidence))
         for k in LAGS:
             if point and 0 <= i + k < len(labels) and is_hit(labels[i + k], point):
                 lag[str(k)] += 1
@@ -270,11 +330,11 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
         "rule": rule,
         "tracked": tracked,
         "off_label": off_label,
-        "decoy_ball": decoy_ball,
+        "ball_peak": ball_peak,
         "lag": lag,
         "spots": [_pixels(s) for s in spots],
     }
-    return entry, frames
+    return entry, frames, pairs
 
 
 def _pixels(point: Point | None) -> list[float] | None:
@@ -294,6 +354,14 @@ def print_diagnosis(report: dict) -> None:
                     f"{s['visible']} visible: P {s['precision']:.4f} R {s['recall']:.4f} "
                     f"F1 {s['f1']:.4f}"
                 )
-            for key in ("outcomes", "rule", "tracked", "off_label", "decoy_ball", "lag"):
+            for key in (
+                "outcomes",
+                "rule",
+                "tracked",
+                "off_label",
+                "ball_peak",
+                "spot_vs_ball",
+                "lag",
+            ):
                 values = ", ".join(f"{k} {v}" for k, v in d[key].items())
                 print(f"  {key}: {values or 'none'}")

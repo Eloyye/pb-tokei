@@ -14,7 +14,12 @@ from modal.exception import Error as ModalError
 
 from pb_tokei.ball_labels import Split
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
-from pb_tokei.cloud.ball_diagnosis import REPLAY_SETTINGS, diagnose, print_diagnosis
+from pb_tokei.cloud.ball_diagnosis import (
+    REPLAY_SETTINGS,
+    diagnose,
+    print_diagnosis,
+    report_differences,
+)
 from pb_tokei.cloud.ball_round import (
     DEFAULT_OPTIONS,
     EPOCHS,
@@ -91,6 +96,44 @@ def replay(clips: list[TrainingClip], sha256: str) -> dict:
     return replay_checkpoints(clips, sha256)
 
 
+@app.function(
+    image=image,
+    memory=2048,
+    timeout=600,
+    secrets=[modal.Secret.from_name(WORKER_SECRET)],
+)
+def compare(sha256s: list[str]) -> list[dict]:
+    from pb_tokei.cloud.wasb_training import compare_checkpoints
+
+    return compare_checkpoints(sha256s)
+
+
+def _rounds_dir(db_path: Path) -> Path:
+    return rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
+
+
+def _check_sha256(sha256: str) -> None:
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("--checkpoint must be a round's full sha256")
+
+
+def load_report(db_path: Path, sha256: str) -> dict:
+    """The round's own report, from this computer or else R2."""
+    path = _rounds_dir(db_path) / sha256 / "report.json"
+    if not path.is_file():
+        try:
+            data = R2ObjectStore.from_settings().get(f"ball-training/{sha256}/report.json")
+        except KeyError:
+            raise ValueError(f"No round report for {sha256} in R2") from None
+        except (BotoCoreError, ClientError) as exc:
+            raise RuntimeError(f"Could not read the round report from R2: {exc}") from exc
+        atomic_write_text(path, data.decode(), prefix=".report-")
+    report = json.loads(path.read_text())
+    if report["sha256"] != sha256:
+        raise ValueError(f"{path} describes another checkpoint: delete it")
+    return report
+
+
 def load_replay(
     db_path: Path, tournament: str, sha256: str, *, dry_run: bool
 ) -> tuple[list[TrainingClip], dict | None]:
@@ -98,9 +141,8 @@ def load_replay(
 
     Peaks don't depend on labels, so a label correction rescoring never needs the GPU again.
     """
-    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
-        raise ValueError("--checkpoint must be a round's full sha256")
-    cache = rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
+    _check_sha256(sha256)
+    cache = _rounds_dir(db_path)
     plan = {
         video: test
         for video, group in plan_round(db_path, tournament).items()
@@ -142,12 +184,63 @@ def diagnose_round(db_path: Path, tournament: str, sha256: str, *, dry_run: bool
     clips, predictions = load_replay(db_path, tournament, sha256, dry_run=dry_run)
     if predictions is None:
         return
+    published = load_report(db_path, sha256)
     report = diagnose(clips, predictions)
     print_diagnosis(report)
-    cache = rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
-    path = cache / sha256 / "diagnosis.json"
+    report["differences"] = differences = report_differences(report, published)
+    for line in differences or ["none"]:
+        print(f"Difference from the round report: {line}")
+    path = _rounds_dir(db_path) / sha256 / "diagnosis.json"
     atomic_write_text(path, json.dumps(report, indent=2) + "\n", prefix=".diagnosis-")
     print(f"\nPrivate frame-level report: {path}")
+
+
+def compare_rounds(db_path: Path, sha256s: list[str]) -> None:
+    """Print what the rounds share, how each one trained, and how far their weights and BatchNorm
+    statistics moved from the tennis checkpoint and from each other."""
+    for sha in sha256s:
+        _check_sha256(sha)
+    reports = [load_report(db_path, sha) for sha in sha256s]
+    shared, *others = (_shared_setup(r) for r in reports)
+    differ = [k for k in shared if any(o.get(k) != shared[k] for o in others)]
+    if differ:
+        raise ValueError(f"The rounds can't be compared: they differ in {', '.join(differ)}")
+    clips = {split: len(ids) for split, ids in shared.pop("clips").items()}
+    print(f"{len(reports)} rounds share the same clips {clips} and {shared}")
+    for sha, r in zip(sha256s, reports, strict=True):
+        s = r["settings"]
+        losses = " / ".join(f"{x:.2f}" for x in s["epoch_bce"])
+        scores = ", ".join(
+            f"{view} raw {v['raw']['f1']:.2%} tracked {v['tracked']['f1']:.2%}"
+            for view, v in r["trained"].items()
+        )
+        print(
+            f"{sha[:8]} seed {s.get('seed', '?')}, {s.get('decoy_windows', 0)} decoy windows: "
+            f"BCE {losses}; F1 {scores}"
+        )
+    try:
+        with modal.enable_output(), app.run():
+            changes = compare.remote(sha256s)
+    except (ModalError, BotoCoreError, ClientError) as exc:
+        raise RuntimeError(f"Checkpoint comparison failed ({type(exc).__name__}): {exc}") from exc
+    for c in changes:
+        print(
+            f"{c['from'][:8]} to {c['to'][:8]}: weights {c['weight_change']:.2%}; "
+            f"BatchNorm mean shift median {c['bn_mean_shift_p50']:.3f}, "
+            f"p95 {c['bn_mean_shift_p95']:.3f} sd; variance ratio p5 {c['bn_var_ratio_p5']:.2f}, "
+            f"median {c['bn_var_ratio_p50']:.2f}, p95 {c['bn_var_ratio_p95']:.2f}"
+        )
+
+
+def _shared_setup(report: dict) -> dict:
+    """Everything that must match for two rounds' scores to be comparable."""
+    varies = ("seed", "decoy_windows", "epoch_bce")
+    settings = {
+        k: v
+        for k, v in report["settings"].items()
+        if k not in varies and not k.endswith("_seconds")
+    }
+    return {k: report[k] for k in ("clips", "test_tournament", "radius_px")} | settings
 
 
 def run(
@@ -155,7 +248,7 @@ def run(
 ) -> None:
     if not 0 <= options.seed < 2**63:
         raise ValueError("--seed must be a non-negative 63-bit integer")
-    cache = rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
+    cache = _rounds_dir(db_path)
     key = f"{db_path.resolve()}\0{tournament}"
     if options != DEFAULT_OPTIONS:
         key += "\0" + json.dumps(asdict(options), sort_keys=True)

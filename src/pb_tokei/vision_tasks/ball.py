@@ -26,7 +26,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, runtime_checkable
 
 import cv2
 import numpy as np
@@ -44,6 +44,7 @@ from pb_tokei.vision_tasks.frames import read_frames
 from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
 if TYPE_CHECKING:
+    import torch
     from torch import nn
 
 PAYLOAD_VERSION = 1
@@ -454,15 +455,19 @@ def ensure_weights(
     return target
 
 
-def load_checkpoint(net: nn.Module, path: Path, device: str) -> None:
-    """Loads a WASB-SBDT checkpoint's `model_state_dict` into `net`, strictly."""
+def read_checkpoint(source: Path | BinaryIO, device: str) -> dict[str, torch.Tensor]:
+    """A WASB-SBDT checkpoint's `model_state_dict`, under this module's names."""
     import torch
 
-    checkpoint = torch.load(path, map_location=device, weights_only=True)
-    state = {
+    checkpoint = torch.load(source, map_location=device, weights_only=True)
+    return {
         key.removeprefix("module."): value for key, value in checkpoint["model_state_dict"].items()
     }
-    net.load_state_dict(state, strict=True)
+
+
+def load_checkpoint(net: nn.Module, path: Path, device: str) -> None:
+    """Loads a WASB-SBDT checkpoint into `net`, strictly."""
+    net.load_state_dict(read_checkpoint(path, device), strict=True)
 
 
 class WasbBallBackend:
