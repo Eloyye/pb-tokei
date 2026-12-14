@@ -45,7 +45,7 @@ An MLP contest between two Franchises, made of up to four Matches played in a fi
 _Avoid_: MLP match
 
 **Position**:
-A Match's place, 1 to 4, in its Franchise Match. Each Position has one Discipline: 1 is Men's Doubles, 2 is Women's Doubles, 3 and 4 are Mixed Doubles. A Franchise Match has at most one Match at each Position; Matches set up before Positions existed may have none. The app shows Position 3 as "Game 3", as MLP does.
+A Match's place, 1 to 4, in its Franchise Match. Each Position has one Discipline: 1 is Women's Doubles, 2 is Men's Doubles, 3 and 4 are Mixed Doubles. A Franchise Match has at most one Match at each Position. Matches set up before Positions existed may have none. The app shows Position 3 as "Game 3", as MLP does.
 _Avoid_: slot, matchup
 
 **Discipline**:
