@@ -163,6 +163,7 @@ import { useOpenSettings } from "../shell/settings";
 import { MatchReviewAction } from "./MatchReviewAction";
 import { RuleIssueAction } from "./RuleIssueBadge";
 import { Monitor } from "./Monitor";
+import { Icon } from "./icons";
 import type { PanelId } from "./Panel";
 import { BallOverlay } from "./BallOverlay";
 import { BallPanel } from "./BallPanel";
@@ -1657,11 +1658,12 @@ export function Workspace({
                   <button
                     type="button"
                     className={`icon-button ${showBallOverlay ? "active" : ""}`}
+                    aria-label="Ball"
                     aria-pressed={showBallOverlay}
                     title="Toggle Ball overlay on the Monitor"
                     onClick={toggleBallOverlay}
                   >
-                    Ball
+                    <Icon name="ball" />
                   </button>
                   {annotating && (
                     <>

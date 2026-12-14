@@ -174,7 +174,7 @@ function Transport({
             + Shot
           </button>
         </div>
-        <div className="transport-group">
+        <div className="transport-group transport-controls">
           <TransportButton
             icon="prevRally"
             label="Previous Rally (PgUp)"
@@ -231,7 +231,7 @@ function Transport({
   return (
     <div className="transport">
       <PlaybackGroup state={state} controls={controls} disabled={disabled} />
-      <div className="transport-group">
+      <div className="transport-group transport-controls">
         <TransportButton
           icon="secondBack"
           label="Back 1 second (Shift+←)"
