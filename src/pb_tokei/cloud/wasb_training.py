@@ -20,6 +20,12 @@ import torch
 from torch.nn.functional import binary_cross_entropy_with_logits
 
 from pb_tokei.ball_labels import BallLabel, LabelState, Split
+from pb_tokei.cloud.ball_diagnosis import (
+    REPEATED_FRAME_STEP,
+    REPLAY_FLOOR,
+    REPLAY_PEAKS,
+    REPLAY_SEPARATION_PX,
+)
 from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
 from pb_tokei.player_vision import default_model_cache_dir
 from pb_tokei.vision_tasks import ball
@@ -34,14 +40,6 @@ _SIGMA = 1.5
 _POSITIVE_WEIGHT = 2.0
 _LEARNING_RATE = 1e-4
 _SEED = 294
-
-REPLAY_PEAKS = 5
-REPLAY_FLOOR = 0.05
-REPLAY_SEPARATION_PX = 8
-"""Twice the scoring radius, so two peaks never describe the same object."""
-
-REPEATED_FRAME_STEP = 0.0026
-"""Mean change per normalised channel below which a frame repeats the last: 0.15 of 255 levels."""
 
 type Predictions = dict[str, list[ball.BallPoint | None]]
 

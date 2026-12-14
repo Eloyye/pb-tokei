@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelState
+from pb_tokei.ball_labels import BallLabel, LabelState
 from pb_tokei.ball_tracking import (
     SOLVER_PARAMS,
     STATIC_MIN_DETECTIONS,
@@ -17,7 +17,7 @@ from pb_tokei.ball_tracking import (
     solve_segment_ball,
 )
 from pb_tokei.cloud.ball_round import TrainingClip
-from pb_tokei.cloud.ball_scores import RADIUS_PX, count_hits, summary
+from pb_tokei.cloud.ball_scores import RADIUS_PX, Point, count_hits, distance_px, is_hit, summary
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import (
@@ -28,7 +28,14 @@ from pb_tokei.vision_tasks.ball import (
     SegmentBall,
 )
 
-type Point = BallPoint | TrackedBallPoint | ImagePoint
+REPLAY_PEAKS = 5
+REPLAY_FLOOR = 0.05
+REPLAY_SEPARATION_PX = 2 * RADIUS_PX
+"""Far enough apart that two peaks never describe the same object."""
+REPEATED_FRAME_STEP = 0.0026
+"""Mean change per normalised channel below which a frame repeats the last: 0.15 of 255 levels."""
+REPLAY_SETTINGS = (REPLAY_PEAKS, REPLAY_FLOOR, REPLAY_SEPARATION_PX, REPEATED_FRAME_STEP)
+"""Everything that shapes a replay besides its clips and checkpoints, so it keys the cache."""
 
 SPOT_RADIUS_PX = 2 * RADIUS_PX
 TURN_SPAN_FRAMES = 3
@@ -49,19 +56,6 @@ class Outcome(StrEnum):
     same video and Camera View."""
     MISPLACED = "misplaced"
     FALSE_ALARM = "false_alarm"
-
-
-def distance_px(a: Point, b: Point) -> float:
-    return math.hypot((a.x - b.x) * INPUT_WIDTH, (a.y - b.y) * INPUT_HEIGHT)
-
-
-def is_hit(label: BallLabel, point: Point | None) -> bool:
-    return (
-        label.state is LabelState.VISIBLE
-        and point is not None
-        and label.point is not None
-        and distance_px(point, label.point) <= RADIUS_PX
-    )
 
 
 def static_spots(wrong: Sequence[BallPoint]) -> list[BallPoint]:

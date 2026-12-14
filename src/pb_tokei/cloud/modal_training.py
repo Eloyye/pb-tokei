@@ -13,7 +13,7 @@ from modal.exception import Error as ModalError
 
 from pb_tokei.ball_labels import Split
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
-from pb_tokei.cloud.ball_diagnosis import diagnose, print_diagnosis
+from pb_tokei.cloud.ball_diagnosis import REPLAY_SETTINGS, diagnose, print_diagnosis
 from pb_tokei.cloud.ball_round import (
     EPOCHS,
     HOST_MEMORY_MIB,
@@ -106,13 +106,19 @@ def load_replay(
     clips = [c for group in plan.values() for c in group]
     if not clips:
         raise ValueError(f"No finished clips from {tournament!r}")
-    identity = hashlib.sha256("\0".join(sorted(c.key for c in clips)).encode()).hexdigest()[:16]
+    key = json.dumps([REPLAY_SETTINGS, sorted(c.key for c in clips)])
+    identity = hashlib.sha256(key.encode()).hexdigest()[:16]
     path = cache / sha256 / f"replay-{identity}.json"
     if path.is_file():
+        cached = json.loads(path.read_text())
+        if cached["sha256"]["trained"] != sha256:
+            raise ValueError(f"{path} holds another checkpoint's predictions: delete it")
         print(f"Reusing predictions: {path}")
-        return clips, json.loads(path.read_text())
+        return clips, cached
     frames = sum(c.labelled.clip.frame_count for c in clips)
-    estimate = check_budget(0, frames, load_cloud_guardrails().max_batch_cost_usd)
+    estimate = check_budget(
+        0, frames, load_cloud_guardrails().max_batch_cost_usd, REPLAY_TIMEOUT_SECONDS
+    )
     print(f"{len(clips)} clips, {frames} frames, estimated {GPU} cost ${estimate:.2f}", flush=True)
     if dry_run:
         return clips, None

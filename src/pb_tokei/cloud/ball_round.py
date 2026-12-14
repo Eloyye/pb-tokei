@@ -116,14 +116,14 @@ def _with_segment_view(
     return labelled
 
 
-def check_budget(train: int, test: int, limit: float) -> float:
+def check_budget(train: int, test: int, limit: float, timeout: int = TIMEOUT_SECONDS) -> float:
     forward_equivalents = 3 * EPOCHS * train + 2 * test
     seconds = (
         DEFAULT_COLD_START_SECONDS
         + FIXED_GPU_SECONDS_PER_FRAME[TaskKind.BALL] * forward_equivalents
     )
     estimate = seconds * GPU_PRICE_PER_SECOND_USD[DEFAULT_GPU]
-    if estimate > min(MAX_ROUND_USD, limit) or seconds > TIMEOUT_SECONDS:
+    if estimate > min(MAX_ROUND_USD, limit) or seconds > timeout:
         raise ValueError(
             f"Round exceeds the GPU budget or timeout ({seconds:.0f}s, ${estimate:.2f})"
         )

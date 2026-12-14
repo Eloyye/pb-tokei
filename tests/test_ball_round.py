@@ -82,6 +82,12 @@ def test_guardrails_apply_before_upload():
         check_budget(500000, 3751, 1000)
 
 
+def test_budget_uses_the_jobs_own_timeout():
+    assert check_budget(0, 60000, 2.00) > 0
+    with pytest.raises(ValueError, match="timeout"):
+        check_budget(0, 60000, 2.00, modal_training.REPLAY_TIMEOUT_SECONDS)
+
+
 def test_hits_use_model_pixels_and_ignore_occlusions():
     labels = [
         visible(0),

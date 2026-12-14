@@ -1,8 +1,10 @@
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
 from fake_cloud import FakeObjectStore
+from modal.exception import Error as ModalError
 
 from pb_tokei import main
 from pb_tokei.ball_labels import (
@@ -23,6 +25,7 @@ from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall
 
 SHA = "c" * 64
+OTHER_SHA = "e" * 64
 TRAY = [0.2, 0.2, 0.9]
 
 
@@ -129,42 +132,90 @@ def test_rejects_predictions_for_other_frames():
         diagnose([_clip([_label(0, 0.4)])], _replay([[], []]))
 
 
-def test_command_replays_once_and_keeps_frames_out_of_the_output(tmp_path, monkeypatch, capsys):
-    db = tmp_path / "training.duckdb"
-    db.touch()
-    labels = [_label(i, _x(i)) for i in range(12)]
-    item = _clip(labels)
-    plan = {tmp_path / "v.mp4": [item, replace(item, id="train", split=Split.TRAIN)]}
-    sent = []
+class _Command:
+    """`ball-labels diagnose` with fakes for the databases, R2 and Modal."""
 
-    class Remote:
-        def remote(self, clips, sha256):
-            sent.append((clips, sha256))
-            return _replay([[TRAY]] * 12)
+    def __init__(self, tmp_path, monkeypatch) -> None:
+        self.item = _clip([_label(i, _x(i)) for i in range(12)])
+        self.plan = {tmp_path / "v.mp4": [self.item, replace(self.item, split=Split.TRAIN)]}
+        self.sent: list[tuple] = []
+        self.error: Exception | None = None
+        self.cache = tmp_path / ".pb-tokei-cache" / "ball-rounds"
+        self.db = tmp_path / "training.duckdb"
+        self.db.touch()
+        store = FakeObjectStore()
+        for sha in (SHA, OTHER_SHA):
+            store.put(f"ball-training/{sha}/weights.pth", b"weights")
+        monkeypatch.setattr(modal_training, "plan_round", lambda *_: self.plan)
+        monkeypatch.setattr(modal_training, "upload_clips", lambda *_: None)
+        monkeypatch.setattr(modal_training, "replay", self)
+        monkeypatch.setattr(modal_training.app, "run", lambda: nullcontext())
+        monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", lambda: store)
 
-    class Context:
-        def __enter__(self): ...
-        def __exit__(self, *_): ...
+    def remote(self, clips, sha256):
+        self.sent.append((clips, sha256))
+        if self.error:
+            raise self.error
+        return _replay([[TRAY]] * 12) | {"sha256": {"trained": sha256}}
 
-    monkeypatch.setattr(modal_training, "plan_round", lambda *_: plan)
-    monkeypatch.setattr(modal_training, "upload_clips", lambda *_: None)
-    monkeypatch.setattr(modal_training, "replay", Remote())
-    monkeypatch.setattr(modal_training.app, "run", lambda: Context())
-    store = FakeObjectStore()
-    monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", lambda: store)
-    args = ["ball-labels", "diagnose", "--db", str(db), "--test-tournament", "Example"]
-    assert main([*args, "--checkpoint", SHA, "--dry-run"]) == 0
-    assert main([*args, "--checkpoint", SHA]) == 1
-    assert "No round checkpoint" in capsys.readouterr().err
-    assert sent == []
-    store.put(f"ball-training/{SHA}/weights.pth", b"weights")
-    for _ in range(2):
-        assert main([*args, "--checkpoint", SHA]) == 0
-    assert sent == [([item], SHA)]
+    def __call__(self, sha: str = SHA, *extra: str) -> int:
+        args = ["ball-labels", "diagnose", "--db", str(self.db), "--test-tournament", "Example"]
+        return main([*args, "--checkpoint", sha, *extra])
+
+
+@pytest.fixture
+def command(tmp_path, monkeypatch) -> _Command:
+    return _Command(tmp_path, monkeypatch)
+
+
+def test_command_prints_counts_and_keeps_frames_in_the_private_report(command, capsys):
+    assert command() == 0
     out = capsys.readouterr().out
     assert "static_decoy 12" in out
-    assert item.id not in out
-    path = tmp_path / ".pb-tokei-cache" / "ball-rounds" / SHA / "diagnosis.json"
-    assert len(json.loads(path.read_text())["frames"]) == 12
-    assert main([*args, "--checkpoint", "387f9fba"]) == 1
-    assert "full sha256" in capsys.readouterr().err
+    assert command.item.id not in out
+    report = json.loads((command.cache / SHA / "diagnosis.json").read_text())
+    assert len(report["frames"]) == 12
+
+
+def test_command_replays_the_test_clips_once(command):
+    assert command() == command() == 0
+    assert command.sent == [([command.item], SHA)]
+
+
+def test_command_replays_again_for_other_clips_checkpoints_or_settings(command, monkeypatch):
+    assert command() == command(OTHER_SHA) == 0
+    for group in command.plan.values():
+        group.append(replace(command.item, key="another"))
+    assert command() == 0
+    monkeypatch.setattr(modal_training, "REPLAY_SETTINGS", ("changed",))
+    assert command() == 0
+    assert len(command.sent) == 4
+
+
+def test_command_refuses_a_cached_replay_of_another_checkpoint(command, capsys):
+    assert command() == 0
+    (path,) = (command.cache / SHA).glob("replay-*.json")
+    path.write_text(json.dumps(_replay([[TRAY]] * 12) | {"sha256": {"trained": OTHER_SHA}}))
+    assert command() == 1
+    assert "another checkpoint" in capsys.readouterr().err
+
+
+def test_dry_run_sends_nothing(command):
+    assert command(SHA, "--dry-run") == 0
+    assert command.sent == []
+
+
+@pytest.mark.parametrize(
+    ("sha", "message"), [("d" * 64, "No round checkpoint"), ("387f9fba", "full sha256")]
+)
+def test_bad_checkpoint_stops_before_the_gpu(command, capsys, sha, message):
+    assert command(sha) == 1
+    assert message in capsys.readouterr().err
+    assert command.sent == []
+
+
+def test_modal_failure_is_reported_and_caches_nothing(command, capsys):
+    command.error = ModalError("worker stopped")
+    assert command() == 1
+    assert "Cloud replay failed" in capsys.readouterr().err
+    assert list(command.cache.rglob("replay-*.json")) == []

@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from pb_tokei.ball_labels import BallLabel, LabelState, Split
+from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelState, Split
 from pb_tokei.ball_tracking import TrackedBallPoint, solve_segment_ball
 from pb_tokei.cloud.ball_round import TrainingClip
 from pb_tokei.player_vision import DeviceKind
@@ -16,11 +16,26 @@ from pb_tokei.vision_tasks.ball import INPUT_HEIGHT, INPUT_WIDTH, BallPoint, Seg
 
 RADIUS_PX = 4
 
+type Point = BallPoint | TrackedBallPoint | ImagePoint
+
 
 class Counts(NamedTuple):
     hits: int
     detections: int
     visible: int
+
+
+def distance_px(a: Point, b: Point) -> float:
+    return math.hypot((a.x - b.x) * INPUT_WIDTH, (a.y - b.y) * INPUT_HEIGHT)
+
+
+def is_hit(label: BallLabel, point: Point | None) -> bool:
+    return (
+        label.state is LabelState.VISIBLE
+        and point is not None
+        and label.point is not None
+        and distance_px(point, label.point) <= RADIUS_PX
+    )
 
 
 def count_hits(
@@ -32,10 +47,7 @@ def count_hits(
             continue
         detections += point is not None
         visible += label.state is LabelState.VISIBLE
-        if point is not None and label.point is not None:
-            dx = (point.x - label.point.x) * INPUT_WIDTH
-            dy = (point.y - label.point.y) * INPUT_HEIGHT
-            hits += math.hypot(dx, dy) <= RADIUS_PX
+        hits += is_hit(label, point)
     return Counts(hits, detections, visible)
 
 

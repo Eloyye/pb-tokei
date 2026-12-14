@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 import numpy as np
 import pytest
 import torch
@@ -96,8 +98,61 @@ def test_replay_refuses_a_checkpoint_whose_bytes_changed(monkeypatch):
     monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: None)
     monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
     monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: Store())
+    monkeypatch.setattr(
+        wasb_training.ball, "load_checkpoint", lambda *_: pytest.fail("Weights loaded")
+    )
     with pytest.raises(ValueError, match="has sha256"):
         replay_checkpoints([], "a" * 64)
+
+
+def test_replay_keeps_each_checkpoints_peaks_apart(monkeypatch, tmp_path):
+    tennis = tmp_path / "tennis.pth"
+    tennis.write_bytes(b"10")
+    trained = b"20"
+    sha = hashlib.sha256(trained).hexdigest()
+    frames = [np.full((18, 32, 3), level, np.uint8) for level in (5, 5, 90)]
+    data = list(windows("clip", enumerate(frames), [_label(i) for i in range(3)]))
+
+    class Net:
+        column = 0
+
+        def cuda(self):
+            return self
+
+        def to(self, **_):
+            return self
+
+    def load(net, path, device):
+        net.column = int(path.read_bytes())
+
+    def heatmaps(net, windows):
+        for w in windows:
+            for _ in w.labels:
+                heatmap = np.zeros((INPUT_HEIGHT, INPUT_WIDTH), np.float32)
+                heatmap[0, net.column] = 0.9
+                yield w, heatmap
+
+    class Store:
+        def get(self, key):
+            return {f"ball-training/{sha}/weights.pth": trained}[key]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
+    monkeypatch.setattr(wasb_training, "WasbHRNet", Net)
+    monkeypatch.setattr(wasb_training, "_heatmaps", heatmaps)
+    monkeypatch.setattr(wasb_training, "_load", lambda *_: data)
+    monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: tennis)
+    monkeypatch.setattr(wasb_training.ball, "load_checkpoint", load)
+    monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
+    monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: Store())
+    result = replay_checkpoints([], sha)
+    columns = {
+        model: [round((peaks[0][0] - 0.5 / 32) * INPUT_WIDTH) for peaks in clips["clip"]]
+        for model, clips in result["peaks"].items()
+    }
+    assert columns == {"baseline": [10] * 3, "trained": [20] * 3}
+    assert result["sha256"]["trained"] == sha
+    assert result["repeated"] == {"clip": [False, True, False]}
 
 
 def test_top_peaks_start_with_the_detection_and_skip_its_shoulders():
