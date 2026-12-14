@@ -8,6 +8,9 @@ The encode itself tests hardware availability without an extra FFmpeg invocation
 If the encoder fails, conversion retries once in a fresh temporary file with
 libx264 at preset `fast` and CRF 18. The retry logs the hardware error and resets
 progress to indeterminate until FFmpeg reports the new attempt's progress.
+VideoToolbox can also drop frames while FFmpeg exits with 0, which leaves a
+timestamp gap. Conversion compares the output's frame count with its duration
+and treats a dropped frame as a failed encode.
 Cancellation stops the conversion. Other platforms and
 `PB_TOKEI_FORCE_LIBX264=1` go directly to libx264.
 
@@ -24,5 +27,6 @@ quality 70.
 
 ## Consequences
 
+- A file converted before that check may hold a gap. It is not reconverted, because a new SHA-256 would detach its ball labels and caches. `FrameReader` reads frame `n` at `n / 60` s across the gap.
 - The freshness check still skips existing conversions, so their [Layer 1 cache keys](0019-vision-tasks-may-run-on-a-serverless-gpu.md#4-the-layer-1-key-uses-a-content-hash-of-the-video) stay valid. A fresh or forced encode can change the video SHA-256 and miss the old Vision Task cache entries.
 - [ADR 0023](0023-standalone-signed-and-notarised-macos-dmg.md) still applies. The DMG uses the operator's FFmpeg and libx264 remains the software fallback.

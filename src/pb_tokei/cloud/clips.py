@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pb_tokei.camera_motion import video_frame_count
 from pb_tokei.convert import KEYFRAME_INTERVAL, TARGET_FPS, video_sha256
+from pb_tokei.frame_reader import FrameReader
 from pb_tokei.process import (
     CommandRunner,
     LineCallback,
@@ -44,8 +45,8 @@ class UploadCancelledError(RuntimeError):
 class FootageClip:
     """A Play Segment's range cut from a converted video.
 
-    Clip frame `i` is video frame `frame_offset + i`. `key` is content-addressed, so the same
-    range of the same video always maps to the same object.
+    The clip shows video frame `frame_offset + i` at `i / 60` s. `key` is content-addressed, so
+    the same range of the same video always maps to the same object.
     """
 
     path: Path
@@ -100,6 +101,15 @@ def cut_play_segment(
     if clip.path.is_file() and clip.path.stat().st_size > 0:
         return clip
 
+    # After a gap keyframes sit off the 30-frame grid, so the copy starts on an earlier one and
+    # hides the frames before `frame_offset`. `-frames:v` would count those and end the clip short.
+    with FrameReader(video) as reader:
+        length = (
+            ("-t", f"{frame_count / TARGET_FPS:.6f}")
+            if reader.has_gap
+            else ("-frames:v", str(frame_count))
+        )
+
     clip.path.parent.mkdir(parents=True, exist_ok=True)
     fd, raw_temp = tempfile.mkstemp(dir=clip.path.parent, prefix=".cut.", suffix=".tmp.mp4")
     os.close(fd)
@@ -118,8 +128,7 @@ def cut_play_segment(
             "0:v:0",
             "-c",
             "copy",
-            "-frames:v",
-            str(frame_count),
+            *length,
             "-an",
             "-map_metadata",
             "-1",

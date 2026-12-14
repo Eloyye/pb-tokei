@@ -13,8 +13,10 @@ Image coordinates are normalised to the video frame: `x` from 0 (left edge) to 1
 
 Frame numbers count frames of the converted constant 60 fps video starting at 0, where frame `n`
 starts at `n / 60` s. Players seek to the frame midpoint `(n + 0.5) / 60` s so floating-point
-rounding never lands on the previous frame. Frame ranges (`start_frame`, `end_frame`) are
-inclusive at both ends, for Rallies and Play Segments alike.
+rounding never lands on the previous frame. The time decides, not the count of decoded frames: if
+the file lacks a frame, frame `n` is the earlier one still on screen at `n / 60` s (`FrameReader`).
+Frame ranges (`start_frame`, `end_frame`) are inclusive at both ends, for Rallies and Play Segments
+alike.
 """
 
 from __future__ import annotations

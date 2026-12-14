@@ -46,6 +46,7 @@ import numpy as np
 
 from pb_tokei.calibration import Lens
 from pb_tokei.database_paths import rally_log_workspace
+from pb_tokei.frame_reader import FrameReader
 from pb_tokei.rally_log import Calibration, CameraView, Landmark, PlaySegment
 
 if TYPE_CHECKING:
@@ -362,7 +363,7 @@ _FRAME_COUNT_CACHE: dict[tuple[str, int, int], int | None] = {}
 
 
 def video_frame_count(video_path: Path | None) -> int | None:
-    """Returns the positive frame count of `video_path`, or None if unreadable/not a video."""
+    """Returns how many frame numbers `video_path` spans, or None if unreadable/not a video."""
     if video_path is None or not video_path.is_file():
         return None
     try:
@@ -373,15 +374,8 @@ def video_frame_count(video_path: Path | None) -> int | None:
     with _FRAME_COUNT_CACHE_LOCK:
         if key in _FRAME_COUNT_CACHE:
             return _FRAME_COUNT_CACHE[key]
-    cap = cv2.VideoCapture(str(video_path))
-    count: int | None = None
-    try:
-        if cap.isOpened():
-            raw = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if raw > 0:
-                count = raw
-    finally:
-        cap.release()
+    with FrameReader(video_path) as reader:
+        count = (reader.frame_count or None) if reader.is_open else None
     if count is not None:
         with _FRAME_COUNT_CACHE_LOCK:
             if len(_FRAME_COUNT_CACHE) > 128:
@@ -399,10 +393,9 @@ class _WorkGrid(NamedTuple):
     s_w_to_norm: Matrix
 
 
-def _work_scale(cap: cv2.VideoCapture) -> _WorkGrid | None:
+def _work_scale(reader: FrameReader) -> _WorkGrid | None:
     """Computes work-resolution dimensions and scaling transforms for an open capture."""
-    orig_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    orig_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    orig_w, orig_h = reader.width, reader.height
     if orig_w <= 0 or orig_h <= 0:
         return None
     scale = min(1.0, _WORK_MAX_WIDTH / orig_w)
@@ -901,12 +894,11 @@ def register_frames_to_reference(
     if not unique_others or not video_path.is_file():
         return result
 
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return result
-    try:
+    with FrameReader(video_path) as reader:
+        if not reader.is_open:
+            return result
         return _register_frames_open(
-            cap,
+            reader,
             reference_frame,
             unique_others,
             result,
@@ -914,12 +906,10 @@ def register_frames_to_reference(
             keyframe_stride=keyframe_stride,
             cancel=cancel,
         )
-    finally:
-        cap.release()
 
 
 def _register_frames_open(
-    cap: cv2.VideoCapture,
+    reader: FrameReader,
     reference_frame: int,
     unique_others: list[int],
     result: dict[int, Matrix | None],
@@ -928,11 +918,11 @@ def _register_frames_open(
     keyframe_stride: int,
     cancel: threading.Event | None,
 ) -> dict[int, Matrix | None]:
-    grid = _work_scale(cap)
+    grid = _work_scale(reader)
     if grid is None:
         return result
 
-    ref_gray = _read_gray_frame(cap, reference_frame, grid)
+    ref_gray = _read_gray_frame(reader, reference_frame, grid)
     if ref_gray is None:
         return result
 
@@ -941,7 +931,7 @@ def _register_frames_open(
     ref_feats = detector.detectAndCompute(ref_gray, None)
 
     direct, need_chain = _match_direct_frames(
-        cap,
+        reader,
         grid,
         ref_feats,
         unique_others,
@@ -959,7 +949,7 @@ def _register_frames_open(
     hi = max(reference_frame, *need_chain)
     step = max(1, min(keyframe_stride, max(1, (hi - lo) // 4)))
     kf_set = set(range(lo, hi + 1, step)) | {lo, hi, reference_frame, *need_chain}
-    kf_gray = _decode_gray_keyframes(cap, lo, hi, kf_set, grid, cancel)
+    kf_gray = _decode_gray_keyframes(reader, lo, hi, kf_set, grid, cancel)
     if reference_frame not in kf_gray:
         return result
 
@@ -977,16 +967,16 @@ def _register_frames_open(
     return result
 
 
-def _read_gray_frame(cap: cv2.VideoCapture, frame_idx: int, grid: _WorkGrid) -> np.ndarray | None:
-    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-    ok, bgr = cap.read()
-    if not ok or bgr is None:
+def _read_gray_frame(reader: FrameReader, frame_idx: int, grid: _WorkGrid) -> np.ndarray | None:
+    reader.seek(frame_idx)
+    bgr = reader.read()
+    if bgr is None:
         return None
     return cv2.cvtColor(_resize_work(bgr, grid.sw, grid.sh), cv2.COLOR_BGR2GRAY)
 
 
 def _match_direct_frames(
-    cap: cv2.VideoCapture,
+    reader: FrameReader,
     grid: _WorkGrid,
     ref_feats: tuple[Any, np.ndarray | None],
     source_frames: Sequence[int],
@@ -1000,7 +990,7 @@ def _match_direct_frames(
     need_chain: list[int] = []
     for src_f in source_frames:
         _check_cancelled(cancel)
-        src_gray = _read_gray_frame(cap, src_f, grid)
+        src_gray = _read_gray_frame(reader, src_f, grid)
         if src_gray is None:
             continue
         direct[src_f] = None
@@ -1019,7 +1009,7 @@ def _match_direct_frames(
 
 
 def _decode_gray_keyframes(
-    cap: cv2.VideoCapture,
+    reader: FrameReader,
     lo: int,
     hi: int,
     kf_set: AbstractSet[int],
@@ -1027,16 +1017,16 @@ def _decode_gray_keyframes(
     cancel: threading.Event | None,
 ) -> dict[int, np.ndarray]:
     """Grabs sequentially from `lo` to `hi`, decoding only frames in `kf_set` as grayscale."""
-    cap.set(cv2.CAP_PROP_POS_FRAMES, lo)
+    reader.seek(lo)
     kf_gray: dict[int, np.ndarray] = {}
     for f in range(lo, hi + 1):
         if (f - lo) % 30 == 0:
             _check_cancelled(cancel)
-        if not cap.grab():
+        if not reader.grab():
             break
         if f in kf_set:
-            ok, bgr = cap.retrieve()
-            if not ok or bgr is None:
+            bgr = reader.retrieve()
+            if bgr is None:
                 continue
             kf_gray[f] = cv2.cvtColor(_resize_work(bgr, grid.sw, grid.sh), cv2.COLOR_BGR2GRAY)
     return kf_gray
@@ -1154,29 +1144,29 @@ def track_span(
     _check_cancelled(cancel)
     if not video_path.is_file():
         raise CameraMotionError(f"Source video not found: {video_path}")
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise CameraMotionError(f"Could not open video: {video_path}")
-
-    try:
+    with FrameReader(video_path) as reader:
+        if not reader.is_open:
+            raise CameraMotionError(f"Could not open video: {video_path}")
         if span.camera_view is CameraView.MAIN:
             return _track_fixed_span_open(
-                cap, span, keyframe_stride=keyframe_stride, cancel=cancel, on_progress=on_progress
+                reader,
+                span,
+                keyframe_stride=keyframe_stride,
+                cancel=cancel,
+                on_progress=on_progress,
             )
         return _track_span_open(
-            cap,
+            reader,
             span,
             base_homography,
             keyframe_stride=keyframe_stride,
             cancel=cancel,
             on_progress=on_progress,
         )
-    finally:
-        cap.release()
 
 
 def _track_span_open(
-    cap: cv2.VideoCapture,
+    reader: FrameReader,
     span: CalibrationSpan,
     base_homography: Homography,
     *,
@@ -1184,7 +1174,7 @@ def _track_span_open(
     cancel: threading.Event | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> SpanMotion:
-    grid = _work_scale(cap)
+    grid = _work_scale(reader)
     if grid is None:
         raise CameraMotionError("Video has invalid frame dimensions")
 
@@ -1214,25 +1204,25 @@ def _track_span_open(
     ref_gray_ext: np.ndarray | None = None
     ref_score_ext: np.ndarray | None = None
     if not ref_inside:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, ref_f)
-        ok, ref_bgr = cap.read()
-        if ok and ref_bgr is not None:
+        reader.seek(ref_f)
+        ref_bgr = reader.read()
+        if ref_bgr is not None:
             ref_small = _resize_work(ref_bgr, sw, sh)
             ref_gray_ext = cv2.cvtColor(ref_small, cv2.COLOR_BGR2GRAY)
             ref_score_ext = _white_score(ref_small)
 
     # Pass 1: grab sequentially through span, decoding only keyframes.
-    cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+    reader.seek(start_f)
     kf_gray: dict[int, np.ndarray] = {}
     kf_score: dict[int, np.ndarray] = {}
     for f in range(start_f, end_f + 1):
         if (f - start_f) % 30 == 0:
             _check_cancelled(cancel)
-        if not cap.grab():
+        if not reader.grab():
             break
         if f in kf_set:
-            ok, bgr = cap.retrieve()
-            if not ok or bgr is None:
+            bgr = reader.retrieve()
+            if bgr is None:
                 continue
             small = _resize_work(bgr, sw, sh)
             kf_gray[f] = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
@@ -1409,7 +1399,7 @@ def _track_span_open(
                     on_progress(done, n_frames)
 
         _fill_intermediate_frames(
-            cap=cap,
+            reader=reader,
             available_kfs=available_kfs,
             kf_c2p=kf_c2p,
             sw=sw,
@@ -1434,7 +1424,7 @@ def _track_span_open(
 
 
 def _track_fixed_span_open(
-    cap: cv2.VideoCapture,
+    reader: FrameReader,
     span: CalibrationSpan,
     *,
     keyframe_stride: int,
@@ -1452,7 +1442,7 @@ def _track_fixed_span_open(
     Keyframes are matched; frames between two mapped keyframes are interpolated, and frames
     beside an unmapped keyframe are matched one by one, so a cut is found to the frame.
     """
-    grid = _work_scale(cap)
+    grid = _work_scale(reader)
     if grid is None:
         raise CameraMotionError("Video has invalid frame dimensions")
     start_f, end_f = span.start_frame, span.end_frame
@@ -1467,7 +1457,7 @@ def _track_fixed_span_open(
             on_progress(n_frames, n_frames)
         return _build_span_motion(span, mapped, matrices, line_error_ft)
 
-    ref_gray = _read_gray_frame(cap, ref_f, grid)
+    ref_gray = _read_gray_frame(reader, ref_f, grid)
     if ref_gray is None:
         return finish()
     detector: Any = cv2.ORB.create(_ORB_FEATURES)
@@ -1506,16 +1496,16 @@ def _track_fixed_span_open(
 
     stride = max(1, keyframe_stride)
     prev_f, prev_matrix = start_f, None
-    cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+    reader.seek(start_f)
     for f in range(start_f, end_f + 1):
         if (f - start_f) % 30 == 0:
             if on_progress is not None and f > start_f:
                 on_progress(f - start_f, n_frames)
             _check_cancelled(cancel)
-        if not cap.grab():
+        if not reader.grab():
             break
-        ok, bgr = cap.retrieve()
-        if not ok or bgr is None:
+        bgr = reader.retrieve()
+        if bgr is None:
             continue  # An undecodable frame stays unmapped.
         gray = cv2.cvtColor(_resize_work(bgr, grid.sw, grid.sh), cv2.COLOR_BGR2GRAY)
         if (f - start_f) % stride != 0 and f not in (end_f, ref_f):
@@ -1653,7 +1643,7 @@ def _estimate_lens(
 
 def _fill_intermediate_frames(
     *,
-    cap: cv2.VideoCapture,
+    reader: FrameReader,
     available_kfs: list[int],
     kf_c2p: dict[int, Matrix],
     sw: int,
@@ -1691,7 +1681,7 @@ def _fill_intermediate_frames(
         if on_progress is not None:
             on_progress(filled, total_intermediate)
 
-    cap.set(cv2.CAP_PROP_POS_FRAMES, available_kfs[0])
+    reader.seek(available_kfs[0])
     cur_pos = available_kfs[0]
 
     for k_idx in range(len(available_kfs) - 1):
@@ -1712,11 +1702,11 @@ def _fill_intermediate_frames(
         # Advance video stream to k0 + 1 sequentially (or seek if we skipped a big gap).
         target_start = k0 + 1
         if target_start < cur_pos or target_start - cur_pos > 30:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, target_start)
+            reader.seek(target_start)
             cur_pos = target_start
         while cur_pos < target_start:
             _check_cancelled(cancel)
-            if not cap.grab():
+            if not reader.grab():
                 return
             cur_pos += 1
 
@@ -1726,9 +1716,9 @@ def _fill_intermediate_frames(
             steady = _max_corner_disp(h0, h1, sw, sh) < 1.0
             for f in range(k0 + 1, k1):
                 _check_cancelled(cancel)
-                ok, bgr = cap.read()
+                bgr = reader.read()
                 cur_pos += 1
-                if not ok or bgr is None:
+                if bgr is None:
                     return
                 if f != ref_f:
                     alpha = (f - k0) / (k1 - k0)
@@ -1758,9 +1748,9 @@ def _fill_intermediate_frames(
             slice_scores: list[tuple[int, np.ndarray]] = []
             for f in range(k0 + 1, k1):
                 _check_cancelled(cancel)
-                ok, bgr = cap.read()
+                bgr = reader.read()
                 cur_pos += 1
-                if not ok or bgr is None:
+                if bgr is None:
                     break
                 slice_scores.append((f, _white_score(_resize_work(bgr, sw, sh))))
 
