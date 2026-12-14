@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import math
 
 import numpy as np
 import pytest
 import torch
+from fake_cloud import FakeObjectStore
 
 from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelSource, LabelState
 from pb_tokei.cloud import wasb_training
 from pb_tokei.cloud.wasb_training import (
     Window,
+    checkpoint_change,
+    compare_checkpoints,
     heatmap_loss,
     repeated_frames,
     replay_checkpoints,
@@ -103,6 +108,79 @@ def test_replay_refuses_a_checkpoint_whose_bytes_changed(monkeypatch):
     )
     with pytest.raises(ValueError, match="has sha256"):
         replay_checkpoints([], "a" * 64)
+
+
+def _state(weight: float = 1.0, mean: float = 0.0, var: float = 4.0) -> dict[str, torch.Tensor]:
+    return {
+        "conv.weight": torch.full((2, 2), weight),
+        "bn.weight": torch.full((4,), weight),
+        "bn.running_mean": torch.full((4,), mean),
+        "bn.running_var": torch.full((4,), var),
+        "bn.num_batches_tracked": torch.tensor(7),
+    }
+
+
+def test_checkpoint_change_reads_batchnorm_in_the_old_scale():
+    change = checkpoint_change(_state(), _state(weight=1.1, mean=1.0, var=1.0))
+    assert change["weight_change"] == pytest.approx(0.1)
+    assert change["bn_mean_shift_p50"] == pytest.approx(0.5, rel=1e-4)
+    assert change["bn_var_ratio_p50"] == pytest.approx(0.25, rel=1e-4)
+    assert checkpoint_change(_state(), _state())["bn_mean_shift_p95"] == 0
+
+
+def test_checkpoint_change_keeps_the_quantiles_in_order():
+    after = _state() | {
+        "bn.running_mean": torch.tensor([0.0, 1.0, 2.0, 4.0]),
+        "bn.running_var": torch.tensor([1.0, 4.0, 8.0, 16.0]),
+    }
+    change = checkpoint_change(_state(), after)
+    assert change["bn_mean_shift_p50"] == pytest.approx(0.75, rel=1e-4)
+    assert change["bn_mean_shift_p95"] == pytest.approx(1.85, rel=1e-4)
+    assert change["bn_var_ratio_p5"] == pytest.approx(0.3625, rel=1e-4)
+    assert change["bn_var_ratio_p50"] == pytest.approx(1.5, rel=1e-4)
+    assert change["bn_var_ratio_p95"] == pytest.approx(3.7, rel=1e-4)
+
+
+def test_checkpoint_change_survives_a_channel_that_never_fired():
+    change = checkpoint_change(_state(var=0.0), _state(mean=1.0, var=0.0))
+    assert all(math.isfinite(v) for v in change.values())
+    assert change["bn_var_ratio_p50"] == 1
+
+
+def test_checkpoint_change_rejects_another_architecture():
+    other = _state()
+    del other["conv.weight"]
+    with pytest.raises(ValueError, match="different layers"):
+        checkpoint_change(_state(), other)
+
+
+def test_compare_pairs_every_checkpoint_and_checks_its_hash(monkeypatch, tmp_path):
+    def saved(state: dict[str, torch.Tensor]) -> bytes:
+        out = io.BytesIO()
+        torch.save({"model_state_dict": {f"module.{k}": v for k, v in state.items()}}, out)
+        return out.getvalue()
+
+    tennis = tmp_path / "tennis.pth"
+    tennis.write_bytes(saved(_state()))
+    store = FakeObjectStore()
+    shas = []
+    for weight in (1.1, 1.2):
+        data = saved(_state(weight=weight))
+        shas.append(hashlib.sha256(data).hexdigest())
+        store.put(f"ball-training/{shas[-1]}/weights.pth", data)
+    monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: tennis)
+    monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
+    monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: store)
+    changes = compare_checkpoints(shas)
+    assert [(c["from"], c["to"]) for c in changes] == [
+        ("baseline", shas[0]),
+        ("baseline", shas[1]),
+        (shas[0], shas[1]),
+    ]
+    assert changes[1]["weight_change"] == pytest.approx(0.2)
+    store.put(f"ball-training/{shas[0]}/weights.pth", b"changed")
+    with pytest.raises(ValueError, match="has sha256"):
+        compare_checkpoints(shas)
 
 
 def test_replay_keeps_each_checkpoints_peaks_apart(monkeypatch, tmp_path):

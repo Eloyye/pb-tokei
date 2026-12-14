@@ -180,6 +180,21 @@ uv run pb-tokei ball-labels diagnose --db databases/ball_training.duckdb \
 
 The first run replays the tennis checkpoint and the round's checkpoint on the held-out clips with one Modal L4. The worker checks both hashes before it predicts. The command caches the heatmap peaks as `replay-<clips>.json` beside the round report, so later runs need no GPU, even after you correct a label.
 
+The command compares the replay with the round's own report, which it fetches from R2 if this computer has no copy. It names each count that differs. A difference means that the clips, Camera Views, labels or scoring changed since the round, so explain it before you read the rest.
+
 The command prints counts for each checkpoint and Camera View. It scores the raw detections, the solver without the isolated-jump rule, and the current solver. It also counts hits from interpolation, points off filled-in labels, hits at each frame lag, and wrong points that share a spot at least ten times. The `spots_` rows ignore those spots. They use the test labels to find the spots, so treat the rows as a limit and not as a score.
 
+On wrong frames, `ball_peak` says whether the ball had its own heatmap peak and whether that peak passed the threshold. For each recurring spot, the last lines give its position in the 512 × 288 input and how often its peak is higher than the ball's. The command reads only the five highest peaks above 0.05 in each frame.
+
 `diagnosis.json` beside the round report lists each wrong frame. Keep it and the replay file private.
+
+### Compare rounds
+
+Compare rounds that share a split, such as several seeds. Repeat `--checkpoint` for each round.
+
+```bash
+uv run pb-tokei ball-labels compare --db databases/ball_training.duckdb \
+  --checkpoint <sha256> --checkpoint <sha256>
+```
+
+The command stops if the rounds differ in clips, test tournament or training settings. It ignores the seed and the decoys, which it prints with each round's epoch losses and F1. A Modal worker without a GPU then checks each checkpoint's hash and measures how far its weights and BatchNorm statistics moved from the tennis checkpoint and from the other rounds.

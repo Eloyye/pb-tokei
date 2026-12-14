@@ -2,6 +2,8 @@
 
 **Drop this augmentation from the training recipe.** On APP Arizona, all three controls trained without decoys returned a raw point on every frame. None fell on a pasted ball. The three models trained with decoys also put zero points on the clusters. That leaves no reduction to measure. We stopped before running a Brisbane diagnosis and left the shipped detector unchanged.
 
+**Correction, 14 December 2026.** The [diagnosis of these checkpoints](ball-arizona-diagnosis.md) found that nearly every wrong point is on the yellow serve dot in APP's scoreboard. The dot outranked everything else in the frame, so the 0% cluster rates below do not show that the models ignore still balls. This experiment cannot say whether decoys help.
+
 ## APP Arizona results
 
 F1 scores are percentages. Each cell for a trained model gives the three seeds in order, 294, 295 and 296. The tennis checkpoint gave identical scores in all six runs.
@@ -17,7 +19,7 @@ F1 scores are percentages. Each cell for a trained model gives the three seeds i
 
 The raw and tracked cluster rates were 0% in both views for every trained model. We counted a frame once if its point landed within four pixels of any pasted centre at 512 × 288. The tennis checkpoint hit clusters on 11 of 380 Main frames before tracking (2.89%) and eight after (2.11%). It put no points on clusters in 2,620 Sideline frames.
 
-Clean Sideline raw F1 rose in each pair. The medians differed by 71.22 percentage points, less than the 77.56 points between the lowest and highest control scores. The decoy runs exceeded the paired control's 95% clip interval for both Sideline scores at seeds 294 and 295. Each control hit only two of 380 Main labels across 16 clips. The Main sample is small and the cause of these errors remains unclear. Investigate the wrong points on clean footage before trying another synthetic test.
+Clean Sideline raw F1 rose in each pair. The medians differed by 71.22 percentage points, less than the 77.56 points between the lowest and highest control scores. The decoy runs exceeded the paired control's 95% clip interval for both Sideline scores at seeds 294 and 295. Each control hit only two of 380 Main labels across 16 clips. The Main sample is small. The [diagnosis](ball-arizona-diagnosis.md) explains these errors.
 
 ## How we ran it
 

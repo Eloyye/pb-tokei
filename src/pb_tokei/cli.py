@@ -280,6 +280,21 @@ def build_parser() -> argparse.ArgumentParser:
     diagnosis.add_argument("--checkpoint", required=True, help="The round's full sha256.")
     diagnosis.add_argument("--dry-run", action="store_true", help="Show the GPU estimate only.")
     diagnosis.set_defaults(handler=_ball_labels_diagnose)
+    comparison = ball_labels_commands.add_parser(
+        "compare",
+        help=(
+            "Compare the training settings, losses, weights and BatchNorm statistics of rounds "
+            "that share a split (Modal, no GPU)."
+        ),
+    )
+    _db_argument(comparison)
+    comparison.add_argument(
+        "--checkpoint",
+        required=True,
+        action="append",
+        help="A round's full sha256. Repeat it for each round.",
+    )
+    comparison.set_defaults(handler=_ball_labels_compare)
     recheck = ball_labels_commands.add_parser(
         "recheck",
         help=(
@@ -858,6 +873,12 @@ def _ball_labels_diagnose(args: argparse.Namespace) -> int:
         args,
         lambda db: diagnose_round(db, args.test_tournament, args.checkpoint, dry_run=args.dry_run),
     )
+
+
+def _ball_labels_compare(args: argparse.Namespace) -> int:
+    from pb_tokei.cloud.modal_training import compare_rounds
+
+    return _ball_training(args, lambda db: compare_rounds(db, args.checkpoint))
 
 
 def _ball_training(args: argparse.Namespace, command: Callable[[Path], None]) -> int:

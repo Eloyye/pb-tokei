@@ -11,7 +11,7 @@ import time
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from itertools import batched
+from itertools import batched, combinations
 from pathlib import Path
 
 import numpy as np
@@ -38,7 +38,10 @@ _BATCH_SIZE = 8
 _SIGMA = 1.5
 _POSITIVE_WEIGHT = 2.0
 _LEARNING_RATE = 1e-4
+_BN_EPS = 1e-5
+"""What BatchNorm adds to a variance, so a channel that never fires doesn't divide by zero."""
 
+type State = dict[str, torch.Tensor]
 type Predictions = dict[str, list[ball.BallPoint | None]]
 
 
@@ -217,6 +220,54 @@ def repeated_frames(data: list[Window]) -> dict[str, list[bool]]:
     return result
 
 
+def _round_weights(store: R2ObjectStore, sha256: str) -> bytes:
+    weights = store.get(f"ball-training/{sha256}/weights.pth")
+    if (digest := hashlib.sha256(weights).hexdigest()) != sha256:
+        raise ValueError(f"Checkpoint {sha256} in R2 has sha256 {digest}")
+    return weights
+
+
+def checkpoint_change(before: State, after: State) -> dict[str, float]:
+    """How far `after` moved from `before`, over every learned weight and BatchNorm channel.
+
+    `weight_change` is the relative L2 distance. `bn_mean_shift` is the running mean's move in
+    units of the old running standard deviation, and `bn_var_ratio` the new variance over the old.
+    """
+    if before.keys() != after.keys():
+        raise ValueError("The checkpoints have different layers")
+
+    def stack(state: State, *suffixes: str) -> torch.Tensor:
+        return torch.cat([v.flatten().double() for k, v in state.items() if k.endswith(suffixes)])
+
+    old, new = (stack(s, ".weight", ".bias") for s in (before, after))
+    mean, new_mean = (stack(s, ".running_mean") for s in (before, after))
+    var, new_var = (stack(s, ".running_var") + _BN_EPS for s in (before, after))
+    shift = (new_mean - mean).abs() / var.sqrt()
+    ratio = new_var / var
+    return {
+        "weight_change": ((new - old).norm() / old.norm()).item(),
+        "bn_mean_shift_p50": shift.quantile(0.5).item(),
+        "bn_mean_shift_p95": shift.quantile(0.95).item(),
+        "bn_var_ratio_p5": ratio.quantile(0.05).item(),
+        "bn_var_ratio_p50": ratio.quantile(0.5).item(),
+        "bn_var_ratio_p95": ratio.quantile(0.95).item(),
+    }
+
+
+def compare_checkpoints(sha256s: Sequence[str]) -> list[dict]:
+    """`checkpoint_change` from the tennis checkpoint to each round's, then between rounds."""
+    base = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    tennis = ball.ensure_weights(base, default_model_cache_dir())
+    store = R2ObjectStore.from_config(R2Config.from_env())
+    states = {"baseline": ball.read_checkpoint(tennis, "cpu")} | {
+        sha: ball.read_checkpoint(io.BytesIO(_round_weights(store, sha)), "cpu") for sha in sha256s
+    }
+    return [
+        {"from": a, "to": b} | checkpoint_change(states[a], states[b])
+        for a, b in combinations(states, 2)
+    ]
+
+
 def replay_checkpoints(clips: list[TrainingClip], sha256: str) -> dict:
     """Both checkpoints' top heatmap peaks on every frame of `clips`, with their checked hashes."""
     if not torch.cuda.is_available():
@@ -225,9 +276,7 @@ def replay_checkpoints(clips: list[TrainingClip], sha256: str) -> dict:
     base = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
     tennis = ball.ensure_weights(base, default_model_cache_dir())
     store = R2ObjectStore.from_config(R2Config.from_env())
-    weights = store.get(f"ball-training/{sha256}/weights.pth")
-    if (digest := hashlib.sha256(weights).hexdigest()) != sha256:
-        raise ValueError(f"Checkpoint {sha256} in R2 has sha256 {digest}")
+    weights = _round_weights(store, sha256)
     data = _load(store, clips)
     net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
     models: dict[str, dict[str, list[list[list[float]]]]] = {}
@@ -242,7 +291,7 @@ def replay_checkpoints(clips: list[TrainingClip], sha256: str) -> dict:
                     [[p.x, p.y, p.confidence] for p in top_peaks(heatmap, w.width, w.height)]
                 )
     return {
-        "sha256": {"baseline": base.sha256, "trained": digest},
+        "sha256": {"baseline": base.sha256, "trained": sha256},
         "gpu": torch.cuda.get_device_name(),
         "gpu_seconds": time.monotonic() - started,
         "peaks": models,

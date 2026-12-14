@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from fake_cloud import FakeObjectStore
 from modal.exception import Error as ModalError
 
@@ -16,9 +17,9 @@ from pb_tokei.ball_labels import (
     LabelState,
     Split,
 )
-from pb_tokei.ball_tracking import SOLVER_PARAMS, solve_segment_ball
+from pb_tokei.ball_tracking import LAYER2_METHOD_VERSION, SOLVER_PARAMS, solve_segment_ball
 from pb_tokei.cloud import modal_training
-from pb_tokei.cloud.ball_diagnosis import diagnose, is_turn, without_jump_rule
+from pb_tokei.cloud.ball_diagnosis import diagnose, is_turn, report_differences, without_jump_rule
 from pb_tokei.cloud.ball_round import TrainingClip
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
@@ -68,7 +69,20 @@ def test_separates_a_recurring_decoy_from_other_errors():
         "quiet": 1,
         "false_alarm": 1,
     }
-    assert view["decoy_ball"] == {"ball_above_threshold": 6, "ball_below_threshold": 4}
+    assert view["ball_peak"] == {
+        "static_decoy_ball_above_threshold": 6,
+        "static_decoy_ball_below_threshold": 4,
+        "misplaced_no_ball_peak": 1,
+        "miss_ball_below_threshold": 1,
+    }
+    assert view["spot_vs_ball"] == {
+        "102.4,57.6": {
+            "frames": 10,
+            "spot_higher": 10,
+            "median_spot_confidence": 0.9,
+            "median_ball_confidence": 0.8,
+        }
+    }
     assert view["scores"]["raw"]["hits"] == 3
     assert view["scores"]["spots_masked_raw"]["hits"] == 9
     assert view["lag"]["0"] == 3
@@ -78,6 +92,18 @@ def test_a_spot_below_ten_errors_is_not_a_decoy():
     labels = [_label(i, _x(i)) for i in range(9)]
     view = diagnose([_clip(labels)], _replay([[TRAY]] * 9))["views"]["sideline"]["trained"]
     assert view["outcomes"] == {"misplaced": 9}
+
+
+def test_spot_vs_ball_keeps_spots_apart_and_counts_the_frames_the_ball_wins():
+    other = [0.2, 0.8, 0.95]
+    labels = [_label(i, _x(i)) for i in range(24)]
+    peaks = [[TRAY, [_x(i), 0.5, 0.7]] for i in range(10)]
+    peaks += [[[_x(i), 0.5, 0.95], TRAY] for i in range(10, 14)]
+    peaks += [[other, TRAY, [_x(i), 0.5, 0.7]] for i in range(14, 24)]
+    view = diagnose([_clip(labels)], _replay(peaks))["views"]["sideline"]["trained"]
+    assert view["outcomes"] == {"static_decoy": 20, "hit": 4}
+    won = {spot: (v["frames"], v["spot_higher"]) for spot, v in view["spot_vs_ball"].items()}
+    assert sorted(won.values()) == [(10, 10), (24, 20)]
 
 
 def test_off_label_counts_split_filled_frames_that_repeat():
@@ -132,6 +158,32 @@ def test_rejects_predictions_for_other_frames():
         diagnose([_clip([_label(0, 0.4)])], _replay([[], []]))
 
 
+def _published(**scores) -> dict:
+    """A round report whose counts are `clips, hits, detections, visible` by series."""
+    keys = ("clips", "hits", "detections", "visible")
+    return {
+        "sha256": SHA,
+        "layer2_version": LAYER2_METHOD_VERSION,
+        "trained": {
+            "sideline": {name: dict(zip(keys, v, strict=True)) for name, v in scores.items()}
+        },
+    }
+
+
+def test_report_differences_name_the_series_that_changed():
+    labels = [_label(i, _x(i)) for i in range(12)]
+    diagnosis = diagnose([_clip(labels)], _replay([[[_x(i), 0.5, 0.9]] for i in range(12)]))
+    same = _published(raw=(1, 12, 12, 12), tracked=(1, 12, 12, 12))
+    assert report_differences(diagnosis, same) == []
+    (raw,) = report_differences(diagnosis, _published(raw=(1, 11, 12, 12), tracked=(1, 12, 12, 12)))
+    assert raw.startswith("trained sideline raw")
+    older_solver = _published(raw=(1, 12, 12, 12), tracked=(1, 0, 0, 12)) | {"layer2_version": 1}
+    assert report_differences(diagnosis, older_solver) == []
+    assert report_differences(diagnosis, same | {"trained": {}}) == [
+        "trained sideline: not in the round report"
+    ]
+
+
 class _Command:
     """`ball-labels diagnose` with fakes for the databases, R2 and Modal."""
 
@@ -146,6 +198,8 @@ class _Command:
         store = FakeObjectStore()
         for sha in (SHA, OTHER_SHA):
             store.put(f"ball-training/{sha}/weights.pth", b"weights")
+            report = _published(raw=(1, 0, 12, 12), tracked=(1, 0, 12, 12)) | {"sha256": sha}
+            store.put(f"ball-training/{sha}/report.json", json.dumps(report).encode())
         monkeypatch.setattr(modal_training, "plan_round", lambda *_: self.plan)
         monkeypatch.setattr(modal_training, "upload_clips", lambda *_: None)
         monkeypatch.setattr(modal_training, "replay", self)
@@ -175,6 +229,16 @@ def test_command_prints_counts_and_keeps_frames_in_the_private_report(command, c
     assert command.item.id not in out
     report = json.loads((command.cache / SHA / "diagnosis.json").read_text())
     assert len(report["frames"]) == 12
+
+
+def test_command_checks_the_replay_against_the_round_report(command, capsys):
+    assert command() == 0
+    assert "Difference from the round report: none" in capsys.readouterr().out
+    path = command.cache / SHA / "report.json"
+    path.write_text(json.dumps(_published(raw=(1, 3, 12, 12), tracked=(1, 0, 12, 12))))
+    assert command() == 0
+    assert "trained sideline raw: clips, hits" in capsys.readouterr().out
+    assert len(json.loads((command.cache / SHA / "diagnosis.json").read_text())["differences"]) == 1
 
 
 def test_command_replays_the_test_clips_once(command):
@@ -219,3 +283,122 @@ def test_modal_failure_is_reported_and_caches_nothing(command, capsys):
     assert command() == 1
     assert "Cloud replay failed" in capsys.readouterr().err
     assert list(command.cache.rglob("replay-*.json")) == []
+
+
+def _round_report(sha: str, seed: int, **settings) -> dict:
+    score = {"raw": {"f1": 0.5}, "tracked": {"f1": 0.75}}
+    return {
+        "sha256": sha,
+        "test_tournament": "Example",
+        "radius_px": 4,
+        "clips": {"train": ["a_0"], "test": ["b_0"]},
+        "settings": {
+            "seed": seed,
+            "decoy_windows": 0,
+            "epoch_bce": [70.0, 44.0, 41.5],
+            "fit_seconds": float(seed),
+            "learning_rate": 1e-4,
+        }
+        | settings,
+        "trained": {"main": score},
+    }
+
+
+@pytest.fixture
+def compare(tmp_path, monkeypatch):
+    store = FakeObjectStore()
+    sent: list[list[str]] = []
+
+    class Remote:
+        @staticmethod
+        def remote(shas):
+            sent.append(shas)
+            stats = dict.fromkeys(
+                [f"bn_mean_shift_{p}" for p in ("p50", "p95")]
+                + [f"bn_var_ratio_{p}" for p in ("p5", "p50", "p95")],
+                1.0,
+            )
+            return [{"from": "baseline", "to": shas[0], "weight_change": 0.05} | stats]
+
+    monkeypatch.setattr(modal_training, "compare", Remote)
+    monkeypatch.setattr(modal_training.app, "run", lambda: nullcontext())
+    monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", lambda: store)
+    db = tmp_path / "training.duckdb"
+    db.touch()
+
+    def run(*reports: dict) -> tuple[int, list[list[str]]]:
+        for r in reports:
+            if "missing" in r:
+                continue
+            store.put(f"ball-training/{r['sha256']}/report.json", json.dumps(r).encode())
+        flags = [arg for r in reports for arg in ("--checkpoint", r["sha256"])]
+        return main(["ball-labels", "compare", "--db", str(db), *flags]), sent
+
+    return run
+
+
+def test_compare_prints_each_round_and_its_change(compare, capsys):
+    code, sent = compare(_round_report(SHA, 294), _round_report(OTHER_SHA, 295, decoy_windows=9))
+    assert code == 0
+    assert sent == [[SHA, OTHER_SHA]]
+    out = capsys.readouterr().out
+    assert "seed 294, 0 decoy windows: BCE 70.00 / 44.00 / 41.50" in out
+    assert "seed 295, 9 decoy windows" in out
+    assert "baseline to cccccccc: weights 5.00%" in out
+
+
+def test_compare_refuses_rounds_trained_differently(compare, capsys):
+    code, sent = compare(_round_report(SHA, 294), _round_report(OTHER_SHA, 295, learning_rate=1e-3))
+    assert code == 1
+    assert "differ in learning_rate" in capsys.readouterr().err
+    assert sent == []
+
+
+def test_compare_refuses_a_setting_only_a_later_round_has(compare, capsys):
+    code, sent = compare(_round_report(SHA, 294), _round_report(OTHER_SHA, 295, warmup_steps=100))
+    assert code == 1
+    assert "differ in warmup_steps" in capsys.readouterr().err
+    assert sent == []
+
+
+def test_compare_accepts_rounds_from_different_gpus(compare):
+    code, _ = compare(_round_report(SHA, 294, gpu="L4"), _round_report(OTHER_SHA, 295, gpu="A10"))
+    assert code == 0
+
+
+def test_compare_needs_each_rounds_report(compare, capsys):
+    code, sent = compare(_round_report(SHA, 294), {"sha256": OTHER_SHA, "missing": True})
+    assert code == 1
+    assert f"No round report for {OTHER_SHA}" in capsys.readouterr().err
+    assert sent == []
+
+
+def test_load_report_reads_r2_once(tmp_path, monkeypatch):
+    store = FakeObjectStore()
+    store.put(f"ball-training/{SHA}/report.json", json.dumps(_round_report(SHA, 294)).encode())
+    monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", lambda: store)
+    db = tmp_path / "training.duckdb"
+    first = modal_training.load_report(db, SHA)
+    monkeypatch.setattr(
+        modal_training.R2ObjectStore, "from_settings", lambda: pytest.fail("Read R2 again")
+    )
+    assert modal_training.load_report(db, SHA) == first
+
+
+def test_load_report_refuses_another_rounds_report(tmp_path):
+    db = tmp_path / "training.duckdb"
+    path = tmp_path / ".pb-tokei-cache" / "ball-rounds" / SHA / "report.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_round_report(OTHER_SHA, 294)))
+    with pytest.raises(ValueError, match="describes another checkpoint"):
+        modal_training.load_report(db, SHA)
+
+
+def test_load_report_explains_an_r2_failure(tmp_path, monkeypatch):
+    class Offline:
+        def get(self, key: str) -> bytes:
+            raise EndpointConnectionError(endpoint_url="https://r2.example")
+
+    monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", Offline)
+    with pytest.raises(RuntimeError, match="Could not read the round report"):
+        modal_training.load_report(tmp_path / "training.duckdb", SHA)
