@@ -6,7 +6,7 @@ import argparse
 import shlex
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -255,6 +255,18 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--dry-run", action="store_true", help="Show frame counts and GPU estimate.")
     mode.add_argument("--resume", action="store_true", help="Fetch the last submitted round.")
     training.set_defaults(handler=_ball_labels_round)
+    diagnosis = ball_labels_commands.add_parser(
+        "diagnose",
+        help=(
+            "Replay a round's checkpoint and the tennis one on the held-out clips (Modal, once), "
+            "then count errors by cause and compare solvers."
+        ),
+    )
+    _db_argument(diagnosis)
+    diagnosis.add_argument("--test-tournament", required=True, help="Exact tournament name.")
+    diagnosis.add_argument("--checkpoint", required=True, help="The round's full sha256.")
+    diagnosis.add_argument("--dry-run", action="store_true", help="Show the GPU estimate only.")
+    diagnosis.set_defaults(handler=_ball_labels_diagnose)
     recheck = ball_labels_commands.add_parser(
         "recheck",
         help=(
@@ -811,15 +823,31 @@ def _run_annotate(args: argparse.Namespace) -> int:
 
 
 def _ball_labels_round(args: argparse.Namespace) -> int:
-    import sqlite3
-
     from pb_tokei.cloud.modal_training import run
+
+    return _ball_training(
+        args,
+        lambda db: run(db, args.test_tournament, dry_run=args.dry_run, resume=args.resume),
+    )
+
+
+def _ball_labels_diagnose(args: argparse.Namespace) -> int:
+    from pb_tokei.cloud.modal_training import diagnose_round
+
+    return _ball_training(
+        args,
+        lambda db: diagnose_round(db, args.test_tournament, args.checkpoint, dry_run=args.dry_run),
+    )
+
+
+def _ball_training(args: argparse.Namespace, command: Callable[[Path], None]) -> int:
+    import sqlite3
 
     db_path = _resolve_cli_db(args.db)
     if db_path is None:
         return 1
     try:
-        run(db_path, args.test_tournament, dry_run=args.dry_run, resume=args.resume)
+        command(db_path)
     except (duckdb.Error, sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

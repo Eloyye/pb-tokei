@@ -41,18 +41,18 @@ def test_whole_video_holdout_and_gold_exclusion_even_for_shared_footage(tmp_path
         db.execute(
             "create table tournaments as select * from (values (1,'Brisbane'),(2,'B')) t(id,name)"
         )
-        db.execute("""create table matches (tournament_id integer, source_video_sha256 varchar,
-                    source_video_path varchar, gold_set boolean)""")
-        for tournament, key, gold in [
-            (1, "a", False),
-            (2, "a", False),
-            (2, "b", False),
-            (2, "c", True),
-            (2, "c", False),
-        ]:
+        db.execute("""create table matches (id integer, tournament_id integer,
+                    source_video_sha256 varchar, source_video_path varchar, gold_set boolean)""")
+        db.execute("""create table play_segments (match_id integer, start_frame integer,
+                    end_frame integer, camera_view varchar)""")
+        for number, (tournament, key, gold) in enumerate(
+            [(1, "a", False), (2, "a", False), (2, "b", False), (2, "c", True), (2, "c", False)]
+        ):
             db.execute(
-                "insert into matches values (?,?,?,?)", [tournament, key * 64, key + ".webm", gold]
+                "insert into matches values (?,?,?,?,?)",
+                [number, tournament, key * 64, key + ".webm", gold],
             )
+        db.execute("insert into play_segments values (0,5,30,'sideline'), (2,5,30,'main')")
     with BallLabelStore.open(default_ball_labels_path(db_path)) as store:
         for key in "abcd":
             store.add_clip(key * 64, LabelClip(10, 10))
@@ -63,6 +63,9 @@ def test_whole_video_holdout_and_gold_exclusion_even_for_shared_footage(tmp_path
         ("aaaaaaaaaaaa_10_10", Split.TEST),
         ("bbbbbbbbbbbb_10_10", Split.TRAIN),
     ]
+    # Both Label Clips are stored as Main View. The Play Segment decides.
+    views = [c.labelled.clip.camera_view for c in clips]
+    assert views == [CameraView.SIDELINE, CameraView.MAIN]
     with pytest.raises(ValueError, match="test tournament"):
         plan_round(db_path, "Bris")
     with BallLabelStore.open(default_ball_labels_path(db_path)) as store:
@@ -77,6 +80,12 @@ def test_guardrails_apply_before_upload():
         check_budget(12569, 3751, 0.01)
     with pytest.raises(ValueError):
         check_budget(500000, 3751, 1000)
+
+
+def test_budget_uses_the_jobs_own_timeout():
+    assert check_budget(0, 60000, 2.00) > 0
+    with pytest.raises(ValueError, match="timeout"):
+        check_budget(0, 60000, 2.00, modal_training.REPLAY_TIMEOUT_SECONDS)
 
 
 def test_hits_use_model_pixels_and_ignore_occlusions():

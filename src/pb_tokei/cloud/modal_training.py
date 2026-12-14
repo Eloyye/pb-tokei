@@ -4,25 +4,35 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import modal
 from botocore.exceptions import BotoCoreError, ClientError
 from modal.exception import Error as ModalError
 
+from pb_tokei.ball_labels import Split
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
+from pb_tokei.cloud.ball_diagnosis import REPLAY_SETTINGS, diagnose, print_diagnosis
 from pb_tokei.cloud.ball_round import (
     EPOCHS,
     HOST_MEMORY_MIB,
     TIMEOUT_SECONDS,
     TrainingClip,
+    check_budget,
+    plan_round,
     prepare_round,
+    upload_clips,
 )
+from pb_tokei.cloud.cost import load_cloud_guardrails
 from pb_tokei.cloud.modal_worker import GPU, WORKER_SECRET, image
+from pb_tokei.cloud.r2 import R2ObjectStore
 from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.state import atomic_write_text
 
 app = modal.App("pb-tokei-ball-training")
+
+REPLAY_TIMEOUT_SECONDS = 1200
 
 
 @app.function(
@@ -35,10 +45,9 @@ app = modal.App("pb-tokei-ball-training")
     secrets=[modal.Secret.from_name(WORKER_SECRET)],
 )
 def train(clips: list[TrainingClip], tournament: str) -> dict:
-    from pb_tokei.ball_labels import Split
     from pb_tokei.ball_tracking import LAYER2_METHOD_VERSION
     from pb_tokei.cloud.ball_scores import RADIUS_PX, evaluate
-    from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
+    from pb_tokei.cloud.r2 import R2Config
     from pb_tokei.cloud.wasb_training import run_round
 
     weights, baseline, trained, settings = run_round(clips, EPOCHS)
@@ -62,6 +71,80 @@ def train(clips: list[TrainingClip], tournament: str) -> dict:
     }
     store.put(f"{prefix}/report.json", json.dumps(report, allow_nan=False).encode())
     return report
+
+
+@app.function(
+    image=image,
+    gpu=GPU,
+    memory=HOST_MEMORY_MIB,
+    cpu=4,
+    timeout=REPLAY_TIMEOUT_SECONDS,
+    max_containers=1,
+    secrets=[modal.Secret.from_name(WORKER_SECRET)],
+)
+def replay(clips: list[TrainingClip], sha256: str) -> dict:
+    from pb_tokei.cloud.wasb_training import replay_checkpoints
+
+    return replay_checkpoints(clips, sha256)
+
+
+def load_replay(
+    db_path: Path, tournament: str, sha256: str, *, dry_run: bool
+) -> tuple[list[TrainingClip], dict | None]:
+    """The held-out clips and both checkpoints' cached peaks on them, replayed on Modal once.
+
+    Peaks don't depend on labels, so a label correction rescoring never needs the GPU again.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("--checkpoint must be a round's full sha256")
+    cache = rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
+    plan = {
+        video: test
+        for video, group in plan_round(db_path, tournament).items()
+        if (test := [c for c in group if c.split is Split.TEST])
+    }
+    clips = [c for group in plan.values() for c in group]
+    if not clips:
+        raise ValueError(f"No finished clips from {tournament!r}")
+    key = json.dumps([REPLAY_SETTINGS, sorted(c.key for c in clips)])
+    identity = hashlib.sha256(key.encode()).hexdigest()[:16]
+    path = cache / sha256 / f"replay-{identity}.json"
+    if path.is_file():
+        cached = json.loads(path.read_text())
+        if cached["sha256"]["trained"] != sha256:
+            raise ValueError(f"{path} holds another checkpoint's predictions: delete it")
+        print(f"Reusing predictions: {path}")
+        return clips, cached
+    frames = sum(c.labelled.clip.frame_count for c in clips)
+    estimate = check_budget(
+        0, frames, load_cloud_guardrails().max_batch_cost_usd, REPLAY_TIMEOUT_SECONDS
+    )
+    print(f"{len(clips)} clips, {frames} frames, estimated {GPU} cost ${estimate:.2f}", flush=True)
+    if dry_run:
+        return clips, None
+    try:
+        if not R2ObjectStore.from_settings().exists(f"ball-training/{sha256}/weights.pth"):
+            raise ValueError(f"No round checkpoint {sha256} in R2")
+        upload_clips(plan, cache)
+        with modal.enable_output(), app.run():
+            result = replay.remote(clips, sha256)
+    except (ModalError, BotoCoreError, ClientError) as exc:
+        raise RuntimeError(f"Cloud replay failed ({type(exc).__name__}): {exc}") from exc
+    atomic_write_text(path, json.dumps(result, allow_nan=False), prefix=".replay-")
+    print(f"Saved predictions: {path}")
+    return clips, result
+
+
+def diagnose_round(db_path: Path, tournament: str, sha256: str, *, dry_run: bool) -> None:
+    clips, predictions = load_replay(db_path, tournament, sha256, dry_run=dry_run)
+    if predictions is None:
+        return
+    report = diagnose(clips, predictions)
+    print_diagnosis(report)
+    cache = rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
+    path = cache / sha256 / "diagnosis.json"
+    atomic_write_text(path, json.dumps(report, indent=2) + "\n", prefix=".diagnosis-")
+    print(f"\nPrivate frame-level report: {path}")
 
 
 def run(db_path: Path, tournament: str, *, dry_run: bool, resume: bool) -> None:
