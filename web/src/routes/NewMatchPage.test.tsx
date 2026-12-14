@@ -1072,6 +1072,46 @@ describe("an MLP Franchise Match", () => {
     expect(vi.mocked(createFranchiseMatch).mock.calls[0]?.[0].players).not.toContain("p7");
   });
 
+  it("ignores drag, click, and clear interactions while submitting a Franchise Match", async () => {
+    let finish:
+      | ((value: { id: string; match_ids: [string, string, string, string] }) => void)
+      | undefined;
+    vi.mocked(createFranchiseMatch).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await fillFranchiseMatch();
+    fireEvent.click(lineup("A").getByRole("button", { name: "+ Backup woman" }));
+    pickIn(lineup("A"), "Backup woman", "Jo Ruiz");
+
+    submitFranchiseMatch();
+    await screen.findByRole("button", { name: "Creating Franchise Match…" });
+    await waitFor(() => expect(finish).toBeDefined());
+
+    const joChip = pool("A").getByRole<HTMLButtonElement>("button", { name: /Jo Ruiz/ });
+    const g3Woman = seatButton(3, "A", "Woman");
+    const g4Woman = seatButton(4, "A", "Woman");
+    const status = screen.getByRole("status");
+
+    fireEvent.click(joChip);
+    fireEvent.click(g3Woman);
+    expect(g3Woman.getAttribute("aria-label")).toBe("Game 3 Team A Woman: Anna Bright");
+
+    dragAndDrop(joChip, g3Woman);
+    dragAndDrop(g4Woman, g3Woman);
+    expect(g3Woman.getAttribute("aria-label")).toBe("Game 3 Team A Woman: Anna Bright");
+    expect(g4Woman.getAttribute("aria-label")).toBe("Game 4 Team A Woman: Cara Lee");
+
+    fireEvent.click(game(3).getByRole("button", { name: "Clear Game 3 Team A Woman" }));
+    expect(g3Woman.getAttribute("aria-label")).toBe("Game 3 Team A Woman: Anna Bright");
+    expect(status.textContent?.trim()).toBe("");
+
+    finish?.({ id: "created-franchise-match", match_ids: ["g1", "g2", "g3", "g4"] });
+    await screen.findByRole("heading", { name: "Match Workspace" });
+  });
+
   it.each([
     {
       error: "Pick an existing Player or choose + Create for each Player.",

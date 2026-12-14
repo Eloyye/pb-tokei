@@ -133,12 +133,35 @@ export function entryNeedsValidation(entry: RosterEntry): boolean {
   );
 }
 
-export function isMixedSwap(token: BoardToken, target: SeatAddress): boolean {
+export function assignedReadyEntry(
+  draft: FranchiseMatchDraft,
+  position: FranchisePosition,
+  side: Side,
+  seat: Seat,
+): RosterEntry | undefined {
+  const entryId = draft.games[position][side][seat];
+  if (!entryId) return undefined;
+  const entry = draft.rosters[side].find((item) => item.id === entryId);
+  return entry && isEntryReady(entry) ? entry : undefined;
+}
+
+function unassignedGameError(position: FranchisePosition): string {
+  return `Assign every Player in Game ${position}.`;
+}
+
+function isMixedSwapPositions(source: FranchisePosition, target: FranchisePosition): boolean {
   return (
-    token.kind === "seat" &&
-    ((token.position === 3 && target.position === 4) ||
-      (token.position === 4 && target.position === 3))
+    source !== target &&
+    POSITION_DISCIPLINES[source] === "mixed_doubles" &&
+    POSITION_DISCIPLINES[target] === "mixed_doubles"
   );
+}
+
+export function isMixedSwap(
+  token: BoardToken,
+  target: SeatAddress,
+): token is Extract<BoardToken, { kind: "seat" }> {
+  return token.kind === "seat" && isMixedSwapPositions(token.position, target.position);
 }
 
 export function canDropTokenOnSeat(
@@ -161,7 +184,7 @@ export function canDropTokenOnSeat(
   if (token.kind === "seat") {
     if (draft.games[token.position][token.side][token.seat] !== token.entryId) return false;
     if (token.position === target.position) return false;
-    if (isMixedSwap(token, target)) {
+    if (isMixedSwapPositions(token.position, target.position)) {
       return targetSeats[target.seat] !== token.entryId;
     }
     return !targetSeats.includes(token.entryId);
@@ -188,7 +211,7 @@ export function applyTokenToSeat(
   target: SeatAddress,
 ): FranchiseMatchDraft {
   if (!canDropTokenOnSeat(token, target, draft)) return draft;
-  if (isMixedSwap(token, target) && token.kind === "seat") {
+  if (isMixedSwap(token, target)) {
     const displaced = draft.games[target.position][target.side][target.seat];
     const withTarget = setSeat(draft.games, target, token.entryId);
     const withSource = setSeat(
@@ -362,10 +385,8 @@ export function validateFranchiseDraft(
   for (const position of franchisePositions(draft.includeFourth)) {
     for (const side of SIDES) {
       for (const seat of SEATS) {
-        const entryId = draft.games[position][side][seat];
-        const entry = entryId ? draft.rosters[side].find((item) => item.id === entryId) : undefined;
-        if (!entry || !isEntryReady(entry)) {
-          return `Assign every Player in Game ${position}.`;
+        if (!assignedReadyEntry(draft, position, side, seat)) {
+          return unassignedGameError(position);
         }
       }
     }
@@ -383,11 +404,6 @@ export function franchiseMatchPlayers(
   draft: FranchiseMatchDraft,
   roster: readonly RosterPlayerOption[],
 ): { value: FranchiseMatchPlayers } | { error: string } {
-  const rosterBySide: Record<Side, Map<RosterEntryId, RosterEntry>> = {
-    a: new Map(draft.rosters.a.map((entry) => [entry.id, entry])),
-    b: new Map(draft.rosters.b.map((entry) => [entry.id, entry])),
-  };
-
   const lineupSides = new Map<string, Side>();
   for (const side of SIDES) {
     for (const entry of draft.rosters[side]) {
@@ -411,13 +427,10 @@ export function franchiseMatchPlayers(
     const indices: number[] = [];
     for (const side of SIDES) {
       for (const seat of SEATS) {
-        const entryId = draft.games[position][side][seat];
-        const entry = entryId ? rosterBySide[side].get(entryId) : undefined;
-        if (!entry) return { error: `Assign every Player in Game ${position}.` };
-
+        const entry = assignedReadyEntry(draft, position, side, seat);
         const gender = seatGender(position, seat);
-        const choice = slotToPayload(entry.slot, roster, gender);
-        if (choice === null) return { error: `Assign every Player in Game ${position}.` };
+        const choice = entry ? slotToPayload(entry.slot, roster, gender) : null;
+        if (!entry || choice === null) return { error: unassignedGameError(position) };
 
         const name = choiceName(choice, roster);
         const known =

@@ -10,6 +10,7 @@ update or delete a child row and delete a now-orphaned parent row in the same tr
 """
 
 import hashlib
+import logging
 import threading
 from collections.abc import Callable
 from enum import StrEnum
@@ -539,9 +540,19 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_mlp_gender_positions(db)
 
 
+_logger = logging.getLogger(__name__)
+
+_REV1_MENS_POSITION = 1
+_REV1_WOMENS_POSITION = 2
+
+
 def _migrate_mlp_gender_positions(db: duckdb.DuckDBPyConnection) -> None:
+    """Revision 2 swap of MLP gender-doubles Positions: revision 1 stored Men's at 1 and Women's at
+    2, while MLP 2025/2026 plays Women's at 1 and Men's at 2. Moves only Matches whose four Players
+    disagree with their Position (idempotent) and clears to NULL first so DuckDB's per-row UNIQUE
+    check on `(franchise_match_id, franchise_position)` allows swapping 1 and 2 in place."""
     candidates = db.execute(
-        """
+        f"""
         SELECT m.id, m.franchise_match_id, m.franchise_position
         FROM matches m
         JOIN teams ta ON ta.id = m.team_a_id
@@ -550,17 +561,17 @@ def _migrate_mlp_gender_positions(db: duckdb.DuckDBPyConnection) -> None:
         JOIN players pa2 ON pa2.id = ta.player_high_id
         JOIN players pb1 ON pb1.id = tb.player_low_id
         JOIN players pb2 ON pb2.id = tb.player_high_id
-        WHERE m.franchise_position IN (1, 2)
+        WHERE m.franchise_position IN ({_REV1_MENS_POSITION}, {_REV1_WOMENS_POSITION})
           AND (
               (
-                  m.franchise_position = 1
+                  m.franchise_position = {_REV1_MENS_POSITION}
                   AND pa1.gender = 'male'
                   AND pa2.gender = 'male'
                   AND pb1.gender = 'male'
                   AND pb2.gender = 'male'
               )
               OR (
-                  m.franchise_position = 2
+                  m.franchise_position = {_REV1_WOMENS_POSITION}
                   AND pa1.gender = 'female'
                   AND pa2.gender = 'female'
                   AND pb1.gender = 'female'
@@ -571,16 +582,32 @@ def _migrate_mlp_gender_positions(db: duckdb.DuckDBPyConnection) -> None:
     ).fetchall()
     if not candidates:
         return
-    moves = [(match_id, fm_id, 2 if pos == 1 else 1) for match_id, fm_id, pos in candidates]
+    moves = [
+        (
+            match_id,
+            fm_id,
+            _REV1_WOMENS_POSITION if pos == _REV1_MENS_POSITION else _REV1_MENS_POSITION,
+        )
+        for match_id, fm_id, pos in candidates
+    ]
     moving_ids = {match_id for match_id, _, _ in moves}
     all_pos = db.execute(
-        "SELECT id, franchise_match_id, franchise_position FROM matches "
-        "WHERE franchise_position IN (1, 2)"
+        f"SELECT id, franchise_match_id, franchise_position FROM matches "
+        f"WHERE franchise_position IN ({_REV1_MENS_POSITION}, {_REV1_WOMENS_POSITION})"
     ).fetchall()
     occupied = {(fm_id, pos) for match_id, fm_id, pos in all_pos if match_id not in moving_ids}
-    safe_moves = [
-        (match_id, target) for match_id, fm_id, target in moves if (fm_id, target) not in occupied
-    ]
+    safe_moves: list[tuple[object, int]] = []
+    for match_id, fm_id, target in moves:
+        if (fm_id, target) in occupied:
+            _logger.warning(
+                "Skipped MLP position migration for Match %s: Position %s in Franchise Match %s"
+                " is already occupied",
+                match_id,
+                target,
+                fm_id,
+            )
+            continue
+        safe_moves.append((match_id, target))
     if not safe_moves:
         return
     db.execute("BEGIN TRANSACTION")

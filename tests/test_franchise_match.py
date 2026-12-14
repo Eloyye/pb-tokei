@@ -547,7 +547,7 @@ def test_revision_2_migration_leaves_new_order_franchise_matches_unchanged(
 
 
 def test_revision_2_migration_skips_move_when_target_position_is_occupied(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     path = tmp_path / "rev1_occupied.duckdb"
     men_a = (("Ben Johns", "right", "male"), ("Dan Kim", "right", "male"))
@@ -594,10 +594,14 @@ def test_revision_2_migration_skips_move_when_target_position_is_occupied(
     _set_positions(path, [(blocked_mens, 1), (occupying_mixed, 2), (free_mens, 1)])
     _stamp_revision_1(path)
 
-    with RallyLog.open(path) as log:
+    with caplog.at_level("WARNING", logger="pb_tokei.rally_log.schema"), RallyLog.open(path) as log:
         assert log.load_match(blocked_mens).franchise_position is FranchisePosition.FIRST
         assert log.load_match(occupying_mixed).franchise_position is FranchisePosition.SECOND
         assert log.load_match(free_mens).franchise_position is FranchisePosition.SECOND
+    assert any(
+        f"Match {blocked_mens}" in record.message and "already occupied" in record.message
+        for record in caplog.records
+    )
 
 
 # --- The Game 4 sweep warning -------------------------------------------------------------

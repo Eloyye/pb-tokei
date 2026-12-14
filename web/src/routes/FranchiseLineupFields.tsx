@@ -10,6 +10,7 @@ import {
 import {
   addBackupEntry,
   applyTokenToSeat,
+  assignedReadyEntry,
   type BoardToken,
   canDropTokenOnSeat,
   clearGameSeat,
@@ -121,15 +122,11 @@ function resolveSelection(
     return entry && isEntryReady(entry) ? selected : null;
   }
   if (!draft.includeFourth && selected.position === 4) return null;
-  const entryId = draft.games[selected.position][selected.side][selected.seat];
-  const entry = entryId
-    ? draft.rosters[selected.side].find((item) => item.id === entryId)
-    : undefined;
-  const filled = entry !== undefined && isEntryReady(entry);
+  const entry = assignedReadyEntry(draft, selected.position, selected.side, selected.seat);
   if (selected.kind === "seat") {
-    return filled && entry.id === selected.entryId ? selected : null;
+    return entry && entry.id === selected.entryId ? selected : null;
   }
-  return filled ? null : selected;
+  return entry ? null : selected;
 }
 
 function genderWord(gender: Gender): string {
@@ -205,7 +202,7 @@ export function FranchiseLineupFields({
     const entry = draft.rosters[token.side].find((item) => item.id === token.entryId);
     const name = entry ? entryDisplayName(entry, players) : "Player";
     const role = seatRoleLabel(target.position, target.seat);
-    if (isMixedSwap(token, target) && token.kind === "seat") {
+    if (isMixedSwap(token, target)) {
       return `Swapped ${TEAM_LABELS[target.side]} ${role} between Game ${token.position} and Game ${target.position}.`;
     }
     return `Placed ${name} in Game ${target.position} ${TEAM_LABELS[target.side]} ${role}.`;
@@ -640,12 +637,9 @@ export function FranchiseLineupFields({
                             const target: SeatAddress = { position, side, seat };
                             const gender = seatGender(position, seat);
                             const roleText = seatRoleLabel(position, seat);
-                            const entryId = draft.games[position][side][seat];
-                            const entry = entryId
-                              ? draft.rosters[side].find((item) => item.id === entryId)
-                              : undefined;
-                            const filled = entry !== undefined && isEntryReady(entry);
-                            const seatToken: Extract<BoardToken, { kind: "seat" }> | null = filled
+                            const entry = assignedReadyEntry(draft, position, side, seat);
+                            const filled = entry !== undefined;
+                            const seatToken: Extract<BoardToken, { kind: "seat" }> | null = entry
                               ? { kind: "seat", position, side, seat, entryId: entry.id }
                               : null;
                             const isSelf =
