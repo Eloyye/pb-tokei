@@ -143,8 +143,8 @@ def convert_footage(
     """Converts `source_path` to a constant 60 fps MP4 beside the original.
 
     Writes to a temporary file in the same directory and atomically renames it into place
-    only after ffmpeg succeeds. Skips conversion if a non-empty converted file already
-    exists and is at least as recent as `source_path`, unless `force=True`.
+    only after ffmpeg succeeds without dropping a frame. Skips conversion if a non-empty
+    converted file already exists and is at least as recent as `source_path`, unless `force=True`.
     Set `PB_TOKEI_FORCE_LIBX264=1` to skip the hardware attempt.
     """
     try:
@@ -207,9 +207,11 @@ def convert_footage(
             if cancel is not None and cancel.is_set():
                 raise CommandCancelledError("Command cancelled")
             try:
-                output_ready = (
+                written = (
                     result.returncode == 0 and temp_path.is_file() and temp_path.stat().st_size > 0
                 )
+                dropped = _dropped_frames(temp_path, probe_runner, cancel) if written else 0
+                output_ready = written and dropped == 0
                 if output_ready:
                     temp_path.replace(output_path)
             except OSError as exc:
@@ -219,7 +221,11 @@ def convert_footage(
             if output_ready:
                 parser.finish()
                 break
-            if result.returncode == 0:
+            if dropped:
+                error = FootageConversionError(
+                    f"{encoder} dropped {dropped} frames of {source_path}"
+                )
+            elif result.returncode == 0:
                 error = FootageConversionError(
                     f"ffmpeg produced an empty output file for {source_path}"
                 )
@@ -469,6 +475,34 @@ def _probe_media(
         stderr_tail = stderr_raw[-_STDERR_TAIL_CHARS:] if stderr_raw else None
         raise FootageConversionError(f"ffprobe failed: {detail}", stderr_tail=stderr_tail)
     return _parse_probe_output(result.stdout)
+
+
+def _dropped_frames(converted: Path, runner: StreamRunner, cancel: threading.Event | None) -> int:
+    """How many 60 fps frames `converted`'s duration has room for but the file doesn't hold.
+
+    VideoToolbox sometimes drops frames while ffmpeg still exits with 0, which leaves a timestamp
+    gap. A duration or frame count ffprobe can't read counts as none dropped.
+    """
+    args = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=nb_frames,duration",
+        "-of",
+        "json",
+        str(converted),
+    ]
+    result = runner(args, cancel=cancel)
+    if cancel is not None and cancel.is_set():
+        raise CommandCancelledError("Command cancelled")
+    try:
+        stream = json.loads(result.stdout)["streams"][0]
+        return max(0, round(float(stream["duration"]) * TARGET_FPS) - int(stream["nb_frames"]))
+    except ValueError, KeyError, IndexError, TypeError:
+        return 0
 
 
 def _parse_probe_output(stdout: str) -> _MediaProbe:

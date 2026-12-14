@@ -6,9 +6,9 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 
-import cv2
 import numpy as np
 
+from pb_tokei.frame_reader import FrameReader
 from pb_tokei.player_vision import PlayerTrackingError, raise_if_cancelled
 from pb_tokei.vision_tasks.request import VisionTaskRequest
 
@@ -28,29 +28,24 @@ def read_frames(
     raise_if_cancelled(cancel)
     if not video_path.is_file():
         raise PlayerTrackingError(f"Source video not found: {video_path}")
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        cap.release()
-        raise PlayerTrackingError(f"Could not open video for a Vision Task: {video_path}")
-
     expected = request.end_frame - request.start_frame + 1
     decoded = 0
-    try:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, request.start_frame - request.frame_offset)
+    with FrameReader(video_path) as reader:
+        if not reader.is_open:
+            raise PlayerTrackingError(f"Could not open video for a Vision Task: {video_path}")
+        reader.seek(request.start_frame - request.frame_offset)
         for frame_num in range(request.start_frame, request.end_frame + 1):
             raise_if_cancelled(cancel)
+            if not reader.grab():
+                break
             if wanted is None or frame_num in wanted:
-                ok, frame_bgr = cap.read()
-                if not ok or frame_bgr is None:
+                frame_bgr = reader.retrieve()
+                if frame_bgr is None:
                     break
                 decoded += 1
                 yield frame_num, frame_bgr
-            elif cap.grab():
-                decoded += 1
             else:
-                break
-    finally:
-        cap.release()
+                decoded += 1
 
     if decoded != expected:
         raise PlayerTrackingError(
