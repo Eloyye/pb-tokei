@@ -223,6 +223,7 @@ from pb_tokei.rulebooks import RULEBOOKS, FailedChallengePolicy, TechnicalFoulEf
 from pb_tokei.state import (
     read_cookies_from_browser,
     read_recent_rally_logs,
+    remove_recent_rally_log,
     write_cookies_from_browser,
     write_last_rally_log,
 )
@@ -1159,6 +1160,14 @@ class _RallyLogs:
                 old.close()
             self._current = new
 
+    def close_current(self) -> None:
+        """Stops serving the open Rally Log and cancels its background jobs."""
+        with self._lock:
+            old = self._current
+            if old is not None:
+                old.close()
+                self._current = None
+
     def close(self) -> None:
         with self._lock:
             old = self._current
@@ -1452,6 +1461,50 @@ def create_app(
                 _check_is_rally_log(target)
         rally_logs.switch(target)
         write_last_rally_log(target)
+        return rally_log_out()
+
+    @app.delete("/api/rally-log", operation_id="removeRallyLog")
+    def remove_rally_log(
+        path: Annotated[str, Query(min_length=1)],
+        delete_file: bool = False,
+    ) -> RallyLogOut:
+        """Removes a Rally Log from the recent list, or with `delete_file` permanently deletes
+        its `.duckdb` file (and DuckDB WAL sidecar) from disk and removes it from recent.
+        """
+        raw = Path(path).expanduser()
+        if not raw.is_absolute():
+            raise HTTPException(status_code=422, detail=f"Rally Log path must be absolute: {path}")
+        target = existing_database_path(raw)
+        current = rally_logs.current
+        is_open = current is not None and target == current.db_file
+        if not delete_file:
+            if is_open:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Can't remove the open Rally Log from recent; "
+                        "switch to another one or delete it."
+                    ),
+                )
+            remove_recent_rally_log(target)
+            return rally_log_out()
+
+        if not is_open and target not in read_recent_rally_logs():
+            raise HTTPException(status_code=404, detail=f"Rally Log not in recent list: {target}")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail=f"Rally Log not found: {target}")
+        if not is_open:
+            _check_is_rally_log(target)
+        else:
+            rally_logs.close_current()
+        try:
+            target.unlink()
+            target.with_name(target.name + ".wal").unlink(missing_ok=True)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"Couldn't delete {target}: {exc}"
+            ) from None
+        remove_recent_rally_log(target)
         return rally_log_out()
 
     # --- Players and Teams ---------------------------------------------------------------
