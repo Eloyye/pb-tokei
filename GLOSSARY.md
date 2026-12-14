@@ -334,6 +334,9 @@ The fixed group of Gold-Annotated Matches used only to measure the system, never
 A run of consecutive Main View or Sideline View frames on which the operator labels the ball as visible, occluded or absent, to train and test the ball model. It counts once every frame in it is labelled.
 _Avoid_: clip on its own (a Play Segment is not a clip)
 
+**Training Round**:
+One cloud job that fine-tunes the ball detector on finished Label Clips, scores it against the starting checkpoint on held-out footage and saves the weights and report privately.
+
 **Keyframe**:
 A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark.
 
