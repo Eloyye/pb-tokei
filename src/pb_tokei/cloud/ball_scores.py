@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Sequence
 from typing import NamedTuple
 
@@ -68,7 +69,13 @@ def summary(counts: list[Counts]) -> dict:
     }
 
 
-def evaluate(clips: list[TrainingClip], predictions: dict[str, list[BallPoint | None]]) -> dict:
+def evaluate(
+    clips: list[TrainingClip],
+    predictions: dict[str, list[BallPoint | None]],
+    clusters: dict[str, list[ImagePoint]] | None = None,
+) -> dict:
+    frames: Counter[str] = Counter()
+    on_cluster: Counter[tuple[str, str]] = Counter()
     raw: dict[str, list[Counts]] = {}
     tracked: dict[str, list[Counts]] = {}
     for item in clips:
@@ -86,4 +93,21 @@ def evaluate(clips: list[TrainingClip], predictions: dict[str, list[BallPoint | 
         for group in (clip.camera_view.value, "all"):
             raw.setdefault(group, []).append(detected)
             tracked.setdefault(group, []).append(linked)
-    return {key: {"raw": summary(raw[key]), "tracked": summary(tracked[key])} for key in raw}
+            frames[group] += clip.frame_count
+        if clusters is not None:
+            for name, series in (("raw", points), ("tracked", solved.points)):
+                count = sum(
+                    p is not None and any(distance_px(p, c) <= RADIUS_PX for c in clusters[item.id])
+                    for p in series
+                )
+                on_cluster[clip.camera_view.value, name] += count
+                on_cluster["all", name] += count
+    result = {key: {"raw": summary(raw[key]), "tracked": summary(tracked[key])} for key in raw}
+    if clusters is not None:
+        for view, scores in result.items():
+            for name, score in scores.items():
+                count = on_cluster[view, name]
+                score.update(
+                    frames=frames[view], on_cluster=count, cluster_rate=count / frames[view]
+                )
+    return result

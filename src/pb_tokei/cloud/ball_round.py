@@ -42,6 +42,14 @@ WINDOW_BYTES = FRAMES_PER_WINDOW * 3 * INPUT_HEIGHT * INPUT_WIDTH * 4
 
 
 @dataclass(frozen=True)
+class RoundOptions:
+    exclude: str | None = None
+    seed: int = 294
+    decoys: bool = False
+    stress: bool = False
+
+
+@dataclass(frozen=True)
 class TrainingClip:
     id: str
     key: str
@@ -50,7 +58,9 @@ class TrainingClip:
     split: Split
 
 
-def plan_round(db_path: Path, tournament: str) -> dict[Path, list[TrainingClip]]:
+def plan_round(
+    db_path: Path, tournament: str, exclude: str | None = None
+) -> dict[Path, list[TrainingClip]]:
     with duckdb.connect(db_path, read_only=True) as db:
         rows = db.execute("""
             SELECT DISTINCT t.name, source_video_sha256, source_video_path, gold_set
@@ -66,7 +76,15 @@ def plan_round(db_path: Path, tournament: str) -> dict[Path, list[TrainingClip]]
     test = {sha for name, sha, _, _ in rows if name == tournament}
     if not test or test & gold:
         raise ValueError(f"No eligible test tournament named {tournament!r} outside the Gold Set")
-    footage = {sha: path for _, sha, path, _ in rows if sha not in gold}
+    skipped = gold
+    if exclude is not None:
+        excluded = {sha for name, sha, _, _ in rows if name == exclude}
+        if not excluded:
+            raise ValueError(f"No videos to exclude for tournament {exclude!r}")
+        if test & excluded:
+            raise ValueError("The test and excluded tournaments share footage")
+        skipped = gold | excluded
+    footage = {sha: path for _, sha, path, _ in rows if sha not in skipped}
     segments: dict[str, list[tuple[int, int, CameraView]]] = {}
     for sha, start, end, view in views:
         segments.setdefault(sha, []).append((start, end, CameraView(view)))
@@ -131,9 +149,15 @@ def check_budget(train: int, test: int, limit: float, timeout: int = TIMEOUT_SEC
 
 
 def prepare_round(
-    db_path: Path, tournament: str, cache: Path, *, dry_run: bool
+    db_path: Path,
+    tournament: str,
+    cache: Path,
+    *,
+    dry_run: bool,
+    exclude: str | None = None,
+    stress: bool = False,
 ) -> list[TrainingClip]:
-    plan = plan_round(db_path, tournament)
+    plan = plan_round(db_path, tournament, exclude)
     clips = [c for group in plan.values() for c in group]
     totals: dict[Split, int] = {}
     for split in (Split.TRAIN, Split.TEST):
@@ -150,8 +174,9 @@ def prepare_round(
             raise ValueError(f"{split.value} windows exceed the Modal worker's memory budget")
         totals[split] = views.total()
         print(f"{split.value}: {len(group)} clips, {totals[split]} frames {dict(views)}")
+    test_frames = totals[Split.TEST] * (2 if stress else 1)
     estimate = check_budget(
-        totals[Split.TRAIN], totals[Split.TEST], load_cloud_guardrails().max_batch_cost_usd
+        totals[Split.TRAIN], test_frames, load_cloud_guardrails().max_batch_cost_usd
     )
     print(f"Estimated {DEFAULT_GPU} GPU cost: ${estimate:.2f}", flush=True)
     if not dry_run:
