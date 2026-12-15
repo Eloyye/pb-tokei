@@ -169,7 +169,7 @@ Add `--blank-scoreboards boxes.json` to paint over each video's scoreboard with 
 {"<video sha256>": {"left": 0.03, "top": 0.05, "right": 0.28, "bottom": 0.16}}
 ```
 
-Every video in the round needs a box. The command refuses a box that comes within four model pixels of a labelled ball. It can't see whether the box covers the whole scoreboard, so check that in every Label Clip. The report records the boxes under `options`. Without the flag, the round uses the frames as filmed.
+Every video in the round needs a box. The command refuses a box that comes within four model pixels of a labelled ball. It can't see whether the box covers the whole scoreboard, so check that in every Label Clip. The report records the boxes under `options`. Without the flag, the round uses the frames as filmed. [Blanking the scoreboard](ball-scoreboard-blanking.md) gives the APP Arizona results.
 
 The estimate uses the L4 inference time above. It allows three forward passes per training frame per epoch for forward and backward work and two per test frame for both checkpoints. With `--score-decoys`, it allows four passes per test frame. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over 90 minutes, and rounds that need over 48 GiB of preprocessed images at once. With `--score-decoys`, this includes training windows and both copies of the held-out windows. The worker checks cluster placement before fitting. Modal enforces the 90-minute timeout.
 

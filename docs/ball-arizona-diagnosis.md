@@ -80,6 +80,8 @@ Weight change is the relative distance from the tennis checkpoint. The mean shif
 
 ## Next experiment: blank the scoreboard
 
+**Result, 14 December 2026.** [Blanking the scoreboard](ball-scoreboard-blanking.md) passed all three checks below. The seeds now differ by under one point on Main and 0.02 points on Sideline.
+
 **Vary one thing.** Paint the scoreboard box with the mean input colour, in training and in scoring. A person draws one box per video before any run and does not look at predictions. The box also hides the white dots, so the model sees no scoreboard in either split.
 
 **Hold the rest fixed.** Use the same 145 training and 49 Arizona clips, seeds 294, 295 and 296, the tennis checkpoint, three epochs, AdamW at 1e-4, batches of eight windows and the 0.5 threshold. Add no decoys. The three existing controls are the comparison, so this takes three new runs. The command estimates $0.29 for each one.
