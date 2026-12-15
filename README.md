@@ -170,7 +170,7 @@ Close the annotation app. Preview the added frames by video and view. Matches th
 uv run python scripts/import_ball_keyframes.py clips.json --db databases/ball_training.duckdb
 ```
 
-Repeat with `--apply` to save. The importer adds a matching Play Segment if needed, skips identical clips and refuses conflicts, Gold Set videos and the test video. An interrupted import can leave new Play Segments. Repeat the same command to reuse them. To edit an imported clip in the app, run **Track ball** for its segment first.
+Repeat with `--apply` to save. The importer adds a matching Play Segment if needed, skips identical clips and refuses conflicts, Gold Set videos and the test video. An interrupted import can leave new Play Segments. Repeat the same command to reuse them. Imported clips can be edited in the app without tracking the ball; run **Track ball** for a segment only to see its proposals.
 
 ### Annotation app
 

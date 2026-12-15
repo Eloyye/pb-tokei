@@ -1298,6 +1298,12 @@ export interface components {
      *     Keyframe that isn't absent may carry a `mark`; a filled-in label has a point.
      */
     BallLabelIn: {
+      /**
+       * Consulted
+       * @description Whether the operator labelled against the ball model's proposals. False records no proposal or model even where the ball is tracked, so a label made blind never counts as `confirmed`. Ignored on the test video.
+       * @default true
+       */
+      consulted: boolean;
       /** @default keyframe */
       kind: components["schemas"]["LabelKind"];
       mark?: components["schemas"]["BallMark"] | null;
@@ -1314,7 +1320,7 @@ export interface components {
       proposal: components["schemas"]["BallProposalOut"] | null;
       /**
        * Proposal Model
-       * @description The ball model the label was made against; null on the test video.
+       * @description The ball model the label was made against; null on the test video and where the ball wasn't tracked when it was labelled.
        */
       proposal_model: string | null;
       /** @description A Keyframe is `confirmed` if it is the proposal unchanged, else `changed`; `interpolated` labels are filled in between Keyframes, and `bulk_accepted` labels take the proposal unchanged after a watch pass. */

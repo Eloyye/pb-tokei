@@ -1,9 +1,12 @@
 """Ball labelling for `pb-tokei annotate`: Label Clips and frame labels on Main View and
-Sideline View Play Segments, pre-filled with the cached `ball` Vision Task's points as proposals.
+Sideline View Play Segments, pre-filled with the cached `ball` Vision Task's points as proposals
+where the ball is tracked.
 
 Requests are parsed and checked here; `pb_tokei.ball_labels` stores what passes. A Match in the
-Gold Set is never labelled: it measures the system and must not train it. The test video shows no
-proposals and needs no ball tracking, so the test set stays neutral between ball models.
+Gold Set is never labelled: it measures the system and must not train it. Ball tracking is never
+required: a label made where no ball points are cached records no proposal and no model, like
+every label on the test video, which shows no proposals so the test set stays neutral between
+ball models.
 """
 
 from __future__ import annotations
@@ -92,6 +95,12 @@ class BallLabelIn(BaseModel):
     point: LabelPointIO | None = None
     kind: LabelKind = LabelKind.KEYFRAME
     mark: BallMark | None = None
+    consulted: bool = Field(
+        default=True,
+        description="Whether the operator labelled against the ball model's proposals. False "
+        "records no proposal or model even where the ball is tracked, so a label made blind never "
+        "counts as `confirmed`. Ignored on the test video.",
+    )
 
 
 class FrameLabelIn(BaseModel):
@@ -112,7 +121,8 @@ class BallLabelOut(BaseModel):
     )
     proposal: BallProposalOut | None = Field(description="The proposal when it was labelled.")
     proposal_model: str | None = Field(
-        description="The ball model the label was made against; null on the test video."
+        description="The ball model the label was made against; null on the test video and "
+        "where the ball wasn't tracked when it was labelled."
     )
     mark: BallMark | None
 
@@ -393,8 +403,6 @@ class BallLabelService:
         segment = self._segment(target, body.start_frame, body.end_frame)
         clip = LabelClip(body.start_frame, body.end_frame, segment.camera_view)
         with BallLabelStore.open(self._path) as store:
-            if not store.is_test_video(target.video_sha256):
-                self._tracked_proposals(target.video_sha256, segment)
             try:
                 write(store, target.video_sha256, clip)
             except ClipOverlapError as exc:
@@ -410,7 +418,10 @@ class BallLabelService:
 
     def put_frames(self, target: BallLabelTarget, body: Sequence[FrameLabelIn]) -> None:
         """Sets and clears frame labels in one write, recording each new label's proposal and
-        model. On the test video labels record neither, and every Keyframe is `changed`."""
+        model. A label made without consulting the model (`consulted` false), and every label on
+        the test video, records neither, so its Keyframes are `changed`. A consulted label where
+        the ball's points aren't cached is refused (409): the operator saw proposals the server
+        can no longer record."""
         frames = [item.frame for item in body]
         if len(set(frames)) != len(frames):
             raise HTTPException(status_code=422, detail="A frame is listed more than once")
@@ -418,33 +429,46 @@ class BallLabelService:
             raise HTTPException(
                 status_code=422, detail=f"Send at most {MAX_LABEL_CLIP_FRAMES} frames at once"
             )
-        cached: dict[PlaySegment, _Tracked] = {}
+        cached: dict[PlaySegment, _Tracked | None] = {}
 
-        def tracked_at(frame: int) -> tuple[Proposal | None, _Tracked, int]:
+        def tracked_at(frame: int) -> tuple[PlaySegment, _Tracked | None]:
+            """The frame's Play Segment and its proposals, None where the ball isn't tracked."""
             segment = target.segment_of(frame, frame)
             if segment is None:
                 raise HTTPException(
                     status_code=409,
                     detail=f"Frame {frame} is no longer in a Main View or Sideline View Play "
-                    "Segment, so it has no proposal to label against",
+                    "Segment, so it can't be labelled",
                 )
             if segment not in cached:
-                cached[segment] = self._tracked_proposals(target.video_sha256, segment)
-            tracked, index = cached[segment], frame - segment.start_frame
-            return tracked.proposals[index], tracked, index
+                cached[segment] = self._proposals(target.video_sha256, segment)
+            return segment, cached[segment]
 
         with BallLabelStore.open(self._path) as store:
-            consulted = not store.is_test_video(target.video_sha256)
-            model = self._cache.models[BALL] if consulted else None
+            hidden = store.is_test_video(target.video_sha256)
 
             def label_of(frame: int, body: BallLabelIn) -> BallLabel:
                 point = None if body.point is None else body.point.to_domain()
-                proposal, tracked, index = tracked_at(frame) if consulted else (None, None, 0)
-                if body.kind is LabelKind.BULK_ACCEPTED:
-                    if tracked is None:
+                segment, tracked = (None, None) if hidden else tracked_at(frame)
+                bulk = body.kind is LabelKind.BULK_ACCEPTED
+                if segment is not None and (body.consulted or bulk) and tracked is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Track the ball on Play Segment {segment.start_frame}-"
+                        f"{segment.end_frame} first: frame {frame} was labelled against its "
+                        "proposals",
+                    )
+                if not body.consulted and not bulk:
+                    tracked = None
+                index = 0 if segment is None else frame - segment.start_frame
+                proposal = None if tracked is None else tracked.proposals[index]
+                model = None if tracked is None else self._cache.models[BALL]
+                if bulk:
+                    if hidden:
                         raise HTTPException(
                             status_code=409, detail="Bulk accept is unavailable on the test video"
                         )
+                    assert tracked is not None  # A bulk label without cached points is refused.
                     if suspects := tracked.suspects[index]:
                         raise HTTPException(
                             status_code=422,
@@ -477,18 +501,6 @@ class BallLabelService:
                 "Play Segments only",
             )
         return segment
-
-    def _tracked_proposals(self, video_sha256: str, segment: PlaySegment) -> _Tracked:
-        """The segment's proposals, refusing (409) when its ball points aren't cached: a label
-        there would record no proposal, so an `absent` label would count as `confirmed`."""
-        tracked = self._proposals(video_sha256, segment)
-        if tracked is None:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Track the ball on Play Segment {segment.start_frame}-"
-                f"{segment.end_frame} first: labels correct the ball model's proposals",
-            )
-        return tracked
 
     def _proposals(self, video_sha256: str, segment: PlaySegment) -> _Tracked | None:
         """The segment's proposals and Suspect Frame reasons, None when its ball points aren't
