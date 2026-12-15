@@ -316,19 +316,25 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
 }
 
 /**
- * Saves each Labelling by sending the server what changed since the last one it took. The
+ * Saves each Labelling by sending the server what changed since the last one it took, with
+ * `consultedAt` as it stood at the edit: whether each frame was labelled against proposals. The
  * baseline moves on with each request that lands, so a save cut short resumes where it stopped.
  * Frames go in requests of at most `MAX_CLIP_FRAMES`. Each clip the server returns updates
  * `setClipMeta`.
  */
+interface PendingSave {
+  labelling: Labelling;
+  consultedAt: (frame: number) => boolean;
+}
+
 function useLabelSync(
   matchId: string,
   initial: Labelling,
   setClipMeta: (update: (current: ClipMetaMap) => ClipMetaMap) => void,
-): [SaveStatus, (next: Labelling) => void] {
+): [SaveStatus, (next: Labelling, consultedAt: (frame: number) => boolean) => void] {
   const [status, setStatus] = useState<SaveStatus>({ state: "saved" });
   const initialRef = useRef(initial);
-  const queueRef = useRef<SaveQueue<Labelling> | null>(null);
+  const queueRef = useRef<SaveQueue<PendingSave> | null>(null);
   useEffect(() => {
     let cancelled = false;
     const owner = {};
@@ -337,9 +343,9 @@ function useLabelSync(
       setClipMeta((current) =>
         new Map(current).set(clipKey(out), { split: out.split, camera_view: out.camera_view }),
       );
-    const queue = createSaveQueue<Labelling>(
-      async (next) => {
-        const plan = syncPlan(saved, next);
+    const queue = createSaveQueue<PendingSave>(
+      async ({ labelling: next, consultedAt }) => {
+        const plan = syncPlan(saved, next, consultedAt);
         for (const start of plan.deleteClips) {
           await deleteLabelClip(matchId, start);
           saved = deleteClip(saved, start);
@@ -390,7 +396,7 @@ function useLabelSync(
       void queue.settled().then(() => reportSaveStatus(owner, null));
     };
   }, [matchId, setClipMeta]);
-  return [status, (next) => queueRef.current?.push(next)];
+  return [status, (labelling, consultedAt) => queueRef.current?.push({ labelling, consultedAt })];
 }
 
 function BallLabeller({
@@ -560,9 +566,14 @@ function BallLabeller({
   const label = labelling.labels.get(frame);
   const settled = isSettled(labelling, frame);
 
+  /** Whether a frame is labelled against proposals now: tracked, and not on the test video. */
+  const consultedAt = (f: number) => {
+    const s = segments.find((seg) => seg.start_frame <= f && f <= seg.end_frame);
+    return !isTest && s !== undefined && ballTracked(s);
+  };
   const record = (next: History<Labelling>) => {
     setHistory(next);
-    save(next.present);
+    save(next.present, consultedAt);
   };
   const edit = (change: (current: Labelling) => Labelling): Labelling => {
     const next = change(labelling);

@@ -537,7 +537,11 @@ function rangeOf({ start_frame, end_frame }: ClipRange): ClipRange {
   return { start_frame, end_frame };
 }
 
-export function syncPlan(saved: Labelling, next: Labelling): SyncPlan {
+export function syncPlan(
+  saved: Labelling,
+  next: Labelling,
+  consultedAt: (frame: number) => boolean = () => true,
+): SyncPlan {
   const gone = saved.clips.filter((c) => !next.clips.some((n) => sameClip(c, n)));
   const fresh = next.clips.filter((c) => !saved.clips.some((s) => sameClip(c, s)));
   // A changed clip that overlaps exactly one changed clip on the other side was resized. Clips
@@ -579,6 +583,7 @@ export function syncPlan(saved: Labelling, next: Labelling): SyncPlan {
           point: after.point,
           kind: LABEL_KIND[after.source],
           mark: after.mark,
+          consulted: consultedAt(frame),
         },
       });
     }

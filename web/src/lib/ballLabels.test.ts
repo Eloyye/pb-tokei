@@ -255,7 +255,13 @@ describe("proposal review", () => {
     expect(syncPlan(accepted, confirmed).frames).toEqual([
       {
         frame: 11,
-        label: { state: "visible", point: PROPOSAL.point, kind: "keyframe", mark: null },
+        label: {
+          state: "visible",
+          point: PROPOSAL.point,
+          kind: "keyframe",
+          mark: null,
+          consulted: true,
+        },
       },
     ]);
   });
@@ -502,7 +508,10 @@ describe("syncing to the server", () => {
       clipTags: [],
       frames: [
         { frame: 10, label: null },
-        { frame: 11, label: { state: "absent", point: null, kind: "keyframe", mark: null } },
+        {
+          frame: 11,
+          label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: true },
+        },
       ],
     });
     expect(syncPlan(next, next)).toEqual({
@@ -527,11 +536,18 @@ describe("syncing to the server", () => {
           point: { x: expect.closeTo(0.2), y: expect.closeTo(0.2) },
           kind: "interpolated",
           mark: null,
+          consulted: true,
         },
       },
       {
         frame: 2,
-        label: { state: "visible", point: { x: 0.3, y: 0.3 }, kind: "keyframe", mark: "contact" },
+        label: {
+          state: "visible",
+          point: { x: 0.3, y: 0.3 },
+          kind: "keyframe",
+          mark: "contact",
+          consulted: true,
+        },
       },
     ]);
     const promoted = accept(next, 1, NOTHING);
@@ -572,7 +588,13 @@ describe("syncing to the server", () => {
       frames: [
         {
           frame: 10,
-          label: { state: "visible", point: PROPOSAL.point, kind: "keyframe", mark: null },
+          label: {
+            state: "visible",
+            point: PROPOSAL.point,
+            kind: "keyframe",
+            mark: null,
+            consulted: true,
+          },
         },
       ],
     });

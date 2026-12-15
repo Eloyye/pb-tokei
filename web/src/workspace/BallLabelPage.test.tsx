@@ -220,7 +220,13 @@ it("accepts the proposal with A, saves it, and moves to the next frame", async (
     expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
       {
         frame: 10,
-        label: { state: "visible", point: PROPOSAL.point, kind: "keyframe", mark: null },
+        label: {
+          state: "visible",
+          point: PROPOSAL.point,
+          kind: "keyframe",
+          mark: null,
+          consulted: true,
+        },
       },
     ]),
   );
@@ -308,7 +314,10 @@ it("undoes a label and syncs the undo to the server", async () => {
   fireEvent.keyDown(window, { key: "x" });
   await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
   expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
-    { frame: 10, label: { state: "absent", point: null, kind: "keyframe", mark: null } },
+    {
+      frame: 10,
+      label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: true },
+    },
   ]);
 
   fireEvent.keyDown(window, { key: "z", metaKey: true });
@@ -320,7 +329,10 @@ it("undoes a label and syncs the undo to the server", async () => {
   fireEvent.keyDown(window, { key: "z", metaKey: true, shiftKey: true });
   await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(3));
   expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
-    { frame: 10, label: { state: "absent", point: null, kind: "keyframe", mark: null } },
+    {
+      frame: 10,
+      label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: true },
+    },
   ]);
 });
 
@@ -428,11 +440,17 @@ it("requires slow playback of every frame before bulk accept, then saves and und
   expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
     ...[10, 11].map((frame) => ({
       frame,
-      label: { kind: "bulk_accepted", mark: null, point: PROPOSAL.point, state: "visible" },
+      label: {
+        kind: "bulk_accepted",
+        mark: null,
+        point: PROPOSAL.point,
+        state: "visible",
+        consulted: true,
+      },
     })),
     ...[16, 17].map((frame) => ({
       frame,
-      label: { kind: "bulk_accepted", mark: null, point: null, state: "absent" },
+      label: { kind: "bulk_accepted", mark: null, point: null, state: "absent", consulted: true },
     })),
   ]);
   expect(screen.getByRole("button", { name: /^10–17/ }).textContent).toContain("5/8");
@@ -716,7 +734,10 @@ it("labels an untracked Label Clip without proposals and keeps bulk accept for t
   fireEvent.keyDown(window, { key: "x" });
   await waitFor(() =>
     expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
-      { frame: 10, label: { state: "absent", point: null, kind: "keyframe", mark: null } },
+      {
+        frame: 10,
+        label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: false },
+      },
     ]),
   );
   fireEvent.keyDown(window, { key: "ArrowLeft" });
@@ -771,7 +792,7 @@ it("takes a Label Clip on an untracked Play Segment without tracking the ball", 
   expect(api.trackPlayers).not.toHaveBeenCalled();
 });
 
-it("tracks one Play Segment's ball from its timeline bar and takes Label Clips once it is done", async () => {
+it("tracks one Play Segment's ball from its timeline bar and shows it tracked once it is done", async () => {
   api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS, clips: [] }));
   api.getPlayerTracking.mockResolvedValue(UNTRACKED);
   const queued = ballTracking({ tracked: false, status: "queued", item_id: "ball-1" });
@@ -840,11 +861,23 @@ it("fills the frames between two Keyframes and saves them as interpolated", asyn
     expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
       {
         frame: 11,
-        label: { state: "visible", point: PROPOSAL.point, kind: "interpolated", mark: null },
+        label: {
+          state: "visible",
+          point: PROPOSAL.point,
+          kind: "interpolated",
+          mark: null,
+          consulted: true,
+        },
       },
       {
         frame: 12,
-        label: { state: "visible", point: PROPOSAL.point, kind: "keyframe", mark: null },
+        label: {
+          state: "visible",
+          point: PROPOSAL.point,
+          kind: "keyframe",
+          mark: null,
+          consulted: true,
+        },
       },
     ]),
   );
@@ -930,7 +963,10 @@ it("flags the test video, hides proposals and takes clips on untracked Play Segm
   fireEvent.keyDown(window, { key: "x" });
   await waitFor(() =>
     expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
-      { frame: 10, label: { state: "absent", point: null, kind: "keyframe", mark: null } },
+      {
+        frame: 10,
+        label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: false },
+      },
     ]),
   );
   fireEvent.keyDown(window, { key: "ArrowLeft" });
@@ -1279,7 +1315,13 @@ it("draws a Label Clip on a tracked Sideline View Play Segment, tags it SIDE, an
     expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
       {
         frame: 610,
-        label: { state: "visible", point: PROPOSAL.point, kind: "keyframe", mark: null },
+        label: {
+          state: "visible",
+          point: PROPOSAL.point,
+          kind: "keyframe",
+          mark: null,
+          consulted: true,
+        },
       },
     ]),
   );

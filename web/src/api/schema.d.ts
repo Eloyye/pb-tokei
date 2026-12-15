@@ -1298,6 +1298,12 @@ export interface components {
      *     Keyframe that isn't absent may carry a `mark`; a filled-in label has a point.
      */
     BallLabelIn: {
+      /**
+       * Consulted
+       * @description Whether the operator labelled against the ball model's proposals. False records no proposal or model even where the ball is tracked, so a label made blind never counts as `confirmed`. Ignored on the test video.
+       * @default true
+       */
+      consulted: boolean;
       /** @default keyframe */
       kind: components["schemas"]["LabelKind"];
       mark?: components["schemas"]["BallMark"] | null;

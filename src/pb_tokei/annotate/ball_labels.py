@@ -95,6 +95,12 @@ class BallLabelIn(BaseModel):
     point: LabelPointIO | None = None
     kind: LabelKind = LabelKind.KEYFRAME
     mark: BallMark | None = None
+    consulted: bool = Field(
+        default=True,
+        description="Whether the operator labelled against the ball model's proposals. False "
+        "records no proposal or model even where the ball is tracked, so a label made blind never "
+        "counts as `confirmed`. Ignored on the test video.",
+    )
 
 
 class FrameLabelIn(BaseModel):
@@ -412,8 +418,10 @@ class BallLabelService:
 
     def put_frames(self, target: BallLabelTarget, body: Sequence[FrameLabelIn]) -> None:
         """Sets and clears frame labels in one write, recording each new label's proposal and
-        model. On the test video, and where the ball isn't tracked, labels record neither and
-        every Keyframe is `changed`."""
+        model. A label made without consulting the model (`consulted` false), and every label on
+        the test video, records neither, so its Keyframes are `changed`. A consulted label where
+        the ball's points aren't cached is refused (409): the operator saw proposals the server
+        can no longer record."""
         frames = [item.frame for item in body]
         if len(set(frames)) != len(frames):
             raise HTTPException(status_code=422, detail="A frame is listed more than once")
@@ -442,19 +450,23 @@ class BallLabelService:
             def label_of(frame: int, body: BallLabelIn) -> BallLabel:
                 point = None if body.point is None else body.point.to_domain()
                 segment, tracked = (None, None) if hidden else tracked_at(frame)
+                bulk = body.kind is LabelKind.BULK_ACCEPTED
+                if segment is not None and (body.consulted or bulk) and tracked is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Track the ball on Play Segment {segment.start_frame}-"
+                        f"{segment.end_frame} first: frame {frame} was labelled against its "
+                        "proposals",
+                    )
+                if not body.consulted and not bulk:
+                    tracked = None
                 index = 0 if segment is None else frame - segment.start_frame
                 proposal = None if tracked is None else tracked.proposals[index]
                 model = None if tracked is None else self._cache.models[BALL]
-                if body.kind is LabelKind.BULK_ACCEPTED:
-                    if segment is None:
-                        raise HTTPException(
-                            status_code=409, detail="Bulk accept is unavailable on the test video"
-                        )
+                if bulk:
                     if tracked is None:
                         raise HTTPException(
-                            status_code=409,
-                            detail=f"Track the ball on Play Segment {segment.start_frame}-"
-                            f"{segment.end_frame} before accepting its proposals in bulk",
+                            status_code=409, detail="Bulk accept is unavailable on the test video"
                         )
                     if suspects := tracked.suspects[index]:
                         raise HTTPException(

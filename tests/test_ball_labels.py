@@ -897,6 +897,7 @@ def test_labelling_a_segment_without_cached_ball_points_records_no_model(tmp_pat
     db, match_id, _sha256 = _labelling_match(tmp_path)
     url = f"/api/matches/{match_id}/ball-labels"
     absent = {"state": "absent"}
+    blind = {"state": "absent", "consulted": False}
     with _client(db, tmp_path) as client:
         client.post(f"{url}/clips", json={"start_frame": 0, "end_frame": 3})
         client.put(f"{url}/frames", json=[{"frame": 0, "label": absent}])
@@ -906,22 +907,56 @@ def test_labelling_a_segment_without_cached_ball_points_records_no_model(tmp_pat
         relabel = client.put(
             f"{url}/frames",
             json=[
-                {"frame": 1, "label": absent},
-                {"frame": 2, "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}}},
+                {"frame": 1, "label": blind},
+                {
+                    "frame": 2,
+                    "label": {
+                        "state": "visible",
+                        "point": {"x": 0.5, "y": 0.25},
+                        "consulted": False,
+                    },
+                },
             ],
         )
+        # The page showed proposals the server no longer has, so it can't record them.
+        stale = client.put(f"{url}/frames", json=[{"frame": 3, "label": absent}])
         bulk_label = {"state": "absent", "kind": "bulk_accepted"}
         bulk = client.put(f"{url}/frames", json=[{"frame": 3, "label": bulk_label}])
         [clip, _new] = client.get(url).json()["clips"]
 
     assert (new_clip.status_code, relabel.status_code) == (200, 204)
-    assert bulk.status_code == 409
+    assert (stale.status_code, bulk.status_code) == (409, 409)
     assert "Track the ball on Play Segment 0-16" in bulk.json()["detail"]
     sources = [(label["source"], label["proposal_model"]) for label in clip["labels"]]
     # Frame 0 was labelled against the model. Labels made blind record none, so even an absent
     # one is `changed`, never `confirmed`.
     assert sources[0][1] is not None
     assert sources[1:] == [("changed", None), ("changed", None)]
+
+
+def test_a_blind_label_on_a_tracked_segment_records_no_proposal(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 3})
+        # Frame 3 has no proposal, so a consulted absent label there would be `confirmed`.
+        client.put(
+            f"{url}/frames",
+            json=[
+                {"frame": 3, "label": {"state": "absent", "consulted": False}},
+                {"frame": 2, "label": {"state": "visible", "point": PROPOSED["point"]}},
+            ],
+        )
+        [clip] = client.get(url).json()["clips"]
+
+    by_frame = {label["frame"]: label for label in clip["labels"]}
+    assert (by_frame[3]["source"], by_frame[3]["proposal"], by_frame[3]["proposal_model"]) == (
+        "changed",
+        None,
+        None,
+    )
+    assert by_frame[2]["source"] == "confirmed"
+    assert by_frame[2]["proposal_model"] is not None
 
 
 def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> None:
