@@ -129,6 +129,54 @@ interface RallyLogQuery {
   error: Error | null;
 }
 
+const DASHBOARD_TABS = [
+  {
+    to: "/",
+    label: "Matches",
+    icon: (
+      <>
+        <g transform="rotate(43 12 12)">
+          <path d="M9 2h6c2 0 3 1.5 3 3.5v5c0 2.5-2.4 4.5-4.5 5v6h-3v-6C8.4 15 6 13 6 10.5v-5C6 3.5 7 2 9 2Z" />
+          <path d="M8 13.8h8" />
+        </g>
+        <circle cx="18.7" cy="18.6" r="2.65" />
+      </>
+    ),
+  },
+  {
+    to: "/players",
+    label: "Players",
+    icon: (
+      <>
+        <circle cx="12" cy="7.1" r="4.1" />
+        <path d="M4.5 21v-1.7c0-3.3 2.9-5.1 7.5-5.1s7.5 1.8 7.5 5.1V21" />
+      </>
+    ),
+  },
+  {
+    to: "/teams",
+    label: "Teams",
+    icon: (
+      <>
+        <circle cx="8.5" cy="7.6" r="3.6" />
+        <path d="M1.8 20.5v-1.4c0-3.1 2.6-4.9 6.7-4.9s6.7 1.8 6.7 4.9v1.4M15.1 4.3a3.6 3.6 0 0 1 0 6.7m2.7 3.5c2.8.7 4.4 2.2 4.4 4.6v1.4" />
+      </>
+    ),
+  },
+  {
+    to: "/leaderboard",
+    label: "Leaderboard",
+    icon: (
+      <path d="M6.3 3h11.4v4.8c0 4-2.6 7.2-5.7 7.2s-5.7-3.2-5.7-7.2zM6 5H2.2c0 4 1.4 6 5.1 6.4M18 5h3.8c0 4-1.4 6-5.1 6.4M12 15v4.7M8 21h8" />
+    ),
+  },
+  {
+    to: "/compare",
+    label: "Compare",
+    icon: <path d="M12 2v20M3 5.5h5M6 12h2m-6 6.5h6M16 5.5h2M16 12h6m-6 6.5h4" strokeWidth="2.3" />,
+  },
+] as const;
+
 function TopBar({
   onHelp,
   onPicker,
@@ -181,17 +229,29 @@ function TopBar({
       </div>
       {matchId === undefined ? (
         <nav className="workspace-tabs dashboard-tabs" aria-label="Dashboard">
-          <Link
-            to="/"
-            activeOptions={{ exact: true }}
-            inactiveProps={isNewMatch ? { "aria-current": "page" } : undefined}
-          >
-            Matches
-          </Link>
-          <Link to="/players">Players</Link>
-          <Link to="/teams">Teams</Link>
-          <Link to="/leaderboard">Leaderboard</Link>
-          <Link to="/compare">Compare</Link>
+          {DASHBOARD_TABS.map(({ to, label, icon }) => (
+            <Link
+              key={to}
+              to={to}
+              aria-label={label}
+              activeOptions={{ exact: to === "/" }}
+              inactiveProps={to === "/" && isNewMatch ? { "aria-current": "page" } : undefined}
+            >
+              <svg
+                aria-hidden="true"
+                width="1.25rem"
+                height="1.25rem"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                {icon}
+              </svg>
+            </Link>
+          ))}
         </nav>
       ) : (
         <nav className="workspace-tabs" aria-label="Workspaces">

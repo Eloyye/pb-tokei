@@ -155,6 +155,9 @@ it("opens both indexes from the Dashboard and links to their reports", async () 
   );
   fireEvent.click(dashboard.getByRole("link", { name: "Players" }));
   const players = within(await screen.findByRole("table", { name: "Players" }));
+  expect(dashboard.getByRole("link", { current: "page" })).toBe(
+    dashboard.getByRole("link", { name: "Players" }),
+  );
   const player = players.getByRole("row", { name: /^Alex One Left Male 2\b/ });
   const playerLink = within(player).getByRole("link");
   expect(playerLink.getAttribute("href")).toBe("/players/alex");
@@ -478,8 +481,8 @@ it.each([
 it("keeps the Matches tab highlighted on New Match", async () => {
   renderDashboard("/matches/new");
   const dashboard = within(await screen.findByRole("navigation", { name: "Dashboard" }));
-  expect(dashboard.getByRole("link", { name: "Matches" }).getAttribute("aria-current")).toBe(
-    "page",
+  expect(dashboard.getByRole("link", { current: "page" })).toBe(
+    dashboard.getByRole("link", { name: "Matches" }),
   );
 });
 
