@@ -106,6 +106,22 @@ describe("rallyLogFileName", () => {
 });
 
 describe("AppShell", () => {
+  it("keeps the icon-only Dashboard links named and in navigation order", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
+    renderShell();
+    const dashboard = await screen.findByRole("navigation", { name: "Dashboard" });
+    const links = within(dashboard).getAllByRole("link");
+    expect(
+      links.map((link) => [link.getAttribute("aria-label"), link.getAttribute("href")]),
+    ).toEqual([
+      ["Matches", "/"],
+      ["Players", "/players"],
+      ["Teams", "/teams"],
+      ["Leaderboard", "/leaderboard"],
+      ["Compare", "/compare"],
+    ]);
+  });
+
   it("shows the open Rally Log filename with the full path on hover", async () => {
     const fullPath = "/Users/eloy/projects/pb-tokei/demo.duckdb";
     vi.mocked(getRallyLog).mockResolvedValue({ path: fullPath, recent: [] });
