@@ -20,7 +20,7 @@ from pb_tokei.ball_labels import (
 from pb_tokei.ball_tracking import LAYER2_METHOD_VERSION, SOLVER_PARAMS, solve_segment_ball
 from pb_tokei.cloud import modal_training
 from pb_tokei.cloud.ball_diagnosis import diagnose, is_turn, report_differences, without_jump_rule
-from pb_tokei.cloud.ball_round import TrainingClip
+from pb_tokei.cloud.ball_round import ScoreboardBox, TrainingClip
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall
@@ -28,6 +28,8 @@ from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall
 SHA = "c" * 64
 OTHER_SHA = "e" * 64
 TRAY = [0.2, 0.2, 0.9]
+VIDEO = "a" * 64
+BOX = {"left": 0.0, "top": 0.0, "right": 0.25, "bottom": 0.2}
 
 
 def _label(frame: int, x: float | None, source: LabelSource = LabelSource.CHANGED) -> BallLabel:
@@ -38,7 +40,8 @@ def _label(frame: int, x: float | None, source: LabelSource = LabelSource.CHANGE
 
 def _clip(labels: list[BallLabel]) -> TrainingClip:
     clip = LabelClip(0, len(labels) - 1, CameraView.SIDELINE)
-    return TrainingClip("aaaaaaaaaaaa_0", "key", 0, LabelledClip(clip, tuple(labels)), Split.TEST)
+    key = f"footage/{VIDEO}/0-9.mp4"
+    return TrainingClip("aaaaaaaaaaaa_0", key, 0, LabelledClip(clip, tuple(labels)), Split.TEST)
 
 
 def _replay(peaks: list, repeated: list[bool] | None = None) -> dict:
@@ -206,8 +209,8 @@ class _Command:
         monkeypatch.setattr(modal_training.app, "run", lambda: nullcontext())
         monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", lambda: store)
 
-    def remote(self, clips, sha256):
-        self.sent.append((clips, sha256))
+    def remote(self, clips, sha256, scoreboards):
+        self.sent.append((clips, sha256, scoreboards))
         if self.error:
             raise self.error
         return _replay([[TRAY]] * 12) | {"sha256": {"trained": sha256}}
@@ -243,7 +246,27 @@ def test_command_checks_the_replay_against_the_round_report(command, capsys):
 
 def test_command_replays_the_test_clips_once(command):
     assert command() == command() == 0
-    assert command.sent == [([command.item], SHA)]
+    assert command.sent == [([command.item], SHA, None)]
+
+
+def test_command_blanks_the_boxes_the_round_blanked(command, capsys):
+    assert command() == 0
+    path = command.cache / SHA / "report.json"
+    report = json.loads(path.read_text())
+
+    def blanked(box: dict) -> None:
+        path.write_text(json.dumps(report | {"options": {"scoreboards": {VIDEO: box}}}))
+
+    blanked(BOX)
+    assert command() == command() == 0
+    blanked(BOX | {"right": 0.3})
+    assert command() == 0
+    boxes = [scoreboards and scoreboards[VIDEO] for _, _, scoreboards in command.sent]
+    assert boxes == [None, ScoreboardBox(**BOX), ScoreboardBox(**BOX | {"right": 0.3})]
+    blanked(BOX | {"bottom": 0.6, "right": 0.6})
+    assert command() == 1
+    assert "covers the ball" in capsys.readouterr().err
+    assert len(command.sent) == 3
 
 
 def test_command_replays_again_for_other_clips_checkpoints_or_settings(command, monkeypatch):
@@ -270,11 +293,20 @@ def test_dry_run_sends_nothing(command):
 
 
 @pytest.mark.parametrize(
-    ("sha", "message"), [("d" * 64, "No round checkpoint"), ("387f9fba", "full sha256")]
+    ("sha", "message"), [("d" * 64, "No round report"), ("387f9fba", "full sha256")]
 )
 def test_bad_checkpoint_stops_before_the_gpu(command, capsys, sha, message):
     assert command(sha) == 1
     assert message in capsys.readouterr().err
+    assert command.sent == []
+
+
+def test_missing_weights_stop_before_the_gpu(command, capsys):
+    path = command.cache / ("d" * 64) / "report.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"sha256": "d" * 64}))
+    assert command("d" * 64) == 1
+    assert "No round checkpoint" in capsys.readouterr().err
     assert command.sent == []
 
 
@@ -358,6 +390,14 @@ def test_compare_refuses_a_setting_only_a_later_round_has(compare, capsys):
     code, sent = compare(_round_report(SHA, 294), _round_report(OTHER_SHA, 295, warmup_steps=100))
     assert code == 1
     assert "differ in warmup_steps" in capsys.readouterr().err
+    assert sent == []
+
+
+def test_compare_refuses_rounds_that_blanked_different_boxes(compare, capsys):
+    blanked = _round_report(OTHER_SHA, 295) | {"options": {"scoreboards": {VIDEO: BOX}}}
+    code, sent = compare(_round_report(SHA, 294), blanked)
+    assert code == 1
+    assert "differ in scoreboards" in capsys.readouterr().err
     assert sent == []
 
 

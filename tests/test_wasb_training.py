@@ -9,10 +9,20 @@ import pytest
 import torch
 from fake_cloud import FakeObjectStore
 
-from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelSource, LabelState
+from pb_tokei.ball_labels import (
+    BallLabel,
+    ImagePoint,
+    LabelClip,
+    LabelledClip,
+    LabelSource,
+    LabelState,
+    Split,
+)
 from pb_tokei.cloud import wasb_training
+from pb_tokei.cloud.ball_round import RoundOptions, ScoreboardBox, TrainingClip
 from pb_tokei.cloud.wasb_training import (
     Window,
+    blank_scoreboard,
     checkpoint_change,
     compare_checkpoints,
     heatmap_loss,
@@ -86,12 +96,125 @@ def test_training_target_matches_decoder_on_a_four_by_three_source():
     assert heatmap_loss(correct, [w]) < heatmap_loss(correct.roll(-1, dims=-2), [w])
 
 
+def _window(width: int, height: int, state: LabelState = LabelState.VISIBLE) -> Window:
+    frames = [np.full((height, width, 3), 200, np.uint8)] * 3
+    (window,) = windows("clip", enumerate(frames), [_label(i, state) for i in range(3)])
+    return window
+
+
+@pytest.mark.parametrize(
+    ("size", "rows", "columns"),
+    [((1024, 576), (28, 59), (50, 155)), ((768, 576), (0, 30), (50, 155))],
+)
+def test_blanking_paints_the_mean_colour_on_the_box_in_every_frame(size, rows, columns):
+    w = _window(*size)
+    before = w.images.copy()
+    blank_scoreboard(w, ScoreboardBox(0.1, 0.1, 0.3, 0.2))
+    changed = w.images != before
+    assert (w.images[changed] == 0).all()
+    for channel in changed:
+        ys, xs = np.nonzero(channel)
+        assert (ys.min(), ys.max() + 1) == rows
+        assert (xs.min(), xs.max() + 1) == columns
+        assert channel[slice(*rows), slice(*columns)].all()
+
+
+def test_blanking_a_box_outside_the_cropped_input_changes_nothing():
+    w = _window(768, 576)
+    before = w.images.copy()
+    blank_scoreboard(w, ScoreboardBox(0.1, 0.01, 0.3, 0.05))
+    np.testing.assert_array_equal(w.images, before)
+
+
+def test_blanking_refuses_a_box_near_a_ball_at_the_frames_real_size():
+    # Wider than 16:9, the frame fills fewer input rows, so a gap that measures 4.6 pixels at
+    # 16:9 is 3.4 pixels here.
+    w = _window(2048, 858)
+    box = ScoreboardBox(0, 0, 1, 0.75 - 0.016)
+    assert box.distance_px(ImagePoint(0.25, 0.75)) > 4
+    with pytest.raises(ValueError, match="covers the ball labelled on frame 0 of clip"):
+        blank_scoreboard(w, box)
+    blank_scoreboard(_window(1920, 1080), box)
+
+
+def test_blanking_reaches_the_frame_edges():
+    w = _window(1920, 1080, LabelState.ABSENT)
+    blank_scoreboard(w, ScoreboardBox(0, 0, 1, 1))
+    assert not w.images.any()
+
+
+def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
+    videos = {"a" * 64: ScoreboardBox(0, 0, 0.25, 0.25), "b" * 64: ScoreboardBox(0.75, 0, 1, 0.25)}
+    labelled = LabelledClip(LabelClip(0, 2), tuple(_label(i) for i in range(3)))
+    clips = [
+        TrainingClip(split.value, f"footage/{sha}/0-2.mp4", 0, labelled, split)
+        for sha, split in zip(videos, (Split.TRAIN, Split.TEST), strict=True)
+    ]
+    seen: dict[str, list[np.ndarray]] = {}
+
+    class Net:
+        def cuda(self):
+            return self
+
+        def to(self, **_):
+            return self
+
+        def state_dict(self):
+            return {}
+
+    class Store:
+        def get(self, key):
+            return b"clip"
+
+    def see(net, data, *_):
+        for w in data:
+            seen.setdefault(w.clip_id, []).append(w.images)
+        return {w.clip_id: [None] * 3 for w in data}
+
+    def fit(net, data, *_):
+        see(net, data)
+        return []
+
+    frames = [np.full((288, 512, 3), 200, np.uint8)] * 3
+    monkeypatch.setattr(wasb_training, "_heatmaps", lambda net, data: see(net, data) and [])
+    monkeypatch.setattr(wasb_training, "_round_weights", lambda *_: b"weights")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
+    monkeypatch.setattr(wasb_training, "WasbHRNet", Net)
+    monkeypatch.setattr(wasb_training, "read_frames", lambda *_: enumerate(frames))
+    monkeypatch.setattr(wasb_training, "_fit", fit)
+    monkeypatch.setattr(wasb_training, "_predict", see)
+    monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: None)
+    monkeypatch.setattr(wasb_training.ball, "load_checkpoint", lambda *_: None)
+    monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
+    monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: Store())
+
+    run_round(clips, 3, RoundOptions(scoreboards=videos))
+    (train,), tests = seen["train"], seen["test"]
+    assert not train[:, :72, :128].any()
+    assert train[:, :72, 384:].all()
+    assert len(tests) == 2
+    for images in tests:
+        assert images[:, :72, :128].all()
+        assert not images[:, :72, 384:].any()
+
+    seen.clear()
+    replay_checkpoints(clips, "c" * 64, videos)
+    assert len(seen["train"]) == len(seen["test"]) == 2
+    assert not any(images[:, :72, :128].any() for images in seen["train"])
+    assert not any(images[:, :72, 384:].any() for images in seen["test"])
+
+    seen.clear()
+    run_round(clips, 3, RoundOptions())
+    assert all(images.all() for group in seen.values() for images in group)
+
+
 def test_no_local_fallback(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(RuntimeError, match="CUDA"):
         run_round([], 3, wasb_training.RoundOptions())
     with pytest.raises(RuntimeError, match="CUDA"):
-        replay_checkpoints([], "a" * 64)
+        replay_checkpoints([], "a" * 64, None)
 
 
 def test_replay_refuses_a_checkpoint_whose_bytes_changed(monkeypatch):
@@ -107,7 +230,7 @@ def test_replay_refuses_a_checkpoint_whose_bytes_changed(monkeypatch):
         wasb_training.ball, "load_checkpoint", lambda *_: pytest.fail("Weights loaded")
     )
     with pytest.raises(ValueError, match="has sha256"):
-        replay_checkpoints([], "a" * 64)
+        replay_checkpoints([], "a" * 64, None)
 
 
 def _state(weight: float = 1.0, mean: float = 0.0, var: float = 4.0) -> dict[str, torch.Tensor]:
@@ -223,7 +346,7 @@ def test_replay_keeps_each_checkpoints_peaks_apart(monkeypatch, tmp_path):
     monkeypatch.setattr(wasb_training.ball, "load_checkpoint", load)
     monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
     monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: Store())
-    result = replay_checkpoints([], sha)
+    result = replay_checkpoints([], sha, None)
     columns = {
         model: [round((peaks[0][0] - 0.5 / 32) * INPUT_WIDTH) for peaks in clips["clip"]]
         for model, clips in result["peaks"].items()

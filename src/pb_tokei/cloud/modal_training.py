@@ -26,8 +26,11 @@ from pb_tokei.cloud.ball_round import (
     HOST_MEMORY_MIB,
     TIMEOUT_SECONDS,
     RoundOptions,
+    Scoreboards,
     TrainingClip,
     check_budget,
+    check_scoreboards,
+    parse_scoreboards,
     plan_round,
     prepare_round,
     upload_clips,
@@ -90,10 +93,10 @@ def train(clips: list[TrainingClip], tournament: str, options: RoundOptions) -> 
     max_containers=1,
     secrets=[modal.Secret.from_name(WORKER_SECRET)],
 )
-def replay(clips: list[TrainingClip], sha256: str) -> dict:
+def replay(clips: list[TrainingClip], sha256: str, scoreboards: Scoreboards | None) -> dict:
     from pb_tokei.cloud.wasb_training import replay_checkpoints
 
-    return replay_checkpoints(clips, sha256)
+    return replay_checkpoints(clips, sha256, scoreboards)
 
 
 @app.function(
@@ -110,6 +113,11 @@ def compare(sha256s: list[str]) -> list[dict]:
 
 def _rounds_dir(db_path: Path) -> Path:
     return rally_log_workspace(db_path.resolve()) / DEFAULT_CACHE_DIR_NAME / "ball-rounds"
+
+
+def _scoreboards(report: dict) -> dict | None:
+    """The boxes a round blanked, as its report holds them. Rounds before the flag have none."""
+    return report.get("options", {}).get("scoreboards")
 
 
 def _check_sha256(sha256: str) -> None:
@@ -135,13 +143,17 @@ def load_report(db_path: Path, sha256: str) -> dict:
 
 
 def load_replay(
-    db_path: Path, tournament: str, sha256: str, *, dry_run: bool
+    db_path: Path,
+    tournament: str,
+    sha256: str,
+    *,
+    dry_run: bool,
+    scoreboards: Scoreboards | None,
 ) -> tuple[list[TrainingClip], dict | None]:
     """The held-out clips and both checkpoints' cached peaks on them, replayed on Modal once.
 
     Peaks don't depend on labels, so a label correction rescoring never needs the GPU again.
     """
-    _check_sha256(sha256)
     cache = _rounds_dir(db_path)
     plan = {
         video: test
@@ -152,6 +164,10 @@ def load_replay(
     if not clips:
         raise ValueError(f"No finished clips from {tournament!r}")
     key = json.dumps([REPLAY_SETTINGS, sorted(c.key for c in clips)])
+    if scoreboards is not None:
+        check_scoreboards(clips, scoreboards)
+        boxes = {c.video_sha256: asdict(scoreboards[c.video_sha256]) for c in clips}
+        key += "\0" + json.dumps(boxes, sort_keys=True)
     identity = hashlib.sha256(key.encode()).hexdigest()[:16]
     path = cache / sha256 / f"replay-{identity}.json"
     if path.is_file():
@@ -172,7 +188,7 @@ def load_replay(
             raise ValueError(f"No round checkpoint {sha256} in R2")
         upload_clips(plan, cache)
         with modal.enable_output(), app.run():
-            result = replay.remote(clips, sha256)
+            result = replay.remote(clips, sha256, scoreboards)
     except (ModalError, BotoCoreError, ClientError) as exc:
         raise RuntimeError(f"Cloud replay failed ({type(exc).__name__}): {exc}") from exc
     atomic_write_text(path, json.dumps(result, allow_nan=False), prefix=".replay-")
@@ -181,10 +197,18 @@ def load_replay(
 
 
 def diagnose_round(db_path: Path, tournament: str, sha256: str, *, dry_run: bool) -> None:
-    clips, predictions = load_replay(db_path, tournament, sha256, dry_run=dry_run)
+    _check_sha256(sha256)
+    published = load_report(db_path, sha256)
+    boxes = _scoreboards(published)
+    clips, predictions = load_replay(
+        db_path,
+        tournament,
+        sha256,
+        dry_run=dry_run,
+        scoreboards=None if boxes is None else parse_scoreboards(boxes),
+    )
     if predictions is None:
         return
-    published = load_report(db_path, sha256)
     report = diagnose(clips, predictions)
     print_diagnosis(report)
     report["differences"] = differences = report_differences(report, published)
@@ -241,7 +265,11 @@ def _shared_setup(report: dict) -> dict:
         for k, v in report["settings"].items()
         if k not in varies and not k.endswith("_seconds")
     }
-    return {k: report[k] for k in ("clips", "test_tournament", "radius_px")} | settings
+    return (
+        {k: report[k] for k in ("clips", "test_tournament", "radius_px")}
+        | {"scoreboards": _scoreboards(report)}
+        | settings
+    )
 
 
 def run(

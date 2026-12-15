@@ -26,7 +26,13 @@ from pb_tokei.cloud.ball_diagnosis import (
     REPLAY_PEAKS,
     REPLAY_SEPARATION_PX,
 )
-from pb_tokei.cloud.ball_round import RoundOptions, TrainingClip
+from pb_tokei.cloud.ball_round import (
+    SCOREBOARD_MARGIN_PX,
+    RoundOptions,
+    ScoreboardBox,
+    Scoreboards,
+    TrainingClip,
+)
 from pb_tokei.cloud.ball_scores import evaluate
 from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
 from pb_tokei.player_vision import default_model_cache_dir
@@ -79,7 +85,30 @@ def windows(
         yield Window(clip_id, images, width, height, targets)
 
 
-def _load(store: R2ObjectStore, clips: list[TrainingClip]) -> list[Window]:
+def blank_scoreboard(window: Window, box: ScoreboardBox) -> None:
+    """Paint the box with the mean input colour, which is 0 once normalised, rounded outwards to
+    whole input pixels. Raises if the box comes within `SCOREBOARD_MARGIN_PX` of a labelled ball
+    at this frame's size."""
+    left, top = window.input_xy(ImagePoint(box.left, box.top))
+    right, bottom = window.input_xy(ImagePoint(box.right, box.bottom))
+    for label in window.labels:
+        if label and label.point:
+            x, y = window.input_xy(label.point)
+            dx, dy = max(left - x, 0, x - right), max(top - y, 0, y - bottom)
+            if math.hypot(dx, dy) <= SCOREBOARD_MARGIN_PX:
+                raise ValueError(
+                    f"The scoreboard box covers the ball labelled on frame {label.frame} of "
+                    f"{window.clip_id}"
+                )
+    # A frame taller than 16:9 loses its top and bottom, so a box there can end above row 0.
+    rows = slice(max(0, math.floor(top)), max(0, math.ceil(bottom) + 1))
+    columns = slice(max(0, math.floor(left)), max(0, math.ceil(right) + 1))
+    window.images[:, rows, columns] = 0
+
+
+def _load(
+    store: R2ObjectStore, clips: list[TrainingClip], scoreboards: Scoreboards | None
+) -> list[Window]:
     result: list[Window] = []
     with tempfile.TemporaryDirectory() as tmp:
         video = Path(tmp) / "clip.mp4"
@@ -87,7 +116,7 @@ def _load(store: R2ObjectStore, clips: list[TrainingClip]) -> list[Window]:
             clip = item.labelled.clip
             video.write_bytes(store.get(item.key))
             request = ball.ball_request(
-                item.key.split("/")[1],
+                item.video_sha256,
                 clip.start_frame,
                 clip.end_frame,
                 frame_offset=item.offset,
@@ -95,7 +124,10 @@ def _load(store: R2ObjectStore, clips: list[TrainingClip]) -> list[Window]:
                 method_version=ball.METHOD_VERSION,
             )
             frames = read_frames(request, video, None)
-            result.extend(windows(item.id, frames, item.labelled.labels))
+            for window in windows(item.id, frames, item.labelled.labels):
+                if scoreboards is not None:
+                    blank_scoreboard(window, scoreboards[item.video_sha256])
+                result.append(window)
             if n % 20 == 0 or n == len(clips):
                 print(f"Decoded {n}/{len(clips)} clips", flush=True)
     return result
@@ -268,7 +300,9 @@ def compare_checkpoints(sha256s: Sequence[str]) -> list[dict]:
     ]
 
 
-def replay_checkpoints(clips: list[TrainingClip], sha256: str) -> dict:
+def replay_checkpoints(
+    clips: list[TrainingClip], sha256: str, scoreboards: Scoreboards | None
+) -> dict:
     """Both checkpoints' top heatmap peaks on every frame of `clips`, with their checked hashes."""
     if not torch.cuda.is_available():
         raise RuntimeError("Ball replay requires a CUDA GPU on Modal")
@@ -277,7 +311,7 @@ def replay_checkpoints(clips: list[TrainingClip], sha256: str) -> dict:
     tennis = ball.ensure_weights(base, default_model_cache_dir())
     store = R2ObjectStore.from_config(R2Config.from_env())
     weights = _round_weights(store, sha256)
-    data = _load(store, clips)
+    data = _load(store, clips, scoreboards)
     net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
     models: dict[str, dict[str, list[list[list[float]]]]] = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -313,12 +347,12 @@ def run_round(
     net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
     ball.load_checkpoint(net, checkpoint, "cuda")
     store = R2ObjectStore.from_config(R2Config.from_env())
-    train = _load(store, [c for c in clips if c.split is Split.TRAIN])
+    train = _load(store, [c for c in clips if c.split is Split.TRAIN], options.scoreboards)
     augmented = training_decoys(train, random.Random(options.seed)) if options.decoys else 0
     held_out = [c for c in clips if c.split is Split.TEST]
     test = None
     if options.score_decoys:
-        test = _load(store, held_out)
+        test = _load(store, held_out, options.scoreboards)
         pasted = [replace(w, images=w.images.copy()) for w in test]
         clusters = validation_decoys(pasted)
     fit_start = time.monotonic()
@@ -329,7 +363,7 @@ def run_round(
     out = io.BytesIO()
     torch.save({"model_state_dict": net.state_dict()}, out)
     if test is None:
-        test = _load(store, held_out)
+        test = _load(store, held_out, options.scoreboards)
     predict_start = time.monotonic()
     trained = _predict(net, test)
     trained_seconds = time.monotonic() - predict_start

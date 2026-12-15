@@ -126,7 +126,7 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
     monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
     monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: None)
     monkeypatch.setattr(
-        wasb_training, "_load", lambda _, clips: data if clips == [clip] else _clip(3)
+        wasb_training, "_load", lambda _, clips, __: data if clips == [clip] else _clip(3)
     )
     monkeypatch.setattr(wasb_training, "_predict", predict)
     options = RoundOptions(seed=295, decoys=True, score_decoys=True)

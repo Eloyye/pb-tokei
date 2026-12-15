@@ -1,6 +1,7 @@
 import hashlib
 import json
 from contextlib import nullcontext
+from dataclasses import asdict
 from pathlib import Path
 
 import duckdb
@@ -23,6 +24,7 @@ from pb_tokei.ball_labels import (
 from pb_tokei.cloud import ball_round, modal_training
 from pb_tokei.cloud.ball_round import (
     RoundOptions,
+    ScoreboardBox,
     TrainingClip,
     check_budget,
     plan_round,
@@ -318,3 +320,99 @@ def test_invalid_training_seed_fails_even_on_dry_run(tmp_path, capsys, seed):
     args = ["ball-labels", "round", "--db", str(db), "--test-tournament", "Example"]
     assert main([*args, "--seed", str(seed), "--dry-run"]) == 1
     assert "--seed" in capsys.readouterr().err
+
+
+BOX = {"left": 0.05, "top": 0.05, "right": 0.25, "bottom": 0.15}
+
+
+@pytest.fixture
+def blank_round(round_db, tmp_path, monkeypatch):
+    """`ball-labels round --blank-scoreboards` with fakes for R2 and Modal."""
+    sent: list[RoundOptions] = []
+
+    class Call:
+        object_id = "fc-test"
+
+        def get(self):
+            return {
+                "sha256": "b" * 64,
+                "test_tournament": "Brisbane",
+                "weights": "weights.pth",
+                "settings": {"gpu": "L4", "gpu_seconds": 3},
+                "options": asdict(sent[-1]),
+                "baseline": {},
+                "trained": {},
+            }
+
+    def spawn(clips, tournament, options):
+        sent.append(options)
+        return Call()
+
+    monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
+    monkeypatch.setattr(ball_round, "upload_clips", lambda *_: None)
+    monkeypatch.setattr(modal_training.app, "run", lambda **_: nullcontext())
+    monkeypatch.setattr(modal_training.train, "spawn", spawn)
+    path = tmp_path / "boxes.json"
+
+    def run(boxes: object, *flags: str) -> tuple[int, list[RoundOptions]]:
+        path.write_text(json.dumps(boxes))
+        args = ["ball-labels", "round", "--db", str(round_db), "--test-tournament", "Brisbane"]
+        return main([*args, "--blank-scoreboards", str(path), *flags]), sent
+
+    return run
+
+
+def test_blanked_round_sends_and_records_its_boxes(blank_round, tmp_path):
+    code, sent = blank_round({"a" * 64: BOX, "b" * 64: BOX})
+    assert code == 0
+    assert sent[0].scoreboards == {"a" * 64: ScoreboardBox(**BOX), "b" * 64: ScoreboardBox(**BOX)}
+    (report,) = tmp_path.rglob("report.json")
+    assert json.loads(report.read_text())["options"]["scoreboards"]["a" * 64] == BOX
+
+
+@pytest.mark.parametrize(
+    ("box", "message"),
+    [
+        (BOX | {"right": 0.52, "bottom": 0.52}, "covers the ball labelled on frame 10"),
+        (BOX | {"right": 0.5 - 3 / 512, "bottom": 0.52}, "covers the ball labelled on frame 10"),
+        (BOX | {"right": 0.52, "bottom": 0.5 - 3 / 288}, "covers the ball labelled on frame 10"),
+        (BOX | {"right": 0.5 - 3 / 512, "bottom": 0.5 - 2 / 288}, "covers the ball labelled"),
+        (BOX | {"right": 0.01}, "left < right"),
+        ({"left": 0.1}, "need left, top, right and bottom"),
+        ([0.05, 0.05, 0.25, 0.15], "need left, top, right and bottom"),
+    ],
+)
+def test_a_bad_box_stops_the_round_before_modal(blank_round, capsys, box, message):
+    code, sent = blank_round({"a" * 64: BOX, "b" * 64: box})
+    assert code == 1
+    assert message in capsys.readouterr().err
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        BOX | {"right": 0.5 - 5 / 512, "bottom": 0.52},
+        BOX | {"right": 0.52, "bottom": 0.5 - 5 / 288},
+        BOX | {"right": 0.5 - 4 / 512, "bottom": 0.5 - 4 / 288},
+    ],
+)
+def test_a_box_just_outside_the_margin_is_accepted(blank_round, box):
+    code, sent = blank_round({"a" * 64: BOX, "b" * 64: box})
+    assert code == 0
+    assert sent[0].scoreboards and sent[0].scoreboards["b" * 64] == ScoreboardBox(**box)
+
+
+@pytest.mark.parametrize("flag", ["--decoys", "--score-decoys"])
+def test_blanking_refuses_decoys(blank_round, capsys, flag):
+    code, sent = blank_round({"a" * 64: BOX, "b" * 64: BOX}, flag)
+    assert code == 1
+    assert "can't be combined with decoys" in capsys.readouterr().err
+    assert sent == []
+
+
+def test_every_video_in_the_round_needs_a_box(blank_round, capsys):
+    code, sent = blank_round({"a" * 64: BOX})
+    assert code == 1
+    assert f"No scoreboard box for video {'b' * 64}" in capsys.readouterr().err
+    assert sent == []
