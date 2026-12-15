@@ -615,8 +615,9 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
             assert refused.status_code == 422
             assert "Play Segment" in refused.json()["detail"]
         untracked_sideline = client.post(f"{url}/clips", json={"start_frame": 20, "end_frame": 25})
-        assert untracked_sideline.status_code == 409
-        assert "Track the ball" in untracked_sideline.json()["detail"]
+        assert untracked_sideline.status_code == 200
+        assert untracked_sideline.json()["camera_view"] == "sideline"
+        assert client.delete(f"{url}/clips/20").status_code == 204
 
         added = client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
         assert added.json() == {
@@ -892,22 +893,35 @@ def test_recheck_keeps_labels_it_cannot_recheck_and_needs_a_labels_file(
     assert [label.frame for label in clip.labels] == [2]
 
 
-def test_labelling_a_segment_without_cached_ball_points_is_refused(tmp_path: Path) -> None:
+def test_labelling_a_segment_without_cached_ball_points_records_no_model(tmp_path: Path) -> None:
     db, match_id, _sha256 = _labelling_match(tmp_path)
     url = f"/api/matches/{match_id}/ball-labels"
     absent = {"state": "absent"}
     with _client(db, tmp_path) as client:
-        client.post(f"{url}/clips", json={"start_frame": 0, "end_frame": 1})
+        client.post(f"{url}/clips", json={"start_frame": 0, "end_frame": 3})
         client.put(f"{url}/frames", json=[{"frame": 0, "label": absent}])
         shutil.rmtree(default_ball_cache_dir(db))
 
         new_clip = client.post(f"{url}/clips", json={"start_frame": 5, "end_frame": 6})
-        relabel = client.put(f"{url}/frames", json=[{"frame": 1, "label": absent}])
-        cleared = client.put(f"{url}/frames", json=[{"frame": 0, "label": None}])
+        relabel = client.put(
+            f"{url}/frames",
+            json=[
+                {"frame": 1, "label": absent},
+                {"frame": 2, "label": {"state": "visible", "point": {"x": 0.5, "y": 0.25}}},
+            ],
+        )
+        bulk_label = {"state": "absent", "kind": "bulk_accepted"}
+        bulk = client.put(f"{url}/frames", json=[{"frame": 3, "label": bulk_label}])
+        [clip, _new] = client.get(url).json()["clips"]
 
-    assert (new_clip.status_code, relabel.status_code) == (409, 409)
-    assert "Track the ball" in new_clip.json()["detail"]
-    assert cleared.status_code == 204
+    assert (new_clip.status_code, relabel.status_code) == (200, 204)
+    assert bulk.status_code == 409
+    assert "Track the ball on Play Segment 0-16" in bulk.json()["detail"]
+    sources = [(label["source"], label["proposal_model"]) for label in clip["labels"]]
+    # Frame 0 was labelled against the model. Labels made blind record none, so even an absent
+    # one is `changed`, never `confirmed`.
+    assert sources[0][1] is not None
+    assert sources[1:] == [("changed", None), ("changed", None)]
 
 
 def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> None:

@@ -555,7 +555,9 @@ it("refuses Accept preview on an untracked Play Segment and points at Track ball
   fireEvent.keyDown(video, { key: "p" });
 
   expect(
-    await screen.findByText(/Track the ball on this Play Segment first/, { selector: ".message" }),
+    await screen.findByText(/Track the ball on this Play Segment to review/, {
+      selector: ".message",
+    }),
   ).toBeTruthy();
   const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: /Show what ⇧A/ });
   expect(checkbox.disabled).toBe(true);
@@ -696,25 +698,31 @@ it("refuses Shift+A on the test video without fetching or showing proposals", as
   expect(api.putBallLabels).not.toHaveBeenCalled();
 });
 
-it("requires cached tracking before reviewing an existing Label Clip", async () => {
+it("labels an untracked Label Clip without proposals and keeps bulk accept for tracking", async () => {
   api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS }));
   api.getPlayerTracking.mockResolvedValue(UNTRACKED);
-  api.getBallProposals.mockResolvedValue({
-    start_frame: 10,
-    end_frame: 12,
-    proposals: [null, null, null],
-    suspects: [[], [], []],
-  });
   renderPage();
   await openVideo();
   fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
-  await screen.findByText("No detection");
+  await screen.findByText("Ball not tracked");
 
   fireEvent.keyDown(window, { key: "A", shiftKey: true });
-  expect(await screen.findAllByText(/Track the ball on this Play Segment first/)).toHaveLength(2);
+  expect(await screen.findAllByText(/Track the ball on this Play Segment to review/)).toHaveLength(
+    2,
+  );
   const button = screen.getByRole<HTMLButtonElement>("button", { name: /Accept reviewed frames/ });
   expect(button.disabled).toBe(true);
-  expect(api.putBallLabels).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(window, { key: "x" });
+  await waitFor(() =>
+    expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
+      { frame: 10, label: { state: "absent", point: null, kind: "keyframe", mark: null } },
+    ]),
+  );
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  // Nothing was proposed, so an absent ball is the operator's call, not a confirmation.
+  expect(await screen.findByText("Changed")).toBeTruthy();
+  expect(api.getBallProposals).not.toHaveBeenCalled();
 });
 
 it("marks a Label Clip with Shift+I and Shift+O and saves it", async () => {
@@ -746,23 +754,20 @@ it("refuses to label a Gold Set Match", () => {
   expect(api.getBallLabels).not.toHaveBeenCalled();
 });
 
-it("refuses a Label Clip on an untracked Play Segment and points at Track ball", async () => {
+it("takes a Label Clip on an untracked Play Segment without tracking the ball", async () => {
   api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS, clips: [] }));
   api.getPlayerTracking.mockResolvedValue(UNTRACKED);
+  api.addLabelClip.mockResolvedValue(clipOut(0, 0));
   renderPage();
   await openVideo();
   await screen.findByRole("button", { name: "Track ball (0–600)" });
 
   fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
-
-  expect(
-    await screen.findByText(
-      "Track the ball on this Play Segment first: Track ball on its bar in the timeline",
-    ),
-  ).toBeTruthy();
   fireEvent.keyDown(window, { key: "O", code: "KeyO", shiftKey: true });
-  expect(await screen.findByText("Set the Label Clip's start first (⇧I)")).toBeTruthy();
-  expect(api.addLabelClip).not.toHaveBeenCalled();
+
+  await waitFor(() =>
+    expect(api.addLabelClip).toHaveBeenCalledWith("match-ball", { start_frame: 0, end_frame: 0 }),
+  );
   expect(api.trackPlayers).not.toHaveBeenCalled();
 });
 

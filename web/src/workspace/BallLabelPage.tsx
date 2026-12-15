@@ -172,7 +172,7 @@ const WATCH_HINT = `Watch every frame at ${MAX_WATCH_RATE}× or slower before ac
 
 const START_HINT = "Mark a Label Clip on a Play Segment: ⇧I at its start, ⇧O at its end";
 const UNTRACKED_HINT =
-  "Track the ball on this Play Segment first: Track ball on its bar in the timeline";
+  "Track the ball on this Play Segment to review its proposals: Track ball on its bar in the timeline";
 const POLL_MS = 1000;
 
 /** The test video flag as this Match's video sees it. */
@@ -466,7 +466,6 @@ function BallLabeller({
     ballTracking.spans?.find((span) => sameSegment(span, playSegment(s)));
   /** The live ball tracking status once it loads, before that the overview's. */
   const ballTracked = (s: BallLabelSegment) => ballSpan(s)?.tracked ?? s.ball_tracked;
-  const labellable = (s: BallLabelSegment) => isTest || ballTracked(s);
   const trackBall = (s: BallLabelSegment) => {
     const segment = playSegment(s);
     if (computeBackend === "cloud") {
@@ -483,10 +482,12 @@ function BallLabeller({
   const clip = clipAt(labelling, frame);
   const segment = segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
   const hasTracking = segment !== undefined && ballTracked(segment);
+  /** Labels here are made against the ball model's proposals; elsewhere they record no model. */
+  const consulted = !isTest && hasTracking;
   const proposals = useQuery({
     queryKey: proposalsKey(match.id, clip, hasTracking),
     queryFn:
-      clip && !isTest
+      clip && consulted
         ? ({ signal }) => getBallProposals(match.id, clip.start_frame, clip.end_frame, signal)
         : skipToken,
     staleTime: Infinity,
@@ -548,10 +549,10 @@ function BallLabeller({
     });
   }
   // Undefined while the clip's proposals load; null where the model found no ball, and always
-  // on the test video.
+  // on the test video and where the ball isn't tracked.
   const proposal: BallProposal | null | undefined = !clip
     ? undefined
-    : isTest
+    : !consulted
       ? null
       : proposals.data
         ? (proposals.data.proposals[frame - clip.start_frame] ?? null)
@@ -595,7 +596,7 @@ function BallLabeller({
     if (proposal === undefined) {
       return setMessage(awaitingProposals);
     }
-    const model: ModelView = { consulted: !isTest, proposal };
+    const model: ModelView = { consulted, proposal };
     const labelled = edit((current) => change(current, model)).labels.get(frame);
     setMessage(`Frame ${frame}: ${labelled ? labelText(labelled) : "unlabelled"}`);
     if (moveOn) goTo(advance(clip, frame));
@@ -642,17 +643,16 @@ function BallLabeller({
 
   const markStart = () => {
     if (!segment) return setMessage("The playhead is not on a Play Segment");
-    if (!labellable(segment)) return setMessage(UNTRACKED_HINT);
     setPendingStart(frame);
     setMessage(`Label Clip starts at frame ${frame}: ⇧O at its end`);
   };
-  /** The labellable Play Segment holding `range`, or why there is none. */
+  /** The Play Segment holding `range`, or why there is none. */
   const segmentFor = (range: ClipRange): BallLabelSegment | string => {
     const inside = segments.find(
       (s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame,
     );
     if (!inside) return "A Label Clip must lie inside one Play Segment";
-    return labellable(inside) ? inside : UNTRACKED_HINT;
+    return inside;
   };
 
   /** Adds a Label Clip on `range` and seeks to its start, or says why it can't. */
@@ -1002,7 +1002,9 @@ function BallLabeller({
                 <dd>
                   {isTest && clip
                     ? "Hidden on the test video"
-                    : proposalText(clip !== undefined, proposal)}
+                    : clip && !hasTracking
+                      ? "Ball not tracked"
+                      : proposalText(clip !== undefined, proposal)}
                 </dd>
                 <dt>Label</dt>
                 <dd>{label ? labelText(label) : clip ? "Unlabelled" : "Not in a Label Clip"}</dd>
