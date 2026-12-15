@@ -354,10 +354,10 @@ def blank_round(round_db, tmp_path, monkeypatch):
     monkeypatch.setattr(modal_training.train, "spawn", spawn)
     path = tmp_path / "boxes.json"
 
-    def run(boxes: object) -> tuple[int, list[RoundOptions]]:
+    def run(boxes: object, *flags: str) -> tuple[int, list[RoundOptions]]:
         path.write_text(json.dumps(boxes))
         args = ["ball-labels", "round", "--db", str(round_db), "--test-tournament", "Brisbane"]
-        return main([*args, "--blank-scoreboards", str(path)]), sent
+        return main([*args, "--blank-scoreboards", str(path), *flags]), sent
 
     return run
 
@@ -375,6 +375,8 @@ def test_blanked_round_sends_and_records_its_boxes(blank_round, tmp_path):
     [
         (BOX | {"right": 0.52, "bottom": 0.52}, "covers the ball labelled on frame 10"),
         (BOX | {"right": 0.5 - 3 / 512, "bottom": 0.52}, "covers the ball labelled on frame 10"),
+        (BOX | {"right": 0.52, "bottom": 0.5 - 3 / 288}, "covers the ball labelled on frame 10"),
+        (BOX | {"right": 0.5 - 3 / 512, "bottom": 0.5 - 2 / 288}, "covers the ball labelled"),
         (BOX | {"right": 0.01}, "left < right"),
         ({"left": 0.1}, "need left, top, right and bottom"),
         ([0.05, 0.05, 0.25, 0.15], "need left, top, right and bottom"),
@@ -384,6 +386,28 @@ def test_a_bad_box_stops_the_round_before_modal(blank_round, capsys, box, messag
     code, sent = blank_round({"a" * 64: BOX, "b" * 64: box})
     assert code == 1
     assert message in capsys.readouterr().err
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        BOX | {"right": 0.5 - 5 / 512, "bottom": 0.52},
+        BOX | {"right": 0.52, "bottom": 0.5 - 5 / 288},
+        BOX | {"right": 0.5 - 4 / 512, "bottom": 0.5 - 4 / 288},
+    ],
+)
+def test_a_box_just_outside_the_margin_is_accepted(blank_round, box):
+    code, sent = blank_round({"a" * 64: BOX, "b" * 64: box})
+    assert code == 0
+    assert sent[0].scoreboards and sent[0].scoreboards["b" * 64] == ScoreboardBox(**box)
+
+
+@pytest.mark.parametrize("flag", ["--decoys", "--score-decoys"])
+def test_blanking_refuses_decoys(blank_round, capsys, flag):
+    code, sent = blank_round({"a" * 64: BOX, "b" * 64: BOX}, flag)
+    assert code == 1
+    assert "can't be combined with decoys" in capsys.readouterr().err
     assert sent == []
 
 

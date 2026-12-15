@@ -26,7 +26,13 @@ from pb_tokei.cloud.ball_diagnosis import (
     REPLAY_PEAKS,
     REPLAY_SEPARATION_PX,
 )
-from pb_tokei.cloud.ball_round import RoundOptions, ScoreboardBox, Scoreboards, TrainingClip
+from pb_tokei.cloud.ball_round import (
+    SCOREBOARD_MARGIN_PX,
+    RoundOptions,
+    ScoreboardBox,
+    Scoreboards,
+    TrainingClip,
+)
 from pb_tokei.cloud.ball_scores import evaluate
 from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
 from pb_tokei.player_vision import default_model_cache_dir
@@ -81,9 +87,19 @@ def windows(
 
 def blank_scoreboard(window: Window, box: ScoreboardBox) -> None:
     """Paint the box with the mean input colour, which is 0 once normalised, rounded outwards to
-    whole input pixels."""
+    whole input pixels. Raises if the box comes within `SCOREBOARD_MARGIN_PX` of a labelled ball
+    at this frame's size."""
     left, top = window.input_xy(ImagePoint(box.left, box.top))
     right, bottom = window.input_xy(ImagePoint(box.right, box.bottom))
+    for label in window.labels:
+        if label and label.point:
+            x, y = window.input_xy(label.point)
+            dx, dy = max(left - x, 0, x - right), max(top - y, 0, y - bottom)
+            if math.hypot(dx, dy) <= SCOREBOARD_MARGIN_PX:
+                raise ValueError(
+                    f"The scoreboard box covers the ball labelled on frame {label.frame} of "
+                    f"{window.clip_id}"
+                )
     # A frame taller than 16:9 loses its top and bottom, so a box there can end above row 0.
     rows = slice(max(0, math.floor(top)), max(0, math.ceil(bottom) + 1))
     columns = slice(max(0, math.floor(left)), max(0, math.ceil(right) + 1))
@@ -100,7 +116,7 @@ def _load(
             clip = item.labelled.clip
             video.write_bytes(store.get(item.key))
             request = ball.ball_request(
-                item.key.split("/")[1],
+                item.video_sha256,
                 clip.start_frame,
                 clip.end_frame,
                 frame_offset=item.offset,

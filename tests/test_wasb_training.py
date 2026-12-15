@@ -96,9 +96,9 @@ def test_training_target_matches_decoder_on_a_four_by_three_source():
     assert heatmap_loss(correct, [w]) < heatmap_loss(correct.roll(-1, dims=-2), [w])
 
 
-def _window(width: int, height: int) -> Window:
+def _window(width: int, height: int, state: LabelState = LabelState.VISIBLE) -> Window:
     frames = [np.full((height, width, 3), 200, np.uint8)] * 3
-    (window,) = windows("clip", enumerate(frames), [_label(i) for i in range(3)])
+    (window,) = windows("clip", enumerate(frames), [_label(i, state) for i in range(3)])
     return window
 
 
@@ -126,13 +126,24 @@ def test_blanking_a_box_outside_the_cropped_input_changes_nothing():
     np.testing.assert_array_equal(w.images, before)
 
 
+def test_blanking_refuses_a_box_near_a_ball_at_the_frames_real_size():
+    # Wider than 16:9, the frame fills fewer input rows, so a gap that measures 4.6 pixels at
+    # 16:9 is 3.4 pixels here.
+    w = _window(2048, 858)
+    box = ScoreboardBox(0, 0, 1, 0.75 - 0.016)
+    assert box.distance_px(ImagePoint(0.25, 0.75)) > 4
+    with pytest.raises(ValueError, match="covers the ball labelled on frame 0 of clip"):
+        blank_scoreboard(w, box)
+    blank_scoreboard(_window(1920, 1080), box)
+
+
 def test_blanking_reaches_the_frame_edges():
-    w = _window(1920, 1080)
+    w = _window(1920, 1080, LabelState.ABSENT)
     blank_scoreboard(w, ScoreboardBox(0, 0, 1, 1))
     assert not w.images.any()
 
 
-def test_a_round_blanks_each_video_by_its_own_box_in_training_and_scoring(monkeypatch):
+def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
     videos = {"a" * 64: ScoreboardBox(0, 0, 0.25, 0.25), "b" * 64: ScoreboardBox(0.75, 0, 1, 0.25)}
     labelled = LabelledClip(LabelClip(0, 2), tuple(_label(i) for i in range(3)))
     clips = [
@@ -165,6 +176,8 @@ def test_a_round_blanks_each_video_by_its_own_box_in_training_and_scoring(monkey
         return []
 
     frames = [np.full((288, 512, 3), 200, np.uint8)] * 3
+    monkeypatch.setattr(wasb_training, "_heatmaps", lambda net, data: see(net, data) and [])
+    monkeypatch.setattr(wasb_training, "_round_weights", lambda *_: b"weights")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
     monkeypatch.setattr(wasb_training, "WasbHRNet", Net)
@@ -184,6 +197,12 @@ def test_a_round_blanks_each_video_by_its_own_box_in_training_and_scoring(monkey
     for images in tests:
         assert images[:, :72, :128].all()
         assert not images[:, :72, 384:].any()
+
+    seen.clear()
+    replay_checkpoints(clips, "c" * 64, videos)
+    assert len(seen["train"]) == len(seen["test"]) == 2
+    assert not any(images[:, :72, :128].any() for images in seen["train"])
+    assert not any(images[:, :72, 384:].any() for images in seen["test"])
 
     seen.clear()
     run_round(clips, 3, RoundOptions())

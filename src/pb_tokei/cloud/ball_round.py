@@ -61,7 +61,8 @@ class ScoreboardBox:
             raise ValueError(f"A scoreboard box needs 0 <= left < right <= 1, and so on: {self}")
 
     def distance_px(self, point: ImagePoint) -> float:
-        """How far `point` lies outside the box in the model's input, or 0 inside it."""
+        """How far `point` lies outside the box in the model's input, or 0 inside it, for a 16:9
+        frame. The worker repeats the check at each frame's real size."""
         dx = max(self.left - point.x, 0, point.x - self.right) * INPUT_WIDTH
         dy = max(self.top - point.y, 0, point.y - self.bottom) * INPUT_HEIGHT
         return math.hypot(dx, dy)
@@ -80,6 +81,13 @@ class RoundOptions:
     scoreboards: Scoreboards | None = None
     """Where to blank every frame, in training and in scoring. None leaves the frames as filmed."""
 
+    def __post_init__(self) -> None:
+        if self.scoreboards is not None and (self.decoys or self.score_decoys):
+            raise ValueError(
+                "--blank-scoreboards can't be combined with decoys yet: a decoy could be pasted "
+                "onto a blanked scoreboard"
+            )
+
 
 DEFAULT_OPTIONS = RoundOptions()
 
@@ -94,6 +102,7 @@ class TrainingClip:
 
     @property
     def video_sha256(self) -> str:
+        """The video part of `key`, which `clips.clip_key` builds."""
         return self.key.split("/")[1]
 
 
