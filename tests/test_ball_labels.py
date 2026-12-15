@@ -927,11 +927,31 @@ def test_labelling_a_segment_without_cached_ball_points_records_no_model(tmp_pat
     assert (new_clip.status_code, relabel.status_code) == (200, 204)
     assert (stale.status_code, bulk.status_code) == (409, 409)
     assert "Track the ball on Play Segment 0-16" in bulk.json()["detail"]
-    sources = [(label["source"], label["proposal_model"]) for label in clip["labels"]]
+    sources = [
+        (label["source"], label["proposal"], label["proposal_model"]) for label in clip["labels"]
+    ]
     # Frame 0 was labelled against the model. Labels made blind record none, so even an absent
-    # one is `changed`, never `confirmed`.
-    assert sources[0][1] is not None
-    assert sources[1:] == [("changed", None), ("changed", None)]
+    # one is `changed`, never `confirmed`. The refused writes stored nothing on frame 3.
+    assert sources[0][2] is not None
+    assert sources[1:] == [("changed", None, None), ("changed", None, None)]
+
+
+def test_a_video_labelled_blind_can_become_the_test_video(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    blind = {"state": "absent", "consulted": False}
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        client.put(f"{url}/frames", json=[{"frame": 2, "label": blind}])
+        blind_only = client.put(f"{url}/test-video", json={"test": True})
+        client.put(f"{url}/test-video", json={"test": False})
+
+        client.put(f"{url}/frames", json=[{"frame": 3, "label": {"state": "absent"}}])
+        consulted = client.put(f"{url}/test-video", json={"test": True})
+
+    assert blind_only.status_code == 200
+    assert blind_only.json()["test_video"] == "this"
+    assert consulted.status_code == 409
 
 
 def test_a_blind_label_on_a_tracked_segment_records_no_proposal(tmp_path: Path) -> None:

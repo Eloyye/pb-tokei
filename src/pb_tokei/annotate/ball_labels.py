@@ -464,10 +464,11 @@ class BallLabelService:
                 proposal = None if tracked is None else tracked.proposals[index]
                 model = None if tracked is None else self._cache.models[BALL]
                 if bulk:
-                    if tracked is None:
+                    if hidden:
                         raise HTTPException(
                             status_code=409, detail="Bulk accept is unavailable on the test video"
                         )
+                    assert tracked is not None  # A bulk label without cached points is refused.
                     if suspects := tracked.suspects[index]:
                         raise HTTPException(
                             status_code=422,
