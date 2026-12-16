@@ -273,6 +273,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--exclude-tournament",
         help="Omit all videos of this tournament from the round. Use its exact name.",
     )
+    training.add_argument(
+        "--val-tournament",
+        help=(
+            "Validate on all videos of this tournament and train on the others, so epoch and "
+            "threshold are chosen on footage training never saw. Use its exact name."
+        ),
+    )
     training.add_argument("--seed", type=int, help="Training seed (default: 294).")
     training.add_argument(
         "--decoys", action="store_true", help="Paste still-ball clusters into training windows."
@@ -894,6 +901,7 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
         boxes = args.blank_scoreboards
         options = RoundOptions(
             exclude_tournament=args.exclude_tournament,
+            val_tournament=args.val_tournament,
             seed=RoundOptions.seed if args.seed is None else args.seed,
             decoys=args.decoys,
             score_decoys=args.score_decoys,

@@ -151,6 +151,17 @@ The dry run prints the clips and frames of each split per Camera View, the test 
 
 The [Training Round](adr/0027-ball-training-on-modal.md) reads the databases without changing them. Repeat `--db` to pool Rally Logs. They must share one ball labels file, and the first one keeps the round cache. The exact tournament name selects the test videos by hash, in any of the Rally Logs. Every other eligible clip is a training or validation clip by `split_of`: about one in ten is a validation clip. The command skips unfinished clips and Gold Set videos. It stops when the validation clips show no ball. A different reserved test video stops the round unless you exclude it.
 
+Validation clips drawn this way come from the same broadcasts as training, so a fine-tuned checkpoint scores almost perfectly on them and they say little about new footage. Add `--val-tournament` to validate on every clip of one tournament instead, and train on all the others:
+
+```bash
+uv run pb-tokei ball-labels round --db databases/ball_training.duckdb \
+  --db databases/evaluation_set_rally_log.duckdb \
+  --test-tournament "PPA Greater Zion Cup 2026" \
+  --val-tournament "PPA Brisbane Australia 2026" --dry-run
+```
+
+The command rejects an unknown validation tournament or one that shares footage with the test tournament.
+
 The round trains the tennis checkpoint for up to eight epochs. After each epoch, it predicts the validation clips once and scores the predictions at each threshold from 0.30 to 0.70 in steps of 0.05. It keeps the weights of the epoch and threshold with the best raw F1 over all Camera Views. Ties go to the earlier epoch, then to the threshold nearest 0.5. The tennis checkpoint's threshold is picked on the same validation clips.
 
 The round then scores the test clips once. Both checkpoints run at their picked thresholds, and the tennis checkpoint also runs at 0.5. Each runs at 60 fps on every frame, and at 30 fps on windows built from every second frame, scoring only those frames. Training always uses every frame.

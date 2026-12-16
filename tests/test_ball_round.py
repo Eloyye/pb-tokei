@@ -162,6 +162,23 @@ def test_exclusion_removes_reserved_video_even_when_shared_with_training(round_d
         plan_round([round_db], "Brisbane", RoundOptions(exclude_tournament="B"))
 
 
+def test_validation_tournament_takes_every_clip_of_its_footage(round_db: Path):
+    with duckdb.connect(round_db) as db:
+        db.execute("insert into tournaments values (3, 'Arizona')")
+        db.execute("insert into matches values (5, 3, ?, 'd.webm', false)", ["d" * 64])
+    plan = plan_round([round_db], "Brisbane", RoundOptions(val_tournament="Arizona"))
+    assert {(c.key, c.split) for group in plan.values() for c in group} == {
+        (clip_key("a" * 64, 10, 10), Split.TEST),
+        (clip_key("b" * 64, 10, 10), Split.TRAIN),
+        (clip_key("b" * 64, 110, 110), Split.TRAIN),
+        (clip_key("d" * 64, 10, 10), Split.VAL),
+    }
+    with pytest.raises(ValueError, match="validate"):
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournament="Ariz"))
+    with pytest.raises(ValueError, match="share"):
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournament="B"))
+
+
 def test_guardrails_apply_before_upload():
     assert 0 < check_budget(15189, 1131, 7689, 2.00) < 2.00
     with pytest.raises(ValueError):

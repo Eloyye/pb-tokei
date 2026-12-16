@@ -79,6 +79,9 @@ type Scoreboards = Mapping[str, ScoreboardBox]
 @dataclass(frozen=True)
 class RoundOptions:
     exclude_tournament: str | None = None
+    val_tournament: str | None = None
+    """Validate on this whole tournament and train on every other one. None validates on a hash
+    sample of clips, which shares footage with training."""
     seed: int = 294
     decoys: bool = False
     score_decoys: bool = False
@@ -141,8 +144,8 @@ def plan_round(
     db_paths: Sequence[Path], tournament: str, options: RoundOptions = DEFAULT_OPTIONS
 ) -> dict[Path, list[TrainingClip]]:
     """Every finished Label Clip in the Rally Logs, by converted video. Clips of `tournament`
-    are `test`; the rest are `train` or `val` by `split_of`. The Rally Logs must share one ball
-    labels file."""
+    are `test`. With `options.val_tournament` its clips are `val` and the rest `train`; otherwise
+    the rest are `train` or `val` by `split_of`. The Rally Logs must share one ball labels file."""
     if not db_paths:
         raise ValueError("A round needs at least one Rally Log")
     labels_paths = {default_ball_labels_path(p).resolve() for p in db_paths}
@@ -180,6 +183,13 @@ def plan_round(
         if test & excluded:
             raise ValueError("The test and excluded tournaments share footage")
         skipped = gold | excluded
+    val: set[str] | None = None
+    if options.val_tournament is not None:
+        val = {sha for name, sha, _, _, _ in rows if name == options.val_tournament} - skipped
+        if not val:
+            raise ValueError(f"No videos to validate on for tournament {options.val_tournament!r}")
+        if test & val:
+            raise ValueError("The test and validation tournaments share footage")
     footage: dict[str, Path] = {}
     for _, sha, path, _, db_path in rows:
         if sha not in skipped:
@@ -208,7 +218,13 @@ def plan_round(
                         clip_key(sha, clip.start_frame, clip.end_frame),
                         clip_frame_offset(clip.start_frame),
                         labelled,
-                        Split.TEST if sha in test else split_of(sha, clip, reserved),
+                        Split.TEST
+                        if sha in test
+                        else split_of(sha, clip, reserved)
+                        if val is None
+                        else Split.VAL
+                        if sha in val
+                        else Split.TRAIN,
                     )
                 )
     return plan
