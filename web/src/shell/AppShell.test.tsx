@@ -161,18 +161,22 @@ describe("AppShell", () => {
   });
 
   it.each(["/", "/matches/demo/annotate"])(
-    "opens Settings from %s and captures shortcuts",
+    "protects toolbar activation keys and opens Settings from %s",
     async (path) => {
       vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
       renderShell(undefined, path);
 
       const settings = await screen.findByRole("button", { name: "Settings" });
+      const help = screen.getByRole("button", { name: "Keyboard shortcuts" });
+      expect(help.getAttribute("aria-keyshortcuts")).toBe("?");
       const shortcut = vi.fn<(event: KeyboardEvent) => void>();
       window.addEventListener("keydown", shortcut);
       window.addEventListener("keyup", shortcut);
       try {
-        fireEvent.keyDown(settings, { key: "Enter" });
-        fireEvent.keyDown(settings, { key: " " });
+        for (const button of [help, settings]) {
+          fireEvent.keyDown(button, { key: "Enter" });
+          fireEvent.keyDown(button, { key: " " });
+        }
         expect(shortcut).not.toHaveBeenCalled();
         fireEvent.click(settings);
         const dialog = screen.getByRole("dialog", { name: "Settings" });

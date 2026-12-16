@@ -144,6 +144,7 @@ const DASHBOARD_TABS = [
   { to: "/compare", label: "Compare" },
 ] as const;
 
+// Workspace shortcuts would otherwise consume native Enter and Space activation.
 function keepButtonKeysLocal(event: ReactKeyboardEvent<HTMLButtonElement>) {
   if (event.key === "Enter" || event.key === " ") event.stopPropagation();
 }
