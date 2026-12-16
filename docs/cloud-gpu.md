@@ -93,13 +93,13 @@ The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch n
 | Containers at once | at most 4 |
 | Idle time before a container stops | 60 s, so one batch reuses warm containers |
 | Timeout per job | 300 s. A warm worker tracks about 1 s of video per second. A 60-second Play Segment on a cold worker takes about 90 s, so 300 s is about 3 times that. |
-| Model weights | downloaded into the image at build time, so a cold start downloads nothing |
+| Model weights | player models are downloaded into the image at build time. A ball model's weights are fetched on a container's first ball job, then reused while it stays warm. |
 
 The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/<Task Kind>/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
 
 The deploy is tagged with each Task Kind's method version and payload version, then a hash of the model IDs, for example `ball.m1.p1-player_layer1.m2.p1-27f88fe3121f0d56a89`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
 
-The `ball` function runs the `ball` Task Kind on every frame of a Main View or Sideline View Play Segment. Its WASB-SBDT tennis weights are a stand-in under [ADR 0022](adr/0022-the-ball-model-may-be-mit.md). The build downloads them into `/models/ball` and fails if their sha256 differs from the pin in `src/pb_tokei/vision_tasks/ball.py`.
+The `ball` function runs the `ball` Task Kind on every frame of a Main View or Sideline View Play Segment, with the ball model that the request names. It serves every model in `BALL_WEIGHTS` in `src/pb_tokei/vision_tasks/ball.py` ([ADR 0028](adr/0028-ball-model-versions-are-pinned-in-a-registry-and-served-from-private-r2.md)). A container fetches a model's weights into `/models/ball` on first use, from a public URL or from private R2 with the worker's R2 key, and refuses a file whose sha256 differs from the pin. The worker's version lists every registered model with its sha256, so registering a model needs a redeploy.
 
 ## Smoke test
 

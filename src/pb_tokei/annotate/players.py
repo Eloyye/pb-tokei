@@ -418,8 +418,10 @@ class PlayerTrackingService:
         ball_cache_dir: Path | None = None,
     ) -> None:
         """`ball_cache_dir` defaults to `BALL_CACHE_DIR_NAME` beside `cache_dir`."""
+        ball_model = ball.active_ball_model()
         self._ball_cache = BallTrackingCache(
-            cache_dir.parent / BALL_CACHE_DIR_NAME if ball_cache_dir is None else ball_cache_dir
+            cache_dir.parent / BALL_CACHE_DIR_NAME if ball_cache_dir is None else ball_cache_dir,
+            model=ball_model,
         )
         self._cache = PlayerTrackingCache(
             cache_dir,
@@ -439,7 +441,7 @@ class PlayerTrackingService:
         ] = {
             TaskKind.PLAYER_LAYER1: self._player_backend,
             TaskKind.BALL: ball_backend_factory
-            or (lambda preference: ball.shared_backend(preference, ball.DEFAULT_BALL_MODEL_ID)),
+            or (lambda preference: ball.shared_backend(preference, ball_model)),
         }
         self._lock = threading.Lock()
         self._cloud = CloudDispatcher(

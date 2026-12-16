@@ -9,3 +9,5 @@ The first experiments used a fixed three epochs and the existing detection thres
 A round may pool several Rally Logs that share one ball labels file, so the test tournament can live in its own Rally Log.
 
 The round starts with the pinned WASB tennis checkpoint. Its three-frame input and heatmaps match the existing detector. The training job writes weights and a report to private R2. The checkpoint licence remains unresolved, so we do not distribute these weights. Choosing a production model remains part of [#250](https://github.com/Eloyye/pb-tokei/issues/250).
+
+[ADR 0028](0028-ball-model-versions-are-pinned-in-a-registry-and-served-from-private-r2.md) registers round weights as ball model versions, served from private R2.

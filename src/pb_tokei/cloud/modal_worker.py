@@ -8,7 +8,6 @@ top. Deploy it with `pb-tokei cloud deploy`.
 
 from __future__ import annotations
 
-import shlex
 from pathlib import Path
 from typing import Any
 
@@ -27,17 +26,10 @@ TASK_TIMEOUT_SECONDS = 300
 """About 3 times a 60-second Play Segment on a cold worker, measured in docs/cloud-gpu.md."""
 
 _MODEL_DIR = "/models"
+"""The model cache. The image bakes the player models; a ball model's weights are fetched there on
+first use, through `ball.ensure_weights` and the worker's R2 key."""
 _MODEL_IDS = ("ustc-community/dfine-small-coco", "usyd-community/vitpose-plus-small")
 """Must equal the defaults in `pb_tokei.player_vision`; tests/test_cloud_gpu.py checks."""
-
-_BALL_WEIGHTS_URL = (
-    "https://drive.usercontent.google.com/download"
-    "?id=14AeyIOCQ2UaQmbZLNQJa1H_eSwxUXk7z&export=download&confirm=t"
-)
-_BALL_WEIGHTS_PATH = f"{_MODEL_DIR}/ball/wasb_tennis_best.pth.tar"
-_BALL_WEIGHTS_SHA256 = "9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb"
-"""Must equal `BALL_WEIGHTS[DEFAULT_BALL_MODEL_ID]` in `pb_tokei.vision_tasks.ball` and its path
-under the model cache; tests/test_cloud_gpu.py checks. The build fails if the sha256 differs."""
 
 _REPO = Path(__file__).resolve().parents[3]
 
@@ -49,12 +41,6 @@ image = (
         "HF_HUB_OFFLINE=0 python -c 'import sys; from huggingface_hub import snapshot_download; "
         f'[snapshot_download(m, cache_dir="{_MODEL_DIR}") for m in sys.argv[1:]]\' '
         + " ".join(_MODEL_IDS)
-    )
-    .run_commands(
-        f"mkdir -p {shlex.quote(str(Path(_BALL_WEIGHTS_PATH).parent))}",
-        "python -c 'import sys, urllib.request; urllib.request.urlretrieve(*sys.argv[1:])' "
-        f"{shlex.quote(_BALL_WEIGHTS_URL)} {shlex.quote(_BALL_WEIGHTS_PATH)}",
-        f"echo {shlex.quote(f'{_BALL_WEIGHTS_SHA256}  {_BALL_WEIGHTS_PATH}')} | sha256sum -c -",
     )
     .add_local_python_source("pb_tokei")
 )

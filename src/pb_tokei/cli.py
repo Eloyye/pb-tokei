@@ -231,6 +231,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Find the ball on every frame of the Main View and Sideline View Play Segments "
         "instead (no Calibration needed).",
     )
+    track.add_argument(
+        "--ball-model",
+        metavar="ID",
+        help="Track the ball with this registered ball model instead of the chosen one.",
+    )
+
+    ball_model = subparsers.add_parser("ball-model", help="List or choose the ball model.")
+    ball_model_commands = ball_model.add_subparsers(dest="ball_model_command", required=True)
+    ball_model_commands.add_parser(
+        "list", help="List the registered ball models, marking the chosen one and the default."
+    ).set_defaults(handler=_ball_model_list)
+    use = ball_model_commands.add_parser("use", help="Choose the ball model that tracking runs.")
+    use.add_argument("model", metavar="ID", help="A registered ball model ID.")
+    use.set_defaults(handler=_ball_model_use)
 
     ball_labels = subparsers.add_parser(
         "ball-labels", help="Manage ball labels and train the detector on Modal."
@@ -433,6 +447,8 @@ def main(
     if args.command == "player":
         return args.handler(args)
     if args.command == "ball-labels":
+        return args.handler(args)
+    if args.command == "ball-model":
         return args.handler(args)
     if args.command == "ball-events":
         return args.handler(args, parser=parser)
@@ -977,6 +993,52 @@ def _ball_labels_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ball_model(override: str | None = None) -> str | None:
+    """`override` if given, else the chosen ball model, once it is registered. Prints why not and
+    returns None otherwise."""
+    from pb_tokei.vision_tasks.ball import (
+        UnknownBallModelError,
+        active_ball_model,
+        check_ball_model,
+    )
+
+    try:
+        return active_ball_model() if override is None else check_ball_model(override)
+    except (UnknownBallModelError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+
+
+def _ball_model_list(_args: argparse.Namespace) -> int:
+    from pb_tokei.vision_tasks.ball import BALL_WEIGHTS, DEFAULT_BALL_MODEL_ID
+
+    active = _ball_model()
+    for model, weights in sorted(BALL_WEIGHTS.items()):
+        marks = [
+            m
+            for m, on in (("chosen", model == active), ("default", model == DEFAULT_BALL_MODEL_ID))
+            if on
+        ]
+        note = f" ({', '.join(marks)})" if marks else ""
+        print(f"{'*' if model == active else ' '} {model}  threshold {weights.threshold:.2f}{note}")
+    return 0 if active is not None else 1
+
+
+def _ball_model_use(args: argparse.Namespace) -> int:
+    from pb_tokei.vision_tasks.ball import UnknownBallModelError, use_ball_model
+
+    try:
+        use_ball_model(args.model)
+    except UnknownBallModelError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"error: Could not save the ball model choice: {exc}", file=sys.stderr)
+        return 1
+    print(f"Ball model: {args.model}")
+    return 0
+
+
 def _ball_labels_recheck(args: argparse.Namespace) -> int:
     """Clears bulk-accepted labels that `pb_tokei.ball_suspects.recheck` finds doubted."""
     import sqlite3
@@ -999,7 +1061,10 @@ def _ball_labels_recheck(args: argparse.Namespace) -> int:
     if not labels_path.is_file():
         print(f"error: No ball labels beside the Rally Log ({labels_path})", file=sys.stderr)
         return 1
-    cache = BallTrackingCache(default_ball_cache_dir(db_path))
+    model = _ball_model()
+    if model is None:
+        return 1
+    cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
     cleared = checked = 0
     try:
         with RallyLog.open(db_path) as log:
@@ -1221,7 +1286,10 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
 
     motion_cache = CameraMotionCache(default_cache_dir(db_path))
     player_cache = PlayerTrackingCache(default_player_cache_dir(db_path))
-    ball_cache = BallTrackingCache(default_ball_cache_dir(db_path))
+    model = _ball_model()
+    if model is None:
+        return 1
+    ball_cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
 
     evaluations: list[BallEventsEvaluation] = []
     try:
@@ -1311,6 +1379,11 @@ def _run_track(
         match_id = MatchId(UUID(args.match_id))
     except ValueError:
         parser.error(f"Invalid match UUID: {args.match_id}")
+    if args.ball_model is not None and not args.ball:
+        parser.error("--ball-model needs --ball")
+    ball_model = _ball_model(args.ball_model) if args.ball else None
+    if args.ball and ball_model is None:
+        return 1
 
     db_path = _resolve_cli_db(args.db)
     if db_path is None:
@@ -1370,14 +1443,19 @@ def _run_track(
         if sha256 != summary.source_video_sha256:
             with RallyLog.open(db_path) as log:
                 log.set_match_video_sha256(match_id, sha256, expected_source=summary.source_video)
-        if args.ball:
+        if ball_model is not None:
             from pb_tokei.vision_tasks.ball import WasbBallBackend
 
             active_ball = (
-                ball_backend if ball_backend is not None else WasbBallBackend(device=args.device)
+                ball_backend
+                if ball_backend is not None
+                else WasbBallBackend(device=args.device, model=ball_model)
             )
+            print(f"Ball model: {ball_model}", file=sys.stderr)
             print(f"Device: {active_ball.device.value.upper()}", file=sys.stderr)
-            _track_ball(db_path, video_path, sha256, segments, active_ball, progress_line)
+            _track_ball(
+                db_path, video_path, sha256, segments, active_ball, ball_model, progress_line
+            )
             device = active_ball.device
         else:
             device = _track_players(
@@ -1415,13 +1493,14 @@ def _track_ball(
     sha256: str,
     segments: Sequence[PlaySegment],
     backend: BallBackend,
+    model: str,
     progress_line: _CliProgressLine,
 ) -> None:
-    """Runs the `ball` Task Kind on each Play Segment not yet in the ball cache."""
+    """Runs the `ball` Task Kind with `model` on each Play Segment not yet in the ball cache."""
     from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
     from pb_tokei.vision_tasks.worker import run_vision_task
 
-    cache = BallTrackingCache(default_ball_cache_dir(db_path))
+    cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
     total = sum(s.end_frame - s.start_frame + 1 for s in segments)
     done_before = 0
     for seg in segments:

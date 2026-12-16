@@ -134,6 +134,15 @@ uv run pb-tokei track <match-id> [--db <path>] [--device auto|mps|cuda|cpu]
 
 To run Player Tracking on a serverless GPU, set it up in **Settings > Cloud GPU**, or deploy the worker with `uv run pb-tokei cloud deploy`. See [Cloud GPU worker](docs/cloud-gpu.md).
 
+Add `--ball` to find the ball on every Main View and Sideline View Play Segment instead. Ball tracking runs the chosen ball model. List the registered models, then choose one:
+
+```bash
+uv run pb-tokei ball-model list
+uv run pb-tokei ball-model use <id>
+```
+
+The choice applies to the annotation app and the CLI; restart the app after you change it. Add `--ball-model <id>` to `track --ball` to override it for one run. See [ADR 0028](docs/adr/0028-ball-model-versions-are-pinned-in-a-registry-and-served-from-private-r2.md).
+
 ### Ball labels
 
 The annotation app's **Label ball** workspace labels the ball frame by frame in Label Clips, to train and test the ball model. Labels live in `ball_labels.sqlite` beside the Rally Log in `databases/`, or beside an external Rally Log. To export every finished Label Clip, run:

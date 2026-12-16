@@ -125,7 +125,7 @@ def _load(
                 clip.start_frame,
                 clip.end_frame,
                 frame_offset=item.offset,
-                model=ball.DEFAULT_BALL_MODEL_ID,
+                model=ball.TENNIS_MODEL_ID,
                 method_version=ball.METHOD_VERSION,
             )
             frames = islice(read_frames(request, video, None), 0, None, step)
@@ -300,7 +300,7 @@ def checkpoint_change(before: State, after: State) -> dict[str, float]:
 
 def compare_checkpoints(sha256s: Sequence[str]) -> list[dict]:
     """`checkpoint_change` from the tennis checkpoint to each round's, then between rounds."""
-    base = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    base = ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID]
     tennis = ball.ensure_weights(base, default_model_cache_dir())
     store = R2ObjectStore.from_config(R2Config.from_env())
     states = {"baseline": ball.read_checkpoint(tennis, "cpu")} | {
@@ -319,7 +319,7 @@ def replay_checkpoints(
     if not torch.cuda.is_available():
         raise RuntimeError("Ball replay requires a CUDA GPU on Modal")
     started = time.monotonic()
-    base = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    base = ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID]
     tennis = ball.ensure_weights(base, default_model_cache_dir())
     store = R2ObjectStore.from_config(R2Config.from_env())
     weights = _round_weights(store, sha256)
@@ -357,7 +357,7 @@ def run_round(
         raise ValueError("Training requires at least one epoch")
     started = time.monotonic()
     torch.manual_seed(options.seed)
-    weights = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    weights = ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID]
     checkpoint = ball.ensure_weights(weights, default_model_cache_dir())
     net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
     ball.load_checkpoint(net, checkpoint, "cuda")
@@ -417,11 +417,11 @@ def run_round(
         },
         "trained": evaluate(clips, detections(trained, threshold)),
         "baseline": evaluate(clips, detections(baseline, baseline_threshold)),
-        "baseline_at_0.5": evaluate(clips, detections(baseline, ball.SCORE_THRESHOLD)),
+        "baseline_at_0.5": evaluate(clips, detections(baseline, ball.WASB_THRESHOLD)),
         "30fps": {
             "trained": evaluate(halved, detections(trained_30fps, threshold)),
             "baseline": evaluate(halved, detections(baseline_30fps, baseline_threshold)),
-            "baseline_at_0.5": evaluate(halved, detections(baseline_30fps, ball.SCORE_THRESHOLD)),
+            "baseline_at_0.5": evaluate(halved, detections(baseline_30fps, ball.WASB_THRESHOLD)),
         },
     }
     if options.score_decoys:
@@ -432,7 +432,7 @@ def run_round(
             "trained": evaluate(clips, detections(_peaks(net, pasted), threshold), clusters),
         }
     report["settings"] = {
-        "base_model": ball.DEFAULT_BALL_MODEL_ID,
+        "base_model": ball.TENNIS_MODEL_ID,
         "base_sha256": weights.sha256,
         "gpu": torch.cuda.get_device_name(),
         "seed": options.seed,

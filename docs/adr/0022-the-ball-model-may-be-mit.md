@@ -21,3 +21,5 @@ The `ball` Task Kind may use WASB-SBDT. The rule from ADR 0012 still holds for e
 - Any further non-Apache, non-BSD model needs its own ADR.
 
 [ADR 0027](0027-ball-training-on-modal.md) covers cloud-only ball training and private checkpoints.
+
+[ADR 0028](0028-ball-model-versions-are-pinned-in-a-registry-and-served-from-private-r2.md) pins several ball models in a registry, fetches their weights at run time and serves fine-tuned ones from private R2.

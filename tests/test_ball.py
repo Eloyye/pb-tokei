@@ -60,7 +60,13 @@ from pb_tokei.vision_tasks import ball, player_layer1
 from pb_tokei.vision_tasks.ball import (
     BallPoint,
     BallWeights,
+    PrivateR2,
+    PublicUrl,
     SegmentBall,
+    UnknownBallModelError,
+    WasbBallBackend,
+    WeightsSource,
+    active_ball_model,
     ball_request,
     cache_key,
     decode_payload,
@@ -118,7 +124,8 @@ def _request(start: int, end: int, *, frame_offset: int = 0) -> VisionTaskReques
 def test_ball_is_a_registered_task_kind_with_its_own_worker_version() -> None:
     assert TaskKind.BALL in TASK_KINDS
     version = worker_version().kinds[TaskKind.BALL]
-    assert version.models == {ball.BALL: ball.DEFAULT_BALL_MODEL_ID}
+    tennis = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    assert version.models == {ball.DEFAULT_BALL_MODEL_ID: tennis.sha256}
     assert version.payload_version == ball.PAYLOAD_VERSION
     assert version.method_version == ball.METHOD_VERSION
 
@@ -370,21 +377,22 @@ def test_weights_download_once_verify_their_sha256_and_load_strictly(
     source = tmp_path / "published.pth.tar"
     published = WasbHRNet()  # Randomly initialised, so unlike any other instance.
     weights = BallWeights(
-        url="https://weights.invalid/w",
+        source=PublicUrl("https://weights.invalid/w"),
         filename="w.pth.tar",
         sha256=_checkpoint(source, published, prefix=prefix),
+        threshold=0.5,
     )
-    downloads: list[str] = []
+    downloads: list[WeightsSource] = []
 
-    def download(url: str, dest: Path) -> None:
-        downloads.append(url)
+    def download(source_of_weights: WeightsSource, dest: Path) -> None:
+        downloads.append(source_of_weights)
         shutil.copyfile(source, dest)
 
     cache = tmp_path / "models"
-    path = ensure_weights(weights, cache, download=download)
+    path = ensure_weights(weights, cache, fetch=download)
     assert path == cache / "ball" / "w.pth.tar"
-    assert ensure_weights(weights, cache, download=_never) == path
-    assert downloads == [weights.url]
+    assert ensure_weights(weights, cache, fetch=_never) == path
+    assert downloads == [weights.source]
 
     loaded = WasbHRNet()
     load_checkpoint(loaded, path, "cpu")
@@ -395,16 +403,42 @@ def test_weights_download_once_verify_their_sha256_and_load_strictly(
 def test_weights_with_the_wrong_sha256_never_reach_the_cache(tmp_path: Path) -> None:
     source = tmp_path / "tampered.pth.tar"
     _checkpoint(source, WasbHRNet(), prefix="")
-    weights = BallWeights(url="https://weights.invalid/w", filename="w.pth.tar", sha256="0" * 64)
+    weights = BallWeights(PublicUrl("https://weights.invalid/w"), "w.pth.tar", "0" * 64, 0.5)
     cache = tmp_path / "models"
 
-    def download(_url: str, dest: Path) -> None:
+    def download(_source: WeightsSource, dest: Path) -> None:
         shutil.copyfile(source, dest)
 
     with pytest.raises(PlayerTrackingError, match="sha256"):
-        ensure_weights(weights, cache, download=download)
+        ensure_weights(weights, cache, fetch=download)
 
     assert list((cache / "ball").iterdir()) == []
+
+
+def test_private_weights_come_from_r2_and_are_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    key = "ball-training/abc/weights.pth"
+    store.put(key, b"trained")
+    monkeypatch.setattr("pb_tokei.cloud.r2.R2ObjectStore.from_settings", lambda: store)
+    sha = hashlib.sha256(b"trained").hexdigest()
+    cache = tmp_path / "models"
+
+    path = ensure_weights(BallWeights(PrivateR2(key), "p.pth", sha, 0.4), cache)
+    assert path.read_bytes() == b"trained"
+    with pytest.raises(PlayerTrackingError, match="sha256"):
+        ensure_weights(BallWeights(PrivateR2(key), "q.pth", "0" * 64, 0.4), cache)
+    with pytest.raises(PlayerTrackingError, match="from R2"):
+        ensure_weights(BallWeights(PrivateR2("missing"), "r.pth", sha, 0.4), cache)
+    assert sorted(p.name for p in (cache / "ball").iterdir()) == ["p.pth"]
+
+
+def test_weights_need_an_https_url_and_a_threshold_between_0_and_1() -> None:
+    with pytest.raises(ValueError, match="HTTPS"):
+        PublicUrl("http://weights.invalid/w")
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        BallWeights(PrivateR2("k"), "w.pth", "0" * 64, 1.0)
 
 
 def test_heatmap_peak_maps_pixel_centres_back_to_the_original_frame() -> None:
@@ -412,17 +446,18 @@ def test_heatmap_peak_maps_pixel_centres_back_to_the_original_frame() -> None:
     heatmap[100, 200] = 0.9
 
     # A 512x288 frame is the model input as is: pixel (200, 100) has its centre at 200.5, 100.5.
-    assert _tuples([heatmap_peak(heatmap, 512, 288)]) == [
+    assert _tuples([heatmap_peak(heatmap, 512, 288, 0.5)]) == [
         (200.5 / 512, 100.5 / 288, pytest.approx(0.9))
     ]
     # A 1920x1080 frame is scaled by 512/1920 about its centre.
     x, y = (200 - 256) * 3.75 + 960, (100 - 144) * 3.75 + 540
-    point = heatmap_peak(heatmap, 1920, 1080)
+    point = heatmap_peak(heatmap, 1920, 1080, 0.5)
     assert point is not None
     assert (point.x, point.y) == pytest.approx(((x + 0.5) / 1920, (y + 0.5) / 1080))
 
     heatmap[100, 200] = 0.5
-    assert heatmap_peak(heatmap, 512, 288) is None
+    assert heatmap_peak(heatmap, 512, 288, 0.5) is None
+    assert heatmap_peak(heatmap, 512, 288, 0.45) is not None
 
 
 def test_preprocessing_stacks_three_normalised_rgb_frames_oldest_first() -> None:
@@ -593,7 +628,7 @@ def test_cli_track_ball_tracks_main_and_sideline_play_segments_and_skips_camera_
     assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 0
 
     assert "Tracked the ball on 2 Play Segments (34 frames) on CPU" in capsys.readouterr().out
-    cache = BallTrackingCache(default_ball_cache_dir(db))
+    cache = BallTrackingCache(default_ball_cache_dir(db), model=ball.DEFAULT_BALL_MODEL_ID)
     assert cache.has(video_sha256(conv), MAIN_SEGMENT)
     assert cache.has(video_sha256(conv), SIDELINE_SEGMENT)
     assert not default_cache_dir(db).exists()  # No Camera Motion ran.
@@ -609,6 +644,85 @@ def test_cli_track_ball_tracks_main_and_sideline_play_segments_and_skips_camera_
     monkeypatch.setattr(ball_tracking, "BALL_TRACKABLE_VIEWS", frozenset({CameraView.MAIN}))
     assert main(["track", str(match_id), "--db", str(db), "--ball"], ball_backend=fake) == 1
     assert "no Main View or Sideline View Play Segments" in capsys.readouterr().err
+
+
+PICKLEBALL = "wasb-sbdt/pickleball-test"
+
+
+@pytest.fixture
+def two_ball_models(monkeypatch: pytest.MonkeyPatch) -> BallWeights:
+    """The registry with a second, private ball model beside the tennis one."""
+    weights = BallWeights(PrivateR2("ball-training/abc/weights.pth"), "p.pth", "a" * 64, 0.3)
+    monkeypatch.setattr(ball, "BALL_WEIGHTS", {**ball.BALL_WEIGHTS, PICKLEBALL: weights})
+    return weights
+
+
+def test_track_caches_points_under_the_chosen_or_overridden_ball_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], two_ball_models: BallWeights
+) -> None:
+    db, match_id, conv = _ball_match(tmp_path)
+    fake = _FrameNumberBall()
+    track = ["track", str(match_id), "--db", str(db), "--ball"]
+
+    def cached(model: str) -> bool:
+        cache = BallTrackingCache(default_ball_cache_dir(db), model=model)
+        return cache.has(video_sha256(conv), MAIN_SEGMENT)
+
+    assert main(["ball-model", "use", PICKLEBALL]) == 0
+    assert main(track, ball_backend=fake) == 0
+    assert cached(PICKLEBALL)
+    assert not cached(ball.DEFAULT_BALL_MODEL_ID)
+    assert main([*track, "--ball-model", ball.DEFAULT_BALL_MODEL_ID], ball_backend=fake) == 0
+    assert cached(ball.DEFAULT_BALL_MODEL_ID)
+    capsys.readouterr()
+    assert main([*track, "--ball-model", "nope"], ball_backend=fake) == 1
+    assert "Unknown ball model 'nope'" in capsys.readouterr().err
+
+
+def test_the_chosen_ball_model_is_saved_and_listed(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, two_ball_models
+) -> None:
+    tennis = ball.DEFAULT_BALL_MODEL_ID
+    assert active_ball_model() == tennis
+    assert main(["ball-model", "list"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"  {PICKLEBALL}  threshold 0.30",
+        f"* {tennis}  threshold 0.50 (chosen, default)",
+    ]
+    assert main(["ball-model", "use", "nope"]) == 1
+    assert "Unknown ball model 'nope'" in capsys.readouterr().err
+    assert main(["ball-model", "use", PICKLEBALL]) == 0
+    assert active_ball_model() == PICKLEBALL
+    capsys.readouterr()
+    assert main(["ball-model", "list"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"* {PICKLEBALL}  threshold 0.30 (chosen)",
+        f"  {tennis}  threshold 0.50 (default)",
+    ]
+
+    monkeypatch.setattr(ball, "BALL_WEIGHTS", {tennis: ball.BALL_WEIGHTS[tennis]})
+    with pytest.raises(UnknownBallModelError, match="ball-model use"):
+        active_ball_model()
+    assert main(["ball-model", "list"]) == 1
+    assert "not known to this version" in capsys.readouterr().err
+
+
+def test_detection_uses_each_ball_models_own_threshold(two_ball_models) -> None:
+    def net(batch: torch.Tensor) -> torch.Tensor:
+        logits = torch.full((len(batch), 3, 288, 512), -10.0)
+        logits[:, :, 100, 200] = math.log(0.4 / 0.6)
+        return logits
+
+    window = [np.zeros((288, 512, 3), np.uint8)] * 3
+    found = {}
+    for model in (ball.DEFAULT_BALL_MODEL_ID, PICKLEBALL):
+        backend = WasbBallBackend(device="cpu", model=model)
+        backend._net = net
+        found[model] = backend.detect_windows([window])[0]
+    assert found[ball.DEFAULT_BALL_MODEL_ID] == [None] * 3
+    assert all(p and p.confidence == pytest.approx(0.4) for p in found[PICKLEBALL])
+    with pytest.raises(UnknownBallModelError):
+        WasbBallBackend(device="cpu", model="nope")
 
 
 def _moving_segment(

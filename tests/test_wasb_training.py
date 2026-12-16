@@ -91,7 +91,7 @@ def test_absent_ball_penalizes_detections():
 def test_training_target_matches_decoder_on_a_four_by_three_source():
     peak = np.zeros((INPUT_HEIGHT, INPUT_WIDTH), dtype=np.float32)
     peak[191, 75] = 1
-    point = heatmap_peak(peak, 640, 480)
+    point = heatmap_peak(peak, 640, 480, 0.5)
     assert point
     label = BallLabel(
         0, LabelState.VISIBLE, ImagePoint(point.x, point.y), LabelSource.CHANGED, None, None
@@ -446,7 +446,7 @@ def test_top_peaks_start_with_the_detection_and_skip_its_shoulders():
     heatmap[50, 60] = 0.6
     heatmap[0, 511] = 0.04
     peaks = top_peaks(heatmap, 1920, 1080)
-    assert peaks[0] == heatmap_peak(heatmap, 1920, 1080)
+    assert peaks[0] == heatmap_peak(heatmap, 1920, 1080, 0.5)
     assert [p.confidence for p in peaks] == pytest.approx([0.9, 0.6])
     assert heatmap[100, 200] == np.float32(0.9)
 

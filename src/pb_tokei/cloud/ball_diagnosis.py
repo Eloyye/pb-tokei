@@ -34,7 +34,7 @@ from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import (
     INPUT_HEIGHT,
     INPUT_WIDTH,
-    SCORE_THRESHOLD,
+    WASB_THRESHOLD,
     BallPoint,
     SegmentBall,
 )
@@ -162,10 +162,10 @@ class _Contest(NamedTuple):
 
 def round_thresholds(report: dict) -> dict[str, float]:
     """Each checkpoint's detection threshold in a round's report. Rounds that picked none used
-    `SCORE_THRESHOLD` for both."""
+    `WASB_THRESHOLD` for both."""
     return {
-        "baseline": report.get("baseline_threshold", SCORE_THRESHOLD),
-        "trained": report.get("selected", {}).get("threshold", SCORE_THRESHOLD),
+        "baseline": report.get("baseline_threshold", WASB_THRESHOLD),
+        "trained": report.get("selected", {}).get("threshold", WASB_THRESHOLD),
     }
 
 
