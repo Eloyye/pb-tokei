@@ -9,6 +9,7 @@ Fine-tuned ball weights come from Training Rounds, and several may be worth keep
 - **Choice.** `pb-tokei ball-model use <id>` saves the chosen model in `ball_model.json` in the state directory. `active_ball_model()` reads it, falls back to the default, and refuses an ID that the registry no longer holds. Ball tracking in the app and the CLI uses the chosen model. `pb-tokei track --ball --ball-model <id>` overrides it for one run.
 - **Cloud worker.** A request names its ball model. The deployed worker serves every registered model, and its version lists them with their sha256. The app refuses a worker whose list differs from its own, so registering a model needs `pb-tokei cloud deploy`.
 - **Thresholds.** Detection uses the model's own threshold. A Training Round picks it on validation clips. The tennis checkpoint keeps WASB-SBDT's 0.5.
+- **Default.** `wasb-sbdt/pickleball-v1` is the default. [Choosing the pickleball ball model](../ball-model-choice.md) gives its scores against the tennis checkpoint.
 
 ## Considered options
 

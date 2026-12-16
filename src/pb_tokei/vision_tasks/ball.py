@@ -52,16 +52,19 @@ if TYPE_CHECKING:
 PAYLOAD_VERSION = 1
 """Bump whenever the payload layout changes, so payloads in the old layout are rejected."""
 
-METHOD_VERSION = 1
+METHOD_VERSION = 2
 """Bump whenever how points are computed changes, so cached ball points rebuild."""
 
 BALL = "ball"
 """The `ball` Task Kind's one model role."""
 
 TENNIS_MODEL_ID = "wasb-sbdt/tennis"
-"""WASB-SBDT's tennis checkpoint: the default ball model and where training starts."""
+"""WASB-SBDT's tennis checkpoint, where training starts."""
 
-DEFAULT_BALL_MODEL_ID = TENNIS_MODEL_ID
+PICKLEBALL_V1_MODEL_ID = "wasb-sbdt/pickleball-v1"
+"""The tennis checkpoint fine-tuned on pickleball Label Clips (docs/ball-model-choice.md)."""
+
+DEFAULT_BALL_MODEL_ID = PICKLEBALL_V1_MODEL_ID
 
 WASB_THRESHOLD = 0.5
 """WASB-SBDT's own detection threshold."""
@@ -125,9 +128,18 @@ BALL_WEIGHTS: Mapping[str, BallWeights] = {
         sha256="9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb",
         threshold=WASB_THRESHOLD,
     ),
+    PICKLEBALL_V1_MODEL_ID: BallWeights(
+        source=PrivateR2(
+            "ball-training/ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759/weights.pth"
+        ),
+        filename="wasb_pickleball_v1.pth",
+        sha256="ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759",
+        threshold=0.30,
+    ),
 }
 """Every ball model by ID. An entry never changes once used, because cached ball points are keyed
-by the ID. WASB-SBDT's tennis checkpoint comes from its MODEL_ZOO.md (6.1 MB)."""
+by the ID. WASB-SBDT's tennis checkpoint comes from its MODEL_ZOO.md (6.1 MB). `pickleball-v1` is
+the Training Round validated on PPA Brisbane, with the threshold that round picked."""
 
 
 class UnknownBallModelError(PlayerTrackingError):

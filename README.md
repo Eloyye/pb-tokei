@@ -134,7 +134,7 @@ uv run pb-tokei track <match-id> [--db <path>] [--device auto|mps|cuda|cpu]
 
 To run Player Tracking on a serverless GPU, set it up in **Settings > Cloud GPU**, or deploy the worker with `uv run pb-tokei cloud deploy`. See [Cloud GPU worker](docs/cloud-gpu.md).
 
-Add `--ball` to find the ball on every Main View and Sideline View Play Segment instead. Ball tracking runs the chosen ball model. List the registered models, then choose one:
+Add `--ball` to find the ball on every Main View and Sideline View Play Segment instead. Ball tracking runs the chosen ball model, `wasb-sbdt/pickleball-v1` unless you choose another ([why](docs/ball-model-choice.md)). List the registered models, then choose one:
 
 ```bash
 uv run pb-tokei ball-model list

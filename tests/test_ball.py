@@ -124,8 +124,8 @@ def _request(start: int, end: int, *, frame_offset: int = 0) -> VisionTaskReques
 def test_ball_is_a_registered_task_kind_with_its_own_worker_version() -> None:
     assert TaskKind.BALL in TASK_KINDS
     version = worker_version().kinds[TaskKind.BALL]
-    tennis = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
-    assert version.models == {ball.DEFAULT_BALL_MODEL_ID: tennis.sha256}
+    assert version.models == {m: w.sha256 for m, w in ball.BALL_WEIGHTS.items()}
+    assert ball.DEFAULT_BALL_MODEL_ID in version.models
     assert version.payload_version == ball.PAYLOAD_VERSION
     assert version.method_version == ball.METHOD_VERSION
 
@@ -680,27 +680,27 @@ def test_track_caches_points_under_the_chosen_or_overridden_ball_model(
 
 
 def test_the_chosen_ball_model_is_saved_and_listed(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, two_ball_models
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    tennis = ball.DEFAULT_BALL_MODEL_ID
-    assert active_ball_model() == tennis
+    default, tennis = ball.DEFAULT_BALL_MODEL_ID, ball.TENNIS_MODEL_ID
+    assert active_ball_model() == default
     assert main(["ball-model", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        f"  {PICKLEBALL}  threshold 0.30",
-        f"* {tennis}  threshold 0.50 (chosen, default)",
+        f"* {default}  threshold 0.30 (chosen, default)",
+        f"  {tennis}  threshold 0.50",
     ]
     assert main(["ball-model", "use", "nope"]) == 1
     assert "Unknown ball model 'nope'" in capsys.readouterr().err
-    assert main(["ball-model", "use", PICKLEBALL]) == 0
-    assert active_ball_model() == PICKLEBALL
+    assert main(["ball-model", "use", tennis]) == 0
+    assert active_ball_model() == tennis
     capsys.readouterr()
     assert main(["ball-model", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        f"* {PICKLEBALL}  threshold 0.30 (chosen)",
-        f"  {tennis}  threshold 0.50 (default)",
+        f"  {default}  threshold 0.30 (default)",
+        f"* {tennis}  threshold 0.50 (chosen)",
     ]
 
-    monkeypatch.setattr(ball, "BALL_WEIGHTS", {tennis: ball.BALL_WEIGHTS[tennis]})
+    monkeypatch.setattr(ball, "BALL_WEIGHTS", {default: ball.BALL_WEIGHTS[default]})
     with pytest.raises(UnknownBallModelError, match="ball-model use"):
         active_ball_model()
     assert main(["ball-model", "list"]) == 1
@@ -715,11 +715,11 @@ def test_detection_uses_each_ball_models_own_threshold(two_ball_models) -> None:
 
     window = [np.zeros((288, 512, 3), np.uint8)] * 3
     found = {}
-    for model in (ball.DEFAULT_BALL_MODEL_ID, PICKLEBALL):
+    for model in (ball.TENNIS_MODEL_ID, PICKLEBALL):
         backend = WasbBallBackend(device="cpu", model=model)
         backend._net = net
         found[model] = backend.detect_windows([window])[0]
-    assert found[ball.DEFAULT_BALL_MODEL_ID] == [None] * 3
+    assert found[ball.TENNIS_MODEL_ID] == [None] * 3
     assert all(p and p.confidence == pytest.approx(0.4) for p in found[PICKLEBALL])
     with pytest.raises(UnknownBallModelError):
         WasbBallBackend(device="cpu", model="nope")
