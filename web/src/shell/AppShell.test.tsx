@@ -106,6 +106,25 @@ describe("rallyLogFileName", () => {
 });
 
 describe("AppShell", () => {
+  it("keeps one current workspace and links each icon to the same match", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
+    renderShell(undefined, "/matches/m1/annotate");
+    const tabs = within(await screen.findByRole("navigation", { name: "Workspaces" }));
+    const names = ["Calibrate", "Annotate", "Review", "Label ball", "Report"];
+    const links = names.map((name) => tabs.getByRole("link", { name }));
+    expect(tabs.getAllByRole("link")).toEqual(links);
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/matches/m1/calibrate",
+      "/matches/m1/annotate",
+      "/matches/m1/review",
+      "/matches/m1/label",
+      "/matches/m1/report",
+    ]);
+    expect(tabs.getByRole("link", { current: "page" })).toBe(links[1]);
+    fireEvent.click(tabs.getByRole("link", { name: "Label ball" }));
+    await waitFor(() => expect(tabs.getByRole("link", { current: "page" })).toBe(links[3]));
+  });
+
   it("keeps the icon-only Dashboard links named and in navigation order", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
     renderShell();
