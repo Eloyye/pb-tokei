@@ -1,6 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useMatch, useParams } from "@tanstack/react-router";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   getMatch,
   getRallyLog,
@@ -16,6 +22,7 @@ import { listenForRallyLogSwitch, OpenRallyLogPickerContext, rallyLogFileName } 
 import { RallyLogPicker } from "./RallyLogPicker";
 import { type OpenSettings, OpenSettingsContext, type SettingsSectionId } from "./settings";
 import { SettingsDialog } from "./SettingsDialog";
+import { TopBarIcon } from "./TopBarIcon";
 import { ShortcutSheet } from "./ShortcutSheet";
 
 /** The frame around every page, with keyboard shortcuts, Settings, and the Rally Log picker. */
@@ -130,52 +137,17 @@ interface RallyLogQuery {
 }
 
 const DASHBOARD_TABS = [
-  {
-    to: "/",
-    label: "Matches",
-    icon: (
-      <>
-        <g transform="rotate(43 12 12)">
-          <path d="M9 2h6c2 0 3 1.5 3 3.5v5c0 2.5-2.4 4.5-4.5 5v6h-3v-6C8.4 15 6 13 6 10.5v-5C6 3.5 7 2 9 2Z" />
-          <path d="M8 13.8h8" />
-        </g>
-        <circle cx="18.7" cy="18.6" r="2.65" />
-      </>
-    ),
-  },
-  {
-    to: "/players",
-    label: "Players",
-    icon: (
-      <>
-        <circle cx="12" cy="7.1" r="4.1" />
-        <path d="M4.5 21v-1.7c0-3.3 2.9-5.1 7.5-5.1s7.5 1.8 7.5 5.1V21" />
-      </>
-    ),
-  },
-  {
-    to: "/teams",
-    label: "Teams",
-    icon: (
-      <>
-        <circle cx="8.5" cy="7.6" r="3.6" />
-        <path d="M1.8 20.5v-1.4c0-3.1 2.6-4.9 6.7-4.9s6.7 1.8 6.7 4.9v1.4M15.1 4.3a3.6 3.6 0 0 1 0 6.7m2.7 3.5c2.8.7 4.4 2.2 4.4 4.6v1.4" />
-      </>
-    ),
-  },
-  {
-    to: "/leaderboard",
-    label: "Leaderboard",
-    icon: (
-      <path d="M6.3 3h11.4v4.8c0 4-2.6 7.2-5.7 7.2s-5.7-3.2-5.7-7.2zM6 5H2.2c0 4 1.4 6 5.1 6.4M18 5h3.8c0 4-1.4 6-5.1 6.4M12 15v4.7M8 21h8" />
-    ),
-  },
-  {
-    to: "/compare",
-    label: "Compare",
-    icon: <path d="M12 2v20M3 5.5h5M6 12h2m-6 6.5h6M16 5.5h2M16 12h6m-6 6.5h4" strokeWidth="2.3" />,
-  },
+  { to: "/", label: "Matches" },
+  { to: "/players", label: "Players" },
+  { to: "/teams", label: "Teams" },
+  { to: "/leaderboard", label: "Leaderboard" },
+  { to: "/compare", label: "Compare" },
 ] as const;
+
+// Workspace shortcuts would otherwise consume native Enter and Space activation.
+function keepButtonKeysLocal(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+}
 
 function TopBar({
   onHelp,
@@ -228,28 +200,17 @@ function TopBar({
         )}
       </div>
       {matchId === undefined ? (
-        <nav className="workspace-tabs dashboard-tabs" aria-label="Dashboard">
-          {DASHBOARD_TABS.map(({ to, label, icon }) => (
+        <nav className="workspace-tabs" aria-label="Dashboard">
+          {DASHBOARD_TABS.map(({ to, label }) => (
             <Link
+              className="topbar-icon"
               key={to}
               to={to}
               aria-label={label}
               activeOptions={{ exact: to === "/" }}
               inactiveProps={to === "/" && isNewMatch ? { "aria-current": "page" } : undefined}
             >
-              <svg
-                aria-hidden="true"
-                width="1.25rem"
-                height="1.25rem"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                {icon}
-              </svg>
+              <TopBarIcon name={label} />
             </Link>
           ))}
         </nav>
@@ -257,12 +218,14 @@ function TopBar({
         <nav className="workspace-tabs" aria-label="Workspaces">
           {WORKSPACES.map((w) => (
             <Link
+              className="topbar-icon"
               key={w}
               to="/matches/$matchId/$workspace"
               params={{ matchId, workspace: w }}
+              aria-label={WORKSPACE_LABELS[w]}
               aria-current={w === workspace ? "page" : undefined}
             >
-              {WORKSPACE_LABELS[w]}
+              <TopBarIcon name={w} />
             </Link>
           ))}
         </nav>
@@ -271,30 +234,27 @@ function TopBar({
         <RallyLogButton rallyLog={rallyLog} onPicker={onPicker} />
         <button
           type="button"
-          className="topbar-icon-button"
+          className="topbar-icon"
+          onKeyDown={keepButtonKeysLocal}
           onClick={onHelp}
-          title="Keyboard shortcuts (?)"
+          aria-keyshortcuts="?"
           aria-label="Keyboard shortcuts"
         >
-          ?
+          <TopBarIcon name="help" />
         </button>
         <button
           type="button"
-          className="topbar-icon-button settings-button"
+          className="topbar-icon"
+          onKeyDown={keepButtonKeysLocal}
           aria-label="Settings"
           aria-haspopup="dialog"
-          title="Settings"
-          onKeyDown={(event) => {
-            // Workspace shortcuts would consume the button's native keyboard activation.
-            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-          }}
           onClick={(event) => {
             // Some browsers leave focus on the page after a click. Focus the gear for modal return.
             event.currentTarget.focus();
             onSettings();
           }}
         >
-          <span aria-hidden="true">⚙︎</span>
+          <TopBarIcon name="settings" />
         </button>
       </div>
     </header>

@@ -366,9 +366,12 @@ const STYLESHEETS = [
 describe("UI scale stylesheet invariants", () => {
   it("parses multiline declarations cleanly", () => {
     const stylesDecls = parseDeclarations(stylesCss);
-    expect(
-      stylesDecls.find((d) => d.selector === ".settings-button" && d.property === "font")?.value,
-    ).toBe("1rem / 1 system-ui, sans-serif");
+    const sample = parseDeclarations(`.sample {
+      font:
+        1rem / 1 system-ui,
+        sans-serif;
+    }`);
+    expect(sample[0]?.value).toBe("1rem / 1 system-ui, sans-serif");
     expect(
       stylesDecls.find(
         (d) => d.selector === ".new-match-tournament" && d.property === "grid-template-columns",

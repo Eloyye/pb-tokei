@@ -106,6 +106,25 @@ describe("rallyLogFileName", () => {
 });
 
 describe("AppShell", () => {
+  it("keeps one current workspace and links each icon to the same match", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
+    renderShell(undefined, "/matches/m1/annotate");
+    const tabs = within(await screen.findByRole("navigation", { name: "Workspaces" }));
+    const names = ["Calibrate", "Annotate", "Review", "Label ball", "Report"];
+    const links = names.map((name) => tabs.getByRole("link", { name }));
+    expect(tabs.getAllByRole("link")).toEqual(links);
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/matches/m1/calibrate",
+      "/matches/m1/annotate",
+      "/matches/m1/review",
+      "/matches/m1/label",
+      "/matches/m1/report",
+    ]);
+    expect(tabs.getByRole("link", { current: "page" })).toBe(links[1]);
+    fireEvent.click(tabs.getByRole("link", { name: "Label ball" }));
+    await waitFor(() => expect(tabs.getByRole("link", { current: "page" })).toBe(links[3]));
+  });
+
   it("keeps the icon-only Dashboard links named and in navigation order", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
     renderShell();
@@ -142,18 +161,22 @@ describe("AppShell", () => {
   });
 
   it.each(["/", "/matches/demo/annotate"])(
-    "opens Settings from %s and captures shortcuts",
+    "protects toolbar activation keys and opens Settings from %s",
     async (path) => {
       vi.mocked(getRallyLog).mockResolvedValue({ path: "/logs/demo.duckdb", recent: [] });
       renderShell(undefined, path);
 
       const settings = await screen.findByRole("button", { name: "Settings" });
+      const help = screen.getByRole("button", { name: "Keyboard shortcuts" });
+      expect(help.getAttribute("aria-keyshortcuts")).toBe("?");
       const shortcut = vi.fn<(event: KeyboardEvent) => void>();
       window.addEventListener("keydown", shortcut);
       window.addEventListener("keyup", shortcut);
       try {
-        fireEvent.keyDown(settings, { key: "Enter" });
-        fireEvent.keyDown(settings, { key: " " });
+        for (const button of [help, settings]) {
+          fireEvent.keyDown(button, { key: "Enter" });
+          fireEvent.keyDown(button, { key: " " });
+        }
         expect(shortcut).not.toHaveBeenCalled();
         fireEvent.click(settings);
         const dialog = screen.getByRole("dialog", { name: "Settings" });
