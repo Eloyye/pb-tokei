@@ -247,9 +247,13 @@ def build_parser() -> argparse.ArgumentParser:
     _db_argument(export)
     export.set_defaults(handler=_ball_labels_export)
     training = ball_labels_commands.add_parser(
-        "round", help="Fine-tune WASB on Modal and compare both views on a held-out tournament."
+        "round",
+        help=(
+            "Fine-tune WASB on Modal, pick the epoch and threshold on validation clips, and score "
+            "both views on a held-out tournament."
+        ),
     )
-    _db_argument(training)
+    _db_argument(training, repeat=True)
     training.add_argument("--test-tournament", required=True, help="Exact tournament name.")
     training.add_argument(
         "--exclude-tournament",
@@ -284,7 +288,7 @@ def build_parser() -> argparse.ArgumentParser:
             "then count errors by cause and compare solvers."
         ),
     )
-    _db_argument(diagnosis)
+    _db_argument(diagnosis, repeat=True)
     diagnosis.add_argument("--test-tournament", required=True, help="Exact tournament name.")
     diagnosis.add_argument("--checkpoint", required=True, help="The round's full sha256.")
     diagnosis.add_argument("--dry-run", action="store_true", help="Show the GPU estimate only.")
@@ -380,15 +384,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _db_argument(parser: argparse.ArgumentParser) -> None:
+def _db_argument(parser: argparse.ArgumentParser, *, repeat: bool = False) -> None:
     parser.add_argument(
         "--db",
         type=Path,
         default=None,
+        action="append" if repeat else "store",
         help=(
             "Path to the Rally Log DuckDB file "
             "(default: last opened in annotate, then "
             f"{DATABASE_DIR_NAME}/{DEFAULT_DB_PATH} in a checkout or {DEFAULT_DB_PATH})."
+            + (
+                " Repeat it to pool Rally Logs that share one ball labels file; the first one "
+                "keeps the round cache."
+                if repeat
+                else ""
+            )
         ),
     )
 
@@ -863,7 +874,7 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
     from pb_tokei.cloud.ball_round import RoundOptions, load_scoreboards
     from pb_tokei.cloud.modal_training import run
 
-    def command(db: Path) -> None:
+    def command(dbs: list[Path]) -> None:
         boxes = args.blank_scoreboards
         options = RoundOptions(
             exclude_tournament=args.exclude_tournament,
@@ -872,7 +883,7 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
             score_decoys=args.score_decoys,
             scoreboards=None if boxes is None else load_scoreboards(boxes),
         )
-        run(db, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
+        run(dbs, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
 
     return _ball_training(args, command)
 
@@ -882,24 +893,27 @@ def _ball_labels_diagnose(args: argparse.Namespace) -> int:
 
     return _ball_training(
         args,
-        lambda db: diagnose_round(db, args.test_tournament, args.checkpoint, dry_run=args.dry_run),
+        lambda dbs: diagnose_round(
+            dbs, args.test_tournament, args.checkpoint, dry_run=args.dry_run
+        ),
     )
 
 
 def _ball_labels_compare(args: argparse.Namespace) -> int:
     from pb_tokei.cloud.modal_training import compare_rounds
 
-    return _ball_training(args, lambda db: compare_rounds(db, args.checkpoint))
+    return _ball_training(args, lambda dbs: compare_rounds(dbs[0], args.checkpoint))
 
 
-def _ball_training(args: argparse.Namespace, command: Callable[[Path], None]) -> int:
+def _ball_training(args: argparse.Namespace, command: Callable[[list[Path]], None]) -> int:
     import sqlite3
 
-    db_path = _resolve_cli_db(args.db)
-    if db_path is None:
+    requested = args.db if isinstance(args.db, list) else [args.db]
+    db_paths = [_resolve_cli_db(path) for path in requested]
+    if None in db_paths:
         return 1
     try:
-        command(db_path)
+        command([path for path in db_paths if path is not None])
     except (duckdb.Error, sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

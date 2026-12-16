@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from statistics import median
@@ -125,6 +125,7 @@ class _Clip:
     item: TrainingClip
     peaks: list[list[BallPoint]]
     repeated: list[bool]
+    threshold: float
 
     @property
     def view(self) -> CameraView:
@@ -137,7 +138,7 @@ class _Clip:
     @property
     def detections(self) -> list[BallPoint | None]:
         return [
-            peaks[0] if peaks and peaks[0].confidence > SCORE_THRESHOLD else None
+            peaks[0] if peaks and peaks[0].confidence > self.threshold else None
             for peaks in self.peaks
         ]
 
@@ -159,14 +160,24 @@ class _Contest(NamedTuple):
     ball_confidence: float
 
 
-def diagnose(clips: Sequence[TrainingClip], replay: dict) -> dict:
-    """Aggregate counts per model and Camera View, and one private record per wrong frame."""
+def round_thresholds(report: dict) -> dict[str, float]:
+    """Each checkpoint's detection threshold in a round's report. Rounds that picked none used
+    `SCORE_THRESHOLD` for both."""
+    return {
+        "baseline": report.get("baseline_threshold", SCORE_THRESHOLD),
+        "trained": report.get("selected", {}).get("threshold", SCORE_THRESHOLD),
+    }
+
+
+def diagnose(clips: Sequence[TrainingClip], replay: dict, thresholds: Mapping[str, float]) -> dict:
+    """Aggregate counts per model and Camera View, and one private record per wrong frame, with
+    each model's detections at its threshold in `thresholds`."""
     report: dict = {"sha256": replay["sha256"], "views": {}, "frames": []}
     for model, predicted in replay["peaks"].items():
         groups: dict[tuple[str, CameraView], list[_Clip]] = defaultdict(list)
         for item in clips:
             peaks = [[BallPoint(*p) for p in frame] for frame in predicted[item.id]]
-            clip = _Clip(item, peaks, replay["repeated"][item.id])
+            clip = _Clip(item, peaks, replay["repeated"][item.id], thresholds[model])
             if not len(clip.labels) == len(clip.peaks) == len(clip.repeated):
                 raise ValueError(f"{item.id} has labels and predictions for different frames")
             groups[item.id.split("_")[0], clip.view].append(clip)
@@ -256,7 +267,7 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
 
     no_decoys = [p if off_spots(p) else None for p in detections]
     next_peaks = [next((p for p in peaks if off_spots(p)), None) for peaks in c.peaks]
-    next_peaks = [p if p and p.confidence > SCORE_THRESHOLD else None for p in next_peaks]
+    next_peaks = [p if p and p.confidence > c.threshold else None for p in next_peaks]
     counts = {
         "raw": detections,
         "previous_solver": previous,
@@ -310,7 +321,7 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
                 else "no_ball_peak"
                 if ball is None
                 else "ball_above_threshold"
-                if ball.confidence > SCORE_THRESHOLD
+                if ball.confidence > c.threshold
                 else "ball_below_threshold"
             )
             ball_peak[f"{result}_{where}"] += 1

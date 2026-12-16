@@ -30,6 +30,7 @@ OTHER_SHA = "e" * 64
 TRAY = [0.2, 0.2, 0.9]
 VIDEO = "a" * 64
 BOX = {"left": 0.0, "top": 0.0, "right": 0.25, "bottom": 0.2}
+AT_0_5 = {"baseline": 0.5, "trained": 0.5}
 
 
 def _label(frame: int, x: float | None, source: LabelSource = LabelSource.CHANGED) -> BallLabel:
@@ -63,7 +64,7 @@ def test_separates_a_recurring_decoy_from_other_errors():
         peaks[i] = [TRAY, [_x(i), 0.5, 0.8 if i < 6 else 0.3]]
     peaks[12] = [[_x(12), 0.6, 0.9]]
     peaks[13] = [[_x(13), 0.5, 0.4]]
-    view = diagnose([_clip(labels)], _replay(peaks))["views"]["sideline"]["trained"]
+    view = diagnose([_clip(labels)], _replay(peaks), AT_0_5)["views"]["sideline"]["trained"]
     assert view["outcomes"] == {
         "static_decoy": 10,
         "hit": 3,
@@ -93,7 +94,7 @@ def test_separates_a_recurring_decoy_from_other_errors():
 
 def test_a_spot_below_ten_errors_is_not_a_decoy():
     labels = [_label(i, _x(i)) for i in range(9)]
-    view = diagnose([_clip(labels)], _replay([[TRAY]] * 9))["views"]["sideline"]["trained"]
+    view = diagnose([_clip(labels)], _replay([[TRAY]] * 9), AT_0_5)["views"]["sideline"]["trained"]
     assert view["outcomes"] == {"misplaced": 9}
 
 
@@ -103,7 +104,7 @@ def test_spot_vs_ball_keeps_spots_apart_and_counts_the_frames_the_ball_wins():
     peaks = [[TRAY, [_x(i), 0.5, 0.7]] for i in range(10)]
     peaks += [[[_x(i), 0.5, 0.95], TRAY] for i in range(10, 14)]
     peaks += [[other, TRAY, [_x(i), 0.5, 0.7]] for i in range(14, 24)]
-    view = diagnose([_clip(labels)], _replay(peaks))["views"]["sideline"]["trained"]
+    view = diagnose([_clip(labels)], _replay(peaks), AT_0_5)["views"]["sideline"]["trained"]
     assert view["outcomes"] == {"static_decoy": 20, "hit": 4}
     won = {spot: (v["frames"], v["spot_higher"]) for spot, v in view["spot_vs_ball"].items()}
     assert sorted(won.values()) == [(10, 10), (24, 20)]
@@ -112,7 +113,7 @@ def test_spot_vs_ball_keeps_spots_apart_and_counts_the_frames_the_ball_wins():
 def test_off_label_counts_split_filled_frames_that_repeat():
     labels = [_label(0, 0.4), _label(1, 0.45, LabelSource.INTERPOLATED), _label(2, 0.5)]
     peaks = [[[0.4, 0.5, 0.9]], [[0.4, 0.5, 0.9]], [[0.5, 0.5, 0.9]]]
-    report = diagnose([_clip(labels)], _replay(peaks, [False, True, False]))
+    report = diagnose([_clip(labels)], _replay(peaks, [False, True, False]), AT_0_5)
     assert report["views"]["sideline"]["trained"]["off_label"] == {
         "keyframe_new_frame": 2,
         "filled_repeated_frame": 1,
@@ -130,7 +131,7 @@ def test_isolates_what_the_jump_rule_changes():
     labels = [_label(i, 0.2 + i * 0.02) for i in range(7)]
     peaks = [[[0.2 + i * 0.02, 0.5, 0.9]] for i in range(7)]
     peaks[3] = [[0.26, 0.56, 0.99]]
-    view = diagnose([_clip(labels)], _replay(peaks))["views"]["sideline"]["trained"]
+    view = diagnose([_clip(labels)], _replay(peaks), AT_0_5)["views"]["sideline"]["trained"]
     assert view["rule"] == {"changed": 1, "helped": 1}
     assert view["scores"]["previous_solver"]["hits"] == 6
     assert view["scores"]["jump_rule_solver"]["hits"] == 7
@@ -158,7 +159,7 @@ def test_turns_need_a_sharp_bend_between_moving_stretches():
 
 def test_rejects_predictions_for_other_frames():
     with pytest.raises(ValueError, match="different frames"):
-        diagnose([_clip([_label(0, 0.4)])], _replay([[], []]))
+        diagnose([_clip([_label(0, 0.4)])], _replay([[], []]), AT_0_5)
 
 
 def _published(**scores) -> dict:
@@ -175,7 +176,7 @@ def _published(**scores) -> dict:
 
 def test_report_differences_name_the_series_that_changed():
     labels = [_label(i, _x(i)) for i in range(12)]
-    diagnosis = diagnose([_clip(labels)], _replay([[[_x(i), 0.5, 0.9]] for i in range(12)]))
+    diagnosis = diagnose([_clip(labels)], _replay([[[_x(i), 0.5, 0.9]] for i in range(12)]), AT_0_5)
     same = _published(raw=(1, 12, 12, 12), tracked=(1, 12, 12, 12))
     assert report_differences(diagnosis, same) == []
     (raw,) = report_differences(diagnosis, _published(raw=(1, 11, 12, 12), tracked=(1, 12, 12, 12)))
@@ -242,6 +243,18 @@ def test_command_checks_the_replay_against_the_round_report(command, capsys):
     assert command() == 0
     assert "trained sideline raw: clips, hits" in capsys.readouterr().out
     assert len(json.loads((command.cache / SHA / "diagnosis.json").read_text())["differences"]) == 1
+
+
+def test_command_counts_detections_at_the_rounds_own_threshold(command):
+    assert command() == 0
+    path = command.cache / SHA / "report.json"
+    report = json.loads(path.read_text())
+    diagnosis = command.cache / SHA / "diagnosis.json"
+    for threshold, detections in ((0.85, 12), (0.95, 0)):
+        path.write_text(json.dumps(report | {"selected": {"epoch": 2, "threshold": threshold}}))
+        assert command() == 0
+        scores = json.loads(diagnosis.read_text())["views"]["sideline"]["trained"]["scores"]
+        assert scores["raw"]["detections"] == detections
 
 
 def test_command_replays_the_test_clips_once(command):

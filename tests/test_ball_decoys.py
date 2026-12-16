@@ -20,7 +20,7 @@ from pb_tokei.cloud.wasb_training import windows
 from pb_tokei.vision_tasks.ball import BallPoint
 
 
-def _clip(count, *, last=None, color=(0, 240, 230)):
+def _clip(count, *, last=None, color=(0, 240, 230), name="clip", step=1):
     frames = []
     labels = []
     for i in range(count):
@@ -35,7 +35,7 @@ def _clip(count, *, last=None, color=(0, 240, 230)):
             image[y - 2 : y + 3, x - 2 : x + 3] = color
         labels.append(BallLabel(i, state, point, LabelSource.CHANGED, None, None))
         frames.append(image)
-    return list(windows("clip", enumerate(frames), labels))
+    return list(windows(name, list(enumerate(frames))[::step], labels[::step]))
 
 
 def test_training_pastes_still_clusters_on_only_some_windows_and_preserves_targets():
@@ -106,17 +106,37 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
         def state_dict(self):
             return {}
 
+        def load_state_dict(self, state):
+            pass
+
     data = _clip(3)
     labels = tuple(label for label in data[0].labels if label)
-    clip = TrainingClip("clip", "key", 0, LabelledClip(LabelClip(0, 2), labels), Split.TEST)
-    training = TrainingClip("train", "other", 0, clip.labelled, Split.TRAIN)
-    centre = validation_decoys(_clip(3))["clip"][0]
-    clean = data[0].images.copy()
 
-    def predict(net, batch):
-        if np.array_equal(batch[0].images, clean):
-            return {"clip": [BallPoint(p.x, p.y, 1) for label in labels if (p := label.point)]}
-        return {"clip": [BallPoint(centre.x, centre.y, 1)] * 3}
+    def item(name: str, split: Split) -> TrainingClip:
+        return TrainingClip(name, "key", 0, LabelledClip(LabelClip(0, 2), labels), split)
+
+    clip = item("clip", Split.TEST)
+    clips = [item("train", Split.TRAIN), item("val", Split.VAL), clip]
+    centre = validation_decoys(_clip(3))["clip"][0]
+    loaded: set[int] = set()
+
+    def load(_, items, __, step=1):
+        result = data if items == [clip] and step == 1 else []
+        result = result or [w for c in items for w in _clip(3, name=c.id, step=step)]
+        loaded.update(id(w.images) for w in result)
+        return result
+
+    def peaks(net, batch):
+        result: dict[str, list[BallPoint]] = {}
+        for w in batch:
+            for label in w.labels:
+                if label and label.point:
+                    p = label.point if id(w.images) in loaded else centre
+                    result.setdefault(w.clip_id, []).append(BallPoint(p.x, p.y, 1))
+        return result
+
+    def epochs(*_):
+        yield 0.0
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
@@ -125,21 +145,19 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
     monkeypatch.setattr(wasb_training.ball, "load_checkpoint", lambda *_: None)
     monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
     monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: None)
-    monkeypatch.setattr(
-        wasb_training, "_load", lambda _, clips, __: data if clips == [clip] else _clip(3)
-    )
-    monkeypatch.setattr(wasb_training, "_predict", predict)
+    monkeypatch.setattr(wasb_training, "_load", load)
+    monkeypatch.setattr(wasb_training, "_peaks", peaks)
     options = RoundOptions(seed=295, decoys=True, score_decoys=True)
-    monkeypatch.setattr(wasb_training, "_fit", lambda *_: pytest.fail("Unusable validation clip"))
+    monkeypatch.setattr(wasb_training, "_epochs", lambda *_: pytest.fail("Unusable test clip"))
     data = _clip(1, last=centre)
     with pytest.raises(ValueError, match="No visible ball crops"):
-        wasb_training.run_round([training, clip], 3, options)
+        wasb_training.run_round(clips, 3, options)
 
     data = _clip(3)
-    monkeypatch.setattr(wasb_training, "_fit", lambda *_: [])
-    _, scores, settings = wasb_training.run_round([training, clip], 3, options)
-    assert settings["seed"] == 295
-    assert settings["decoy_windows"] == 1
+    monkeypatch.setattr(wasb_training, "_epochs", epochs)
+    _, report = wasb_training.run_round(clips, 3, options)
+    assert report["settings"]["seed"] == 295
+    assert report["settings"]["decoy_windows"] == 1
     for model in ("trained", "baseline"):
-        assert scores[model]["all"]["raw"]["f1"] == 1
-        assert scores["pasted"][model]["all"]["raw"]["cluster_rate"] == 1
+        assert report[model]["all"]["raw"]["f1"] == 1
+        assert report["pasted"][model]["all"]["raw"]["cluster_rate"] == 1

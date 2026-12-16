@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -67,6 +67,31 @@ def summary(counts: list[Counts]) -> dict:
         "f1": 2 * hits / max(1, detections + visible),
         "f1_clip_bootstrap_95": np.quantile(f1, [0.025, 0.975]).tolist(),
     }
+
+
+def raw_f1(
+    clips: Sequence[TrainingClip], predictions: Mapping[str, Sequence[BallPoint | None]]
+) -> float:
+    """F1 of the detections on `clips`, pooled over every frame."""
+    hits = detections = visible = 0
+    for c in clips:
+        counts = count_hits(c.labelled.labels, predictions[c.id])
+        hits += counts.hits
+        detections += counts.detections
+        visible += counts.visible
+    return 2 * hits / max(1, detections + visible)
+
+
+def select(f1: Sequence[Mapping[float, float]]) -> tuple[int, float]:
+    """The best epoch, counted from 1, and threshold, given each epoch's F1 by threshold. Ties go
+    to the earlier epoch, then to the threshold nearest 0.5, then to the lower one."""
+    candidates = (
+        (-score, epoch, abs(threshold - 0.5), threshold)
+        for epoch, scores in enumerate(f1, 1)
+        for threshold, score in scores.items()
+    )
+    _, epoch, _, threshold = min(candidates)
+    return epoch, threshold
 
 
 def evaluate(

@@ -32,7 +32,13 @@ from pb_tokei.cloud.wasb_training import (
     top_peaks,
     windows,
 )
-from pb_tokei.vision_tasks.ball import INPUT_HEIGHT, INPUT_WIDTH, heatmap_peak, preprocess_window
+from pb_tokei.vision_tasks.ball import (
+    INPUT_HEIGHT,
+    INPUT_WIDTH,
+    BallPoint,
+    heatmap_peak,
+    preprocess_window,
+)
 
 
 def _label(frame: int, state: LabelState = LabelState.VISIBLE) -> BallLabel:
@@ -143,58 +149,82 @@ def test_blanking_reaches_the_frame_edges():
     assert not w.images.any()
 
 
+class _Net:
+    """Stands in for `WasbHRNet`: its one weight is the epoch it has trained to."""
+
+    def __init__(self) -> None:
+        self.epoch = 0
+
+    def cuda(self):
+        return self
+
+    def to(self, **_):
+        return self
+
+    def state_dict(self):
+        return {"epoch": torch.tensor(self.epoch)}
+
+    def load_state_dict(self, state):
+        self.epoch = int(state["epoch"])
+
+
+def _fake_gpu(monkeypatch, store) -> None:
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
+    monkeypatch.setattr(wasb_training, "WasbHRNet", _Net)
+    monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: None)
+    monkeypatch.setattr(wasb_training.ball, "load_checkpoint", lambda *_: None)
+    monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
+    monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: store)
+
+
+def _epochs(net, data, epochs, seed):
+    for epoch in range(1, epochs + 1):
+        net.epoch = epoch
+        yield 1 / epoch
+
+
 def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
     videos = {"a" * 64: ScoreboardBox(0, 0, 0.25, 0.25), "b" * 64: ScoreboardBox(0.75, 0, 1, 0.25)}
     labelled = LabelledClip(LabelClip(0, 2), tuple(_label(i) for i in range(3)))
     clips = [
         TrainingClip(split.value, f"footage/{sha}/0-2.mp4", 0, labelled, split)
-        for sha, split in zip(videos, (Split.TRAIN, Split.TEST), strict=True)
+        for sha, split in (("a" * 64, Split.TRAIN), ("a" * 64, Split.VAL), ("b" * 64, Split.TEST))
     ]
     seen: dict[str, list[np.ndarray]] = {}
-
-    class Net:
-        def cuda(self):
-            return self
-
-        def to(self, **_):
-            return self
-
-        def state_dict(self):
-            return {}
 
     class Store:
         def get(self, key):
             return b"clip"
 
-    def see(net, data, *_):
+    def see(net, data):
+        peaks: dict[str, list[BallPoint]] = {}
         for w in data:
             seen.setdefault(w.clip_id, []).append(w.images)
-        return {w.clip_id: [None] * 3 for w in data}
+            for label in w.labels:
+                if label:
+                    peaks.setdefault(w.clip_id, []).append(BallPoint(0.5, 0.5, 0.9))
+        return peaks
 
-    def fit(net, data, *_):
+    def fit(net, data, epochs, seed):
         see(net, data)
-        return []
+        yield from _epochs(net, data, epochs, seed)
 
     frames = [np.full((288, 512, 3), 200, np.uint8)] * 3
+    _fake_gpu(monkeypatch, Store())
     monkeypatch.setattr(wasb_training, "_heatmaps", lambda net, data: see(net, data) and [])
     monkeypatch.setattr(wasb_training, "_round_weights", lambda *_: b"weights")
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
-    monkeypatch.setattr(wasb_training, "WasbHRNet", Net)
     monkeypatch.setattr(wasb_training, "read_frames", lambda *_: enumerate(frames))
-    monkeypatch.setattr(wasb_training, "_fit", fit)
-    monkeypatch.setattr(wasb_training, "_predict", see)
-    monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: None)
-    monkeypatch.setattr(wasb_training.ball, "load_checkpoint", lambda *_: None)
-    monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
-    monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: Store())
+    monkeypatch.setattr(wasb_training, "_epochs", fit)
+    monkeypatch.setattr(wasb_training, "_peaks", see)
 
-    run_round(clips, 3, RoundOptions(scoreboards=videos))
-    (train,), tests = seen["train"], seen["test"]
-    assert not train[:, :72, :128].any()
-    assert train[:, :72, 384:].all()
-    assert len(tests) == 2
-    for images in tests:
+    run_round(clips, 1, RoundOptions(scoreboards=videos))
+    for clip in ("train", "val"):
+        for images in seen[clip]:
+            assert not images[:, :72, :128].any()
+            assert images[:, :72, 384:].all()
+    assert len(seen["test"]) == 4
+    for images in seen["test"]:
         assert images[:, :72, :128].all()
         assert not images[:, :72, 384:].any()
 
@@ -205,8 +235,61 @@ def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
     assert not any(images[:, :72, 384:].any() for images in seen["test"])
 
     seen.clear()
-    run_round(clips, 3, RoundOptions())
+    run_round(clips, 1, RoundOptions())
     assert all(images.all() for group in seen.values() for images in group)
+
+
+def test_round_keeps_the_best_validation_epoch_and_scores_the_test_clips_at_its_threshold(
+    monkeypatch,
+):
+    def clip(split: Split, frames: int) -> TrainingClip:
+        labelled = LabelledClip(LabelClip(0, frames - 1), tuple(_label(i) for i in range(frames)))
+        return TrainingClip(split.value, "footage/x/0.mp4", 0, labelled, split)
+
+    clips = [clip(Split.TRAIN, 3), clip(Split.VAL, 4), clip(Split.TEST, 5)]
+    ball_at = ImagePoint(0.25, 0.75)
+    confidence = {
+        # The tennis checkpoint finds the ball at 0.47; epoch 3 finds it at 0.42 on validation and
+        # 0.45 on test. Every other epoch puts its peak elsewhere.
+        (0, "val"): 0.47,
+        (0, "test"): 0.47,
+        (3, "val"): 0.42,
+        (3, "test"): 0.45,
+    }
+
+    def peaks(net, data):
+        result: dict[str, list[BallPoint]] = {}
+        for item, step in data:
+            score = confidence.get((net.epoch, item.id))
+            point = BallPoint(ball_at.x, ball_at.y, score or 0.9)
+            if score is None:
+                point = BallPoint(0.9, 0.1, 0.9)
+            result[item.id] = [point] * len(item.labelled.labels[::step])
+        return result
+
+    _fake_gpu(monkeypatch, None)
+    monkeypatch.setattr(
+        wasb_training, "_load", lambda _, clips, __, step=1: [(c, step) for c in clips]
+    )
+    monkeypatch.setattr(wasb_training, "_epochs", _epochs)
+    monkeypatch.setattr(wasb_training, "_peaks", peaks)
+
+    weights, report = run_round(clips, 4, RoundOptions())
+
+    assert int(torch.load(io.BytesIO(weights))["model_state_dict"]["epoch"]) == 3
+    assert report["selected"] == {"epoch": 3, "threshold": 0.4}
+    assert report["baseline_threshold"] == 0.45
+    assert [max(epoch.values()) for epoch in report["val_f1"]["trained"]] == [0, 0, 1, 0]
+    assert report["val_f1"]["trained"][2]["0.40"] == 1
+    assert report["val_f1"]["trained"][2]["0.45"] == 0
+    assert report["settings"]["epoch_bce"] == [1, 1 / 2, 1 / 3, 1 / 4]
+    for model in ("trained", "baseline"):
+        assert report[model]["all"]["raw"]["f1"] == 1
+        assert report["30fps"][model]["all"]["raw"]["f1"] == 1
+    assert report["baseline_at_0.5"]["all"]["raw"]["detections"] == 0
+    assert report["trained"]["all"]["raw"]["visible"] == 5
+    assert report["30fps"]["trained"]["all"]["raw"]["visible"] == 3
+    assert report["settings"]["trained_inference_gpu_seconds_per_frame"] >= 0
 
 
 def test_no_local_fallback(monkeypatch):
