@@ -1,4 +1,5 @@
-"""The HRNet that WASB-SBDT uses to find the ball, in its tennis configuration (ADR 0022).
+"""The HRNet that WASB-SBDT uses to find the ball, in its tennis configuration (ADR 0022), and
+BlurBall's variant of it.
 
 Vendored from nttcom/WASB-SBDT `src/models/hrnet.py`, itself adapted from Microsoft's HRNet
 `cls_hrnet.py`, and reduced to the one configuration that the tennis checkpoint and the models
@@ -6,6 +7,10 @@ fine-tuned from it need: 3 stacked RGB frames in, one heatmap logit per frame ou
 288x512. Module and parameter names match
 upstream so its checkpoints load strictly. Where upstream leaves a `None` in a layer list (a
 branch passed through as is), this keeps the parameter-free `nn.Identity`.
+
+`squeeze_excite=True` gives cogsys-tuebingen/blurball's `src/models/blurball.py` at 2f0f549:
+the same network with a Squeeze-and-Excitation block at the end of every basic block. BlurBall's
+repository builds on WASB-SBDT and is released under WASB-SBDT's MIT licence.
 
 Copyright (c) Microsoft. Licensed under the MIT License.
 Copyright (c) 2023 NTT Communications Corporation. Licensed under the MIT License.
@@ -38,24 +43,44 @@ _STEM_CHANNELS = 64
 _STAGE1_PLANES = 32
 _STAGE_CHANNELS = ((16, 32), (16, 32, 64), (16, 32, 64, 128))
 _BLOCKS_PER_BRANCH = 2
+_SE_REDUCTION = 16
 
 
 def _conv3x3(in_planes: int, out_planes: int, stride: int = 1) -> nn.Conv2d:
     return nn.Conv2d(in_planes, out_planes, kernel_size=3, stride=stride, padding=1, bias=False)
 
 
+class SEBlock(nn.Module):
+    """BlurBall's Squeeze-and-Excitation: scales each channel by a gate from its global mean."""
+
+    def __init__(self, channels: int) -> None:
+        super().__init__()
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Sequential(
+            nn.Linear(channels, channels // _SE_REDUCTION, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(channels // _SE_REDUCTION, channels, bias=False),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+        gate = self.fc(self.pool(x).flatten(1))
+        return x * gate[:, :, None, None]
+
+
 class BasicBlock(nn.Module):
-    def __init__(self, planes: int) -> None:
+    def __init__(self, planes: int, squeeze_excite: bool = False) -> None:
         super().__init__()
         self.conv1 = _conv3x3(planes, planes)
         self.bn1 = nn.BatchNorm2d(planes)
         self.relu = nn.ReLU(inplace=True)
         self.conv2 = _conv3x3(planes, planes)
         self.bn2 = nn.BatchNorm2d(planes)
+        self.se = SEBlock(planes) if squeeze_excite else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
         out = self.relu(self.bn1(self.conv1(x)))
-        out = self.bn2(self.conv2(out))
+        out = self.se(self.bn2(self.conv2(out)))
         return self.relu(out + x)
 
 
@@ -114,11 +139,12 @@ def _fuse_layer(channels: Sequence[int], i: int, j: int) -> nn.Module:
 class HighResolutionModule(nn.Module):
     """Runs each resolution branch, then sums every branch into every other one."""
 
-    def __init__(self, channels: Sequence[int]) -> None:
+    def __init__(self, channels: Sequence[int], squeeze_excite: bool) -> None:
         super().__init__()
         n = len(channels)
         self.branches = nn.ModuleList(
-            nn.Sequential(*(BasicBlock(c) for _ in range(_BLOCKS_PER_BRANCH))) for c in channels
+            nn.Sequential(*(BasicBlock(c, squeeze_excite) for _ in range(_BLOCKS_PER_BRANCH)))
+            for c in channels
         )
         self.fuse_layers = nn.ModuleList(
             nn.ModuleList(_fuse_layer(channels, i, j) for j in range(n)) for i in range(n)
@@ -164,9 +190,10 @@ def _transition(previous: Sequence[int], current: Sequence[int]) -> nn.ModuleLis
 
 
 class WasbHRNet(nn.Module):
-    """(B, 9, 288, 512) normalised RGB frames, oldest first, to (B, 3, 288, 512) logits."""
+    """(B, 9, 288, 512) normalised RGB frames, oldest first, to (B, 3, 288, 512) logits. With
+    `squeeze_excite`, BlurBall's network: the same input and output."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, squeeze_excite: bool = False) -> None:
         super().__init__()
         self.conv1 = _conv3x3(3 * FRAMES_PER_WINDOW, _STEM_CHANNELS)
         self.bn1 = nn.BatchNorm2d(_STEM_CHANNELS)
@@ -177,11 +204,11 @@ class WasbHRNet(nn.Module):
         stage1_out = [_STAGE1_PLANES * Bottleneck.expansion]
         stage2, stage3, stage4 = _STAGE_CHANNELS
         self.transition1 = _transition(stage1_out, stage2)
-        self.stage2 = nn.Sequential(HighResolutionModule(stage2))
+        self.stage2 = nn.Sequential(HighResolutionModule(stage2, squeeze_excite))
         self.transition2 = _transition(stage2, stage3)
-        self.stage3 = nn.Sequential(HighResolutionModule(stage3))
+        self.stage3 = nn.Sequential(HighResolutionModule(stage3, squeeze_excite))
         self.transition3 = _transition(stage3, stage4)
-        self.stage4 = nn.Sequential(HighResolutionModule(stage4))
+        self.stage4 = nn.Sequential(HighResolutionModule(stage4, squeeze_excite))
         self.final_layers = nn.ModuleList([nn.Conv2d(stage4[0], FRAMES_PER_WINDOW, kernel_size=1)])
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]

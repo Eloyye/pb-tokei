@@ -190,7 +190,7 @@ def test_guardrails_apply_before_upload():
 def test_budget_pays_for_every_epoch_and_validation_pass():
     assert check_budget(0, 1000, 0, 2.00) > check_budget(0, 0, 0, 2.00)
     with pytest.raises(ValueError, match="timeout"):
-        check_budget(35000, 0, 0, 1000)
+        check_budget(70000, 0, 0, 1000)
 
 
 def test_budget_uses_the_jobs_own_timeout():
@@ -268,7 +268,7 @@ def test_round_checks_every_split_and_footage_before_upload(tmp_path, monkeypatc
     with monkeypatch.context() as limited:
         limit = CloudGuardrails(max_batch_cost_usd=0.01)
         limited.setattr(ball_round, "load_cloud_guardrails", lambda: limit)
-        plan[test] = [b] * 300
+        plan[test] = [b] * 200
         prepare_round([db], "Example", tmp_path, dry_run=True)
         with pytest.raises(ValueError, match="GPU budget"):
             prepare_round(

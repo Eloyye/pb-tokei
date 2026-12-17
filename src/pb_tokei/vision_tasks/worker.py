@@ -11,7 +11,7 @@ from typing import Protocol
 from pb_tokei.player_tracking import METHOD_VERSION as PLAYER_METHOD_VERSION
 from pb_tokei.player_vision import DEFAULT_DETECTOR_MODEL_ID, DEFAULT_POSE_MODEL_ID, VisionBackend
 from pb_tokei.vision_tasks import ball, player_layer1
-from pb_tokei.vision_tasks.ball import BallBackend
+from pb_tokei.vision_tasks.ball import AnyBallBackend
 from pb_tokei.vision_tasks.request import KindVersion, TaskKind, VisionTaskRequest
 
 
@@ -21,7 +21,7 @@ class _Run(Protocol):
         request: VisionTaskRequest,
         video_path: Path,
         *,
-        backend: VisionBackend | BallBackend | None = None,
+        backend: VisionBackend | AnyBallBackend | None = None,
         on_progress: Callable[[int, int], None] | None = None,
         cancel: threading.Event | None = None,
     ) -> bytes: ...
@@ -78,7 +78,7 @@ def run_vision_task(
     request: VisionTaskRequest,
     video_path: Path,
     *,
-    backend: VisionBackend | BallBackend | None = None,
+    backend: VisionBackend | AnyBallBackend | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> bytes:

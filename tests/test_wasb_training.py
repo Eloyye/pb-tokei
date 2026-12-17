@@ -164,14 +164,14 @@ class _Net:
     def state_dict(self):
         return {"epoch": torch.tensor(self.epoch)}
 
-    def load_state_dict(self, state):
+    def load_state_dict(self, state, strict=True):
         self.epoch = int(state["epoch"])
 
 
 def _fake_gpu(monkeypatch, store) -> None:
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
-    monkeypatch.setattr(wasb_training, "WasbHRNet", _Net)
+    monkeypatch.setattr(wasb_training, "_net", lambda _arch: _Net())
     monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: None)
     monkeypatch.setattr(wasb_training.ball, "load_checkpoint", lambda *_: None)
     monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
@@ -223,7 +223,8 @@ def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
         for images in seen[clip]:
             assert not images[:, :72, :128].any()
             assert images[:, :72, 384:].all()
-    assert len(seen["test"]) == 4
+    # The trained, starting and shipped checkpoints each score the test windows at 60 and 30 fps.
+    assert len(seen["test"]) == 6
     for images in seen["test"]:
         assert images[:, :72, :128].all()
         assert not images[:, :72, 384:].any()
@@ -269,7 +270,7 @@ def test_round_keeps_the_best_validation_epoch_and_scores_the_test_clips_at_its_
 
     _fake_gpu(monkeypatch, None)
     monkeypatch.setattr(
-        wasb_training, "_load", lambda _, clips, __, step=1: [(c, step) for c in clips]
+        wasb_training, "_load", lambda _, clips, __, step=1, arch=None: [(c, step) for c in clips]
     )
     monkeypatch.setattr(wasb_training, "_epochs", _epochs)
     monkeypatch.setattr(wasb_training, "_peaks", peaks)
@@ -422,7 +423,7 @@ def test_replay_keeps_each_checkpoints_peaks_apart(monkeypatch, tmp_path):
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
-    monkeypatch.setattr(wasb_training, "WasbHRNet", Net)
+    monkeypatch.setattr(wasb_training, "_net", lambda _arch: Net())
     monkeypatch.setattr(wasb_training, "_heatmaps", heatmaps)
     monkeypatch.setattr(wasb_training, "_load", lambda *_: data)
     monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: tennis)
@@ -458,3 +459,45 @@ def test_repeated_frames_compare_across_windows_within_one_clip():
 
     data = [*clip("a", [10, 10, 40, 40, 80]), *clip("b", [80])]
     assert repeated_frames(data) == {"a": [False, True, False, True, False], "b": [False]}
+
+
+def test_a_tracknet_round_starts_from_its_base_and_scores_v1_on_wasb_windows(monkeypatch):
+    def clip(split: Split) -> TrainingClip:
+        labelled = LabelledClip(LabelClip(0, 3), tuple(_label(i) for i in range(4)))
+        return TrainingClip(split.value, "footage/x/0.mp4", 0, labelled, split)
+
+    clips = [clip(Split.TRAIN), clip(Split.VAL), clip(Split.TEST)]
+    loads: list[tuple[str, int, str]] = []
+    bases: list[str] = []
+
+    def load(_, items, __, step=1, arch=wasb_training._WASB):
+        loads.extend((c.id, step, arch.name) for c in items)
+        return [(c, step) for c in items]
+
+    def peaks(net, data):
+        point = BallPoint(0.25, 0.75, 0.9)
+        return {c.id: [point] * len(c.labelled.labels[::step]) for c, step in data}
+
+    def read_base(base, store):
+        bases.append(base.filename)
+        return {"epoch": torch.tensor(0)}
+
+    _fake_gpu(monkeypatch, None)
+    monkeypatch.setattr(wasb_training, "read_base", read_base)
+    monkeypatch.setattr(wasb_training, "_load", load)
+    monkeypatch.setattr(wasb_training, "_epochs", _epochs)
+    monkeypatch.setattr(wasb_training, "_peaks", peaks)
+    monkeypatch.setattr(wasb_training, "_rectified", lambda store, items, found: len(items))
+
+    _, report = run_round(clips, 2, RoundOptions(architecture="tracknetv3"))
+
+    assert bases == ["TrackNet_best.pt"] * 2
+    assert report["architecture"] == report["settings"]["architecture"] == "tracknetv3"
+    assert report["settings"]["base_model"] == "tracknetv3/badminton"
+    assert report["settings"]["frames_per_window"] == 8
+    assert report["settings"]["batch_windows"] == 3
+    assert report["rectified"] == {"60fps": 3, "30fps": 1}
+    assert report["reference"]["all"]["raw"]["f1"] == 1
+    assert report["difference"]["all"]["tracked"]["f1_difference"] == 0
+    assert ("test", 1, "wasb-sbdt") in loads and ("test", 2, "wasb-sbdt") in loads
+    assert {name for c, _, name in loads if c != "test"} == {"tracknetv3"}

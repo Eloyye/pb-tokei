@@ -34,7 +34,7 @@ from pb_tokei.player_vision import (
 from pb_tokei.vision_tasks.frames import read_frames
 
 if TYPE_CHECKING:
-    from pb_tokei.vision_tasks.ball import BallBackend
+    from pb_tokei.vision_tasks.ball import AnyBallBackend
 from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
 PAYLOAD_VERSION = 1
@@ -133,7 +133,7 @@ def run(
     request: VisionTaskRequest,
     video_path: Path,
     *,
-    backend: VisionBackend | BallBackend | None = None,
+    backend: VisionBackend | AnyBallBackend | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> bytes:

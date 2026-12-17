@@ -94,6 +94,55 @@ def select(f1: Sequence[Mapping[float, float]]) -> tuple[int, float]:
     return epoch, threshold
 
 
+def _clip_counts(
+    clips: Sequence[TrainingClip], predictions: Mapping[str, Sequence[BallPoint | None]]
+) -> dict[str, dict[str, list[Counts]]]:
+    """Each test clip's raw and tracked counts, by Camera View and for "all", in clip order."""
+    result: dict[str, dict[str, list[Counts]]] = {}
+    for item in clips:
+        if item.split is not Split.TEST:
+            continue
+        clip = item.labelled.clip
+        points = predictions[item.id]
+        segment = SegmentBall(
+            clip.start_frame, clip.end_frame, "round", tuple(points), DeviceKind.CUDA
+        )
+        solved = solve_segment_ball(segment, camera_view=clip.camera_view)
+        labels = item.labelled.labels
+        for group in (clip.camera_view.value, "all"):
+            scores = result.setdefault(group, {"raw": [], "tracked": []})
+            scores["raw"].append(count_hits(labels, points))
+            scores["tracked"].append(count_hits(labels, solved.points))
+    return result
+
+
+def _f1(counts: np.ndarray) -> np.ndarray:
+    return 2 * counts[..., 0] / np.maximum(1, counts[..., 1] + counts[..., 2])
+
+
+def paired_difference(
+    clips: Sequence[TrainingClip],
+    candidate: Mapping[str, Sequence[BallPoint | None]],
+    reference: Mapping[str, Sequence[BallPoint | None]],
+) -> dict:
+    """The candidate's F1 minus the reference's on the same test clips, raw and tracked, by
+    Camera View, with a 95% interval that resamples whole clips 2,000 times, the same clips for
+    both. An interval above 0 means the candidate is better beyond clip-to-clip noise."""
+    ours, theirs = _clip_counts(clips, candidate), _clip_counts(clips, reference)
+    result: dict = {}
+    for group, kinds in ours.items():
+        result[group] = {}
+        for kind, counts in kinds.items():
+            a, b = np.asarray(counts), np.asarray(theirs[group][kind])
+            picks = np.random.default_rng(294).integers(0, len(a), size=(2000, len(a)))
+            spread = _f1(a[picks].sum(axis=1)) - _f1(b[picks].sum(axis=1))
+            result[group][kind] = {
+                "f1_difference": float(_f1(a.sum(axis=0)) - _f1(b.sum(axis=0))),
+                "f1_difference_clip_bootstrap_95": np.quantile(spread, [0.025, 0.975]).tolist(),
+            }
+    return result
+
+
 def evaluate(
     clips: list[TrainingClip],
     predictions: dict[str, list[BallPoint | None]],

@@ -1,4 +1,5 @@
-"""Fine-tune the pinned WASB tennis model on the Modal GPU."""
+"""Fine-tune a ball model from its published checkpoint on the Modal GPU: WASB-SBDT from the
+pinned tennis model, or BlurBall or TrackNetV3 (`ball_architectures`)."""
 
 from __future__ import annotations
 
@@ -19,6 +20,17 @@ import torch
 from torch.nn.functional import binary_cross_entropy_with_logits
 
 from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelState, Split
+from pb_tokei.cloud.ball_architectures import (
+    ARCHITECTURES,
+    TRACKNET_INPAINT,
+    TRACKNET_INPAINT_SEQ_LEN,
+    TRACKNETV3,
+    WASB,
+    Architecture,
+    background,
+    read_base,
+    windows_per_batch,
+)
 from pb_tokei.cloud.ball_decoys import training_decoys, validation_decoys
 from pb_tokei.cloud.ball_diagnosis import (
     REPEATED_FRAME_STEP,
@@ -35,14 +47,14 @@ from pb_tokei.cloud.ball_round import (
     TrainingClip,
     every_second_frame,
 )
-from pb_tokei.cloud.ball_scores import evaluate, raw_f1, select
+from pb_tokei.cloud.ball_scores import evaluate, paired_difference, raw_f1, select
 from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
 from pb_tokei.player_vision import default_model_cache_dir
 from pb_tokei.vision_tasks import ball
 from pb_tokei.vision_tasks.frames import read_frames
-from pb_tokei.vision_tasks.hrnet import WasbHRNet
+from pb_tokei.vision_tasks.tracknet import rectify
 
-_BATCH_SIZE = 8
+_WASB = ARCHITECTURES[WASB]
 _SIGMA = 1.5
 _POSITIVE_WEIGHT = 2.0
 _LEARNING_RATE = 1e-4
@@ -70,29 +82,55 @@ class Window:
         return x, y
 
 
+type Warped = tuple[int, tuple[int, int], np.ndarray]
+"""A frame's number, its width and height, and its RGB pixels warped to the model's input."""
+
+
+def warp(frames: Iterable[tuple[int, np.ndarray]]) -> Iterator[Warped]:
+    for number, image in frames:
+        height, width = image.shape[:2]
+        yield number, (width, height), ball.warp_frame(image, width, height)
+
+
 def windows(
-    clip_id: str, frames: Iterable[tuple[int, np.ndarray]], labels: Sequence[BallLabel]
+    clip_id: str,
+    frames: Iterable[tuple[int, np.ndarray]],
+    labels: Sequence[BallLabel],
+    arch: Architecture = _WASB,
 ) -> Iterator[Window]:
     """Match ball.extract. Mask repeated context in the tail for both loss and prediction."""
-    size = ball.FRAMES_PER_WINDOW
-    recent = deque[np.ndarray](maxlen=size)
+    return warped_windows(clip_id, warp(frames), labels, arch)
+
+
+def warped_windows(
+    clip_id: str,
+    frames: Iterable[Warped],
+    labels: Sequence[BallLabel],
+    arch: Architecture,
+    backdrop: np.ndarray | None = None,
+) -> Iterator[Window]:
+    """`windows` from frames already warped. `backdrop` is the clip's background, for an
+    architecture that reads one."""
+    size = arch.frames
+    recent = deque[tuple[tuple[int, int], np.ndarray]](maxlen=size)
     for batch in batched(zip(frames, labels, strict=True), size, strict=False):
-        for (number, image), label in batch:
+        for (number, dims, image), label in batch:
             if number != label.frame:
                 raise ValueError(f"Label for {label.frame} on frame {number} in {clip_id}")
-            recent.append(image)
-        height, width = recent[0].shape[:2]
+            recent.append((dims, image))
+        width, height = recent[0][0]
         padding = size - len(recent)
-        images = ball.preprocess_window([*recent, *([recent[-1]] * padding)])
+        frames_in = [image for _, image in recent]
+        images = arch.stack([*frames_in, *([frames_in[-1]] * padding)], backdrop)
         context = len(recent) - len(batch)
         targets = (None,) * context + tuple(label for _, label in batch) + (None,) * padding
         yield Window(clip_id, images, width, height, targets)
 
 
 def blank_scoreboard(window: Window, box: ScoreboardBox) -> None:
-    """Paint the box with the mean input colour, which is 0 once normalised, rounded outwards to
-    whole input pixels. Raises if the box comes within `SCOREBOARD_MARGIN_PX` of a labelled ball
-    at this frame's size."""
+    """Paint the box with the mean input colour, which is 0 once ImageNet-normalised, rounded
+    outwards to whole input pixels. Raises if the box comes within `SCOREBOARD_MARGIN_PX` of a
+    labelled ball at this frame's size."""
     left, top = window.input_xy(ImagePoint(box.left, box.top))
     right, bottom = window.input_xy(ImagePoint(box.right, box.bottom))
     for label in window.labels:
@@ -111,9 +149,14 @@ def blank_scoreboard(window: Window, box: ScoreboardBox) -> None:
 
 
 def _load(
-    store: R2ObjectStore, clips: list[TrainingClip], scoreboards: Scoreboards | None, step: int = 1
+    store: R2ObjectStore,
+    clips: list[TrainingClip],
+    scoreboards: Scoreboards | None,
+    step: int = 1,
+    arch: Architecture = _WASB,
 ) -> list[Window]:
-    """Each clip's windows from every `step`th frame, starting with its first."""
+    """Each clip's windows from every `step`th frame, starting with its first. An architecture
+    that reads a background takes it from those same frames."""
     result: list[Window] = []
     with tempfile.TemporaryDirectory() as tmp:
         video = Path(tmp) / "clip.mp4"
@@ -128,8 +171,15 @@ def _load(
                 model=ball.TENNIS_MODEL_ID,
                 method_version=ball.METHOD_VERSION,
             )
-            frames = islice(read_frames(request, video, None), 0, None, step)
-            for window in windows(item.id, frames, item.labelled.labels[::step]):
+            frames = warp(islice(read_frames(request, video, None), 0, None, step))
+            labels = item.labelled.labels[::step]
+            if arch.background:
+                warped = list(frames)
+                backdrop = background([image for _, _, image in warped])
+                clip_windows = warped_windows(item.id, warped, labels, arch, backdrop)
+            else:
+                clip_windows = warped_windows(item.id, frames, labels, arch)
+            for window in clip_windows:
                 if scoreboards is not None:
                     blank_scoreboard(window, scoreboards[item.video_sha256])
                 result.append(window)
@@ -169,7 +219,12 @@ def _inputs(batch: Sequence[Window]) -> torch.Tensor:
     return images.to("cuda", memory_format=torch.channels_last)
 
 
-def _epochs(net: WasbHRNet, data: list[Window], epochs: int, seed: int) -> Iterator[float]:
+def batch_windows(data: Sequence[Window]) -> int:
+    """Windows per batch for `data`, as `Architecture.batch_windows` gives it for their size."""
+    return windows_per_batch(len(data[0].labels)) if data else 1
+
+
+def _epochs(net: torch.nn.Module, data: list[Window], epochs: int, seed: int) -> Iterator[float]:
     """Trains `net` one epoch at a time and yields each epoch's mean BCE."""
     data = [
         w
@@ -184,8 +239,9 @@ def _epochs(net: WasbHRNet, data: list[Window], epochs: int, seed: int) -> Itera
         net.train()
         rng.shuffle(data)
         total = 0.0
-        steps = math.ceil(len(data) / _BATCH_SIZE)
-        for step, batch in enumerate(batched(data, _BATCH_SIZE, strict=False), 1):
+        size = batch_windows(data)
+        steps = math.ceil(len(data) / size)
+        for step, batch in enumerate(batched(data, size, strict=False), 1):
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 logits = net(_inputs(batch))
@@ -207,10 +263,10 @@ def _epochs(net: WasbHRNet, data: list[Window], epochs: int, seed: int) -> Itera
 
 
 @torch.inference_mode()
-def _heatmaps(net: WasbHRNet, data: list[Window]) -> Iterator[tuple[Window, np.ndarray]]:
+def _heatmaps(net: torch.nn.Module, data: list[Window]) -> Iterator[tuple[Window, np.ndarray]]:
     """Each labelled frame's sigmoid heatmap, in frame order within a clip."""
     net.eval()
-    for batch in batched(data, _BATCH_SIZE, strict=False):
+    for batch in batched(data, batch_windows(data), strict=False):
         heatmaps = torch.sigmoid(net(_inputs(batch))).cpu().numpy()
         for w, maps in zip(batch, heatmaps, strict=True):
             for heatmap, label in zip(maps, w.labels, strict=True):
@@ -218,7 +274,7 @@ def _heatmaps(net: WasbHRNet, data: list[Window]) -> Iterator[tuple[Window, np.n
                     yield w, heatmap
 
 
-def _peaks(net: WasbHRNet, data: list[Window]) -> Peaks:
+def _peaks(net: torch.nn.Module, data: list[Window]) -> Peaks:
     peaks: Peaks = {}
     for w, heatmap in _heatmaps(net, data):
         peaks.setdefault(w.clip_id, []).append(ball.heatmap_argmax(heatmap, w.width, w.height))
@@ -324,7 +380,7 @@ def replay_checkpoints(
     store = R2ObjectStore.from_config(R2Config.from_env())
     weights = _round_weights(store, sha256)
     data = _load(store, clips, scoreboards)
-    net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
+    net = _net(_WASB)
     models: dict[str, dict[str, list[list[list[float]]]]] = {}
     with tempfile.TemporaryDirectory() as tmp:
         trained = Path(tmp) / "weights.pth"
@@ -345,11 +401,60 @@ def replay_checkpoints(
     }
 
 
+def _net(arch: Architecture) -> torch.nn.Module:
+    return arch.build().cuda().to(memory_format=torch.channels_last)
+
+
+def _base_net(arch: Architecture, store: R2ObjectStore) -> tuple[torch.nn.Module, str]:
+    """The architecture's starting checkpoint on the GPU, and that checkpoint's sha256."""
+    net = _net(arch)
+    if arch.base is None:
+        weights = ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID]
+        ball.load_checkpoint(net, ball.ensure_weights(weights, default_model_cache_dir()), "cuda")
+        return net, weights.sha256
+    net.load_state_dict(read_base(arch.base, store), strict=True)
+    assert arch.base.sha256 is not None  # read_base refuses a checkpoint not yet in R2
+    return net, arch.base.sha256
+
+
+def _reference_net() -> torch.nn.Module:
+    """The shipped `wasb-sbdt/pickleball-v1`, which every candidate is scored against."""
+    net = _net(_WASB)
+    weights = ball.BALL_WEIGHTS[ball.PICKLEBALL_V1_MODEL_ID]
+    ball.load_checkpoint(net, ball.ensure_weights(weights, default_model_cache_dir()), "cuda")
+    return net
+
+
+def fill_gaps(
+    points: Sequence[ball.BallPoint | None], fixed: Sequence[tuple[float, float] | None]
+) -> list[ball.BallPoint | None]:
+    """`points` with each gap the rectifier filled, at full confidence. Detected points are kept
+    as found, and a gap it left empty stays empty."""
+    return [
+        p if p is not None else None if q is None else ball.BallPoint(q[0], q[1], 1.0)
+        for p, q in zip(points, fixed, strict=True)
+    ]
+
+
+def _rectified(store: R2ObjectStore, clips: list[TrainingClip], predictions: Predictions) -> dict:
+    """Raw scores after TrackNetV3's published rectifier fills gaps in `predictions`."""
+    inpaint = TRACKNET_INPAINT.build().cuda()
+    inpaint.load_state_dict(read_base(TRACKNET_INPAINT, store), strict=True)
+    inpaint.eval()
+    rectified: Predictions = {}
+    for clip, points in predictions.items():
+        xy = [None if p is None else (p.x, p.y) for p in points]
+        fixed = rectify(inpaint, xy, TRACKNET_INPAINT_SEQ_LEN, "cuda")
+        rectified[clip] = fill_gaps(points, fixed)
+    return {view: scores["raw"] for view, scores in evaluate(clips, rectified).items()}
+
+
 def run_round(
     clips: list[TrainingClip], max_epochs: int, options: RoundOptions
 ) -> tuple[bytes, dict]:
-    """Fine-tunes the tennis checkpoint for up to `max_epochs`, keeps the epoch and threshold with
-    the best raw F1 on the `val` clips, and scores it and the tennis checkpoint on the `test`
+    """Fine-tunes the round's architecture from its published checkpoint for up to
+    `max_epochs`, keeps the epoch and threshold with the best raw F1 on the `val` clips, and
+    scores it, its starting checkpoint and the shipped `wasb-sbdt/pickleball-v1` on the `test`
     clips once, at 60 and 30 fps. Returns the checkpoint and its report."""
     if not torch.cuda.is_available():
         raise RuntimeError("Ball training requires a CUDA GPU on Modal")
@@ -357,17 +462,14 @@ def run_round(
         raise ValueError("Training requires at least one epoch")
     started = time.monotonic()
     torch.manual_seed(options.seed)
-    weights = ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID]
-    checkpoint = ball.ensure_weights(weights, default_model_cache_dir())
-    net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
-    ball.load_checkpoint(net, checkpoint, "cuda")
-    tennis = WasbHRNet().cuda().to(memory_format=torch.channels_last)
-    ball.load_checkpoint(tennis, checkpoint, "cuda")
+    arch = ARCHITECTURES[options.architecture]
     store = R2ObjectStore.from_config(R2Config.from_env())
+    net, base_sha256 = _base_net(arch, store)
+    baseline_net, _ = _base_net(arch, store)
     by_split = {split: [c for c in clips if c.split is split] for split in Split}
-    train = _load(store, by_split[Split.TRAIN], options.scoreboards)
+    train = _load(store, by_split[Split.TRAIN], options.scoreboards, arch=arch)
     augmented = training_decoys(train, random.Random(options.seed)) if options.decoys else 0
-    val = _load(store, by_split[Split.VAL], options.scoreboards)
+    val = _load(store, by_split[Split.VAL], options.scoreboards, arch=arch)
     test = None
     if options.score_decoys:
         test = _load(store, by_split[Split.TEST], options.scoreboards)
@@ -377,7 +479,7 @@ def run_round(
     def val_f1(peaks: Peaks) -> dict[float, float]:
         return {t: raw_f1(by_split[Split.VAL], detections(peaks, t)) for t in THRESHOLDS}
 
-    baseline_val = val_f1(_peaks(tennis, val))
+    baseline_val = val_f1(_peaks(baseline_net, val))
     fit_start = time.monotonic()
     losses: list[float] = []
     history: list[dict[float, float]] = []
@@ -397,43 +499,69 @@ def run_round(
     out = io.BytesIO()
     torch.save({"model_state_dict": net.state_dict()}, out)
     if test is None:
-        test = _load(store, by_split[Split.TEST], options.scoreboards)
-    test_30fps = _load(store, by_split[Split.TEST], options.scoreboards, step=2)
+        test = _load(store, by_split[Split.TEST], options.scoreboards, arch=arch)
+    test_30fps = _load(store, by_split[Split.TEST], options.scoreboards, step=2, arch=arch)
     halved = [every_second_frame(c) for c in by_split[Split.TEST]]
     predict_start = time.monotonic()
     trained = _peaks(net, test)
     trained_seconds = time.monotonic() - predict_start
     baseline_start = time.monotonic()
-    baseline = _peaks(tennis, test)
+    baseline = _peaks(baseline_net, test)
     baseline_seconds = time.monotonic() - baseline_start
-    trained_30fps, baseline_30fps = _peaks(net, test_30fps), _peaks(tennis, test_30fps)
+    trained_30fps, baseline_30fps = _peaks(net, test_30fps), _peaks(baseline_net, test_30fps)
+    if arch is _WASB:
+        reference_test, reference_30fps = test, test_30fps
+    else:
+        reference_test = _load(store, by_split[Split.TEST], options.scoreboards)
+        reference_30fps = _load(store, by_split[Split.TEST], options.scoreboards, step=2)
+    reference_net = _reference_net()
+    reference_threshold = ball.BALL_WEIGHTS[ball.PICKLEBALL_V1_MODEL_ID].threshold
+    reference_start = time.monotonic()
+    reference = detections(_peaks(reference_net, reference_test), reference_threshold)
+    reference_seconds = time.monotonic() - reference_start
+    reference_half = detections(_peaks(reference_net, reference_30fps), reference_threshold)
     test_frames = sum(c.labelled.clip.frame_count for c in by_split[Split.TEST])
+    found, found_30fps = detections(trained, threshold), detections(trained_30fps, threshold)
     report: dict = {
+        "architecture": arch.name,
         "selected": {"epoch": epoch, "threshold": threshold},
         "baseline_threshold": baseline_threshold,
         "val_f1": {
             "trained": [{f"{t:.2f}": f1 for t, f1 in scores.items()} for scores in history],
             "baseline": {f"{t:.2f}": f1 for t, f1 in baseline_val.items()},
         },
-        "trained": evaluate(clips, detections(trained, threshold)),
+        "trained": evaluate(clips, found),
         "baseline": evaluate(clips, detections(baseline, baseline_threshold)),
         "baseline_at_0.5": evaluate(clips, detections(baseline, ball.WASB_THRESHOLD)),
+        "reference": evaluate(clips, reference),
+        "difference": paired_difference(clips, found, reference),
         "30fps": {
-            "trained": evaluate(halved, detections(trained_30fps, threshold)),
+            "trained": evaluate(halved, found_30fps),
             "baseline": evaluate(halved, detections(baseline_30fps, baseline_threshold)),
             "baseline_at_0.5": evaluate(halved, detections(baseline_30fps, ball.WASB_THRESHOLD)),
+            "reference": evaluate(halved, reference_half),
+            "difference": paired_difference(halved, found_30fps, reference_half),
         },
     }
+    if arch.name == TRACKNETV3:
+        report["rectified"] = {
+            "60fps": _rectified(store, clips, found),
+            "30fps": _rectified(store, halved, found_30fps),
+        }
     if options.score_decoys:
         report["pasted"] = {
             "baseline": evaluate(
-                clips, detections(_peaks(tennis, pasted), baseline_threshold), clusters
+                clips, detections(_peaks(baseline_net, pasted), baseline_threshold), clusters
             ),
             "trained": evaluate(clips, detections(_peaks(net, pasted), threshold), clusters),
         }
     report["settings"] = {
-        "base_model": ball.TENNIS_MODEL_ID,
-        "base_sha256": weights.sha256,
+        "architecture": arch.name,
+        "base_model": arch.base_model,
+        "base_sha256": base_sha256,
+        "reference_model": ball.PICKLEBALL_V1_MODEL_ID,
+        "reference_threshold": reference_threshold,
+        "frames_per_window": arch.frames,
         "gpu": torch.cuda.get_device_name(),
         "seed": options.seed,
         "decoy_windows": augmented,
@@ -441,14 +569,16 @@ def run_round(
         "thresholds": list(THRESHOLDS),
         "optimizer": "AdamW",
         "learning_rate": _LEARNING_RATE,
-        "batch_windows": _BATCH_SIZE,
+        "batch_windows": arch.batch_windows,
         "sigma_px": _SIGMA,
         "positive_weight": _POSITIVE_WEIGHT,
         "epoch_bce": losses,
         "fit_seconds": fit_seconds,
         "trained_inference_seconds": trained_seconds,
         "baseline_inference_seconds": baseline_seconds,
+        "reference_inference_seconds": reference_seconds,
         "trained_inference_gpu_seconds_per_frame": trained_seconds / max(1, test_frames),
+        "reference_inference_gpu_seconds_per_frame": reference_seconds / max(1, test_frames),
         "gpu_seconds": time.monotonic() - started,
     }
     return out.getvalue(), report

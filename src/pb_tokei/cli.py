@@ -25,7 +25,7 @@ if TYPE_CHECKING:
         PlaySegment,
         TeamEnd,
     )
-    from pb_tokei.vision_tasks.ball import BallBackend
+    from pb_tokei.vision_tasks.ball import AnyBallBackend, BallBackend
 
 from pb_tokei.ball_events import CONTACT_EVAL_TOLERANCE_FRAMES
 from pb_tokei.convert import (
@@ -263,8 +263,17 @@ def build_parser() -> argparse.ArgumentParser:
     training = ball_labels_commands.add_parser(
         "round",
         help=(
-            "Fine-tune WASB on Modal, pick the epoch and threshold on validation clips, and score "
-            "both views on a held-out tournament."
+            "Fine-tune a ball model on Modal, pick the epoch and threshold on validation clips, "
+            "and score both views on a held-out tournament."
+        ),
+    )
+    training.add_argument(
+        "--architecture",
+        choices=("wasb-sbdt", "blurball", "tracknetv3"),
+        default="wasb-sbdt",
+        help=(
+            "Fine-tune WASB-SBDT from its tennis checkpoint (default), BlurBall from its table "
+            "tennis checkpoint, or TrackNetV3 from its badminton checkpoint."
         ),
     )
     _db_argument(training, repeat=True)
@@ -302,6 +311,23 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--dry-run", action="store_true", help="Show frame counts and GPU estimate.")
     mode.add_argument("--resume", action="store_true", help="Fetch the last submitted round.")
     training.set_defaults(handler=_ball_labels_round)
+    bases = ball_labels_commands.add_parser(
+        "fetch-base",
+        help=(
+            "Copy BlurBall's or TrackNetV3's published checkpoints into private R2 (Modal, no "
+            "GPU) and check they load."
+        ),
+    )
+    bases.add_argument("architecture", choices=("blurball", "tracknetv3"))
+    bases.add_argument(
+        "--file",
+        type=Path,
+        action="append",
+        default=[],
+        help="A copy of a published checkpoint downloaded by hand. Repeat for each file.",
+    )
+    bases.add_argument("--dry-run", action="store_true", help="Say what would be fetched.")
+    bases.set_defaults(handler=_ball_labels_fetch_base)
     diagnosis = ball_labels_commands.add_parser(
         "diagnose",
         help=(
@@ -906,10 +932,22 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
             decoys=args.decoys,
             score_decoys=args.score_decoys,
             scoreboards=None if boxes is None else load_scoreboards(boxes),
+            architecture=args.architecture,
         )
         run(dbs, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
 
     return _ball_training(args, command)
+
+
+def _ball_labels_fetch_base(args: argparse.Namespace) -> int:
+    from pb_tokei.cloud.modal_training import fetch_bases
+
+    try:
+        fetch_bases(args.architecture, dry_run=args.dry_run, files=args.file)
+    except (ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _ball_labels_diagnose(args: argparse.Namespace) -> int:
@@ -1452,12 +1490,12 @@ def _run_track(
             with RallyLog.open(db_path) as log:
                 log.set_match_video_sha256(match_id, sha256, expected_source=summary.source_video)
         if ball_model is not None:
-            from pb_tokei.vision_tasks.ball import WasbBallBackend
+            from pb_tokei.vision_tasks import ball as ball_task
 
             active_ball = (
                 ball_backend
                 if ball_backend is not None
-                else WasbBallBackend(device=args.device, model=ball_model)
+                else ball_task.ball_backend(device=args.device, model=ball_model)
             )
             print(f"Ball model: {ball_model}", file=sys.stderr)
             print(f"Device: {active_ball.device.value.upper()}", file=sys.stderr)
@@ -1500,7 +1538,7 @@ def _track_ball(
     video_path: Path,
     sha256: str,
     segments: Sequence[PlaySegment],
-    backend: BallBackend,
+    backend: AnyBallBackend,
     model: str,
     progress_line: _CliProgressLine,
 ) -> None:

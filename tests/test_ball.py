@@ -698,6 +698,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
     assert active_ball_model() == default
     assert main(["ball-model", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
+        "  tracknetv3/pickleball-v1  threshold 0.25",
         f"* {default}  threshold 0.30 (chosen, default)",
         f"  {tennis}  threshold 0.50",
     ]
@@ -708,6 +709,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
     capsys.readouterr()
     assert main(["ball-model", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
+        "  tracknetv3/pickleball-v1  threshold 0.25",
         f"  {default}  threshold 0.30 (default)",
         f"* {tennis}  threshold 0.50 (chosen)",
     ]
@@ -743,7 +745,7 @@ def test_track_builds_the_ball_backend_for_the_chosen_or_overridden_model(
     db, match_id, _conv = _ball_match(tmp_path)
     built: list[str] = []
 
-    def backend(*, device: str, model: str) -> _FrameNumberBall:
+    def backend(*, device: str, model: str, model_cache_dir=None) -> _FrameNumberBall:
         built.append(model)
         return _FrameNumberBall()
 
@@ -1800,3 +1802,99 @@ def test_cache_load_or_solve_forwards_camera_view_and_tracked_segments_filters_a
     assert cache.tracked_main_segments(sha, ordered) == [main_cached]
     assert cache.tracked_segments(None, ordered) == []
     assert cache.tracked_main_segments(None, ordered) == []
+
+
+def _warped_number(frame: np.ndarray) -> int:
+    """`_frame_number` for a 128x32 numbered frame warped to 512x288: 4x wider blocks, centred."""
+    return sum(
+        1 << bit for bit in range(8) if frame[80:208, bit * 64 : (bit + 1) * 64].mean() > 127
+    )
+
+
+class _FrameNumberBackgroundBall:
+    """A TrackNetV3-like backend: 8-frame windows of warped frames and the segment's background."""
+
+    device = DeviceKind.CPU
+    frames_per_window = 8
+
+    def __init__(self) -> None:
+        self.windows: list[list[int]] = []
+        self.sizes: set[tuple[int, int]] = set()
+
+    def load(self) -> None:
+        pass
+
+    def detect_with_background(self, windows, background, width, height):
+        assert background.shape == (288, 512, 3)
+        self.sizes.add((width, height))
+        out: list[list[BallPoint | None]] = []
+        for window in windows:
+            numbers = [_warped_number(frame) for frame in window]
+            self.windows.append(numbers)
+            out.append([BallPoint(n / 256.0, 0.5, 0.9) if n % 4 else None for n in numbers])
+        return out
+
+
+@pytest.mark.parametrize("length", [1, 7, 8, 9, 17])
+def test_a_background_model_gets_every_frame_once_in_windows_of_eight(
+    tmp_path: Path, length: int
+) -> None:
+    whole = tmp_path / "whole.mp4"
+    _write_numbered_video(whole, 0, 59)
+    cut = tmp_path / "cut.mp4"
+    _write_numbered_video(cut, 30, 59)
+    start, end = 37, 37 + length - 1
+    expected = [BallPoint(f / 256.0, 0.5, 0.9) if f % 4 else None for f in range(start, end + 1)]
+
+    local_backend = _FrameNumberBackgroundBall()
+    local = run_vision_task(_request(start, end), whole, backend=local_backend)
+    cloud_backend = _FrameNumberBackgroundBall()
+    cloud = run_vision_task(_request(start, end, frame_offset=30), cut, backend=cloud_backend)
+
+    assert local == cloud
+    assert _tuples(decode_payload(_request(start, end), local).points) == _approx(expected)
+    assert local_backend.sizes == {(128, 32)}
+    for window in local_backend.windows:
+        assert len(window) == 8
+        if length >= 8:
+            assert window == list(range(window[0], window[0] + 8))
+        else:
+            assert window == [*range(start, end + 1), *[end] * (8 - length)]
+    assert local_backend.windows == cloud_backend.windows
+
+
+@pytest.mark.parametrize(
+    ("n", "spans"),
+    [
+        (2, [([0, 1, 1], slice(0, 2))]),
+        (3, [([0, 1, 2], slice(0, 3))]),
+        (5, [([0, 1, 2], slice(0, 3)), ([2, 3, 4], slice(1, 3))]),
+    ],
+)
+def test_window_spans_match_extract(n, spans) -> None:
+    assert ball.window_spans(n, 3) == spans
+
+
+def test_the_tracknet_model_gets_its_own_backend_and_threshold() -> None:
+    model = ball.TRACKNETV3_PICKLEBALL_V1_MODEL_ID
+    backend = ball.ball_backend(device="cpu", model=model)
+    assert isinstance(backend, ball.TrackNetBallBackend)
+    assert isinstance(ball.ball_backend(device="cpu", model=ball.TENNIS_MODEL_ID), WasbBallBackend)
+    with pytest.raises(ValueError, match="not a TrackNetV3 model"):
+        ball.TrackNetBallBackend(device="cpu", model=ball.TENNIS_MODEL_ID)
+    seen: list[torch.Tensor] = []
+
+    def net(batch: torch.Tensor) -> torch.Tensor:
+        seen.append(batch)
+        logits = torch.full((len(batch), 8, 288, 512), -10.0)
+        logits[:, :4, 100, 200] = math.log(0.3 / 0.7)
+        logits[:, 4:, 100, 200] = math.log(0.2 / 0.8)
+        return logits
+
+    backend._net = net
+    frames = [np.full((288, 512, 3), 51, np.uint8)] * 8
+    background = np.full((288, 512, 3), 255, np.uint8)
+    (found,) = backend.detect_with_background([frames], background, 1920, 1080)
+    assert [p is not None for p in found] == [True] * 4 + [False] * 4
+    assert seen[0].shape == (1, 27, 288, 512)
+    assert (seen[0][0, :3] == 1).all() and torch.allclose(seen[0][0, 3:], torch.tensor(0.2))
