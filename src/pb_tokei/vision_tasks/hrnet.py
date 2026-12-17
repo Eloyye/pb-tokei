@@ -8,9 +8,9 @@ fine-tuned from it need: 3 stacked RGB frames in, one heatmap logit per frame ou
 upstream so its checkpoints load strictly. Where upstream leaves a `None` in a layer list (a
 branch passed through as is), this keeps the parameter-free `nn.Identity`.
 
-`squeeze_excite=True` gives cogsys-tuebingen/blurball's `src/models/blurball.py`: the same network
-with a Squeeze-and-Excitation block at the end of every basic block. BlurBall's repository builds
-on WASB-SBDT and is released under WASB-SBDT's MIT licence.
+`squeeze_excite=True` gives cogsys-tuebingen/blurball's `src/models/blurball.py` at 2f0f549:
+the same network with a Squeeze-and-Excitation block at the end of every basic block. BlurBall's
+repository builds on WASB-SBDT and is released under WASB-SBDT's MIT licence.
 
 Copyright (c) Microsoft. Licensed under the MIT License.
 Copyright (c) 2023 NTT Communications Corporation. Licensed under the MIT License.

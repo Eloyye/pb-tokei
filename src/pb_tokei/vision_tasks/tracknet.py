@@ -1,11 +1,11 @@
 """TrackNetV3's two networks: TrackNet, which finds the ball in 8 frames at once, and InpaintNet,
 the trajectory rectifier that fills gaps in TrackNet's points.
 
-Vendored from qaz812345/TrackNetV3 `model.py`, with the inpaint mask and rectification steps from
-its `test.py` and `predict.py` (non-overlapping windows). Module and parameter names match
-upstream so its checkpoints load strictly. Two changes: TrackNet returns logits, so training can
-use a numerically stable loss in bfloat16 (upstream ends `forward` with a parameter-free sigmoid),
-and `padding="same"` is spelled out as `padding=1`.
+Vendored from qaz812345/TrackNetV3 `model.py` at 6eda442, with the inpaint mask and rectification
+steps from its `test.py` and `predict.py` (non-overlapping windows). Module and parameter names
+match upstream so its checkpoints load strictly. Two changes: TrackNet returns logits, so
+training can use a numerically stable loss in bfloat16 (upstream ends `forward` with a
+parameter-free sigmoid), and `padding="same"` is spelled out as `padding=1`.
 
 Copyright (c) 2024 qaz812345. Licensed under the MIT License.
 
