@@ -274,6 +274,7 @@ def test_the_command_refuses_a_video_it_cannot_read(
     assert f"Cannot read {missing}" in capsys.readouterr().err
 
 
+@pytest.mark.ffmpeg
 def test_a_broken_saved_model_choice_is_an_error_not_a_traceback(
     video: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
