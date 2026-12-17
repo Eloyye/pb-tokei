@@ -85,6 +85,12 @@ class TaskCache(Protocol):
     def models(self) -> Mapping[str, str]: ...
 
     @property
+    def worker_models(self) -> Mapping[str, str]:
+        """What the deployed worker must serve for this cache's requests, as
+        `KindVersion.models`."""
+        ...
+
+    @property
     def method_version(self) -> int: ...
 
     def request(self, video_sha256: str, segment: PlaySegment) -> VisionTaskRequest:
@@ -559,7 +565,7 @@ class CloudDispatcher:
                         kind: KindVersion(
                             method_version=cache.method_version,
                             payload_version=TASK_KINDS[kind].version.payload_version,
-                            models=dict(cache.models),
+                            models=dict(cache.worker_models),
                         )
                         for kind, cache in self._caches.items()
                     }

@@ -2,8 +2,9 @@
 ADR 0022).
 
 Runs WASB-SBDT's HRNet on non-overlapping windows of 3 consecutive frames and keeps each frame's
-heatmap peak above `SCORE_THRESHOLD`. Its pretrained tennis weights stand in until a pickleball
-model is chosen and fine-tuned. The payload is a single compressed `.npz` file holding one point
+heatmap peak above the model's threshold. `BALL_WEIGHTS` pins each ball model by ID, and
+`active_ball_model` says which one runs: `DEFAULT_BALL_MODEL_ID` unless another is chosen with
+`pb-tokei ball-model use`. The payload is a single compressed `.npz` file holding one point
 or no detection per frame, with a `meta` that records the payload version, the request fields
 that key it, and the device that produced it. Calibration-free: the points are in normalised
 image coordinates of the original frame.
@@ -40,6 +41,7 @@ from pb_tokei.player_vision import (
     raise_if_cancelled,
     select_device,
 )
+from pb_tokei.state import atomic_write_text, state_dir
 from pb_tokei.vision_tasks.frames import read_frames
 from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
@@ -50,20 +52,29 @@ if TYPE_CHECKING:
 PAYLOAD_VERSION = 1
 """Bump whenever the payload layout changes, so payloads in the old layout are rejected."""
 
-METHOD_VERSION = 1
+METHOD_VERSION = 2
 """Bump whenever how points are computed changes, so cached ball points rebuild."""
 
 BALL = "ball"
 """The `ball` Task Kind's one model role."""
 
-DEFAULT_BALL_MODEL_ID = "wasb-sbdt/tennis"
+TENNIS_MODEL_ID = "wasb-sbdt/tennis"
+"""WASB-SBDT's tennis checkpoint, where training starts."""
 
-SCORE_THRESHOLD = 0.5
-"""A frame's heatmap peak must exceed this to count as a detection (WASB-SBDT's own threshold)."""
+PICKLEBALL_V1_MODEL_ID = "wasb-sbdt/pickleball-v1"
+"""The tennis checkpoint fine-tuned on pickleball Label Clips (docs/ball-model-choice.md)."""
+
+DEFAULT_BALL_MODEL_ID = PICKLEBALL_V1_MODEL_ID
+
+WASB_THRESHOLD = 0.5
+"""WASB-SBDT's own detection threshold."""
 
 FRAMES_PER_WINDOW = 3
 INPUT_WIDTH = 512
 INPUT_HEIGHT = 288
+
+BALL_MODEL_FILE = "ball_model.json"
+"""The saved choice of ball model in `state_dir()`."""
 
 _BATCH_WINDOWS = 8
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -71,25 +82,113 @@ _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
 @dataclass(frozen=True)
-class BallWeights:
-    """Where a ball model's checkpoint downloads from, and its pinned sha256."""
+class PublicUrl:
+    """A checkpoint anyone can download over HTTPS."""
 
     url: str
+
+    def __post_init__(self) -> None:
+        if not self.url.startswith("https://"):
+            raise ValueError(f"Ball weights need an HTTPS URL, not {self.url!r}")
+
+
+@dataclass(frozen=True)
+class PrivateR2:
+    """A checkpoint in the private R2 bucket, such as a Training Round's
+    `ball-training/<sha256>/weights.pth`."""
+
+    key: str
+
+
+type WeightsSource = PublicUrl | PrivateR2
+
+
+def round_weights_key(sha256: str) -> str:
+    """Where a Training Round's checkpoint lives in private R2: its sha256 names it."""
+    return f"ball-training/{sha256}/weights.pth"
+
+
+@dataclass(frozen=True)
+class BallWeights:
+    """A ball model's pinned checkpoint: where it comes from, its sha256, and the threshold a
+    frame's heatmap peak must exceed to count as a detection."""
+
+    source: WeightsSource
     filename: str
     sha256: str
+    threshold: float
 
+    def __post_init__(self) -> None:
+        if not 0 < self.threshold < 1:
+            raise ValueError(f"A detection threshold lies between 0 and 1, not {self.threshold}")
+
+
+_PICKLEBALL_V1_SHA256 = "ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759"
 
 BALL_WEIGHTS: Mapping[str, BallWeights] = {
-    DEFAULT_BALL_MODEL_ID: BallWeights(
-        url=(
+    TENNIS_MODEL_ID: BallWeights(
+        source=PublicUrl(
             "https://drive.usercontent.google.com/download"
             "?id=14AeyIOCQ2UaQmbZLNQJa1H_eSwxUXk7z&export=download&confirm=t"
         ),
         filename="wasb_tennis_best.pth.tar",
         sha256="9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb",
+        threshold=WASB_THRESHOLD,
+    ),
+    PICKLEBALL_V1_MODEL_ID: BallWeights(
+        source=PrivateR2(round_weights_key(_PICKLEBALL_V1_SHA256)),
+        filename="wasb_pickleball_v1.pth",
+        sha256=_PICKLEBALL_V1_SHA256,
+        threshold=0.30,
     ),
 }
-"""Known ball models by ID. WASB-SBDT's tennis checkpoint from its MODEL_ZOO.md (6.1 MB)."""
+"""Every ball model by ID. An entry never changes once used, because cached ball points are keyed
+by the ID. WASB-SBDT's tennis checkpoint comes from its MODEL_ZOO.md (6.1 MB). `pickleball-v1` is
+the Training Round validated on PPA Brisbane, with the threshold that round picked."""
+
+
+class UnknownBallModelError(PlayerTrackingError):
+    """A ball model ID that `BALL_WEIGHTS` does not hold."""
+
+
+def check_ball_model(model: str) -> str:
+    """`model`, if `BALL_WEIGHTS` holds it."""
+    if model not in BALL_WEIGHTS:
+        raise UnknownBallModelError(
+            f"Unknown ball model {model!r}. Known ball models: {', '.join(sorted(BALL_WEIGHTS))}"
+        )
+    return model
+
+
+def active_ball_model() -> str:
+    """The ball model chosen with `pb-tokei ball-model use`, else `DEFAULT_BALL_MODEL_ID`."""
+    try:
+        raw = (state_dir() / BALL_MODEL_FILE).read_text()
+    except FileNotFoundError, NotADirectoryError:
+        return DEFAULT_BALL_MODEL_ID
+    try:
+        model = json.loads(raw)["model"]
+    except ValueError, KeyError, TypeError:
+        model = None
+    if not isinstance(model, str) or model not in BALL_WEIGHTS:
+        raise UnknownBallModelError(
+            f"The saved ball model {model!r} is not known to this version of pb-tokei. "
+            "Choose one with `pb-tokei ball-model use`."
+        )
+    return model
+
+
+def use_ball_model(model: str) -> None:
+    """Saves `model` as the ball model to run."""
+    check_ball_model(model)
+    atomic_write_text(
+        state_dir() / BALL_MODEL_FILE, json.dumps({"model": model}) + "\n", prefix=".ball_model."
+    )
+
+
+def served_models() -> dict[str, str]:
+    """Every ball model a worker serves, with its pinned sha256, by ID."""
+    return {model: weights.sha256 for model, weights in BALL_WEIGHTS.items()}
 
 
 @dataclass(frozen=True)
@@ -383,11 +482,13 @@ def preprocess_window(frames_bgr: Sequence[np.ndarray]) -> np.ndarray:
     return np.ascontiguousarray(np.concatenate(channels, axis=0), dtype=np.float32)
 
 
-def heatmap_peak(heatmap: np.ndarray, width: int, height: int) -> BallPoint | None:
+def heatmap_peak(
+    heatmap: np.ndarray, width: int, height: int, threshold: float
+) -> BallPoint | None:
     """The ball on a frame of `width` x `height` from its (288, 512) sigmoid heatmap: the peak,
-    if it exceeds `SCORE_THRESHOLD`."""
+    if it exceeds `threshold`."""
     peak = heatmap_argmax(heatmap, width, height)
-    return peak if peak.confidence > SCORE_THRESHOLD else None
+    return peak if peak.confidence > threshold else None
 
 
 def heatmap_argmax(heatmap: np.ndarray, width: int, height: int) -> BallPoint:
@@ -420,20 +521,35 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _download(url: str, dest: Path) -> None:
-    with urllib.request.urlopen(url, timeout=60) as response, dest.open("wb") as out:
-        shutil.copyfileobj(response, out)
+def _fetch(source: WeightsSource, dest: Path) -> None:
+    match source:
+        case PublicUrl(url):
+            with urllib.request.urlopen(url, timeout=60) as response, dest.open("wb") as out:
+                shutil.copyfileobj(response, out)
+        case PrivateR2(key):
+            from botocore.exceptions import BotoCoreError, ClientError
+
+            from pb_tokei.cloud.r2 import R2ConfigError, R2ObjectStore, R2SettingsError
+
+            try:
+                dest.write_bytes(R2ObjectStore.from_settings().get(key))
+            except (KeyError, R2ConfigError, R2SettingsError, BotoCoreError, ClientError) as exc:
+                raise PlayerTrackingError(
+                    f"Could not fetch ball weights {key} from R2: {exc}"
+                ) from exc
 
 
 def ensure_weights(
     weights: BallWeights,
     cache_dir: Path,
     *,
-    download: Callable[[str, Path], None] = _download,
+    fetch: Callable[[WeightsSource, Path], None] = _fetch,
 ) -> Path:
-    """The checkpoint's path in `cache_dir`, downloaded first unless a file with its sha256 is
-    there already. A download lands under a temporary name and is renamed only once its sha256
-    matches, so a failed or tampered download never reaches the cache."""
+    """The checkpoint's path in `cache_dir`, fetched first unless a file with its sha256 is there
+    already. A public URL downloads directly; a private R2 key reads through the saved R2
+    credentials, or the `PB_TOKEI_R2_*` variables on the worker. The file lands under a temporary
+    name and is renamed only once its sha256 matches, so a failed or tampered fetch never reaches
+    the cache."""
     target = weights_path(weights, cache_dir)
     if target.is_file() and _file_sha256(target) == weights.sha256:
         return target
@@ -442,11 +558,11 @@ def ensure_weights(
     os.close(fd)
     tmp = Path(raw_tmp)
     try:
-        download(weights.url, tmp)
+        fetch(weights.source, tmp)
         digest = _file_sha256(tmp)
         if digest != weights.sha256:
             raise PlayerTrackingError(
-                f"Downloaded ball weights {weights.filename} have sha256 {digest}, "
+                f"Fetched ball weights {weights.filename} have sha256 {digest}, "
                 f"expected {weights.sha256}"
             )
         tmp.replace(target)
@@ -480,8 +596,7 @@ class WasbBallBackend:
         model: str = DEFAULT_BALL_MODEL_ID,
         model_cache_dir: Path | None = None,
     ) -> None:
-        if model not in BALL_WEIGHTS:
-            raise PlayerTrackingError(f"Unknown ball model: {model}")
+        self._weights = BALL_WEIGHTS[check_ball_model(model)]
         self.device = select_device(device)
         self.model = model
         self._cache_dir = default_model_cache_dir() if model_cache_dir is None else model_cache_dir
@@ -494,7 +609,7 @@ class WasbBallBackend:
 
         from pb_tokei.vision_tasks.hrnet import WasbHRNet
 
-        path = ensure_weights(BALL_WEIGHTS[self.model], self._cache_dir)
+        path = ensure_weights(self._weights, self._cache_dir)
         net = WasbHRNet()
         load_checkpoint(net, path, self.device.value)
         self._net = net.to(torch.device(self.device.value)).eval()
@@ -511,6 +626,9 @@ class WasbBallBackend:
             logits = self._net(batch.to(torch.device(self.device.value)))
             heatmaps = torch.sigmoid(logits).float().cpu().numpy()
         return [
-            [heatmap_peak(heatmaps[b, j], width, height) for j in range(FRAMES_PER_WINDOW)]
+            [
+                heatmap_peak(heatmaps[b, j], width, height, self._weights.threshold)
+                for j in range(FRAMES_PER_WINDOW)
+            ]
             for b, (height, width) in enumerate(sizes)
         ]

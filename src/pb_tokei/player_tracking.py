@@ -626,6 +626,10 @@ class PlayerTrackingCache:
         return {DETECTOR: self._detector_model, POSE: self._pose_model}
 
     @property
+    def worker_models(self) -> Mapping[str, str]:
+        return self.models
+
+    @property
     def stride(self) -> int:
         return self._stride
 

@@ -335,7 +335,7 @@ A run of consecutive Main View or Sideline View frames on which the operator lab
 _Avoid_: clip on its own (a Play Segment is not a clip)
 
 **Training Round**:
-One cloud job that fine-tunes the ball detector on finished Label Clips, scores it against the starting checkpoint on held-out footage and saves the weights and report privately.
+One cloud job that fine-tunes the ball detector on finished Label Clips, picks its epoch and threshold on validation clips, scores it against the starting checkpoint on held-out footage once and saves the weights and report privately.
 
 **Keyframe**:
 A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark.

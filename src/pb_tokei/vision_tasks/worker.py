@@ -64,7 +64,7 @@ TASK_KINDS: Mapping[TaskKind, TaskKindSpec] = {
         version=KindVersion(
             method_version=ball.METHOD_VERSION,
             payload_version=ball.PAYLOAD_VERSION,
-            models={ball.BALL: ball.DEFAULT_BALL_MODEL_ID},
+            models=ball.served_models(),
         ),
     ),
 }

@@ -42,13 +42,13 @@ from pb_tokei.rally_log import Calibration, CameraView, CourtPoint, ImagePoint, 
 from pb_tokei.state import atomic_write_bytes
 from pb_tokei.vision_tasks.ball import (
     BALL,
-    DEFAULT_BALL_MODEL_ID,
     METHOD_VERSION,
     BallPoint,
     SegmentBall,
     ball_request,
     cache_key,
     decode_payload,
+    served_models,
 )
 from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
@@ -823,8 +823,8 @@ class BallTrackingCache:
         self,
         cache_dir: Path,
         *,
+        model: str,
         method_version: int = METHOD_VERSION,
-        model: str = DEFAULT_BALL_MODEL_ID,
         layer2_method_version: int = LAYER2_METHOD_VERSION,
         ball_events_method_version: int = BALL_EVENTS_METHOD_VERSION,
     ) -> None:
@@ -849,6 +849,10 @@ class BallTrackingCache:
     @property
     def models(self) -> Mapping[str, str]:
         return {BALL: self._model}
+
+    @property
+    def worker_models(self) -> Mapping[str, str]:
+        return served_models()
 
     @property
     def method_version(self) -> int:

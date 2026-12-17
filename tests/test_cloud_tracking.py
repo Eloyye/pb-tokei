@@ -1591,3 +1591,28 @@ def test_corrupt_guardrails_blocks_cloud_submission_while_local_still_works(
         )
         assert track_local.status_code == 200
         assert track_local.json()["spans"][0]["tracked"] is True
+
+
+def test_cloud_ball_tracking_runs_the_chosen_model_once_the_worker_serves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = "wasb-sbdt/pickleball-test"
+    weights = ball.BallWeights(
+        ball.PrivateR2("ball-training/abc/weights.pth"), "p.pth", "a" * 64, 0.3
+    )
+    monkeypatch.setattr(ball, "BALL_WEIGHTS", {**ball.BALL_WEIGHTS, chosen: weights})
+    ball.use_ball_model(chosen)
+    h = Harness(tmp_path, deployed=CURRENT)
+    segment = h.segments[0]
+
+    (done,) = h.track([segment], task_kind=BALL)
+    assert done.wait(timeout=10)
+    assert "out of date for ball" in (h.status().ball_spans[0].error or "")
+    assert h.platform.submitted == 0
+
+    serving = CURRENT_BALL.model_copy(update={"models": ball.served_models()})
+    h.deployed = WorkerVersion(kinds=CURRENT.kinds | {BALL: serving})
+    h.finish_jobs(h.track([segment], task_kind=BALL))
+    assert [request.models for request in h.platform.requests] == [{ball.BALL: chosen}]
+    assert h.service.ball_cache.has(h.sha, segment)
+    h.service.close()

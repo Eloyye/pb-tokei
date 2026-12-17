@@ -231,6 +231,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Find the ball on every frame of the Main View and Sideline View Play Segments "
         "instead (no Calibration needed).",
     )
+    track.add_argument(
+        "--ball-model",
+        metavar="ID",
+        help="Track the ball with this registered ball model instead of the chosen one.",
+    )
+
+    ball_model = subparsers.add_parser("ball-model", help="List or choose the ball model.")
+    ball_model_commands = ball_model.add_subparsers(dest="ball_model_command", required=True)
+    ball_model_commands.add_parser(
+        "list", help="List the registered ball models, marking the chosen one and the default."
+    ).set_defaults(handler=_ball_model_list)
+    use = ball_model_commands.add_parser("use", help="Choose the ball model that tracking runs.")
+    use.add_argument("model", metavar="ID", help="A registered ball model ID.")
+    use.set_defaults(handler=_ball_model_use)
 
     ball_labels = subparsers.add_parser(
         "ball-labels", help="Manage ball labels and train the detector on Modal."
@@ -247,13 +261,24 @@ def build_parser() -> argparse.ArgumentParser:
     _db_argument(export)
     export.set_defaults(handler=_ball_labels_export)
     training = ball_labels_commands.add_parser(
-        "round", help="Fine-tune WASB on Modal and compare both views on a held-out tournament."
+        "round",
+        help=(
+            "Fine-tune WASB on Modal, pick the epoch and threshold on validation clips, and score "
+            "both views on a held-out tournament."
+        ),
     )
-    _db_argument(training)
+    _db_argument(training, repeat=True)
     training.add_argument("--test-tournament", required=True, help="Exact tournament name.")
     training.add_argument(
         "--exclude-tournament",
         help="Omit all videos of this tournament from the round. Use its exact name.",
+    )
+    training.add_argument(
+        "--val-tournament",
+        help=(
+            "Validate on all videos of this tournament and train on the others, so epoch and "
+            "threshold are chosen on footage training never saw. Use its exact name."
+        ),
     )
     training.add_argument("--seed", type=int, help="Training seed (default: 294).")
     training.add_argument(
@@ -284,7 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
             "then count errors by cause and compare solvers."
         ),
     )
-    _db_argument(diagnosis)
+    _db_argument(diagnosis, repeat=True)
     diagnosis.add_argument("--test-tournament", required=True, help="Exact tournament name.")
     diagnosis.add_argument("--checkpoint", required=True, help="The round's full sha256.")
     diagnosis.add_argument("--dry-run", action="store_true", help="Show the GPU estimate only.")
@@ -380,15 +405,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _db_argument(parser: argparse.ArgumentParser) -> None:
+def _db_argument(parser: argparse.ArgumentParser, *, repeat: bool = False) -> None:
     parser.add_argument(
         "--db",
         type=Path,
         default=None,
+        action="append" if repeat else "store",
         help=(
             "Path to the Rally Log DuckDB file "
             "(default: last opened in annotate, then "
             f"{DATABASE_DIR_NAME}/{DEFAULT_DB_PATH} in a checkout or {DEFAULT_DB_PATH})."
+            + (
+                " Repeat it to pool Rally Logs that share one ball labels file; the first one "
+                "keeps the round cache."
+                if repeat
+                else ""
+            )
         ),
     )
 
@@ -422,6 +454,8 @@ def main(
     if args.command == "player":
         return args.handler(args)
     if args.command == "ball-labels":
+        return args.handler(args)
+    if args.command == "ball-model":
         return args.handler(args)
     if args.command == "ball-events":
         return args.handler(args, parser=parser)
@@ -863,16 +897,17 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
     from pb_tokei.cloud.ball_round import RoundOptions, load_scoreboards
     from pb_tokei.cloud.modal_training import run
 
-    def command(db: Path) -> None:
+    def command(dbs: list[Path]) -> None:
         boxes = args.blank_scoreboards
         options = RoundOptions(
             exclude_tournament=args.exclude_tournament,
+            val_tournament=args.val_tournament,
             seed=RoundOptions.seed if args.seed is None else args.seed,
             decoys=args.decoys,
             score_decoys=args.score_decoys,
             scoreboards=None if boxes is None else load_scoreboards(boxes),
         )
-        run(db, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
+        run(dbs, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
 
     return _ball_training(args, command)
 
@@ -882,24 +917,27 @@ def _ball_labels_diagnose(args: argparse.Namespace) -> int:
 
     return _ball_training(
         args,
-        lambda db: diagnose_round(db, args.test_tournament, args.checkpoint, dry_run=args.dry_run),
+        lambda dbs: diagnose_round(
+            dbs, args.test_tournament, args.checkpoint, dry_run=args.dry_run
+        ),
     )
 
 
 def _ball_labels_compare(args: argparse.Namespace) -> int:
     from pb_tokei.cloud.modal_training import compare_rounds
 
-    return _ball_training(args, lambda db: compare_rounds(db, args.checkpoint))
+    return _ball_training(args, lambda dbs: compare_rounds(dbs[0], args.checkpoint))
 
 
-def _ball_training(args: argparse.Namespace, command: Callable[[Path], None]) -> int:
+def _ball_training(args: argparse.Namespace, command: Callable[[list[Path]], None]) -> int:
     import sqlite3
 
-    db_path = _resolve_cli_db(args.db)
-    if db_path is None:
+    requested = args.db if isinstance(args.db, list) else [args.db]
+    db_paths = [_resolve_cli_db(path) for path in requested]
+    if None in db_paths:
         return 1
     try:
-        command(db_path)
+        command([path for path in db_paths if path is not None])
     except (duckdb.Error, sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -963,6 +1001,52 @@ def _ball_labels_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ball_model(override: str | None = None) -> str | None:
+    """`override` if given, else the chosen ball model, once it is registered. Prints why not and
+    returns None otherwise."""
+    from pb_tokei.vision_tasks.ball import (
+        UnknownBallModelError,
+        active_ball_model,
+        check_ball_model,
+    )
+
+    try:
+        return active_ball_model() if override is None else check_ball_model(override)
+    except (UnknownBallModelError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+
+
+def _ball_model_list(_args: argparse.Namespace) -> int:
+    from pb_tokei.vision_tasks.ball import BALL_WEIGHTS, DEFAULT_BALL_MODEL_ID
+
+    active = _ball_model()
+    for model, weights in sorted(BALL_WEIGHTS.items()):
+        marks = [
+            m
+            for m, on in (("chosen", model == active), ("default", model == DEFAULT_BALL_MODEL_ID))
+            if on
+        ]
+        note = f" ({', '.join(marks)})" if marks else ""
+        print(f"{'*' if model == active else ' '} {model}  threshold {weights.threshold:.2f}{note}")
+    return 0 if active is not None else 1
+
+
+def _ball_model_use(args: argparse.Namespace) -> int:
+    from pb_tokei.vision_tasks.ball import UnknownBallModelError, use_ball_model
+
+    try:
+        use_ball_model(args.model)
+    except UnknownBallModelError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"error: Could not save the ball model choice: {exc}", file=sys.stderr)
+        return 1
+    print(f"Ball model: {args.model}")
+    return 0
+
+
 def _ball_labels_recheck(args: argparse.Namespace) -> int:
     """Clears bulk-accepted labels that `pb_tokei.ball_suspects.recheck` finds doubted."""
     import sqlite3
@@ -985,7 +1069,10 @@ def _ball_labels_recheck(args: argparse.Namespace) -> int:
     if not labels_path.is_file():
         print(f"error: No ball labels beside the Rally Log ({labels_path})", file=sys.stderr)
         return 1
-    cache = BallTrackingCache(default_ball_cache_dir(db_path))
+    model = _ball_model()
+    if model is None:
+        return 1
+    cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
     cleared = checked = 0
     try:
         with RallyLog.open(db_path) as log:
@@ -1207,7 +1294,10 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
 
     motion_cache = CameraMotionCache(default_cache_dir(db_path))
     player_cache = PlayerTrackingCache(default_player_cache_dir(db_path))
-    ball_cache = BallTrackingCache(default_ball_cache_dir(db_path))
+    model = _ball_model()
+    if model is None:
+        return 1
+    ball_cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
 
     evaluations: list[BallEventsEvaluation] = []
     try:
@@ -1297,6 +1387,11 @@ def _run_track(
         match_id = MatchId(UUID(args.match_id))
     except ValueError:
         parser.error(f"Invalid match UUID: {args.match_id}")
+    if args.ball_model is not None and not args.ball:
+        parser.error("--ball-model needs --ball")
+    ball_model = _ball_model(args.ball_model) if args.ball else None
+    if args.ball and ball_model is None:
+        return 1
 
     db_path = _resolve_cli_db(args.db)
     if db_path is None:
@@ -1356,14 +1451,19 @@ def _run_track(
         if sha256 != summary.source_video_sha256:
             with RallyLog.open(db_path) as log:
                 log.set_match_video_sha256(match_id, sha256, expected_source=summary.source_video)
-        if args.ball:
+        if ball_model is not None:
             from pb_tokei.vision_tasks.ball import WasbBallBackend
 
             active_ball = (
-                ball_backend if ball_backend is not None else WasbBallBackend(device=args.device)
+                ball_backend
+                if ball_backend is not None
+                else WasbBallBackend(device=args.device, model=ball_model)
             )
+            print(f"Ball model: {ball_model}", file=sys.stderr)
             print(f"Device: {active_ball.device.value.upper()}", file=sys.stderr)
-            _track_ball(db_path, video_path, sha256, segments, active_ball, progress_line)
+            _track_ball(
+                db_path, video_path, sha256, segments, active_ball, ball_model, progress_line
+            )
             device = active_ball.device
         else:
             device = _track_players(
@@ -1401,13 +1501,14 @@ def _track_ball(
     sha256: str,
     segments: Sequence[PlaySegment],
     backend: BallBackend,
+    model: str,
     progress_line: _CliProgressLine,
 ) -> None:
-    """Runs the `ball` Task Kind on each Play Segment not yet in the ball cache."""
+    """Runs the `ball` Task Kind with `model` on each Play Segment not yet in the ball cache."""
     from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
     from pb_tokei.vision_tasks.worker import run_vision_task
 
-    cache = BallTrackingCache(default_ball_cache_dir(db_path))
+    cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
     total = sum(s.end_frame - s.start_frame + 1 for s in segments)
     done_before = 0
     for seg in segments:

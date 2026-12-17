@@ -33,7 +33,7 @@ from pb_tokei.cloud.ball_round import (
 from pb_tokei.cloud.ball_scores import Counts, count_hits, evaluate, summary
 from pb_tokei.cloud.clips import FootageClip, clip_key
 from pb_tokei.cloud.cost import CloudGuardrails
-from pb_tokei.convert import video_sha256
+from pb_tokei.convert import playable_path_for, video_sha256
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import BallPoint
 
@@ -68,24 +68,80 @@ def round_db(tmp_path: Path) -> Path:
             store.add_clip(key * 64, LabelClip(10, 10))
             store.put_labels(key * 64, {10: visible(10)})
             store.add_clip(key * 64, LabelClip(20, 21))
+        store.add_clip("b" * 64, LabelClip(110, 110))
+        store.put_labels("b" * 64, {110: visible(110)})
     return db_path
 
 
 def test_whole_video_holdout_and_gold_exclusion_even_for_shared_footage(round_db: Path):
-    clips = [c for group in plan_round(round_db, "Brisbane").values() for c in group]
+    clips = [c for group in plan_round([round_db], "Brisbane").values() for c in group]
     assert [(c.id, c.split) for c in clips] == [
         ("aaaaaaaaaaaa_10_10", Split.TEST),
         ("bbbbbbbbbbbb_10_10", Split.TRAIN),
+        ("bbbbbbbbbbbb_110_110", Split.VAL),
     ]
-    # Both Label Clips are stored as Main View. The Play Segment decides.
+    # The Label Clips are stored as Main View. The Play Segment decides.
     views = [c.labelled.clip.camera_view for c in clips]
-    assert views == [CameraView.SIDELINE, CameraView.MAIN]
+    assert views == [CameraView.SIDELINE, CameraView.MAIN, CameraView.MAIN]
     with pytest.raises(ValueError, match="test tournament"):
-        plan_round(round_db, "Bris")
+        plan_round([round_db], "Bris")
     with BallLabelStore.open(default_ball_labels_path(round_db)) as store:
         store.set_test_video("b" * 64, True)
     with pytest.raises(ValueError, match="reserved"):
-        plan_round(round_db, "Brisbane")
+        plan_round([round_db], "Brisbane")
+
+
+@pytest.fixture
+def evaluation_db(round_db: Path) -> Path:
+    """A second Rally Log beside `round_db`, sharing its labels, holding tournament Zion."""
+    path = round_db.parent / "evaluation.duckdb"
+    with duckdb.connect(path) as db:
+        db.execute("create table tournaments as select 7 id, 'Zion' as name")
+        db.execute(
+            "create table matches as select 1 id, 7 tournament_id, ? source_video_sha256, "
+            "'e.webm' source_video_path, false gold_set",
+            ["e" * 64],
+        )
+        db.execute("""create table play_segments as select 1 match_id, 0 start_frame,
+                    400 end_frame, 'sideline' camera_view""")
+    with BallLabelStore.open(default_ball_labels_path(round_db)) as store:
+        store.add_clip("e" * 64, LabelClip(150, 150))
+        store.put_labels("e" * 64, {150: visible(150)})
+        store.set_test_video("e" * 64, True)
+    return path
+
+
+def test_a_round_pools_rally_logs_and_finds_the_test_tournament_in_any(round_db, evaluation_db):
+    plan = plan_round([round_db, evaluation_db], "Zion")
+    assert {(c.id, c.split, c.labelled.clip.camera_view) for g in plan.values() for c in g} == {
+        ("aaaaaaaaaaaa_10_10", Split.TRAIN, CameraView.SIDELINE),
+        ("bbbbbbbbbbbb_10_10", Split.TRAIN, CameraView.MAIN),
+        ("bbbbbbbbbbbb_110_110", Split.VAL, CameraView.MAIN),
+        ("eeeeeeeeeeee_150_150", Split.TEST, CameraView.SIDELINE),
+    }
+    assert playable_path_for(round_db.parent / "e.webm") in plan
+    with pytest.raises(ValueError, match="test tournament"):
+        plan_round([round_db], "Zion")
+
+
+def test_round_command_takes_each_rally_log(round_db, evaluation_db, monkeypatch, capsys):
+    monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
+    args = ["ball-labels", "round", "--db", str(round_db), "--db", str(evaluation_db)]
+    assert main([*args, "--test-tournament", "Zion", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "train: 2 clips" in out
+    assert "test: 1 clips, 1 frames {'sideline': 1}" in out
+
+
+def test_a_round_refuses_rally_logs_with_different_labels(round_db: Path, tmp_path: Path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    other = elsewhere / "training.duckdb"
+    other.write_bytes(round_db.read_bytes())
+    with BallLabelStore.open(default_ball_labels_path(other)):
+        pass
+    with pytest.raises(ValueError, match="share one ball labels file"):
+        plan_round([round_db, other], "Brisbane")
 
 
 def test_exclusion_removes_reserved_video_even_when_shared_with_training(round_db: Path):
@@ -94,29 +150,53 @@ def test_exclusion_removes_reserved_video_even_when_shared_with_training(round_d
         db.execute("insert into matches values (5, 3, ?, 'd.webm', false)", ["d" * 64])
     with BallLabelStore.open(default_ball_labels_path(round_db)) as store:
         store.set_test_video("a" * 64, True)
-    plan = plan_round(round_db, "Arizona", RoundOptions(exclude_tournament="Brisbane"))
+    plan = plan_round([round_db], "Arizona", RoundOptions(exclude_tournament="Brisbane"))
     assert {(c.key, c.split) for group in plan.values() for c in group} == {
         (clip_key("b" * 64, 10, 10), Split.TRAIN),
+        (clip_key("b" * 64, 110, 110), Split.VAL),
         (clip_key("d" * 64, 10, 10), Split.TEST),
     }
     with pytest.raises(ValueError, match="exclude"):
-        plan_round(round_db, "Arizona", RoundOptions(exclude_tournament="Bris"))
+        plan_round([round_db], "Arizona", RoundOptions(exclude_tournament="Bris"))
     with pytest.raises(ValueError, match="share"):
-        plan_round(round_db, "Brisbane", RoundOptions(exclude_tournament="B"))
+        plan_round([round_db], "Brisbane", RoundOptions(exclude_tournament="B"))
+
+
+def test_validation_tournament_takes_every_clip_of_its_footage(round_db: Path):
+    with duckdb.connect(round_db) as db:
+        db.execute("insert into tournaments values (3, 'Arizona')")
+        db.execute("insert into matches values (5, 3, ?, 'd.webm', false)", ["d" * 64])
+    plan = plan_round([round_db], "Brisbane", RoundOptions(val_tournament="Arizona"))
+    assert {(c.key, c.split) for group in plan.values() for c in group} == {
+        (clip_key("a" * 64, 10, 10), Split.TEST),
+        (clip_key("b" * 64, 10, 10), Split.TRAIN),
+        (clip_key("b" * 64, 110, 110), Split.TRAIN),
+        (clip_key("d" * 64, 10, 10), Split.VAL),
+    }
+    with pytest.raises(ValueError, match="validate"):
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournament="Ariz"))
+    with pytest.raises(ValueError, match="share"):
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournament="B"))
 
 
 def test_guardrails_apply_before_upload():
-    assert 0 < check_budget(12569, 3751, 2.00) < 2.00
+    assert 0 < check_budget(15189, 1131, 7689, 2.00) < 2.00
     with pytest.raises(ValueError):
-        check_budget(12569, 3751, 0.01)
+        check_budget(15189, 1131, 7689, 0.01)
     with pytest.raises(ValueError):
-        check_budget(500000, 3751, 1000)
+        check_budget(500000, 1131, 7689, 1000)
+
+
+def test_budget_pays_for_every_epoch_and_validation_pass():
+    assert check_budget(0, 1000, 0, 2.00) > check_budget(0, 0, 0, 2.00)
+    with pytest.raises(ValueError, match="timeout"):
+        check_budget(35000, 0, 0, 1000)
 
 
 def test_budget_uses_the_jobs_own_timeout():
-    assert check_budget(0, 60000, 2.00) > 0
+    assert check_budget(0, 0, 60000, 2.00) > 0
     with pytest.raises(ValueError, match="timeout"):
-        check_budget(0, 60000, 2.00, modal_training.REPLAY_TIMEOUT_SECONDS)
+        check_budget(0, 0, 60000, 2.00, modal_training.REPLAY_TIMEOUT_SECONDS)
 
 
 def test_hits_use_model_pixels_and_ignore_occlusions():
@@ -162,71 +242,102 @@ def test_bootstrap_resamples_whole_clips_with_unequal_frame_counts():
     assert summary(clips[:1])["f1_clip_bootstrap_95"] == pytest.approx([0.4, 0.4])
 
 
-def test_round_checks_both_splits_and_footage_before_upload(tmp_path, monkeypatch):
+def test_round_checks_every_split_and_footage_before_upload(tmp_path, monkeypatch):
     db = tmp_path / "training.duckdb"
     train = tmp_path / "train.mp4"
     test = tmp_path / "test.mp4"
     train.write_bytes(b"train")
     test.write_bytes(b"test")
 
-    def item(path, split, label):
-        key = clip_key(video_sha256(path), 0, 0)
-        return TrainingClip(path.stem, key, 0, LabelledClip(LabelClip(0, 0), (label,)), split)
+    def item(path, split, label, start=0):
+        key = clip_key(video_sha256(path), start, start)
+        clip = LabelClip(start, start)
+        return TrainingClip(f"{path.stem}{start}", key, 0, LabelledClip(clip, (label,)), split)
 
     a = item(train, Split.TRAIN, visible(0))
+    v = item(train, Split.VAL, visible(5), 5)
     b = item(test, Split.TEST, visible(0))
-    plan = {train: [a], test: [b]}
+    plan = {train: [a, v], test: [b]}
     monkeypatch.setattr(ball_round, "plan_round", lambda *_: plan)
     monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
     monkeypatch.setattr(
         ball_round.R2ObjectStore, "from_settings", lambda: pytest.fail("R2 accessed")
     )
     monkeypatch.setattr(modal_training.app, "run", lambda **_: pytest.fail("Modal accessed"))
-    modal_training.run(db, "Example", RoundOptions(), dry_run=True, resume=False)
+    modal_training.run([db], "Example", RoundOptions(), dry_run=True, resume=False)
     with monkeypatch.context() as limited:
         limit = CloudGuardrails(max_batch_cost_usd=0.01)
         limited.setattr(ball_round, "load_cloud_guardrails", lambda: limit)
-        plan[test] = [b] * 500
-        prepare_round(db, "Example", tmp_path, dry_run=True)
+        plan[test] = [b] * 300
+        prepare_round([db], "Example", tmp_path, dry_run=True)
         with pytest.raises(ValueError, match="GPU budget"):
             prepare_round(
-                db, "Example", tmp_path, dry_run=True, options=RoundOptions(score_decoys=True)
+                [db], "Example", tmp_path, dry_run=True, options=RoundOptions(score_decoys=True)
             )
     plan[test] = [b]
     with monkeypatch.context() as small:
-        small.setattr(ball_round, "HOST_MEMORY_MIB", 10)
-        prepare_round(db, "Example", tmp_path, dry_run=True)
+        small.setattr(ball_round, "HOST_MEMORY_MIB", 20)
+        prepare_round([db], "Example", tmp_path, dry_run=True)
         with pytest.raises(ValueError, match="memory budget"):
             prepare_round(
-                db, "Example", tmp_path, dry_run=True, options=RoundOptions(score_decoys=True)
+                [db], "Example", tmp_path, dry_run=True, options=RoundOptions(score_decoys=True)
             )
+    plan[train] = [a]
+    with pytest.raises(ValueError, match="No visible ball in finished val"):
+        prepare_round([db], "Example", tmp_path, dry_run=True)
+    plan[train] = [a, v]
     plan[test] = [
         item(
             test, Split.TEST, BallLabel(0, LabelState.ABSENT, None, LabelSource.CHANGED, None, None)
         )
     ]
     with pytest.raises(ValueError, match="No visible"):
-        prepare_round(db, "Example", tmp_path, dry_run=False)
+        prepare_round([db], "Example", tmp_path, dry_run=False)
     plan[test] = [b]
     with monkeypatch.context() as small:
         small.setattr(ball_round, "HOST_MEMORY_MIB", 1)
         with pytest.raises(ValueError, match="memory budget"):
-            prepare_round(db, "Example", tmp_path, dry_run=False)
+            prepare_round([db], "Example", tmp_path, dry_run=False)
     train.write_bytes(b"changed")
     with pytest.raises(ValueError, match="does not match"):
-        prepare_round(db, "Example", tmp_path, dry_run=False)
+        prepare_round([db], "Example", tmp_path, dry_run=False)
     train.write_bytes(b"train")
     store = FakeObjectStore()
     monkeypatch.setattr(ball_round.R2ObjectStore, "from_settings", lambda: store)
     store.put(a.key, b"existing")
+    store.put(v.key, b"existing")
     monkeypatch.setattr(
         ball_round, "cut_play_segment", lambda *_: FootageClip(test, "wrong-key", 0)
     )
     with pytest.raises(ValueError, match="changed before upload"):
-        prepare_round(db, "Example", tmp_path, dry_run=False)
-    assert store.objects == {a.key: b"existing"}
+        prepare_round([db], "Example", tmp_path, dry_run=False)
+    assert store.objects == {a.key: b"existing", v.key: b"existing"}
     store.put(b.key, b"existing")
-    assert prepare_round(db, "Example", tmp_path, dry_run=False) == [a, b]
+    assert prepare_round([db], "Example", tmp_path, dry_run=False) == [a, v, b]
+
+
+def test_dry_run_shows_frames_per_split_and_view(tmp_path, monkeypatch, capsys):
+    def item(split, view, frames):
+        clip = LabelClip(0, frames - 1, view)
+        labelled = LabelledClip(clip, tuple(visible(i) for i in range(frames)))
+        return TrainingClip(split.value, "key", 0, labelled, split)
+
+    plan = {
+        tmp_path / "v.mp4": [
+            item(Split.TRAIN, CameraView.MAIN, 30),
+            item(Split.TRAIN, CameraView.SIDELINE, 20),
+            item(Split.VAL, CameraView.MAIN, 10),
+            item(Split.TEST, CameraView.SIDELINE, 5),
+        ]
+    }
+    monkeypatch.setattr(ball_round, "plan_round", lambda *_: plan)
+    monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
+    prepare_round([tmp_path / "db.duckdb"], "Example", tmp_path, dry_run=True)
+    out = capsys.readouterr().out
+    assert "train: 2 clips, 50 frames {'main': 30, 'sideline': 20}" in out
+    assert "val: 1 clips, 10 frames {'main': 10}" in out
+    assert "test: 1 clips, 5 frames {'sideline': 5}" in out
+    assert "test at 30 fps: 3 frames" in out
 
 
 def test_resume_from_another_directory_handles_mismatch_and_expired_call(

@@ -1,4 +1,5 @@
-"""A fixed-epoch ball training round, with a whole tournament held out by video hash."""
+"""A ball training round: train, pick the epoch and threshold on validation clips, and score a
+whole tournament held out by video hash once."""
 
 from __future__ import annotations
 
@@ -6,7 +7,7 @@ import json
 import math
 import sqlite3
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -23,6 +24,7 @@ from pb_tokei.ball_labels import (
     Split,
     clip_id,
     default_ball_labels_path,
+    split_of,
 )
 from pb_tokei.cloud.clips import clip_frame_offset, clip_key, cut_play_segment, upload_clip
 from pb_tokei.cloud.cost import (
@@ -38,8 +40,10 @@ from pb_tokei.rally_log import CameraView, resolve_video_path
 from pb_tokei.vision_tasks.ball import FRAMES_PER_WINDOW, INPUT_HEIGHT, INPUT_WIDTH
 from pb_tokei.vision_tasks.request import TaskKind
 
-EPOCHS = 3
-TIMEOUT_SECONDS = 5400
+MAX_EPOCHS = 8
+THRESHOLDS = tuple(round(0.30 + 0.05 * i, 2) for i in range(9))
+"""The detection thresholds each epoch is scored at on the validation clips."""
+TIMEOUT_SECONDS = 10800
 MAX_ROUND_USD = 5.0
 HOST_MEMORY_MIB = 65536
 SCOREBOARD_MARGIN_PX = 4
@@ -75,6 +79,9 @@ type Scoreboards = Mapping[str, ScoreboardBox]
 @dataclass(frozen=True)
 class RoundOptions:
     exclude_tournament: str | None = None
+    val_tournament: str | None = None
+    """Validate on this whole tournament and train on every other one. None validates on a hash
+    sample of clips, which shares footage with training."""
     seed: int = 294
     decoys: bool = False
     score_decoys: bool = False
@@ -134,39 +141,62 @@ def check_scoreboards(clips: Iterable[TrainingClip], scoreboards: Scoreboards) -
 
 
 def plan_round(
-    db_path: Path, tournament: str, options: RoundOptions = DEFAULT_OPTIONS
+    db_paths: Sequence[Path], tournament: str, options: RoundOptions = DEFAULT_OPTIONS
 ) -> dict[Path, list[TrainingClip]]:
-    with duckdb.connect(db_path, read_only=True) as db:
-        rows = db.execute("""
-            SELECT DISTINCT t.name, source_video_sha256, source_video_path, gold_set
-            FROM matches m JOIN tournaments t ON t.id = m.tournament_id
-            WHERE source_video_sha256 IS NOT NULL ORDER BY 2
-        """).fetchall()
-        views = db.execute("""
-            SELECT DISTINCT m.source_video_sha256, p.start_frame, p.end_frame, p.camera_view
-            FROM play_segments p JOIN matches m ON m.id = p.match_id
-            WHERE m.source_video_sha256 IS NOT NULL ORDER BY ALL
-        """).fetchall()
-    gold = {sha for _, sha, _, is_gold in rows if is_gold}
-    test = {sha for name, sha, _, _ in rows if name == tournament}
+    """Every finished Label Clip in the Rally Logs, by converted video. Clips of `tournament`
+    are `test`. With `options.val_tournament` its clips are `val` and the rest `train`; otherwise
+    the rest are `train` or `val` by `split_of`. The Rally Logs must share one ball labels file."""
+    if not db_paths:
+        raise ValueError("A round needs at least one Rally Log")
+    labels_paths = {default_ball_labels_path(p).resolve() for p in db_paths}
+    if len(labels_paths) != 1:
+        raise ValueError("The Rally Logs in a round must share one ball labels file")
+    rows: list[tuple[str, str, str, bool, Path]] = []
+    segments: dict[str, list[tuple[int, int, CameraView]]] = {}
+    for db_path in db_paths:
+        with duckdb.connect(db_path, read_only=True) as db:
+            rows += [
+                (*row, db_path)
+                for row in db.execute("""
+                    SELECT DISTINCT t.name, source_video_sha256, source_video_path, gold_set
+                    FROM matches m JOIN tournaments t ON t.id = m.tournament_id
+                    WHERE source_video_sha256 IS NOT NULL ORDER BY 2
+                """).fetchall()
+            ]
+            views = db.execute("""
+                SELECT DISTINCT m.source_video_sha256, p.start_frame, p.end_frame, p.camera_view
+                FROM play_segments p JOIN matches m ON m.id = p.match_id
+                WHERE m.source_video_sha256 IS NOT NULL ORDER BY ALL
+            """).fetchall()
+        for sha, start, end, view in views:
+            segments.setdefault(sha, []).append((start, end, CameraView(view)))
+    gold = {sha for _, sha, _, is_gold, _ in rows if is_gold}
+    test = {sha for name, sha, _, _, _ in rows if name == tournament}
     if not test or test & gold:
         raise ValueError(f"No eligible test tournament named {tournament!r} outside the Gold Set")
     skipped = gold
     exclude = options.exclude_tournament
     if exclude is not None:
-        excluded = {sha for name, sha, _, _ in rows if name == exclude}
+        excluded = {sha for name, sha, _, _, _ in rows if name == exclude}
         if not excluded:
             raise ValueError(f"No videos to exclude for tournament {exclude!r}")
         if test & excluded:
             raise ValueError("The test and excluded tournaments share footage")
         skipped = gold | excluded
-    footage = {sha: path for _, sha, path, _ in rows if sha not in skipped}
-    segments: dict[str, list[tuple[int, int, CameraView]]] = {}
-    for sha, start, end, view in views:
-        segments.setdefault(sha, []).append((start, end, CameraView(view)))
+    val: set[str] | None = None
+    if options.val_tournament is not None:
+        val = {sha for name, sha, _, _, _ in rows if name == options.val_tournament} - skipped
+        if not val:
+            raise ValueError(f"No videos to validate on for tournament {options.val_tournament!r}")
+        if test & val:
+            raise ValueError("The test and validation tournaments share footage")
+    footage: dict[str, Path] = {}
+    for _, sha, path, _, db_path in rows:
+        if sha not in skipped:
+            footage.setdefault(sha, resolve_video_path(Path(path), db_path))
     plan: dict[Path, list[TrainingClip]] = {}
-    uri = default_ball_labels_path(db_path).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as labels:
+    (labels_path,) = labels_paths
+    with closing(sqlite3.connect(labels_path.as_uri() + "?mode=ro", uri=True)) as labels:
         labels.execute("BEGIN")
         version = labels.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         if version != (SCHEMA_VERSION,):
@@ -175,8 +205,8 @@ def plan_round(
         reserved = store.test_video()
         if reserved in footage and reserved not in test:
             raise ValueError("A different video is reserved for testing in Label ball")
-        for sha, path in footage.items():
-            video = playable_path_for(resolve_video_path(Path(path), db_path))
+        for sha in sorted(footage):
+            video = playable_path_for(footage[sha])
             for labelled in store.clips(sha):
                 if not labelled.finished:
                     continue
@@ -188,10 +218,28 @@ def plan_round(
                         clip_key(sha, clip.start_frame, clip.end_frame),
                         clip_frame_offset(clip.start_frame),
                         labelled,
-                        Split.TEST if sha in test else Split.TRAIN,
+                        Split.TEST
+                        if sha in test
+                        else split_of(sha, clip, reserved)
+                        if val is None
+                        else Split.VAL
+                        if sha in val
+                        else Split.TRAIN,
                     )
                 )
     return plan
+
+
+def every_second_frame(item: TrainingClip) -> TrainingClip:
+    """`item` as 30 fps footage shows it: its frames 0, 2, 4 and so on, numbered on from its
+    first frame as if they were consecutive."""
+    clip = item.labelled.clip
+    labels = tuple(
+        replace(label, frame=clip.start_frame + i)
+        for i, label in enumerate(item.labelled.labels[::2])
+    )
+    halved = replace(clip, end_frame=clip.start_frame + len(labels) - 1)
+    return replace(item, labelled=replace(item.labelled, clip=halved, labels=labels))
 
 
 def _with_segment_view(
@@ -210,8 +258,12 @@ def _with_segment_view(
     return labelled
 
 
-def check_budget(train: int, test: int, limit: float, timeout: int = TIMEOUT_SECONDS) -> float:
-    forward_equivalents = 3 * EPOCHS * train + 2 * test
+def check_budget(
+    train: int, val: int, test: int, limit: float, timeout: int = TIMEOUT_SECONDS
+) -> float:
+    """The round's estimated GPU cost. `train` and `val` count frames; `test` counts the frames
+    each of the two checkpoints scores once."""
+    forward_equivalents = 3 * MAX_EPOCHS * train + (MAX_EPOCHS + 1) * val + 2 * test
     seconds = (
         DEFAULT_COLD_START_SECONDS
         + FIXED_GPU_SECONDS_PER_FRAME[TaskKind.BALL] * forward_equivalents
@@ -224,42 +276,48 @@ def check_budget(train: int, test: int, limit: float, timeout: int = TIMEOUT_SEC
     return estimate
 
 
+def _windows(frames: int) -> int:
+    return (frames + FRAMES_PER_WINDOW - 1) // FRAMES_PER_WINDOW
+
+
 def prepare_round(
-    db_path: Path,
+    db_paths: Sequence[Path],
     tournament: str,
     cache: Path,
     *,
     dry_run: bool,
     options: RoundOptions = DEFAULT_OPTIONS,
 ) -> list[TrainingClip]:
-    plan = plan_round(db_path, tournament, options)
+    plan = plan_round(db_paths, tournament, options)
     clips = [c for group in plan.values() for c in group]
     if options.scoreboards is not None:
         check_scoreboards(clips, options.scoreboards)
         print(f"Blanking the scoreboard in {len(plan)} videos")
-    totals: dict[Split, int] = {}
-    resident_windows = 0
-    for split in (Split.TRAIN, Split.TEST):
+    frames: dict[Split, int] = {}
+    windows: dict[Split, int] = {}
+    for split in Split:
         group = [c for c in clips if c.split == split]
-        views: Counter[str] = Counter()
-        windows = 0
-        for c in group:
-            clip = c.labelled.clip
-            views[clip.camera_view.value] += clip.frame_count
-            windows += (clip.frame_count + FRAMES_PER_WINDOW - 1) // FRAMES_PER_WINDOW
         if not any(label.state is LabelState.VISIBLE for c in group for label in c.labelled.labels):
             raise ValueError(f"No visible ball in finished {split.value} clips")
-        if options.score_decoys:
-            resident_windows += windows * (2 if split is Split.TEST else 1)
-        else:
-            resident_windows = max(resident_windows, windows)
-        if resident_windows * WINDOW_BYTES > HOST_MEMORY_MIB * 2**20 * 0.75:
-            raise ValueError("Round windows exceed the Modal worker's memory budget")
-        totals[split] = views.total()
-        print(f"{split.value}: {len(group)} clips, {totals[split]} frames {dict(views)}")
-    test_frames = totals[Split.TEST] * (2 if options.score_decoys else 1)
+        views: Counter[str] = Counter()
+        for c in group:
+            views[c.labelled.clip.camera_view.value] += c.labelled.clip.frame_count
+        frames[split] = views.total()
+        windows[split] = sum(_windows(c.labelled.clip.frame_count) for c in group)
+        print(f"{split.value}: {len(group)} clips, {frames[split]} frames {dict(views)}")
+    halved = [(c.labelled.clip.frame_count + 1) // 2 for c in clips if c.split is Split.TEST]
+    print(f"test at 30 fps: {sum(halved)} frames")
+    held_out = windows[Split.TEST] * (2 if options.score_decoys else 1)
+    fitting = windows[Split.TRAIN] + windows[Split.VAL] + (held_out if options.score_decoys else 0)
+    resident_windows = max(fitting, held_out + sum(map(_windows, halved)))
+    if resident_windows * WINDOW_BYTES > HOST_MEMORY_MIB * 2**20 * 0.75:
+        raise ValueError("Round windows exceed the Modal worker's memory budget")
+    test_frames = frames[Split.TEST] * (2 if options.score_decoys else 1) + sum(halved)
     estimate = check_budget(
-        totals[Split.TRAIN], test_frames, load_cloud_guardrails().max_batch_cost_usd
+        frames[Split.TRAIN],
+        frames[Split.VAL],
+        test_frames,
+        load_cloud_guardrails().max_batch_cost_usd,
     )
     print(f"Estimated {DEFAULT_GPU} GPU cost: ${estimate:.2f}", flush=True)
     if not dry_run:

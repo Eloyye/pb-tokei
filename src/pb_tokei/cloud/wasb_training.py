@@ -9,9 +9,9 @@ import random
 import tempfile
 import time
 from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from itertools import batched, combinations
+from itertools import batched, combinations, islice
 from pathlib import Path
 
 import numpy as np
@@ -28,12 +28,14 @@ from pb_tokei.cloud.ball_diagnosis import (
 )
 from pb_tokei.cloud.ball_round import (
     SCOREBOARD_MARGIN_PX,
+    THRESHOLDS,
     RoundOptions,
     ScoreboardBox,
     Scoreboards,
     TrainingClip,
+    every_second_frame,
 )
-from pb_tokei.cloud.ball_scores import evaluate
+from pb_tokei.cloud.ball_scores import evaluate, raw_f1, select
 from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
 from pb_tokei.player_vision import default_model_cache_dir
 from pb_tokei.vision_tasks import ball
@@ -49,6 +51,8 @@ _BN_EPS = 1e-5
 
 type State = dict[str, torch.Tensor]
 type Predictions = dict[str, list[ball.BallPoint | None]]
+type Peaks = dict[str, list[ball.BallPoint]]
+"""Each clip's heatmap maximum on every frame, whatever its confidence."""
 
 
 @dataclass(frozen=True)
@@ -107,8 +111,9 @@ def blank_scoreboard(window: Window, box: ScoreboardBox) -> None:
 
 
 def _load(
-    store: R2ObjectStore, clips: list[TrainingClip], scoreboards: Scoreboards | None
+    store: R2ObjectStore, clips: list[TrainingClip], scoreboards: Scoreboards | None, step: int = 1
 ) -> list[Window]:
+    """Each clip's windows from every `step`th frame, starting with its first."""
     result: list[Window] = []
     with tempfile.TemporaryDirectory() as tmp:
         video = Path(tmp) / "clip.mp4"
@@ -120,11 +125,11 @@ def _load(
                 clip.start_frame,
                 clip.end_frame,
                 frame_offset=item.offset,
-                model=ball.DEFAULT_BALL_MODEL_ID,
+                model=ball.TENNIS_MODEL_ID,
                 method_version=ball.METHOD_VERSION,
             )
-            frames = read_frames(request, video, None)
-            for window in windows(item.id, frames, item.labelled.labels):
+            frames = islice(read_frames(request, video, None), 0, None, step)
+            for window in windows(item.id, frames, item.labelled.labels[::step]):
                 if scoreboards is not None:
                     blank_scoreboard(window, scoreboards[item.video_sha256])
                 result.append(window)
@@ -164,7 +169,8 @@ def _inputs(batch: Sequence[Window]) -> torch.Tensor:
     return images.to("cuda", memory_format=torch.channels_last)
 
 
-def _fit(net: WasbHRNet, data: list[Window], epochs: int, seed: int) -> list[float]:
+def _epochs(net: WasbHRNet, data: list[Window], epochs: int, seed: int) -> Iterator[float]:
+    """Trains `net` one epoch at a time and yields each epoch's mean BCE."""
     data = [
         w
         for w in data
@@ -174,9 +180,8 @@ def _fit(net: WasbHRNet, data: list[Window], epochs: int, seed: int) -> list[flo
         raise ValueError("No supervised training frames")
     rng = random.Random(seed)
     optimizer = torch.optim.AdamW(net.parameters(), lr=_LEARNING_RATE)
-    net.train()
-    losses = []
     for epoch in range(1, epochs + 1):
+        net.train()
         rng.shuffle(data)
         total = 0.0
         steps = math.ceil(len(data) / _BATCH_SIZE)
@@ -197,9 +202,8 @@ def _fit(net: WasbHRNet, data: list[Window], epochs: int, seed: int) -> list[flo
                     f"Epoch {epoch}/{epochs}, step {step}/{steps}, BCE {total / step:.3f}",
                     flush=True,
                 )
-        losses.append(total / steps)
-    torch.cuda.synchronize()
-    return losses
+        torch.cuda.synchronize()
+        yield total / steps
 
 
 @torch.inference_mode()
@@ -214,11 +218,19 @@ def _heatmaps(net: WasbHRNet, data: list[Window]) -> Iterator[tuple[Window, np.n
                     yield w, heatmap
 
 
-def _predict(net: WasbHRNet, data: list[Window]) -> Predictions:
-    predictions: Predictions = {}
+def _peaks(net: WasbHRNet, data: list[Window]) -> Peaks:
+    peaks: Peaks = {}
     for w, heatmap in _heatmaps(net, data):
-        predictions.setdefault(w.clip_id, []).append(ball.heatmap_peak(heatmap, w.width, w.height))
-    return predictions
+        peaks.setdefault(w.clip_id, []).append(ball.heatmap_argmax(heatmap, w.width, w.height))
+    return peaks
+
+
+def detections(peaks: Mapping[str, Sequence[ball.BallPoint]], threshold: float) -> Predictions:
+    """The detector's points at `threshold`: each peak that exceeds it."""
+    return {
+        clip: [p if p.confidence > threshold else None for p in frames]
+        for clip, frames in peaks.items()
+    }
 
 
 def top_peaks(heatmap: np.ndarray, width: int, height: int) -> list[ball.BallPoint]:
@@ -253,7 +265,7 @@ def repeated_frames(data: list[Window]) -> dict[str, list[bool]]:
 
 
 def _round_weights(store: R2ObjectStore, sha256: str) -> bytes:
-    weights = store.get(f"ball-training/{sha256}/weights.pth")
+    weights = store.get(ball.round_weights_key(sha256))
     if (digest := hashlib.sha256(weights).hexdigest()) != sha256:
         raise ValueError(f"Checkpoint {sha256} in R2 has sha256 {digest}")
     return weights
@@ -288,7 +300,7 @@ def checkpoint_change(before: State, after: State) -> dict[str, float]:
 
 def compare_checkpoints(sha256s: Sequence[str]) -> list[dict]:
     """`checkpoint_change` from the tennis checkpoint to each round's, then between rounds."""
-    base = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    base = ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID]
     tennis = ball.ensure_weights(base, default_model_cache_dir())
     store = R2ObjectStore.from_config(R2Config.from_env())
     states = {"baseline": ball.read_checkpoint(tennis, "cpu")} | {
@@ -307,7 +319,7 @@ def replay_checkpoints(
     if not torch.cuda.is_available():
         raise RuntimeError("Ball replay requires a CUDA GPU on Modal")
     started = time.monotonic()
-    base = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    base = ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID]
     tennis = ball.ensure_weights(base, default_model_cache_dir())
     store = R2ObjectStore.from_config(R2Config.from_env())
     weights = _round_weights(store, sha256)
@@ -334,67 +346,109 @@ def replay_checkpoints(
 
 
 def run_round(
-    clips: list[TrainingClip], epochs: int, options: RoundOptions
-) -> tuple[bytes, dict, dict]:
+    clips: list[TrainingClip], max_epochs: int, options: RoundOptions
+) -> tuple[bytes, dict]:
+    """Fine-tunes the tennis checkpoint for up to `max_epochs`, keeps the epoch and threshold with
+    the best raw F1 on the `val` clips, and scores it and the tennis checkpoint on the `test`
+    clips once, at 60 and 30 fps. Returns the checkpoint and its report."""
     if not torch.cuda.is_available():
         raise RuntimeError("Ball training requires a CUDA GPU on Modal")
-    if epochs < 1:
+    if max_epochs < 1:
         raise ValueError("Training requires at least one epoch")
     started = time.monotonic()
     torch.manual_seed(options.seed)
-    weights = ball.BALL_WEIGHTS[ball.DEFAULT_BALL_MODEL_ID]
+    weights = ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID]
     checkpoint = ball.ensure_weights(weights, default_model_cache_dir())
     net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
     ball.load_checkpoint(net, checkpoint, "cuda")
+    tennis = WasbHRNet().cuda().to(memory_format=torch.channels_last)
+    ball.load_checkpoint(tennis, checkpoint, "cuda")
     store = R2ObjectStore.from_config(R2Config.from_env())
-    train = _load(store, [c for c in clips if c.split is Split.TRAIN], options.scoreboards)
+    by_split = {split: [c for c in clips if c.split is split] for split in Split}
+    train = _load(store, by_split[Split.TRAIN], options.scoreboards)
     augmented = training_decoys(train, random.Random(options.seed)) if options.decoys else 0
-    held_out = [c for c in clips if c.split is Split.TEST]
+    val = _load(store, by_split[Split.VAL], options.scoreboards)
     test = None
     if options.score_decoys:
-        test = _load(store, held_out, options.scoreboards)
+        test = _load(store, by_split[Split.TEST], options.scoreboards)
         pasted = [replace(w, images=w.images.copy()) for w in test]
         clusters = validation_decoys(pasted)
+
+    def val_f1(peaks: Peaks) -> dict[float, float]:
+        return {t: raw_f1(by_split[Split.VAL], detections(peaks, t)) for t in THRESHOLDS}
+
+    baseline_val = val_f1(_peaks(tennis, val))
     fit_start = time.monotonic()
-    losses = _fit(net, train, epochs, options.seed)
+    losses: list[float] = []
+    history: list[dict[float, float]] = []
+    best: State = {}
+    for epoch, loss in enumerate(_epochs(net, train, max_epochs, options.seed), 1):
+        losses.append(loss)
+        history.append(val_f1(_peaks(net, val)))
+        if select(history)[0] == epoch:
+            best = {k: v.detach().clone() for k, v in net.state_dict().items()}
+        print(f"Epoch {epoch}: val raw F1 {max(history[-1].values()):.4f}", flush=True)
     fit_seconds = time.monotonic() - fit_start
-    del train
+    del train, val
+    epoch, threshold = select(history)
+    _, baseline_threshold = select([baseline_val])
+    net.load_state_dict(best)
 
     out = io.BytesIO()
     torch.save({"model_state_dict": net.state_dict()}, out)
     if test is None:
-        test = _load(store, held_out, options.scoreboards)
+        test = _load(store, by_split[Split.TEST], options.scoreboards)
+    test_30fps = _load(store, by_split[Split.TEST], options.scoreboards, step=2)
+    halved = [every_second_frame(c) for c in by_split[Split.TEST]]
     predict_start = time.monotonic()
-    trained = _predict(net, test)
+    trained = _peaks(net, test)
     trained_seconds = time.monotonic() - predict_start
-    tennis = WasbHRNet().cuda().to(memory_format=torch.channels_last)
-    ball.load_checkpoint(tennis, checkpoint, "cuda")
     baseline_start = time.monotonic()
-    baseline = _predict(tennis, test)
+    baseline = _peaks(tennis, test)
     baseline_seconds = time.monotonic() - baseline_start
-    scores = {"baseline": evaluate(clips, baseline), "trained": evaluate(clips, trained)}
+    trained_30fps, baseline_30fps = _peaks(net, test_30fps), _peaks(tennis, test_30fps)
+    test_frames = sum(c.labelled.clip.frame_count for c in by_split[Split.TEST])
+    report: dict = {
+        "selected": {"epoch": epoch, "threshold": threshold},
+        "baseline_threshold": baseline_threshold,
+        "val_f1": {
+            "trained": [{f"{t:.2f}": f1 for t, f1 in scores.items()} for scores in history],
+            "baseline": {f"{t:.2f}": f1 for t, f1 in baseline_val.items()},
+        },
+        "trained": evaluate(clips, detections(trained, threshold)),
+        "baseline": evaluate(clips, detections(baseline, baseline_threshold)),
+        "baseline_at_0.5": evaluate(clips, detections(baseline, ball.WASB_THRESHOLD)),
+        "30fps": {
+            "trained": evaluate(halved, detections(trained_30fps, threshold)),
+            "baseline": evaluate(halved, detections(baseline_30fps, baseline_threshold)),
+            "baseline_at_0.5": evaluate(halved, detections(baseline_30fps, ball.WASB_THRESHOLD)),
+        },
+    }
     if options.score_decoys:
-        scores["pasted"] = {
-            "baseline": evaluate(clips, _predict(tennis, pasted), clusters),
-            "trained": evaluate(clips, _predict(net, pasted), clusters),
+        report["pasted"] = {
+            "baseline": evaluate(
+                clips, detections(_peaks(tennis, pasted), baseline_threshold), clusters
+            ),
+            "trained": evaluate(clips, detections(_peaks(net, pasted), threshold), clusters),
         }
-    settings = {
-        "base_model": ball.DEFAULT_BALL_MODEL_ID,
+    report["settings"] = {
+        "base_model": ball.TENNIS_MODEL_ID,
         "base_sha256": weights.sha256,
         "gpu": torch.cuda.get_device_name(),
         "seed": options.seed,
         "decoy_windows": augmented,
-        "epochs": epochs,
+        "max_epochs": max_epochs,
+        "thresholds": list(THRESHOLDS),
         "optimizer": "AdamW",
         "learning_rate": _LEARNING_RATE,
         "batch_windows": _BATCH_SIZE,
         "sigma_px": _SIGMA,
         "positive_weight": _POSITIVE_WEIGHT,
-        "threshold": ball.SCORE_THRESHOLD,
         "epoch_bce": losses,
         "fit_seconds": fit_seconds,
         "trained_inference_seconds": trained_seconds,
         "baseline_inference_seconds": baseline_seconds,
+        "trained_inference_gpu_seconds_per_frame": trained_seconds / max(1, test_frames),
         "gpu_seconds": time.monotonic() - started,
     }
-    return out.getvalue(), scores, settings
+    return out.getvalue(), report

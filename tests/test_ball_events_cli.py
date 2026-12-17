@@ -222,7 +222,7 @@ def _add_eval_match(
                 y = max(0.02, near_cy - 0.012 * t)
             ball_pts.append(BallPoint(x, y, 0.92))
 
-        ball_cache = BallTrackingCache(default_ball_cache_dir(db))
+        ball_cache = BallTrackingCache(default_ball_cache_dir(db), model=DEFAULT_BALL_MODEL_ID)
         raw_ball = SegmentBall(
             start_frame=seg.start_frame,
             end_frame=seg.end_frame,

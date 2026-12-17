@@ -4,6 +4,7 @@ for the Player Tracking (`player_layer1`) and ball (`ball`) Task Kinds."""
 from __future__ import annotations
 
 import itertools
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -418,8 +419,14 @@ class PlayerTrackingService:
         ball_cache_dir: Path | None = None,
     ) -> None:
         """`ball_cache_dir` defaults to `BALL_CACHE_DIR_NAME` beside `cache_dir`."""
+        try:
+            ball_model = ball.active_ball_model()
+        except ball.UnknownBallModelError as error:
+            print(f"{error} Using {ball.DEFAULT_BALL_MODEL_ID}.", file=sys.stderr)
+            ball_model = ball.DEFAULT_BALL_MODEL_ID
         self._ball_cache = BallTrackingCache(
-            cache_dir.parent / BALL_CACHE_DIR_NAME if ball_cache_dir is None else ball_cache_dir
+            cache_dir.parent / BALL_CACHE_DIR_NAME if ball_cache_dir is None else ball_cache_dir,
+            model=ball_model,
         )
         self._cache = PlayerTrackingCache(
             cache_dir,
@@ -439,7 +446,7 @@ class PlayerTrackingService:
         ] = {
             TaskKind.PLAYER_LAYER1: self._player_backend,
             TaskKind.BALL: ball_backend_factory
-            or (lambda preference: ball.shared_backend(preference, ball.DEFAULT_BALL_MODEL_ID)),
+            or (lambda preference: ball.shared_backend(preference, ball_model)),
         }
         self._lock = threading.Lock()
         self._cloud = CloudDispatcher(

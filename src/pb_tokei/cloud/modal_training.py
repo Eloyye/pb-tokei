@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
@@ -19,11 +20,12 @@ from pb_tokei.cloud.ball_diagnosis import (
     diagnose,
     print_diagnosis,
     report_differences,
+    round_thresholds,
 )
 from pb_tokei.cloud.ball_round import (
     DEFAULT_OPTIONS,
-    EPOCHS,
     HOST_MEMORY_MIB,
+    MAX_EPOCHS,
     TIMEOUT_SECONDS,
     RoundOptions,
     Scoreboards,
@@ -40,6 +42,7 @@ from pb_tokei.cloud.modal_worker import GPU, WORKER_SECRET, image
 from pb_tokei.cloud.r2 import R2ObjectStore
 from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.state import atomic_write_text
+from pb_tokei.vision_tasks.ball import round_weights_key
 
 app = modal.App("pb-tokei-ball-training")
 
@@ -61,26 +64,22 @@ def train(clips: list[TrainingClip], tournament: str, options: RoundOptions) -> 
     from pb_tokei.cloud.r2 import R2Config
     from pb_tokei.cloud.wasb_training import run_round
 
-    weights, scores, settings = run_round(clips, EPOCHS, options)
+    weights, results = run_round(clips, MAX_EPOCHS, options)
     digest = hashlib.sha256(weights).hexdigest()
-    prefix = f"ball-training/{digest}"
+    key = round_weights_key(digest)
     store = R2ObjectStore.from_config(R2Config.from_env())
-    store.put(f"{prefix}/weights.pth", weights)
+    store.put(key, weights)
     report = {
         "sha256": digest,
-        "weights": f"{prefix}/weights.pth",
+        "weights": key,
         "test_tournament": tournament,
-        "settings": settings,
         "radius_px": RADIUS_PX,
         "layer2_version": LAYER2_METHOD_VERSION,
-        "clips": {
-            split.value: [c.id for c in clips if c.split is split]
-            for split in (Split.TRAIN, Split.TEST)
-        },
+        "clips": {split.value: [c.id for c in clips if c.split is split] for split in Split},
         "options": asdict(options),
-        **scores,
+        **results,
     }
-    store.put(f"{prefix}/report.json", json.dumps(report, allow_nan=False).encode())
+    store.put(f"ball-training/{digest}/report.json", json.dumps(report, allow_nan=False).encode())
     return report
 
 
@@ -143,7 +142,7 @@ def load_report(db_path: Path, sha256: str) -> dict:
 
 
 def load_replay(
-    db_path: Path,
+    db_paths: Sequence[Path],
     tournament: str,
     sha256: str,
     *,
@@ -154,10 +153,10 @@ def load_replay(
 
     Peaks don't depend on labels, so a label correction rescoring never needs the GPU again.
     """
-    cache = _rounds_dir(db_path)
+    cache = _rounds_dir(db_paths[0])
     plan = {
         video: test
-        for video, group in plan_round(db_path, tournament).items()
+        for video, group in plan_round(db_paths, tournament).items()
         if (test := [c for c in group if c.split is Split.TEST])
     }
     clips = [c for group in plan.values() for c in group]
@@ -178,13 +177,13 @@ def load_replay(
         return clips, cached
     frames = sum(c.labelled.clip.frame_count for c in clips)
     estimate = check_budget(
-        0, frames, load_cloud_guardrails().max_batch_cost_usd, REPLAY_TIMEOUT_SECONDS
+        0, 0, frames, load_cloud_guardrails().max_batch_cost_usd, REPLAY_TIMEOUT_SECONDS
     )
     print(f"{len(clips)} clips, {frames} frames, estimated {GPU} cost ${estimate:.2f}", flush=True)
     if dry_run:
         return clips, None
     try:
-        if not R2ObjectStore.from_settings().exists(f"ball-training/{sha256}/weights.pth"):
+        if not R2ObjectStore.from_settings().exists(round_weights_key(sha256)):
             raise ValueError(f"No round checkpoint {sha256} in R2")
         upload_clips(plan, cache)
         with modal.enable_output(), app.run():
@@ -196,12 +195,14 @@ def load_replay(
     return clips, result
 
 
-def diagnose_round(db_path: Path, tournament: str, sha256: str, *, dry_run: bool) -> None:
+def diagnose_round(
+    db_paths: Sequence[Path], tournament: str, sha256: str, *, dry_run: bool
+) -> None:
     _check_sha256(sha256)
-    published = load_report(db_path, sha256)
+    published = load_report(db_paths[0], sha256)
     boxes = _scoreboards(published)
     clips, predictions = load_replay(
-        db_path,
+        db_paths,
         tournament,
         sha256,
         dry_run=dry_run,
@@ -209,12 +210,12 @@ def diagnose_round(db_path: Path, tournament: str, sha256: str, *, dry_run: bool
     )
     if predictions is None:
         return
-    report = diagnose(clips, predictions)
+    report = diagnose(clips, predictions, round_thresholds(published))
     print_diagnosis(report)
     report["differences"] = differences = report_differences(report, published)
     for line in differences or ["none"]:
         print(f"Difference from the round report: {line}")
-    path = _rounds_dir(db_path) / sha256 / "diagnosis.json"
+    path = _rounds_dir(db_paths[0]) / sha256 / "diagnosis.json"
     atomic_write_text(path, json.dumps(report, indent=2) + "\n", prefix=".diagnosis-")
     print(f"\nPrivate frame-level report: {path}")
 
@@ -259,7 +260,13 @@ def compare_rounds(db_path: Path, sha256s: list[str]) -> None:
 
 def _shared_setup(report: dict) -> dict:
     """Everything that must match for two rounds' scores to be comparable."""
-    varies = ("seed", "decoy_windows", "epoch_bce", "gpu")
+    varies = (
+        "seed",
+        "decoy_windows",
+        "epoch_bce",
+        "gpu",
+        "trained_inference_gpu_seconds_per_frame",
+    )
     settings = {
         k: v
         for k, v in report["settings"].items()
@@ -273,12 +280,17 @@ def _shared_setup(report: dict) -> dict:
 
 
 def run(
-    db_path: Path, tournament: str, options: RoundOptions, *, dry_run: bool, resume: bool
+    db_paths: Sequence[Path],
+    tournament: str,
+    options: RoundOptions,
+    *,
+    dry_run: bool,
+    resume: bool,
 ) -> None:
     if not 0 <= options.seed < 2**63:
         raise ValueError("--seed must be a non-negative 63-bit integer")
-    cache = _rounds_dir(db_path)
-    key = f"{db_path.resolve()}\0{tournament}"
+    cache = _rounds_dir(db_paths[0])
+    key = "\0".join([*(str(p.resolve()) for p in db_paths), tournament])
     if options != DEFAULT_OPTIONS:
         key += "\0" + json.dumps(asdict(options), sort_keys=True)
     identity = hashlib.sha256(key.encode()).hexdigest()
@@ -286,12 +298,12 @@ def run(
     try:
         if resume:
             if not job.is_file():
-                raise ValueError("No saved training round for this database and tournament")
+                raise ValueError("No saved training round for these databases and tournament")
             call = modal.FunctionCall.from_id(job.read_text().strip())
             report = call.get()
         else:
             clips = prepare_round(
-                db_path,
+                db_paths,
                 tournament,
                 cache,
                 dry_run=dry_run,
@@ -315,15 +327,27 @@ def run(
     atomic_write_text(path, json.dumps(report, indent=2) + "\n", prefix=".report-")
     print(f"Report: {path}")
     print(f"Weights: {report['weights']}")
-    print(f"GPU: {report['settings']['gpu']}, {report['settings']['gpu_seconds']:.1f}s")
+    settings = report["settings"]
+    print(f"GPU: {settings['gpu']}, {settings['gpu_seconds']:.1f}s")
+    if "selected" in report:
+        selected = report["selected"]
+        print(
+            f"Selected on val: epoch {selected['epoch']}, threshold {selected['threshold']:.2f}; "
+            f"tennis threshold {report['baseline_threshold']:.2f}"
+        )
+        print(
+            "Inference: "
+            f"{settings['trained_inference_gpu_seconds_per_frame']:.4f} GPU-seconds per frame"
+        )
+    for rate, scores in (("60 fps", report), ("30 fps", report.get("30fps", {}))):
+        for model in ("baseline_at_0.5", "baseline", "trained"):
+            for view, s in scores.get(model, {}).items():
+                print(
+                    f"{rate} {model} {view}: raw F1 {s['raw']['f1']:.4f}, tracked "
+                    f"P {s['tracked']['precision']:.4f} R {s['tracked']['recall']:.4f} "
+                    f"F1 {s['tracked']['f1']:.4f}"
+                )
     for model in ("baseline", "trained"):
-        for view, scores in report[model].items():
-            raw = scores["raw"]
-            tracked = scores["tracked"]
-            print(
-                f"{model} {view}: raw F1 {raw['f1']:.4f}, tracked P {tracked['precision']:.4f} "
-                f"R {tracked['recall']:.4f} F1 {tracked['f1']:.4f}"
-            )
         for view, scores in report.get("pasted", {}).get(model, {}).items():
             raw = scores["raw"]
             tracked = scores["tracked"]

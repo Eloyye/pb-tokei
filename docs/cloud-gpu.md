@@ -93,13 +93,13 @@ The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch n
 | Containers at once | at most 4 |
 | Idle time before a container stops | 60 s, so one batch reuses warm containers |
 | Timeout per job | 300 s. A warm worker tracks about 1 s of video per second. A 60-second Play Segment on a cold worker takes about 90 s, so 300 s is about 3 times that. |
-| Model weights | downloaded into the image at build time, so a cold start downloads nothing |
+| Model weights | player models are downloaded into the image at build time. A ball model's weights are fetched on a container's first ball job, then reused while it stays warm. |
 
 The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/<Task Kind>/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
 
 The deploy is tagged with each Task Kind's method version and payload version, then a hash of the model IDs, for example `ball.m1.p1-player_layer1.m2.p1-27f88fe3121f0d56a89`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
 
-The `ball` function runs the `ball` Task Kind on every frame of a Main View or Sideline View Play Segment. Its WASB-SBDT tennis weights are a stand-in under [ADR 0022](adr/0022-the-ball-model-may-be-mit.md). The build downloads them into `/models/ball` and fails if their sha256 differs from the pin in `src/pb_tokei/vision_tasks/ball.py`.
+The `ball` function runs the `ball` Task Kind on every frame of a Main View or Sideline View Play Segment, with the ball model that the request names. It serves every model in `BALL_WEIGHTS` in `src/pb_tokei/vision_tasks/ball.py` ([ADR 0028](adr/0028-ball-model-versions-are-pinned-in-a-registry-and-served-from-private-r2.md)). A container fetches a model's weights into `/models/ball` on first use, from a public URL or from private R2 with the worker's R2 key, and refuses a file whose sha256 differs from the pin. The worker's version lists every registered model with its sha256, so registering a model needs a redeploy.
 
 ## Smoke test
 
@@ -139,16 +139,32 @@ GPU-seconds time the Vision Task itself, decode included, from after the model l
 
 ## Train the ball detector
 
-From the checkout with the Rally Log, its companion `ball_labels.sqlite` and converted footage, preview the split and GPU estimate.
+From the checkout with the Rally Logs, their shared `ball_labels.sqlite` and converted footage, preview the split and GPU estimate.
 
 ```bash
 uv run pb-tokei ball-labels round --db databases/ball_training.duckdb \
-  --test-tournament "PPA Brisbane Australia 2026" --dry-run
+  --db databases/evaluation_set_rally_log.duckdb \
+  --test-tournament "PPA Greater Zion Cup 2026" --dry-run
 ```
 
-Remove `--dry-run` to upload the ranges to private R2 and send the labels to Modal. The command needs the Modal profile, local R2 credentials and worker secret above. It launches a separate app on one L4. It leaves the deployed vision worker and the app's selected detector unchanged.
+The dry run prints the clips and frames of each split per Camera View, the test frames at 30 fps and the GPU estimate. Remove `--dry-run` to upload the ranges to private R2 and send the labels to Modal. The command needs the Modal profile, local R2 credentials and worker secret above. It launches a separate app on one L4. It leaves the deployed vision worker and the app's selected detector unchanged.
 
-The [Training Round](adr/0027-ball-training-on-modal.md) reads both databases without changing them. The exact tournament name selects the test videos by hash. By default, all other eligible videos supply training clips, including those that the standard export would reserve for validation. The command skips unfinished clips and Gold Set videos. A different reserved test video stops the round unless you exclude it.
+The [Training Round](adr/0027-ball-training-on-modal.md) reads the databases without changing them. Repeat `--db` to pool Rally Logs. They must share one ball labels file, and the first one keeps the round cache. The exact tournament name selects the test videos by hash, in any of the Rally Logs. Every other eligible clip is a training or validation clip by `split_of`: about one in ten is a validation clip. The command skips unfinished clips and Gold Set videos. It stops when the validation clips show no ball. A different reserved test video stops the round unless you exclude it.
+
+Validation clips drawn this way come from the same broadcasts as training, so a fine-tuned checkpoint scores almost perfectly on them and they say little about new footage. Add `--val-tournament` to validate on every clip of one tournament instead, and train on all the others:
+
+```bash
+uv run pb-tokei ball-labels round --db databases/ball_training.duckdb \
+  --db databases/evaluation_set_rally_log.duckdb \
+  --test-tournament "PPA Greater Zion Cup 2026" \
+  --val-tournament "PPA Brisbane Australia 2026" --dry-run
+```
+
+The command rejects an unknown validation tournament or one that shares footage with the test tournament.
+
+The round trains the tennis checkpoint for up to eight epochs. After each epoch, it predicts the validation clips once and scores the predictions at each threshold from 0.30 to 0.70 in steps of 0.05. It keeps the weights of the epoch and threshold with the best raw F1 over all Camera Views. Ties go to the earlier epoch, then to the threshold nearest 0.5. The tennis checkpoint's threshold is picked on the same validation clips.
+
+The round then scores the test clips once. Both checkpoints run at their picked thresholds, and the tennis checkpoint also runs at 0.5. Each runs at 60 fps on every frame, and at 30 fps on windows built from every second frame, scoring only those frames. Training always uses every frame.
 
 To validate on APP Arizona and leave Brisbane out of the entire round, run the following command.
 
@@ -161,7 +177,7 @@ uv run pb-tokei ball-labels round --db databases/ball_training.duckdb \
 
 Remove `--dry-run` to run the control. Add `--decoys` to train with still-ball clusters. Repeat both with seeds 295 and 296 for the [decoy experiment](ball-decoys.md). Exclusion applies to every copy of a video with the same hash. The command rejects an unknown tournament or a hash shared by the held-out and excluded tournaments.
 
-`--score-decoys` adds a second evaluation of both checkpoints with one fixed cluster per held-out Label Clip. The private report adds `pasted` scores for each Camera View. For both raw detections and tracks, `cluster_rate` is the share of all frames with a point within four pixels of any pasted ball. Each frame counts at most once.
+`--score-decoys` adds a second evaluation of both checkpoints at 60 fps with one fixed cluster per held-out Label Clip. The private report adds `pasted` scores for each Camera View. For both raw detections and tracks, `cluster_rate` is the share of all frames with a point within four pixels of any pasted ball. Each frame counts at most once.
 
 Add `--blank-scoreboards boxes.json` to paint over each video's scoreboard with the mean input colour, in training and in scoring. A person draws one box per video before the round and does not look at predictions. The file gives each video's SHA-256 and its box as fractions of the frame's width and height:
 
@@ -171,11 +187,15 @@ Add `--blank-scoreboards boxes.json` to paint over each video's scoreboard with 
 
 Every video in the round needs a box. The command refuses a box that comes within four model pixels of a labelled ball, and the worker checks that again at each frame's real size. It also refuses `--decoys` and `--score-decoys` with this flag, because a decoy could be pasted onto a blanked scoreboard. It can't see whether the box covers the whole scoreboard, so check that in every Label Clip. The report records the boxes under `options`. Without the flag, the round uses the frames as filmed. [Blanking the scoreboard](ball-scoreboard-blanking.md) gives the APP Arizona results.
 
-The estimate uses the L4 inference time above. It allows three forward passes per training frame per epoch for forward and backward work and two per test frame for both checkpoints. With `--score-decoys`, it allows four passes per test frame. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over 90 minutes, and rounds that need over 48 GiB of preprocessed images at once. With `--score-decoys`, this includes training windows and both copies of the held-out windows. The worker checks cluster placement before fitting. Modal enforces the 90-minute timeout.
+The estimate uses the L4 inference time above. It allows three forward passes per training frame for each of the eight epochs, nine passes per validation frame, and one pass per test frame for each checkpoint at each frame rate. With `--score-decoys`, it adds one more pass per test frame for each checkpoint. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over three hours, and rounds that need over 48 GiB of preprocessed images at once. Training holds the training and validation windows, plus both copies of the held-out windows with `--score-decoys`. Scoring holds the held-out windows at both frame rates. The worker checks cluster placement before fitting. Modal enforces the three-hour timeout.
 
-If the terminal disconnects after submission, repeat the command with `--resume` and the same options. The command saves the latest Modal call ID for each combination of database path, tournaments, seed, decoy flags and scoreboard boxes under `.pb-tokei-cache/ball-rounds/` in the Rally Log workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
+The estimate is deliberately high. The three-epoch Brisbane and APP Arizona rounds measured 0.011 GPU-seconds per training frame per epoch and 0.008 per frame of inference, against the 0.042 and 0.014 that the estimate allows.
 
-The report compares the tennis checkpoint and the fine-tuned model on identical test clips. It gives precision, recall and F1 for raw detections and solved tracks. A hit lies within four pixels at 512 × 288. A misplaced detection counts as both a false positive and a miss. An absent frame can produce a false positive. Occluded frames contribute neither loss nor score. The 95% intervals resample whole clips 2,000 times. With few clips, they describe only the observed footage.
+If the terminal disconnects after submission, repeat the command with `--resume` and the same options. The command saves the latest Modal call ID for each combination of database paths, tournaments, seed, decoy flags and scoreboard boxes under `.pb-tokei-cache/ball-rounds/` in the first Rally Log's workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
+
+The report compares the tennis checkpoint and the fine-tuned model on identical test clips. `trained` and `baseline` hold the 60 fps scores at the picked thresholds, `baseline_at_0.5` the tennis checkpoint at 0.5, and `30fps` the same three at 30 fps. Each gives precision, recall and F1 for raw detections and solved tracks, per Camera View and for all views. A hit lies within four pixels at 512 × 288. A misplaced detection counts as both a false positive and a miss. An absent frame can produce a false positive. Occluded frames contribute neither loss nor score. The 95% intervals resample whole clips 2,000 times. With few clips, they describe only the observed footage.
+
+The report also holds `selected` (the epoch and threshold), `baseline_threshold`, each epoch's validation F1 by threshold under `val_f1`, and the clip IDs of each split. `settings.trained_inference_gpu_seconds_per_frame` times the fine-tuned model on the 60 fps test windows, from preprocessed windows to heatmap peaks. It leaves out video decoding, so it is lower than the Vision Task's figure in [Ball cost](#ball-cost).
 
 ### Diagnose a round
 
@@ -183,8 +203,11 @@ Use the checkpoint's full SHA-256 from the round report. Add `--dry-run` to see 
 
 ```bash
 uv run pb-tokei ball-labels diagnose --db databases/ball_training.duckdb \
-  --test-tournament "PPA Brisbane Australia 2026" --checkpoint <sha256>
+  --db databases/evaluation_set_rally_log.duckdb \
+  --test-tournament "PPA Greater Zion Cup 2026" --checkpoint <sha256>
 ```
+
+Pass the same `--db` options as the round.
 
 The first run replays the tennis checkpoint and the round's checkpoint on the held-out clips with one Modal L4. The worker checks both hashes before it predicts. If the round blanked scoreboards, the replay blanks the boxes in its report. The command caches the heatmap peaks as `replay-<clips>.json` beside the round report, so later runs need no GPU, even after you correct a label.
 
@@ -192,7 +215,7 @@ The command compares the replay with the round's own report, which it fetches fr
 
 The command prints counts for each checkpoint and Camera View. It scores the raw detections, the solver without the isolated-jump rule, and the current solver. It also counts hits from interpolation, points off filled-in labels, hits at each frame lag, and wrong points that share a spot at least ten times. The `spots_` rows ignore those spots. They use the test labels to find the spots, so treat the rows as a limit and not as a score.
 
-On wrong frames, `ball_peak` says whether the ball had its own heatmap peak and whether that peak passed the threshold. For each recurring spot, the last lines give its position in the 512 × 288 input and how often its peak is higher than the ball's. The command reads only the five highest peaks above 0.05 in each frame.
+Each checkpoint's detections use the threshold that the round picked for it, or 0.5 for rounds before validation. On wrong frames, `ball_peak` says whether the ball had its own heatmap peak and whether that peak passed the threshold. For each recurring spot, the last lines give its position in the 512 × 288 input and how often its peak is higher than the ball's. The command reads only the five highest peaks above 0.05 in each frame.
 
 `diagnosis.json` beside the round report lists each wrong frame. Keep it and the replay file private.
 

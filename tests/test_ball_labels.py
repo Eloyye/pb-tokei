@@ -570,7 +570,7 @@ def _labelling_match(
         log.replace_calibrations(match_id, CameraView.MAIN, ())
         log.replace_play_segments(match_id, (MAIN_SEGMENT, SIDELINE_SEGMENT))
         log.set_match_video_sha256(match_id, sha256, expected_source=source)
-    cache = BallTrackingCache(default_ball_cache_dir(db))
+    cache = BallTrackingCache(default_ball_cache_dir(db), model=DEFAULT_BALL_MODEL_ID)
     ball = SegmentBall(0, 16, DEFAULT_BALL_MODEL_ID, points, DeviceKind.CPU)
     cache.put(sha256, MAIN_SEGMENT, encode_payload(cache.request(sha256, MAIN_SEGMENT), ball))
     return db, match_id, sha256
@@ -847,7 +847,7 @@ def test_recheck_clears_bulk_labels_tracking_now_doubts_and_keeps_keyframes(
         keyframe = {"state": "visible", "point": {"x": 0.53, "y": 0.25}}
         assert client.put(f"{url}/frames", json=[{"frame": 9, "label": keyframe}]).is_success
     # A later ball model run puts a decoy where the ball was: nine detections that never move.
-    cache = BallTrackingCache(default_ball_cache_dir(db))
+    cache = BallTrackingCache(default_ball_cache_dir(db), model=DEFAULT_BALL_MODEL_ID)
     decoy = SegmentBall(0, 16, DEFAULT_BALL_MODEL_ID, STILL_ON_EVEN_FRAMES, DeviceKind.CPU)
     cache.put(sha256, MAIN_SEGMENT, encode_payload(cache.request(sha256, MAIN_SEGMENT), decoy))
 
@@ -996,7 +996,11 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
     target = BallLabelTarget(sha256, (MAIN_SEGMENT,))
     bumped = BallLabelService(
         default_ball_labels_path(db),
-        BallTrackingCache(default_ball_cache_dir(db), method_version=METHOD_VERSION + 1),
+        BallTrackingCache(
+            default_ball_cache_dir(db),
+            model=DEFAULT_BALL_MODEL_ID,
+            method_version=METHOD_VERSION + 1,
+        ),
     )
     after = bumped.overview(target)
 
@@ -1399,7 +1403,7 @@ def test_http_labels_resizes_and_exports_sideline_view_clips(
     db, match_id, sha256 = _labelling_match(tmp_path)
     url = f"/api/matches/{match_id}/ball-labels"
 
-    cache = BallTrackingCache(default_ball_cache_dir(db))
+    cache = BallTrackingCache(default_ball_cache_dir(db), model=DEFAULT_BALL_MODEL_ID)
     side_points = tuple(BallPoint(0.625, 0.375, 0.875) if f % 2 == 0 else None for f in range(17))
     side_ball = SegmentBall(20, 36, DEFAULT_BALL_MODEL_ID, side_points, DeviceKind.CPU)
     cache.put(
