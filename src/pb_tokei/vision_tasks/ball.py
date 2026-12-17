@@ -1,8 +1,9 @@
 """`ball` Task Kind: the ball's image point on every frame of one Play Segment (ADR 0019,
 ADR 0022).
 
-Runs WASB-SBDT's HRNet on non-overlapping windows of 3 consecutive frames and keeps each frame's
-heatmap peak above the model's threshold. `BALL_WEIGHTS` pins each ball model by ID, and
+Runs the model on non-overlapping windows of consecutive frames and keeps each frame's heatmap
+peak above the model's threshold: WASB-SBDT's HRNet on 3 frames, or TrackNetV3 on 8 frames and
+the segment's background. `BALL_WEIGHTS` pins each ball model by ID, and
 `active_ball_model` says which one runs: `DEFAULT_BALL_MODEL_ID` unless another is chosen with
 `pb-tokei ball-model use`. The payload is a single compressed `.npz` file holding one point
 or no detection per frame, with a `meta` that records the payload version, the request fields
@@ -58,11 +59,18 @@ METHOD_VERSION = 2
 BALL = "ball"
 """The `ball` Task Kind's one model role."""
 
+WASB_ARCHITECTURE = "wasb-sbdt"
+TRACKNETV3_ARCHITECTURE = "tracknetv3"
+
 TENNIS_MODEL_ID = "wasb-sbdt/tennis"
 """WASB-SBDT's tennis checkpoint, where training starts."""
 
 PICKLEBALL_V1_MODEL_ID = "wasb-sbdt/pickleball-v1"
 """The tennis checkpoint fine-tuned on pickleball Label Clips (docs/ball-model-choice.md)."""
+
+TRACKNETV3_PICKLEBALL_V1_MODEL_ID = "tracknetv3/pickleball-v1"
+"""TrackNetV3's badminton checkpoint fine-tuned on pickleball Label Clips
+(docs/ball-model-choice.md)."""
 
 DEFAULT_BALL_MODEL_ID = PICKLEBALL_V1_MODEL_ID
 
@@ -70,6 +78,10 @@ WASB_THRESHOLD = 0.5
 """WASB-SBDT's own detection threshold."""
 
 FRAMES_PER_WINDOW = 3
+"""WASB-SBDT's window."""
+TRACKNET_FRAMES_PER_WINDOW = 8
+BACKGROUND_SAMPLES = 64
+"""Frames TrackNetV3's background is the median of, spread evenly over the segment."""
 INPUT_WIDTH = 512
 INPUT_HEIGHT = 288
 
@@ -117,13 +129,20 @@ class BallWeights:
     filename: str
     sha256: str
     threshold: float
+    architecture: str = WASB_ARCHITECTURE
+    """The network the checkpoint loads into: `WASB_ARCHITECTURE` or `TRACKNETV3_ARCHITECTURE`."""
 
     def __post_init__(self) -> None:
         if not 0 < self.threshold < 1:
             raise ValueError(f"A detection threshold lies between 0 and 1, not {self.threshold}")
+        if self.architecture not in (WASB_ARCHITECTURE, TRACKNETV3_ARCHITECTURE):
+            raise ValueError(f"No ball backend for architecture {self.architecture!r}")
 
 
 _PICKLEBALL_V1_SHA256 = "ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759"
+_TRACKNETV3_PICKLEBALL_V1_SHA256 = (
+    "94eea4a00e43dc4b24e460b4a8cbb8c243e442193fad29f3a189f89dbe17c8db"
+)
 
 BALL_WEIGHTS: Mapping[str, BallWeights] = {
     TENNIS_MODEL_ID: BallWeights(
@@ -141,10 +160,18 @@ BALL_WEIGHTS: Mapping[str, BallWeights] = {
         sha256=_PICKLEBALL_V1_SHA256,
         threshold=0.30,
     ),
+    TRACKNETV3_PICKLEBALL_V1_MODEL_ID: BallWeights(
+        source=PrivateR2(round_weights_key(_TRACKNETV3_PICKLEBALL_V1_SHA256)),
+        filename="tracknetv3_pickleball_v1.pth",
+        sha256=_TRACKNETV3_PICKLEBALL_V1_SHA256,
+        threshold=0.35,
+        architecture=TRACKNETV3_ARCHITECTURE,
+    ),
 }
 """Every ball model by ID. An entry never changes once used, because cached ball points are keyed
-by the ID. WASB-SBDT's tennis checkpoint comes from its MODEL_ZOO.md (6.1 MB). `pickleball-v1` is
-the Training Round validated on PPA Brisbane, with the threshold that round picked."""
+by the ID. WASB-SBDT's tennis checkpoint comes from its MODEL_ZOO.md (6.1 MB). Each
+`pickleball-v1` is the Training Round of its architecture validated on PPA Brisbane, with the
+threshold that round picked."""
 
 
 class UnknownBallModelError(PlayerTrackingError):
@@ -265,17 +292,30 @@ def cache_key(request: VisionTaskRequest) -> str:
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
-_shared_backends: dict[tuple[DeviceKind, str], WasbBallBackend] = {}
+type AnyBallBackend = BallBackend | BackgroundBallBackend
+
+_shared_backends: dict[tuple[DeviceKind, str], AnyBallBackend] = {}
 _shared_backends_lock = threading.Lock()
 
 
-def shared_backend(device: DevicePreference, model: str) -> WasbBallBackend:
+def ball_backend(
+    *, device: DevicePreference = "auto", model: str, model_cache_dir: Path | None = None
+) -> WasbBallBackend | TrackNetBallBackend:
+    """The backend that runs `model`'s architecture."""
+    weights = BALL_WEIGHTS[check_ball_model(model)]
+    kind = (
+        TrackNetBallBackend if weights.architecture == TRACKNETV3_ARCHITECTURE else WasbBallBackend
+    )
+    return kind(device=device, model=model, model_cache_dir=model_cache_dir)
+
+
+def shared_backend(device: DevicePreference, model: str) -> AnyBallBackend:
     """One backend per device and model per process, so the weights load only once."""
     kind = select_device(device)
     with _shared_backends_lock:
         backend = _shared_backends.get((kind, model))
         if backend is None:
-            backend = WasbBallBackend(device=kind.value, model=model)
+            backend = ball_backend(device=kind.value, model=model)
             _shared_backends[(kind, model)] = backend
         return backend
 
@@ -288,13 +328,13 @@ def run(
     request: VisionTaskRequest,
     video_path: Path,
     *,
-    backend: VisionBackend | BallBackend | None = None,
+    backend: VisionBackend | AnyBallBackend | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> bytes:
     """Finds the ball on every frame of the request's range of `video_path` and returns the
     encoded payload."""
-    if backend is not None and not isinstance(backend, BallBackend):
+    if backend is not None and not isinstance(backend, BallBackend | BackgroundBallBackend):
         raise TypeError(f"A ball Vision Task needs a BallBackend, not {type(backend).__name__}")
     active = backend if backend is not None else shared_backend("auto", request.models[BALL])
     points = extract(request, video_path, active, on_progress=on_progress, cancel=cancel)
@@ -304,7 +344,7 @@ def run(
 def extract(
     request: VisionTaskRequest,
     video_path: Path,
-    backend: BallBackend,
+    backend: AnyBallBackend,
     *,
     batch_windows: int = _BATCH_WINDOWS,
     on_progress: Callable[[int, int], None] | None = None,
@@ -315,8 +355,13 @@ def extract(
 
     When 1 or 2 frames are left over, the last window is the range's last 3 frames and only its
     new frames are kept. A range shorter than 3 frames repeats its last frame to fill the window.
-    Holds at most one batch of windows in memory.
+    Holds at most one batch of windows in memory. A `BackgroundBallBackend` goes through
+    `extract_with_background` instead.
     """
+    if isinstance(backend, BackgroundBallBackend):
+        return extract_with_background(
+            request, video_path, backend, on_progress=on_progress, cancel=cancel
+        )
     n = request.end_frame - request.start_frame + 1
     points: list[BallPoint | None] = []
     windows: list[list[np.ndarray]] = []
@@ -355,6 +400,102 @@ def extract(
             windows.append(pending + [pending[-1]] * (FRAMES_PER_WINDOW - left))
             kept.append(slice(0, left))
     flush()
+    return SegmentBall(
+        start_frame=request.start_frame,
+        end_frame=request.end_frame,
+        model=request.models[BALL],
+        points=tuple(points),
+        device=backend.device,
+    )
+
+
+def window_spans(n: int, size: int) -> list[tuple[list[int], slice]]:
+    """`extract`'s windows over `n` frames as frame indices, each with the part of it whose
+    points are kept: every `size` frames, then the last `size` frames for the remainder, or the
+    frames repeating the last one when there are fewer than `size`."""
+    spans = [(list(range(i, i + size)), slice(0, size)) for i in range(0, n - size + 1, size)]
+    left = n % size
+    if left and n >= size:
+        spans.append((list(range(n - size, n)), slice(size - left, size)))
+    elif left:
+        spans.append(([*range(n), *[n - 1] * (size - n)], slice(0, n)))
+    return spans
+
+
+def segment_background(
+    frames_rgb: Sequence[np.ndarray] | np.ndarray, samples: int = BACKGROUND_SAMPLES
+) -> np.ndarray:
+    """The per-pixel median over up to `samples` evenly spaced frames, starting with the first,
+    as TrackNetV3 estimates a rally's background."""
+    step = max(1, len(frames_rgb) // samples)
+    sampled = np.asarray(frames_rgb[::step][:samples])
+    return np.median(sampled, axis=0).astype(np.uint8)
+
+
+def background_window(frames_rgb: Sequence[np.ndarray], background: np.ndarray) -> np.ndarray:
+    """TrackNetV3's `bg_mode='concat'` input: the background's RGB, then each frame's, oldest
+    first, scaled to [0, 1]."""
+    stacked = np.concatenate([background, *frames_rgb], axis=2).transpose(2, 0, 1)
+    return np.ascontiguousarray(stacked, dtype=np.float32) / np.float32(255)
+
+
+@runtime_checkable
+class BackgroundBallBackend(Protocol):
+    """Finds the ball in windows of warped RGB frames given the segment's background."""
+
+    device: DeviceKind
+    frames_per_window: int
+
+    def load(self) -> None: ...
+
+    def detect_with_background(
+        self,
+        windows: Sequence[Sequence[np.ndarray]],
+        background: np.ndarray,
+        width: int,
+        height: int,
+    ) -> list[list[BallPoint | None]]: ...
+
+
+def extract_with_background(
+    request: VisionTaskRequest,
+    video_path: Path,
+    backend: BackgroundBallBackend,
+    *,
+    batch_windows: int = 3,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel: threading.Event | None = None,
+) -> SegmentBall:
+    """`extract` for a model that reads the segment's background. Decodes the range once,
+    keeping each frame warped to the input size in a temporary file (0.44 MB a frame), then
+    takes the background from those frames and runs the windows of `window_spans`."""
+    n = request.end_frame - request.start_frame + 1
+    size = backend.frames_per_window
+    points: list[BallPoint | None] = []
+    with tempfile.TemporaryDirectory(prefix="pb-tokei-ball-") as tmp:
+        frames = np.lib.format.open_memmap(
+            Path(tmp) / "frames.npy",
+            mode="w+",
+            dtype=np.uint8,
+            shape=(n, INPUT_HEIGHT, INPUT_WIDTH, 3),
+        )
+        width = height = 0
+        for i, (_frame_num, frame_bgr) in enumerate(read_frames(request, video_path, None, cancel)):
+            height, width = frame_bgr.shape[:2]
+            frames[i] = warp_frame(frame_bgr, width, height)
+        backdrop = segment_background(frames)
+        spans = window_spans(n, size)
+        for start in range(0, len(spans), batch_windows):
+            raise_if_cancelled(cancel)
+            batch = spans[start : start + batch_windows]
+            found = backend.detect_with_background(
+                [[frames[i] for i in indices] for indices, _ in batch], backdrop, width, height
+            )
+            for window_points, (_, keep) in zip(found, batch, strict=True):
+                points.extend(window_points[keep])
+            if on_progress is not None:
+                on_progress(len(points), n)
+        del frames
     return SegmentBall(
         start_frame=request.start_frame,
         end_frame=request.end_frame,
@@ -489,6 +630,12 @@ def normalise_window(frames_rgb: Sequence[np.ndarray]) -> np.ndarray:
         for frame in frames_rgb
     ]
     return np.ascontiguousarray(np.concatenate(channels, axis=0), dtype=np.float32)
+
+
+def heatmap_peaks(
+    heatmaps: np.ndarray, width: int, height: int, threshold: float
+) -> list[BallPoint | None]:
+    return [heatmap_peak(heatmap, width, height, threshold) for heatmap in heatmaps]
 
 
 def heatmap_peak(
@@ -641,3 +788,53 @@ class WasbBallBackend:
             ]
             for b, (height, width) in enumerate(sizes)
         ]
+
+
+class TrackNetBallBackend:
+    """TrackNetV3's TrackNet on CUDA, Apple MPS or CPU, loaded on first use. It reads 8 frames
+    and the segment's background, so `extract` hands it whole segments."""
+
+    frames_per_window = TRACKNET_FRAMES_PER_WINDOW
+
+    def __init__(
+        self,
+        *,
+        device: DevicePreference = "auto",
+        model: str,
+        model_cache_dir: Path | None = None,
+    ) -> None:
+        self._weights = BALL_WEIGHTS[check_ball_model(model)]
+        if self._weights.architecture != TRACKNETV3_ARCHITECTURE:
+            raise ValueError(f"{model} is not a TrackNetV3 model")
+        self.device = select_device(device)
+        self.model = model
+        self._cache_dir = default_model_cache_dir() if model_cache_dir is None else model_cache_dir
+        self._net: Any = None
+
+    def load(self) -> None:
+        if self._net is not None:
+            return
+        import torch
+
+        from pb_tokei.vision_tasks.tracknet import TrackNet
+
+        path = ensure_weights(self._weights, self._cache_dir)
+        net = TrackNet()
+        load_checkpoint(net, path, self.device.value)
+        self._net = net.to(torch.device(self.device.value)).eval()
+
+    def detect_with_background(
+        self,
+        windows: Sequence[Sequence[np.ndarray]],
+        background: np.ndarray,
+        width: int,
+        height: int,
+    ) -> list[list[BallPoint | None]]:
+        import torch
+
+        self.load()
+        batch = torch.from_numpy(np.stack([background_window(w, background) for w in windows]))
+        with torch.inference_mode():
+            logits = self._net(batch.to(torch.device(self.device.value)))
+            heatmaps = torch.sigmoid(logits).float().cpu().numpy()
+        return [heatmap_peaks(maps, width, height, self._weights.threshold) for maps in heatmaps]

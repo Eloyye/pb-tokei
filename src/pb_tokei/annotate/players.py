@@ -82,7 +82,7 @@ from pb_tokei.rally_log import (
     Zone,
 )
 from pb_tokei.vision_tasks import ball
-from pb_tokei.vision_tasks.ball import BallBackend
+from pb_tokei.vision_tasks.ball import AnyBallBackend, BallBackend
 from pb_tokei.vision_tasks.platform import ComputeBackend
 from pb_tokei.vision_tasks.player_layer1 import shared_backend
 from pb_tokei.vision_tasks.request import TaskKind, sample_frames_for_segment
@@ -442,7 +442,7 @@ class PlayerTrackingService:
         self._motion_cache = motion_cache
         self._backend_factory = backend_factory
         self._backends: Mapping[
-            TaskKind, Callable[[DevicePreference], VisionBackend | BallBackend]
+            TaskKind, Callable[[DevicePreference], VisionBackend | AnyBallBackend]
         ] = {
             TaskKind.PLAYER_LAYER1: self._player_backend,
             TaskKind.BALL: ball_backend_factory

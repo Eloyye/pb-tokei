@@ -378,7 +378,7 @@ def run(
         selected = report["selected"]
         print(
             f"Selected on val: epoch {selected['epoch']}, threshold {selected['threshold']:.2f}; "
-            f"tennis threshold {report['baseline_threshold']:.2f}"
+            f"starting checkpoint threshold {report['baseline_threshold']:.2f}"
         )
         print(
             "Inference: "

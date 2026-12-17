@@ -162,9 +162,19 @@ uv run pb-tokei ball-labels round --db databases/ball_training.duckdb \
 
 The command rejects an unknown validation tournament or one that shares footage with the test tournament.
 
-The round trains the tennis checkpoint for up to eight epochs. After each epoch, it predicts the validation clips once and scores the predictions at each threshold from 0.30 to 0.70 in steps of 0.05. It keeps the weights of the epoch and threshold with the best raw F1 over all Camera Views. Ties go to the earlier epoch, then to the threshold nearest 0.5. The tennis checkpoint's threshold is picked on the same validation clips.
+The round trains the tennis checkpoint for up to eight epochs. After each epoch, it predicts the validation clips once and scores the predictions at each threshold from 0.05 to 0.70 in steps of 0.05. It keeps the weights of the epoch and threshold with the best raw F1 over all Camera Views. Ties go to the earlier epoch, then to the threshold nearest 0.5. The tennis checkpoint's threshold is picked on the same validation clips.
 
-The round then scores the test clips once. Both checkpoints run at their picked thresholds, and the tennis checkpoint also runs at 0.5. Each runs at 60 fps on every frame, and at 30 fps on windows built from every second frame, scoring only those frames. Training always uses every frame.
+The round then scores the test clips once. Both checkpoints run at their picked thresholds, and the starting checkpoint also runs at 0.5. The shipped `wasb-sbdt/pickleball-v1` runs too, at its registered threshold, as `reference`. Each runs at 60 fps on every frame, and at 30 fps on windows built from every second frame, scoring only those frames. Training always uses every frame.
+
+### Other architectures
+
+`--architecture blurball` or `--architecture tracknetv3` fine-tunes that candidate from its own published checkpoint instead of WASB-SBDT's tennis one ([Choosing the pickleball ball model](ball-model-choice.md)). Copy the checkpoint into private R2 once first, on Modal without a GPU:
+
+```bash
+uv run pb-tokei ball-labels fetch-base tracknetv3
+```
+
+The command prints each file's sha256 and whether it loads strictly into the vendored network. Pin the sha256 in `src/pb_tokei/cloud/ball_architectures.py`. If the publisher's host is unreachable, download the file by hand and pass it with `--file <path>`. A TrackNetV3 window holds 8 frames after the clip's median background. Its report adds `rectified`: the raw scores after TrackNetV3's published rectifier. `--decoys` and `--score-decoys` work only with WASB-SBDT, and `--blank-scoreboards` doesn't work with TrackNetV3. The estimate scales by each network's FLOPs per frame relative to WASB-SBDT.
 
 To validate on APP Arizona and leave Brisbane out of the entire round, run the following command.
 
@@ -187,13 +197,15 @@ Add `--blank-scoreboards boxes.json` to paint over each video's scoreboard with 
 
 Every video in the round needs a box. The command refuses a box that comes within four model pixels of a labelled ball, and the worker checks that again at each frame's real size. It also refuses `--decoys` and `--score-decoys` with this flag, because a decoy could be pasted onto a blanked scoreboard. It can't see whether the box covers the whole scoreboard, so check that in every Label Clip. The report records the boxes under `options`. Without the flag, the round uses the frames as filmed. [Blanking the scoreboard](ball-scoreboard-blanking.md) gives the APP Arizona results.
 
-The estimate uses the L4 inference time above. It allows three forward passes per training frame for each of the eight epochs, nine passes per validation frame, and one pass per test frame for each checkpoint at each frame rate. With `--score-decoys`, it adds one more pass per test frame for each checkpoint. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over three hours, and rounds that need over 48 GiB of preprocessed images at once. Training holds the training and validation windows, plus both copies of the held-out windows with `--score-decoys`. Scoring holds the held-out windows at both frame rates. The worker checks cluster placement before fitting. Modal enforces the three-hour timeout.
+The estimate uses the L4 inference time above. It allows three forward passes per training frame for each of the eight epochs, nine passes per validation frame, and one pass per test frame for each checkpoint at each frame rate. With `--score-decoys`, it adds one more pass per test frame for each checkpoint. It excludes CPU, memory and storage charges. The command refuses estimates above the lower of the configured GPU limit and $5, jobs estimated over six hours, and rounds that need over 48 GiB of preprocessed images at once. Training holds the training and validation windows, plus both copies of the held-out windows with `--score-decoys`. Scoring holds the held-out windows at both frame rates. The worker checks cluster placement before fitting. Modal enforces the six-hour timeout.
 
 The estimate is deliberately high. The three-epoch Brisbane and APP Arizona rounds measured 0.011 GPU-seconds per training frame per epoch and 0.008 per frame of inference, against the 0.042 and 0.014 that the estimate allows.
 
 If the terminal disconnects after submission, repeat the command with `--resume` and the same options. The command saves the latest Modal call ID for each combination of database paths, tournaments, seed, decoy flags and scoreboard boxes under `.pb-tokei-cache/ball-rounds/` in the first Rally Log's workspace. A new submission starts a new round. The report is cached under the checkpoint SHA-256. Private R2 holds `ball-training/<sha256>/weights.pth` and `report.json` in the same prefix.
 
 The report compares the tennis checkpoint and the fine-tuned model on identical test clips. `trained` and `baseline` hold the 60 fps scores at the picked thresholds, `baseline_at_0.5` the tennis checkpoint at 0.5, and `30fps` the same three at 30 fps. Each gives precision, recall and F1 for raw detections and solved tracks, per Camera View and for all views. A hit lies within four pixels at 512 × 288. A misplaced detection counts as both a false positive and a miss. An absent frame can produce a false positive. Occluded frames contribute neither loss nor score. The 95% intervals resample whole clips 2,000 times. With few clips, they describe only the observed footage.
+
+`difference` gives the fine-tuned model's F1 minus `reference`'s, raw and tracked, per Camera View, with a 95% interval from the same clip resamples for both. `30fps` holds the same at 30 fps.
 
 The report also holds `selected` (the epoch and threshold), `baseline_threshold`, each epoch's validation F1 by threshold under `val_f1`, and the clip IDs of each split. `settings.trained_inference_gpu_seconds_per_frame` times the fine-tuned model on the 60 fps test windows, from preprocessed windows to heatmap peaks. It leaves out video decoding, so it is lower than the Vision Task's figure in [Ball cost](#ball-cost).
 

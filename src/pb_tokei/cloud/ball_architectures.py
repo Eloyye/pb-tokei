@@ -73,11 +73,9 @@ def _imagenet(frames: Sequence[np.ndarray], _: np.ndarray | None) -> np.ndarray:
 def _unit_with_background(
     frames: Sequence[np.ndarray], background: np.ndarray | None
 ) -> np.ndarray:
-    """TrackNetV3's `bg_mode='concat'` input: background then frames, RGB scaled to [0, 1]."""
     if background is None:
         raise ValueError("TrackNetV3 needs the clip's background")
-    stacked = np.concatenate([background, *frames], axis=2).transpose(2, 0, 1)
-    return np.ascontiguousarray(stacked, dtype=np.float32) / np.float32(255)
+    return ball.background_window(frames, background)
 
 
 TRACKNET_ZIP = "https://drive.google.com/file/d/1CfzE87a0f6LhBp0kniSl1-89zaLCZ8cA"
@@ -135,11 +133,8 @@ ARCHITECTURES: dict[str, Architecture] = {
 }
 
 
-def background(frames_rgb: Sequence[np.ndarray], samples: int = 64) -> np.ndarray:
-    """The clip's per-pixel median over up to `samples` evenly spaced frames, as TrackNetV3
-    estimates a rally's background."""
-    step = max(1, len(frames_rgb) // samples)
-    return np.median(np.stack(frames_rgb[::step][:samples]), axis=0).astype(np.uint8)
+background = ball.segment_background
+"""A clip's background, as the `ball` Task Kind takes a segment's."""
 
 
 def read_base(base: BaseCheckpoint, store: R2ObjectStore) -> dict[str, torch.Tensor]:

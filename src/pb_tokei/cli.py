@@ -25,7 +25,7 @@ if TYPE_CHECKING:
         PlaySegment,
         TeamEnd,
     )
-    from pb_tokei.vision_tasks.ball import BallBackend
+    from pb_tokei.vision_tasks.ball import AnyBallBackend, BallBackend
 
 from pb_tokei.ball_events import CONTACT_EVAL_TOLERANCE_FRAMES
 from pb_tokei.convert import (
@@ -1490,12 +1490,12 @@ def _run_track(
             with RallyLog.open(db_path) as log:
                 log.set_match_video_sha256(match_id, sha256, expected_source=summary.source_video)
         if ball_model is not None:
-            from pb_tokei.vision_tasks.ball import WasbBallBackend
+            from pb_tokei.vision_tasks import ball as ball_task
 
             active_ball = (
                 ball_backend
                 if ball_backend is not None
-                else WasbBallBackend(device=args.device, model=ball_model)
+                else ball_task.ball_backend(device=args.device, model=ball_model)
             )
             print(f"Ball model: {ball_model}", file=sys.stderr)
             print(f"Device: {active_ball.device.value.upper()}", file=sys.stderr)
@@ -1538,7 +1538,7 @@ def _track_ball(
     video_path: Path,
     sha256: str,
     segments: Sequence[PlaySegment],
-    backend: BallBackend,
+    backend: AnyBallBackend,
     model: str,
     progress_line: _CliProgressLine,
 ) -> None:
