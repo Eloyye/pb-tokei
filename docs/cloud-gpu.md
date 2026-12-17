@@ -111,6 +111,15 @@ uv run pb-tokei cloud smoke footage/<video>.60fps.mp4 --start 30000 --end 30300
 
 It passes when at least 95% of detections pair up across the two runs, with boxes overlapping by IoU 0.9 or more. A GPU and a laptop round half precision differently, so a detection scored right at the threshold can appear on one side only.
 
+The smoke test checks only `player_layer1`, and its local run is model inference on this machine. To check a ball model, use `pb-tokei cloud ball-check` instead. It runs the `ball` task on the deployed worker once per model, each fresh rather than from a stored result, and runs nothing locally. It reports frames with the ball, GPU time and cost for each model, and how often the first model agrees with each other model within 10 source pixels. Ranges are limited to 3,600 frames.
+
+```bash
+uv run pb-tokei cloud ball-check footage/<video>.60fps.mp4 --start 111535 --end 112199 \
+  --ball-model tracknetv3/pickleball-v1 --ball-model wasb-sbdt/pickleball-v1
+```
+
+Without `--ball-model`, it runs the chosen ball model, plus the default model if that differs. Agreement is not accuracy: only labelled clips can say which model is right.
+
 ## Cold start
 
 Measured on 3 December 2026 with Modal 1.7 on an L4: a 10-second range (601 frames, 151 sampled at stride 4) from submit until the result was in R2.
