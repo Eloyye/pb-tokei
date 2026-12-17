@@ -18,12 +18,13 @@ from pb_tokei.player_vision import (
     RawDetection,
     VisionBackend,
 )
-from pb_tokei.vision_tasks.platform import ComputePlatform, JobState, ObjectStore
+from pb_tokei.vision_tasks.platform import ComputePlatform, JobState, JobStatus, ObjectStore
 from pb_tokei.vision_tasks.player_layer1 import (
     SegmentDetections,
     decode_payload,
     player_layer1_request,
 )
+from pb_tokei.vision_tasks.request import VisionTaskRequest
 from pb_tokei.vision_tasks.stored import result_key
 from pb_tokei.vision_tasks.worker import run_vision_task
 
@@ -37,6 +38,32 @@ on one side only. Anything below this rate is a real difference."""
 
 class SmokeError(RuntimeError):
     """The cloud job did not succeed."""
+
+
+@dataclass(frozen=True)
+class FinishedJob:
+    job_id: str
+    status: JobStatus
+    seconds: float
+    """Wall time from submit to finish, cold start included."""
+
+
+def run_cloud_job(
+    platform: ComputePlatform,
+    request: VisionTaskRequest,
+    video_key: str,
+    *,
+    poll_seconds: float,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+) -> FinishedJob:
+    """Submits `request` and polls until it finishes, for the manual cloud checks. The caller
+    decides what a failed job means."""
+    started = clock()
+    job = platform.submit(request, video_key)
+    while not (status := platform.poll(job)).state.finished:
+        sleep(poll_seconds)
+    return FinishedJob(job, status, clock() - started)
 
 
 @dataclass(frozen=True)
@@ -125,14 +152,13 @@ def run_smoke(
     store.delete(result_key(request))
 
     on_status("Running on the cloud worker…")
-    started = clock()
-    job = platform.submit(request, clip.key)
-    while not (status := platform.poll(job)).state.finished:
-        sleep(poll_seconds)
-    remote_seconds = clock() - started
+    run = run_cloud_job(
+        platform, request, clip.key, poll_seconds=poll_seconds, sleep=sleep, clock=clock
+    )
+    remote_seconds, status = run.seconds, run.status
     if status.state is not JobState.SUCCEEDED:
         raise SmokeError(f"The cloud job {status.state.value}: {status.error or 'no details'}")
-    remote = decode_payload(request, platform.fetch(job))
+    remote = decode_payload(request, platform.fetch(run.job_id))
     on_status(f"Cloud job finished in {remote_seconds:.1f} s. Running locally…")
 
     local_request = replace(request, frame_offset=0)

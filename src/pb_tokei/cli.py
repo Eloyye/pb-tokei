@@ -6,7 +6,8 @@ import argparse
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ import duckdb
 
 if TYPE_CHECKING:
     from pb_tokei.ball_labels import ExportVideo
+    from pb_tokei.cloud.r2 import R2ObjectStore
     from pb_tokei.player_vision import DeviceKind, VisionBackend
     from pb_tokei.rally_log import (
         Calibration,
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
         TeamEnd,
     )
     from pb_tokei.vision_tasks.ball import AnyBallBackend, BallBackend
+    from pb_tokei.vision_tasks.platform import ComputePlatform
 
 from pb_tokei.ball_events import CONTACT_EVAL_TOLERANCE_FRAMES
 from pb_tokei.convert import (
@@ -417,6 +420,22 @@ def build_parser() -> argparse.ArgumentParser:
     smoke.add_argument("--start", type=int, required=True, help="First frame of the range.")
     smoke.add_argument("--end", type=int, required=True, help="Last frame of the range.")
     smoke.set_defaults(handler=_cloud_smoke)
+    ball_check = cloud_commands.add_parser(
+        "ball-check",
+        help="Find the ball in one short range on the cloud worker with each ball model given, "
+        "and compare the models. Runs nothing on this machine.",
+    )
+    ball_check.add_argument("video", type=Path, help="A converted (.60fps.mp4) video.")
+    ball_check.add_argument("--start", type=int, required=True, help="First frame of the range.")
+    ball_check.add_argument("--end", type=int, required=True, help="Last frame of the range.")
+    ball_check.add_argument(
+        "--ball-model",
+        action="append",
+        metavar="ID",
+        help="A registered ball model; repeat to compare several (default: the chosen model, "
+        "and the default model if that differs).",
+    )
+    ball_check.set_defaults(handler=_cloud_ball_check)
 
     dev = subparsers.add_parser("dev", help="Maintain this development checkout.")
     dev_commands = dev.add_subparsers(dest="dev_command", required=True)
@@ -1742,33 +1761,101 @@ def _cloud_status(_args: argparse.Namespace, *, backend: VisionBackend | None = 
     return 0 if saved else 1
 
 
-def _cloud_smoke(args: argparse.Namespace, *, backend: VisionBackend | None = None) -> int:
+@contextmanager
+def _cloud_run(prefix: str) -> Generator[tuple[R2ObjectStore, ComputePlatform, Path]]:
+    """The R2 store, the deployed worker and a temporary clips directory for a manual cloud check.
+    Raises `RuntimeError` when the deployed worker is missing or not this checkout's."""
     import tempfile
 
     from pb_tokei.cloud import modal_client
     from pb_tokei.cloud.r2 import R2ObjectStore
-    from pb_tokei.cloud.smoke import SmokeError, run_smoke
     from pb_tokei.vision_tasks.stored import worker_version
 
+    deployed = modal_client.deployed_version()
+    if deployed != worker_version():
+        state = "not deployed" if deployed is None else "out of date"
+        raise RuntimeError(f"The cloud worker is {state}. {_DEPLOY_HINT}")
+    store = R2ObjectStore.from_settings()
+    with tempfile.TemporaryDirectory(prefix=prefix) as clips:
+        yield store, modal_client.ModalComputePlatform(store), Path(clips)
+
+
+def _status(line: str) -> None:
+    print(line, file=sys.stderr)
+
+
+def _cloud_ball_check(args: argparse.Namespace, *, backend: VisionBackend | None = None) -> int:
+    import cv2
+
+    from pb_tokei.cloud.ball_check import AGREE_PX, agreement, run_ball_check
+    from pb_tokei.vision_tasks.ball import DEFAULT_BALL_MODEL_ID, active_ball_model
+
+    width = height = 0
+    if args.video.is_file():
+        capture = cv2.VideoCapture(str(args.video))
+        if capture.isOpened():
+            width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        capture.release()
+    if not width or not height:
+        print(f"error: Cannot read {args.video}", file=sys.stderr)
+        return 1
     try:
-        deployed = modal_client.deployed_version()
-        if deployed != worker_version():
-            state = "not deployed" if deployed is None else "out of date"
-            print(f"error: The cloud worker is {state}. {_DEPLOY_HINT}", file=sys.stderr)
-            return 1
-        store = R2ObjectStore.from_settings()
-        with tempfile.TemporaryDirectory(prefix="pb-tokei-smoke-") as clips:
+        models = args.ball_model or list(
+            dict.fromkeys([active_ball_model(), DEFAULT_BALL_MODEL_ID])
+        )
+        with _cloud_run("pb-tokei-ball-check-") as (store, platform, clips):
+            runs = run_ball_check(
+                args.video,
+                args.start,
+                args.end,
+                models,
+                store=store,
+                platform=platform,
+                clips_dir=clips,
+                on_status=_status,
+            )
+    except (ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    frames = args.end - args.start + 1
+    for run in runs:
+        gpu = (
+            "GPU time not reported"
+            if run.gpu_seconds is None or run.cost_usd is None
+            else f"{run.gpu_seconds:.1f} GPU-s on {run.device or 'GPU'} "
+            f"({run.gpu_seconds / frames:.4f} s/frame, ${run.cost_usd:.4f})"
+        )
+        print(
+            f"{run.model}: ball on {run.found}/{frames} frames ({run.found / frames:.1%}); "
+            f"{run.seconds:.1f} s wall, {gpu}."
+        )
+    first = runs[0]
+    for other in runs[1:]:
+        a = agreement(first.points, other.points, width, height)
+        print(
+            f"{first.model} vs {other.model}: both found it on {a.both} frames, "
+            f"{a.close} within {AGREE_PX:.0f} px, largest gap {a.largest_px:.1f} px."
+        )
+    return 0
+
+
+def _cloud_smoke(args: argparse.Namespace, *, backend: VisionBackend | None = None) -> int:
+    from pb_tokei.cloud.smoke import run_smoke
+
+    try:
+        with _cloud_run("pb-tokei-smoke-") as (store, platform, clips):
             result = run_smoke(
                 args.video,
                 args.start,
                 args.end,
                 store=store,
-                platform=modal_client.ModalComputePlatform(store),
-                clips_dir=Path(clips),
+                platform=platform,
+                clips_dir=clips,
                 local_backend=backend,
-                on_status=lambda line: print(line, file=sys.stderr),
+                on_status=_status,
             )
-    except (modal_client.ModalError, SmokeError, ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     c = result.comparison

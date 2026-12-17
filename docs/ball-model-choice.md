@@ -82,7 +82,7 @@ TrackNetV3 ships a second network, InpaintNet, that fills gaps in the detector's
 
 On the round's L4, the fine-tuned TrackNetV3 took 0.0036 GPU-seconds per frame, from preprocessed windows to heatmap peaks. v1 took 0.0081 in the same job, close to the earlier 0.0079. TrackNetV3 has 1.5 times v1's arithmetic per frame (28.5 against 18.8 GFLOP at 512 × 288). It is likely faster because its wide convolutions use the GPU better than HRNet's narrow full-resolution branches. This was not profiled.
 
-The full `ball` Vision Task for TrackNetV3 has not been measured. It decodes each Play Segment once, as v1 does. It also keeps each warped frame in a temporary file (0.44 MB a frame) and takes the segment's background from 64 of them. `FIXED_GPU_SECONDS_PER_FRAME` keeps v1's 0.014 s while v1 is the default.
+The full `ball` Vision Task has been measured once, with `pb-tokei cloud ball-check` on 17 December 2026. On one 665-frame Greater Zion Main View rally on an L4, TrackNetV3 took 9.0 GPU-seconds (0.0135 a frame) and v1 took 10.6 (0.0160 a frame). One range is not enough to change the cost estimate. The task decodes each Play Segment once, as v1 does. It also keeps each warped frame in a temporary file (0.44 MB a frame) and takes the segment's background from 64 of them. `FIXED_GPU_SECONDS_PER_FRAME` keeps v1's 0.014 s while v1 is the default.
 
 ### Decision
 
