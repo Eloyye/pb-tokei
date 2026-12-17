@@ -14,16 +14,14 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree
 
-from pb_tokei.cloud.ball_architectures import BLURBALL, TRACKNETV3
+from pb_tokei.cloud.ball_architectures import ARCHITECTURES, BLURBALL, TRACKNETV3
 
-TRACKNET_ZIP_URL = (
-    "https://drive.usercontent.google.com/download"
-    "?id=1CfzE87a0f6LhBp0kniSl1-89zaLCZ8cA&export=download&confirm=t"
-)
-BLURBALL_HOST = "https://cloud.cs.uni-tuebingen.de"
-BLURBALL_SHARE = "6Z8TpM3sXRKHzGC"
+if TYPE_CHECKING:
+    from torch import nn
+
 _TIMEOUT = 120
 _MAX_BYTES = 1 << 30
 
@@ -38,10 +36,13 @@ def _fetch(request: urllib.request.Request | str) -> bytes:
     return data
 
 
-def _share_request(path: str, method: str = "GET") -> urllib.request.Request:
-    token = base64.b64encode(f"{BLURBALL_SHARE}:".encode()).decode()
+def _share_request(share: str, path: str, method: str = "GET") -> urllib.request.Request:
+    """A WebDAV request into a public Nextcloud share, given as `https://host/index.php/s/<token>`."""
+    parts = urllib.parse.urlsplit(share)
+    token = base64.b64encode(f"{parts.path.rstrip('/').rsplit('/', 1)[-1]}:".encode()).decode()
     request = urllib.request.Request(
-        f"{BLURBALL_HOST}/public.php/webdav/{urllib.parse.quote(path.lstrip('/'))}", method=method
+        f"{parts.scheme}://{parts.netloc}/public.php/webdav/{urllib.parse.quote(path.lstrip('/'))}",
+        method=method,
     )
     request.add_header("Authorization", f"Basic {token}")
     if method == "PROPFIND":
@@ -63,22 +64,28 @@ def share_listing(xml: bytes) -> list[tuple[str, int]]:
 
 def published_files(architecture: str, fetch: Fetch = _fetch) -> Iterator[tuple[str, bytes, dict]]:
     """Each published checkpoint of `architecture` as its name, its bytes and where it came from."""
-    if architecture == TRACKNETV3:
-        with zipfile.ZipFile(io.BytesIO(fetch(TRACKNET_ZIP_URL))) as archive:
+    arch = ARCHITECTURES[architecture]
+    if architecture == TRACKNETV3 and arch.base is not None:
+        wanted = {base.filename for base in arch.checkpoints}
+        with zipfile.ZipFile(io.BytesIO(fetch(arch.base.download))) as archive:
             for member in archive.namelist():
                 name = member.rsplit("/", 1)[-1]
-                if name in ("TrackNet_best.pt", "InpaintNet_best.pt"):
-                    yield name, archive.read(member), {"origin": TRACKNET_ZIP_URL, "member": member}
-    elif architecture == BLURBALL:
-        listing = share_listing(fetch(_share_request("/", "PROPFIND")))
+                if name not in wanted:
+                    continue
+                if archive.getinfo(member).file_size > _MAX_BYTES:
+                    raise ValueError(f"{member} is over 1 GiB uncompressed")
+                yield name, archive.read(member), {"origin": arch.base.origin, "member": member}
+    elif architecture == BLURBALL and arch.base is not None:
+        share = arch.base.download
+        listing = share_listing(fetch(_share_request(share, "/", "PROPFIND")))
         print(f"Share holds: {listing}", flush=True)
         for path, size in listing:
             if re.search(r"blur", path, re.IGNORECASE):
                 yield (
                     path.rsplit("/", 1)[-1],
-                    fetch(_share_request(path)),
+                    fetch(_share_request(share, path)),
                     {
-                        "origin": f"{BLURBALL_HOST}/index.php/s/{BLURBALL_SHARE}",
+                        "origin": arch.base.origin,
                         "path": path,
                         "listed_bytes": size,
                         "share": listing,
@@ -88,12 +95,16 @@ def published_files(architecture: str, fetch: Fetch = _fetch) -> Iterator[tuple[
         raise ValueError(f"No published checkpoint to fetch for {architecture!r}")
 
 
-def check_load(name: str, data: bytes) -> dict:
+def network_for(architecture: str, name: str) -> Callable[[], nn.Module]:
+    """The vendored network a published file of `architecture` should load into: the matching
+    checkpoint's by file name, else the architecture's own."""
+    arch = ARCHITECTURES[architecture]
+    return next((b.build for b in arch.checkpoints if b.filename == name), arch.build)
+
+
+def check_load(data: bytes, build: Callable[[], nn.Module]) -> dict:
     """How the checkpoint's state dict matches the vendored network, loaded without pickled code."""
     import torch
-
-    from pb_tokei.vision_tasks.hrnet import WasbHRNet
-    from pb_tokei.vision_tasks.tracknet import InpaintNet, TrackNet
 
     try:
         checkpoint = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
@@ -107,13 +118,7 @@ def check_load(name: str, data: bytes) -> dict:
     if found is None:
         return report
     state = {k.removeprefix("module."): v for k, v in checkpoint[found].items()}
-    net = (
-        TrackNet()
-        if name.startswith("TrackNet")
-        else InpaintNet()
-        if name.startswith("InpaintNet")
-        else WasbHRNet(squeeze_excite=True)
-    )
+    net = build()
     own = net.state_dict()
     report |= {
         "network": type(net).__name__,
@@ -146,7 +151,7 @@ def fetch_base(
         results.append(
             {"name": name, "bytes": len(data), "sha256": digest, "key": key}
             | provenance
-            | check_load(name, data)
+            | check_load(data, network_for(architecture, name))
         )
     if not results:
         raise ValueError(f"Found no published checkpoint for {architecture!r}")

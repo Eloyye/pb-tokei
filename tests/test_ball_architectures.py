@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import io
 import zipfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -30,10 +31,10 @@ from pb_tokei.cloud.ball_architectures import (
     background,
     read_base,
 )
-from pb_tokei.cloud.ball_bases import check_load, fetch_base, share_listing
+from pb_tokei.cloud.ball_bases import check_load, fetch_base, network_for, share_listing
 from pb_tokei.cloud.ball_round import RoundOptions, ScoreboardBox, TrainingClip, check_budget
 from pb_tokei.cloud.ball_scores import paired_difference
-from pb_tokei.cloud.wasb_training import warp, warped_windows, windows
+from pb_tokei.cloud.wasb_training import batch_windows, fill_gaps, warp, warped_windows, windows
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import BallPoint, warp_frame
 from pb_tokei.vision_tasks.hrnet import WasbHRNet
@@ -106,8 +107,14 @@ def test_blurball_windows_are_wasb_windows():
 def test_background_is_the_per_pixel_median():
     frames = [np.full((2, 2, 3), level, np.uint8) for level in (0, 200, 10, 10, 250)]
     assert (background(frames) == 10).all()
-    # Every second frame from the first, cut to two: levels 0 and 10.
-    assert (background(frames, samples=2) == 5).all()
+    # The first and the last frame: levels 0 and 250.
+    assert (background(frames, samples=2) == 125).all()
+
+
+def test_background_samples_reach_the_end_of_the_segment():
+    # 127 frames used to sample only the first 64; the dark tail must now count.
+    frames = [np.full((1, 1, 3), 200 if i < 60 else 0, np.uint8) for i in range(127)]
+    assert (background(frames) == 0).all()
 
 
 @pytest.mark.parametrize(
@@ -135,7 +142,7 @@ class _Constant(torch.nn.Module):
 
 def test_rectify_fills_only_masked_frames_across_windows():
     points = [(0.5, 0.5), (0.5, 0.5), None, None, (0.6, 0.5), None, (0.01, 0.01)]
-    fixed = rectify(_Constant(), points, 4, "cpu")  # ty: ignore[invalid-argument-type]
+    fixed = rectify(_Constant(), points, 4, "cpu")
     assert fixed[:2] == [(0.5, 0.5)] * 2
     assert fixed[2:4] == [pytest.approx((0.3, 0.3))] * 2
     assert fixed[4] == pytest.approx((0.6, 0.5))
@@ -188,7 +195,14 @@ def _checkpoint(net: torch.nn.Module, key: str) -> bytes:
 
 def test_base_checkpoints_load_by_their_key_after_a_hash_check():
     data = _checkpoint(InpaintNet(), "model")
-    base = BaseCheckpoint("https://x.invalid", "w.pt", hashlib.sha256(data).hexdigest(), "model")
+    base = BaseCheckpoint(
+        "https://x.invalid",
+        "https://x.invalid",
+        "w.pt",
+        "model",
+        InpaintNet,
+        hashlib.sha256(data).hexdigest(),
+    )
 
     class Store:
         def __init__(self, data):
@@ -202,7 +216,7 @@ def test_base_checkpoints_load_by_their_key_after_a_hash_check():
     with pytest.raises(ValueError, match="sha256"):
         read_base(base, Store(data + b"x"))  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="fetch-base"):
-        read_base(BaseCheckpoint("u", "w.pt", "", "model"), Store(data))  # ty: ignore[invalid-argument-type]
+        read_base(ARCHITECTURES[BLURBALL].base, Store(data))  # ty: ignore[invalid-argument-type]
 
 
 def test_fetch_copies_each_tracknet_file_to_r2_and_checks_it_loads():
@@ -226,7 +240,7 @@ def test_check_load_names_what_does_not_match():
     state = WasbHRNet().state_dict()
     out = io.BytesIO()
     torch.save({"model_state_dict": {f"module.{k}": v for k, v in state.items()}}, out)
-    report = check_load("blurball.pth.tar", out.getvalue())
+    report = check_load(out.getvalue(), network_for(BLURBALL, "blurball.pth.tar"))
     assert report["network"] == "WasbHRNet"
     assert not report["loads_strictly"]
     assert len(report["missing"]) == 36 and not report["unexpected"]
@@ -273,3 +287,33 @@ def test_fetch_takes_hand_downloaded_copies_without_the_publishers_host():
     )
     assert result["loads_strictly"]
     assert put == {result["key"]: data}
+
+
+def test_each_published_file_is_checked_against_its_own_network():
+    assert isinstance(network_for(TRACKNETV3, "TrackNet_best.pt")(), TrackNet)
+    assert isinstance(network_for(TRACKNETV3, "InpaintNet_best.pt")(), InpaintNet)
+    blurball = network_for(BLURBALL, "best model.pth.tar")()
+    assert "stage2.0.branches.0.0.se.fc.0.weight" in blurball.state_dict()
+
+
+def test_tracknet_fetch_refuses_a_member_too_large_once_unzipped(monkeypatch):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("ckpts/TrackNet_best.pt", bytes(4096))
+    monkeypatch.setattr(ball_bases, "_MAX_BYTES", 1024)
+    with pytest.raises(ValueError, match="uncompressed"):
+        fetch_base(TRACKNETV3, lambda *_: None, lambda _: archive.getvalue())
+
+
+def test_the_reported_batch_size_is_the_one_training_uses():
+    for arch in ARCHITECTURES.values():
+        window = SimpleNamespace(labels=[None] * arch.frames)
+        assert batch_windows([window]) == arch.batch_windows  # ty: ignore[invalid-argument-type]
+    assert [ARCHITECTURES[a].batch_windows for a in (WASB, TRACKNETV3)] == [8, 3]
+
+
+def test_the_rectifier_only_fills_gaps():
+    found = BallPoint(10.0, 20.0, 0.4)
+    points = [found, None, None, found]
+    filled = fill_gaps(points, [(99.0, 99.0), (30.0, 40.0), None, (99.0, 99.0)])
+    assert filled == [found, BallPoint(30.0, 40.0, 1.0), None, found]

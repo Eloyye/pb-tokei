@@ -90,7 +90,7 @@ Our rule registers a candidate that beats v1's tracked F1 beyond the interval, o
 
 ### How it was trained
 
-The round started from TrackNetV3's published `TrackNet_best.pt` (`seq_len` 8, `bg_mode='concat'`). Each window holds 8 frames, after a background that is the per-pixel median of up to 64 evenly spaced frames of the Label Clip. Frames are scaled to 512 × 288 as for WASB-SBDT, as RGB in [0, 1]. Windows do not overlap. Upstream's default averages 8 overlapping windows per frame, which costs 8 times more.
+The round started from TrackNetV3's published `TrackNet_best.pt` (`seq_len` 8, `bg_mode='concat'`). Each window holds 8 frames, after a background that is the per-pixel median of up to 64 frames of the Label Clip. In this round those were the first 64 frames of any clip under 128 frames, not frames spread over the whole clip, because of a sampling bug. The `ball` Task Kind and later rounds spread the 64 frames from the first to the last, so the registered checkpoint now sees a slightly different background than it was trained and scored with. Its scores above have not been re-measured since that fix. Frames are scaled to 512 × 288 as for WASB-SBDT, as RGB in [0, 1]. Windows do not overlap. Upstream's default averages 8 overlapping windows per frame, which costs 8 times more.
 
 The training settings matched v1's: AdamW at 0.0001, a Gaussian target with 1.5-pixel standard deviation, positive loss weight 2, seed 294, and up to eight epochs. A batch held 3 windows (24 frames) where v1's held 8 windows of 3. The loss is ours, not upstream's focal-style WBCE. Validation scored thresholds from 0.05 to 0.70.
 

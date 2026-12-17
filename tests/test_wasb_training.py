@@ -171,7 +171,7 @@ class _Net:
 def _fake_gpu(monkeypatch, store) -> None:
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
-    monkeypatch.setattr(wasb_training, "WasbHRNet", _Net)
+    monkeypatch.setattr(wasb_training, "_net", lambda _arch: _Net())
     monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: None)
     monkeypatch.setattr(wasb_training.ball, "load_checkpoint", lambda *_: None)
     monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
@@ -423,7 +423,7 @@ def test_replay_keeps_each_checkpoints_peaks_apart(monkeypatch, tmp_path):
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
-    monkeypatch.setattr(wasb_training, "WasbHRNet", Net)
+    monkeypatch.setattr(wasb_training, "_net", lambda _arch: Net())
     monkeypatch.setattr(wasb_training, "_heatmaps", heatmaps)
     monkeypatch.setattr(wasb_training, "_load", lambda *_: data)
     monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: tennis)
@@ -483,7 +483,6 @@ def test_a_tracknet_round_starts_from_its_base_and_scores_v1_on_wasb_windows(mon
         return {"epoch": torch.tensor(0)}
 
     _fake_gpu(monkeypatch, None)
-    monkeypatch.setattr(wasb_training, "TrackNet", _Net)
     monkeypatch.setattr(wasb_training, "read_base", read_base)
     monkeypatch.setattr(wasb_training, "_load", load)
     monkeypatch.setattr(wasb_training, "_epochs", _epochs)

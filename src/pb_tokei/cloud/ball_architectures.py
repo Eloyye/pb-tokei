@@ -20,6 +20,7 @@ from pb_tokei.vision_tasks import ball
 
 if TYPE_CHECKING:
     import torch
+    from torch import nn
 
     from pb_tokei.cloud.r2 import R2ObjectStore
 
@@ -27,20 +28,63 @@ WASB = "wasb-sbdt"
 BLURBALL = "blurball"
 TRACKNETV3 = "tracknetv3"
 
+BATCH_FRAMES = 24
+"""Frames per training and scoring step, whatever the window size."""
+
+
+def windows_per_batch(frames: int) -> int:
+    """Windows per batch for windows of `frames` frames: about `BATCH_FRAMES` frames a step."""
+    return max(1, BATCH_FRAMES // frames)
+
+
+def _wasb() -> nn.Module:
+    from pb_tokei.vision_tasks.hrnet import WasbHRNet
+
+    return WasbHRNet()
+
+
+def _blurball() -> nn.Module:
+    from pb_tokei.vision_tasks.hrnet import WasbHRNet
+
+    return WasbHRNet(squeeze_excite=True)
+
+
+def _tracknet() -> nn.Module:
+    from pb_tokei.vision_tasks.tracknet import TrackNet
+
+    return TrackNet()
+
+
+def _inpaintnet() -> nn.Module:
+    from pb_tokei.vision_tasks.tracknet import InpaintNet
+
+    return InpaintNet()
+
 
 @dataclass(frozen=True)
 class BaseCheckpoint:
     """A published checkpoint, copied once into private R2 by `ball-labels fetch-base` so rounds
-    never depend on the publisher's host. `origin` records where it was published."""
+    never depend on the publisher's host."""
 
     origin: str
+    """Where it was published, as a person would open it."""
+    download: str
+    """What `fetch-base` reads it from."""
     filename: str
-    sha256: str
     state_key: str
     """Where the checkpoint dict keeps its state dict."""
+    build: Callable[[], nn.Module]
+    """The vendored network its state dict loads into."""
+    sha256: str | None = None
+    """None until `fetch-base` has copied it into R2 and its digest is recorded here."""
 
     @property
     def key(self) -> str:
+        if self.sha256 is None:
+            raise ValueError(
+                f"{self.filename} is not in R2 yet: run `ball-labels fetch-base` and record its "
+                "sha256"
+            )
         return f"ball-bases/{self.sha256}/{self.filename}"
 
 
@@ -57,10 +101,23 @@ class Architecture:
     BlurBall 18.8 G, TrackNetV3 28.5 G). A round measures the real figure."""
     stack: Callable[[Sequence[np.ndarray], np.ndarray | None], np.ndarray]
     """Warped RGB frames, oldest first, and the clip's background, as one window's input."""
+    build: Callable[[], nn.Module]
+    """The vendored network, untrained."""
     background: bool = False
     """Whether `stack` needs the clip's background."""
     base: BaseCheckpoint | None = None
     """None starts from `ball.TENNIS_MODEL_ID`."""
+
+    @property
+    def batch_windows(self) -> int:
+        return windows_per_batch(self.frames)
+
+    @property
+    def checkpoints(self) -> tuple[BaseCheckpoint, ...]:
+        """The published checkpoints `fetch-base` copies for this architecture."""
+        if self.base is None:
+            return ()
+        return (self.base, TRACKNET_INPAINT) if self.name == TRACKNETV3 else (self.base,)
 
     def window_bytes(self) -> int:
         return self.channels * ball.INPUT_HEIGHT * ball.INPUT_WIDTH * 4
@@ -78,14 +135,23 @@ def _unit_with_background(
     return ball.background_window(frames, background)
 
 
-TRACKNET_ZIP = "https://drive.google.com/file/d/1CfzE87a0f6LhBp0kniSl1-89zaLCZ8cA"
-"""TrackNetV3_ckpts.zip, linked from TrackNetV3's README."""
+TRACKNET_DRIVE_ID = "1CfzE87a0f6LhBp0kniSl1-89zaLCZ8cA"
+"""TrackNetV3_ckpts.zip on Google Drive, linked from TrackNetV3's README."""
+TRACKNET_ZIP = f"https://drive.google.com/file/d/{TRACKNET_DRIVE_ID}"
+TRACKNET_ZIP_DOWNLOAD = (
+    f"https://drive.usercontent.google.com/download?id={TRACKNET_DRIVE_ID}"
+    "&export=download&confirm=t"
+)
+BLURBALL_SHARE = "https://cloud.cs.uni-tuebingen.de/index.php/s/6Z8TpM3sXRKHzGC"
+"""The authors' Nextcloud share, linked from BlurBall's README."""
 
 TRACKNET_INPAINT = BaseCheckpoint(
     origin=TRACKNET_ZIP,
+    download=TRACKNET_ZIP_DOWNLOAD,
     filename="InpaintNet_best.pt",
-    sha256="5749b66b8002f3ad9e0af841604004706fc796df30599e6bf01952696009688c",
     state_key="model",
+    build=_inpaintnet,
+    sha256="5749b66b8002f3ad9e0af841604004706fc796df30599e6bf01952696009688c",
 )
 """TrackNetV3's badminton rectifier, used as published: it is not fine-tuned."""
 
@@ -100,6 +166,7 @@ ARCHITECTURES: dict[str, Architecture] = {
         channels=9,
         cost_factor=1.0,
         stack=_imagenet,
+        build=_wasb,
     ),
     BLURBALL: Architecture(
         name=BLURBALL,
@@ -108,11 +175,13 @@ ARCHITECTURES: dict[str, Architecture] = {
         channels=9,
         cost_factor=1.05,
         stack=_imagenet,
+        build=_blurball,
         base=BaseCheckpoint(
-            origin="https://cloud.cs.uni-tuebingen.de/index.php/s/6Z8TpM3sXRKHzGC",
+            origin=BLURBALL_SHARE,
+            download=BLURBALL_SHARE,
             filename="blurball.pth.tar",
-            sha256="",
             state_key="model_state_dict",
+            build=_blurball,
         ),
     ),
     TRACKNETV3: Architecture(
@@ -122,12 +191,15 @@ ARCHITECTURES: dict[str, Architecture] = {
         channels=27,
         cost_factor=1.5,
         stack=_unit_with_background,
+        build=_tracknet,
         background=True,
         base=BaseCheckpoint(
-            origin=TRACKNET_INPAINT.origin,
+            origin=TRACKNET_ZIP,
+            download=TRACKNET_ZIP_DOWNLOAD,
             filename="TrackNet_best.pt",
-            sha256="df867641a02712b021f04548ff4b1208ddfdb47f629ab2094ceb978667e83b1a",
             state_key="model",
+            build=_tracknet,
+            sha256="df867641a02712b021f04548ff4b1208ddfdb47f629ab2094ceb978667e83b1a",
         ),
     ),
 }
@@ -141,8 +213,6 @@ def read_base(base: BaseCheckpoint, store: R2ObjectStore) -> dict[str, torch.Ten
     """The base checkpoint's state dict from private R2, after checking its sha256."""
     import torch
 
-    if not base.sha256:
-        raise ValueError(f"{base.filename} is not in R2 yet: run `ball-labels fetch-base` first")
     data = store.get(base.key)
     if (digest := hashlib.sha256(data).hexdigest()) != base.sha256:
         raise ValueError(f"{base.key} in R2 has sha256 {digest}")

@@ -425,10 +425,10 @@ def window_spans(n: int, size: int) -> list[tuple[list[int], slice]]:
 def segment_background(
     frames_rgb: Sequence[np.ndarray] | np.ndarray, samples: int = BACKGROUND_SAMPLES
 ) -> np.ndarray:
-    """The per-pixel median over up to `samples` evenly spaced frames, starting with the first,
+    """The per-pixel median over up to `samples` frames spread evenly from the first to the last,
     as TrackNetV3 estimates a rally's background."""
-    step = max(1, len(frames_rgb) // samples)
-    sampled = np.asarray(frames_rgb[::step][:samples])
+    picks = np.linspace(0, len(frames_rgb) - 1, min(samples, len(frames_rgb))).astype(int)
+    sampled = np.asarray([frames_rgb[i] for i in picks])
     return np.median(sampled, axis=0).astype(np.uint8)
 
 

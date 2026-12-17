@@ -22,7 +22,6 @@ from torch.nn.functional import binary_cross_entropy_with_logits
 from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelState, Split
 from pb_tokei.cloud.ball_architectures import (
     ARCHITECTURES,
-    BLURBALL,
     TRACKNET_INPAINT,
     TRACKNET_INPAINT_SEQ_LEN,
     TRACKNETV3,
@@ -30,6 +29,7 @@ from pb_tokei.cloud.ball_architectures import (
     Architecture,
     background,
     read_base,
+    windows_per_batch,
 )
 from pb_tokei.cloud.ball_decoys import training_decoys, validation_decoys
 from pb_tokei.cloud.ball_diagnosis import (
@@ -52,12 +52,9 @@ from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
 from pb_tokei.player_vision import default_model_cache_dir
 from pb_tokei.vision_tasks import ball
 from pb_tokei.vision_tasks.frames import read_frames
-from pb_tokei.vision_tasks.hrnet import WasbHRNet
-from pb_tokei.vision_tasks.tracknet import InpaintNet, TrackNet, rectify
+from pb_tokei.vision_tasks.tracknet import rectify
 
 _WASB = ARCHITECTURES[WASB]
-_BATCH_FRAMES = 24
-"""Frames per batch: 8 windows of WASB-SBDT's 3, or 3 of TrackNetV3's 8."""
 _SIGMA = 1.5
 _POSITIVE_WEIGHT = 2.0
 _LEARNING_RATE = 1e-4
@@ -223,8 +220,8 @@ def _inputs(batch: Sequence[Window]) -> torch.Tensor:
 
 
 def batch_windows(data: Sequence[Window]) -> int:
-    """Windows per batch, so every architecture sees about `_BATCH_FRAMES` frames per step."""
-    return max(1, _BATCH_FRAMES // len(data[0].labels)) if data else 1
+    """Windows per batch for `data`, as `Architecture.batch_windows` gives it for their size."""
+    return windows_per_batch(len(data[0].labels)) if data else 1
 
 
 def _epochs(net: torch.nn.Module, data: list[Window], epochs: int, seed: int) -> Iterator[float]:
@@ -383,7 +380,7 @@ def replay_checkpoints(
     store = R2ObjectStore.from_config(R2Config.from_env())
     weights = _round_weights(store, sha256)
     data = _load(store, clips, scoreboards)
-    net = WasbHRNet().cuda().to(memory_format=torch.channels_last)
+    net = _net(_WASB)
     models: dict[str, dict[str, list[list[list[float]]]]] = {}
     with tempfile.TemporaryDirectory() as tmp:
         trained = Path(tmp) / "weights.pth"
@@ -405,13 +402,7 @@ def replay_checkpoints(
 
 
 def _net(arch: Architecture) -> torch.nn.Module:
-    if arch.name == BLURBALL:
-        net = WasbHRNet(squeeze_excite=True)
-    elif arch.name == TRACKNETV3:
-        net = TrackNet()
-    else:
-        net = WasbHRNet()
-    return net.cuda().to(memory_format=torch.channels_last)
+    return arch.build().cuda().to(memory_format=torch.channels_last)
 
 
 def _base_net(arch: Architecture, store: R2ObjectStore) -> tuple[torch.nn.Module, str]:
@@ -422,6 +413,7 @@ def _base_net(arch: Architecture, store: R2ObjectStore) -> tuple[torch.nn.Module
         ball.load_checkpoint(net, ball.ensure_weights(weights, default_model_cache_dir()), "cuda")
         return net, weights.sha256
     net.load_state_dict(read_base(arch.base, store), strict=True)
+    assert arch.base.sha256 is not None  # read_base refuses a checkpoint not yet in R2
     return net, arch.base.sha256
 
 
@@ -433,19 +425,27 @@ def _reference_net() -> torch.nn.Module:
     return net
 
 
+def fill_gaps(
+    points: Sequence[ball.BallPoint | None], fixed: Sequence[tuple[float, float] | None]
+) -> list[ball.BallPoint | None]:
+    """`points` with each gap the rectifier filled, at full confidence. Detected points are kept
+    as found, and a gap it left empty stays empty."""
+    return [
+        p if p is not None else None if q is None else ball.BallPoint(q[0], q[1], 1.0)
+        for p, q in zip(points, fixed, strict=True)
+    ]
+
+
 def _rectified(store: R2ObjectStore, clips: list[TrainingClip], predictions: Predictions) -> dict:
     """Raw scores after TrackNetV3's published rectifier fills gaps in `predictions`."""
-    inpaint = InpaintNet().cuda()
+    inpaint = TRACKNET_INPAINT.build().cuda()
     inpaint.load_state_dict(read_base(TRACKNET_INPAINT, store), strict=True)
     inpaint.eval()
     rectified: Predictions = {}
     for clip, points in predictions.items():
         xy = [None if p is None else (p.x, p.y) for p in points]
         fixed = rectify(inpaint, xy, TRACKNET_INPAINT_SEQ_LEN, "cuda")
-        rectified[clip] = [
-            p if p is not None else None if q is None else ball.BallPoint(q[0], q[1], 1.0)
-            for p, q in zip(points, fixed, strict=True)
-        ]
+        rectified[clip] = fill_gaps(points, fixed)
     return {view: scores["raw"] for view, scores in evaluate(clips, rectified).items()}
 
 
@@ -569,7 +569,7 @@ def run_round(
         "thresholds": list(THRESHOLDS),
         "optimizer": "AdamW",
         "learning_rate": _LEARNING_RATE,
-        "batch_windows": max(1, _BATCH_FRAMES // arch.frames),
+        "batch_windows": arch.batch_windows,
         "sigma_px": _SIGMA,
         "positive_weight": _POSITIVE_WEIGHT,
         "epoch_bce": losses,

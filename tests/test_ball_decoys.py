@@ -140,7 +140,7 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
-    monkeypatch.setattr(wasb_training, "WasbHRNet", Net)
+    monkeypatch.setattr(wasb_training, "_net", lambda _arch: Net())
     monkeypatch.setattr(wasb_training.ball, "ensure_weights", lambda *_: None)
     monkeypatch.setattr(wasb_training.ball, "load_checkpoint", lambda *_: None)
     monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)

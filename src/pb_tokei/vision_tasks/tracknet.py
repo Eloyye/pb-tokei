@@ -187,7 +187,7 @@ def inpaint_mask(points: Sequence[tuple[float, float] | None]) -> list[bool]:
 
 @torch.inference_mode()
 def rectify(
-    net: InpaintNet, points: Sequence[tuple[float, float] | None], seq_len: int, device: str
+    net: nn.Module, points: Sequence[tuple[float, float] | None], seq_len: int, device: str
 ) -> list[tuple[float, float] | None]:
     """TrackNetV3's rectification over one segment, in non-overlapping windows of `seq_len`
     with the last one padded by repeating the final point, as upstream's `nonoverlap` mode does.
