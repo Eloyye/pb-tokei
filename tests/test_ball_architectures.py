@@ -129,7 +129,7 @@ def test_inpaint_mask_follows_upstream(ys, mask):
 
 
 class _Constant(torch.nn.Module):
-    def forward(self, x, m):
+    def forward(self, x, m):  # ty: ignore[invalid-mutable-override]
         return torch.full_like(x, 0.3)
 
 
