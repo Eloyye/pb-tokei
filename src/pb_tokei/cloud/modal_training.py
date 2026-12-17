@@ -15,6 +15,7 @@ from modal.exception import Error as ModalError
 
 from pb_tokei.ball_labels import Split
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
+from pb_tokei.cloud.ball_architectures import BLURBALL, TRACKNETV3
 from pb_tokei.cloud.ball_diagnosis import (
     REPLAY_SETTINGS,
     diagnose,
@@ -96,6 +97,50 @@ def replay(clips: list[TrainingClip], sha256: str, scoreboards: Scoreboards | No
     from pb_tokei.cloud.wasb_training import replay_checkpoints
 
     return replay_checkpoints(clips, sha256, scoreboards)
+
+
+@app.function(
+    image=image,
+    memory=4096,
+    timeout=1800,
+    secrets=[modal.Secret.from_name(WORKER_SECRET)],
+)
+def fetch(architecture: str) -> list[dict]:
+    from pb_tokei.cloud.ball_bases import fetch_base
+    from pb_tokei.cloud.r2 import R2Config
+
+    store = R2ObjectStore.from_config(R2Config.from_env())
+    return fetch_base(architecture, store.put)
+
+
+def fetch_bases(architecture: str, *, dry_run: bool, files: Sequence[Path] = ()) -> None:
+    """Copy an architecture's published checkpoints into private R2 on Modal, without a GPU,
+    and print each one's sha256 and whether it loads strictly into the vendored network.
+    `files` are copies downloaded by hand: they are checked and uploaded from this computer."""
+    if architecture not in (BLURBALL, TRACKNETV3):
+        raise ValueError("Only blurball and tracknetv3 start from a published checkpoint to fetch")
+    if files:
+        from pb_tokei.cloud.ball_bases import fetch_base
+
+        print(f"Check and copy {len(files)} file(s) for {architecture} into private R2")
+        if dry_run:
+            return
+        copies = [
+            (f.name, f.read_bytes(), {"origin": "downloaded by hand", "path": f.name})
+            for f in files
+        ]
+        store = R2ObjectStore.from_settings()
+        print(json.dumps(fetch_base(architecture, store.put, files=copies), indent=2))
+        return
+    print(f"Fetch {architecture}'s published checkpoints into private R2 (Modal CPU, no GPU)")
+    if dry_run:
+        return
+    try:
+        with modal.enable_output(), app.run():
+            results = fetch.remote(architecture)
+    except (ModalError, BotoCoreError, ClientError) as exc:
+        raise RuntimeError(f"Fetching checkpoints failed ({type(exc).__name__}): {exc}") from exc
+    print(json.dumps(results, indent=2))
 
 
 @app.function(
@@ -340,13 +385,26 @@ def run(
             f"{settings['trained_inference_gpu_seconds_per_frame']:.4f} GPU-seconds per frame"
         )
     for rate, scores in (("60 fps", report), ("30 fps", report.get("30fps", {}))):
-        for model in ("baseline_at_0.5", "baseline", "trained"):
+        for model in ("baseline_at_0.5", "baseline", "reference", "trained"):
             for view, s in scores.get(model, {}).items():
                 print(
                     f"{rate} {model} {view}: raw F1 {s['raw']['f1']:.4f}, tracked "
                     f"P {s['tracked']['precision']:.4f} R {s['tracked']['recall']:.4f} "
                     f"F1 {s['tracked']['f1']:.4f}"
                 )
+        for view, kinds in scores.get("difference", {}).items():
+            for kind, d in kinds.items():
+                low, high = d["f1_difference_clip_bootstrap_95"]
+                print(
+                    f"{rate} trained minus reference {view} {kind} F1: "
+                    f"{d['f1_difference']:+.4f} ({low:+.4f} to {high:+.4f})"
+                )
+    for rate, views in report.get("rectified", {}).items():
+        for view, s in views.items():
+            print(
+                f"{rate} trained + TrackNetV3 rectifier {view}: P {s['precision']:.4f} "
+                f"R {s['recall']:.4f} F1 {s['f1']:.4f}"
+            )
     for model in ("baseline", "trained"):
         for view, scores in report.get("pasted", {}).get(model, {}).items():
             raw = scores["raw"]

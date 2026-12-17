@@ -26,6 +26,7 @@ from pb_tokei.ball_labels import (
     default_ball_labels_path,
     split_of,
 )
+from pb_tokei.cloud.ball_architectures import ARCHITECTURES, TRACKNETV3, WASB, Architecture
 from pb_tokei.cloud.clips import clip_frame_offset, clip_key, cut_play_segment, upload_clip
 from pb_tokei.cloud.cost import (
     DEFAULT_COLD_START_SECONDS,
@@ -37,18 +38,18 @@ from pb_tokei.cloud.cost import (
 from pb_tokei.cloud.r2 import R2ObjectStore
 from pb_tokei.convert import playable_path_for, video_sha256
 from pb_tokei.rally_log import CameraView, resolve_video_path
-from pb_tokei.vision_tasks.ball import FRAMES_PER_WINDOW, INPUT_HEIGHT, INPUT_WIDTH
+from pb_tokei.vision_tasks.ball import INPUT_HEIGHT, INPUT_WIDTH
 from pb_tokei.vision_tasks.request import TaskKind
 
 MAX_EPOCHS = 8
-THRESHOLDS = tuple(round(0.30 + 0.05 * i, 2) for i in range(9))
-"""The detection thresholds each epoch is scored at on the validation clips."""
-TIMEOUT_SECONDS = 10800
+THRESHOLDS = tuple(round(0.05 + 0.05 * i, 2) for i in range(14))
+"""The detection thresholds each epoch is scored at on the validation clips, 0.05 to 0.70. Both
+WASB-SBDT rounds picked 0.30 when it was the lowest one tried."""
+TIMEOUT_SECONDS = 21600
 MAX_ROUND_USD = 5.0
 HOST_MEMORY_MIB = 65536
 SCOREBOARD_MARGIN_PX = 4
 """Keeps the blanked pixels off a labelled ball: a ball's radius plus the box's rounding."""
-WINDOW_BYTES = FRAMES_PER_WINDOW * 3 * INPUT_HEIGHT * INPUT_WIDTH * 4
 
 
 @dataclass(frozen=True)
@@ -87,12 +88,26 @@ class RoundOptions:
     score_decoys: bool = False
     scoreboards: Scoreboards | None = None
     """Where to blank every frame, in training and in scoring. None leaves the frames as filmed."""
+    architecture: str = WASB
+    """Which `ball_architectures.ARCHITECTURES` entry to fine-tune from its own checkpoint."""
 
     def __post_init__(self) -> None:
+        if self.architecture not in ARCHITECTURES:
+            raise ValueError(
+                f"Unknown architecture {self.architecture!r}: choose from "
+                f"{', '.join(ARCHITECTURES)}"
+            )
         if self.scoreboards is not None and (self.decoys or self.score_decoys):
             raise ValueError(
                 "--blank-scoreboards can't be combined with decoys yet: a decoy could be pasted "
                 "onto a blanked scoreboard"
+            )
+        if self.architecture != WASB and (self.decoys or self.score_decoys):
+            raise ValueError("Decoys are pasted into WASB-SBDT windows only")
+        if self.architecture == TRACKNETV3 and self.scoreboards is not None:
+            raise ValueError(
+                "--blank-scoreboards paints ImageNet's mean colour, which TrackNetV3's input "
+                "doesn't use"
             )
 
 
@@ -230,6 +245,10 @@ def plan_round(
     return plan
 
 
+def _held_out_frames(clips: Sequence[TrainingClip]) -> list[int]:
+    return [c.labelled.clip.frame_count for c in clips if c.split is Split.TEST]
+
+
 def every_second_frame(item: TrainingClip) -> TrainingClip:
     """`item` as 30 fps footage shows it: its frames 0, 2, 4 and so on, numbered on from its
     first frame as if they were consecutive."""
@@ -259,14 +278,21 @@ def _with_segment_view(
 
 
 def check_budget(
-    train: int, val: int, test: int, limit: float, timeout: int = TIMEOUT_SECONDS
+    train: int,
+    val: int,
+    test: int,
+    limit: float,
+    timeout: int = TIMEOUT_SECONDS,
+    *,
+    cost_factor: float = 1.0,
+    reference: int = 0,
 ) -> float:
     """The round's estimated GPU cost. `train` and `val` count frames; `test` counts the frames
-    each of the two checkpoints scores once."""
+    each of the two checkpoints scores once, and `reference` those `wasb-sbdt/pickleball-v1`
+    scores. `cost_factor` is the architecture's GPU time per frame relative to WASB-SBDT."""
     forward_equivalents = 3 * MAX_EPOCHS * train + (MAX_EPOCHS + 1) * val + 2 * test
-    seconds = (
-        DEFAULT_COLD_START_SECONDS
-        + FIXED_GPU_SECONDS_PER_FRAME[TaskKind.BALL] * forward_equivalents
+    seconds = DEFAULT_COLD_START_SECONDS + FIXED_GPU_SECONDS_PER_FRAME[TaskKind.BALL] * (
+        cost_factor * forward_equivalents + reference
     )
     estimate = seconds * GPU_PRICE_PER_SECOND_USD[DEFAULT_GPU]
     if estimate > min(MAX_ROUND_USD, limit) or seconds > timeout:
@@ -276,8 +302,8 @@ def check_budget(
     return estimate
 
 
-def _windows(frames: int) -> int:
-    return (frames + FRAMES_PER_WINDOW - 1) // FRAMES_PER_WINDOW
+def _windows(frames: int, arch: Architecture = ARCHITECTURES[WASB]) -> int:
+    return (frames + arch.frames - 1) // arch.frames
 
 
 def prepare_round(
@@ -289,6 +315,7 @@ def prepare_round(
     options: RoundOptions = DEFAULT_OPTIONS,
 ) -> list[TrainingClip]:
     plan = plan_round(db_paths, tournament, options)
+    arch = ARCHITECTURES[options.architecture]
     clips = [c for group in plan.values() for c in group]
     if options.scoreboards is not None:
         check_scoreboards(clips, options.scoreboards)
@@ -303,14 +330,19 @@ def prepare_round(
         for c in group:
             views[c.labelled.clip.camera_view.value] += c.labelled.clip.frame_count
         frames[split] = views.total()
-        windows[split] = sum(_windows(c.labelled.clip.frame_count) for c in group)
+        windows[split] = sum(_windows(c.labelled.clip.frame_count, arch) for c in group)
         print(f"{split.value}: {len(group)} clips, {frames[split]} frames {dict(views)}")
     halved = [(c.labelled.clip.frame_count + 1) // 2 for c in clips if c.split is Split.TEST]
     print(f"test at 30 fps: {sum(halved)} frames")
     held_out = windows[Split.TEST] * (2 if options.score_decoys else 1)
     fitting = windows[Split.TRAIN] + windows[Split.VAL] + (held_out if options.score_decoys else 0)
-    resident_windows = max(fitting, held_out + sum(map(_windows, halved)))
-    if resident_windows * WINDOW_BYTES > HOST_MEMORY_MIB * 2**20 * 0.75:
+    scoring = (held_out + sum(_windows(f, arch) for f in halved)) * arch.window_bytes()
+    if arch.name != WASB:
+        wasb = ARCHITECTURES[WASB]
+        test_windows = sum(_windows(f, wasb) for f in [*_held_out_frames(clips), *halved])
+        scoring += test_windows * wasb.window_bytes()
+    resident = max(fitting * arch.window_bytes(), scoring)
+    if resident > HOST_MEMORY_MIB * 2**20 * 0.75:
         raise ValueError("Round windows exceed the Modal worker's memory budget")
     test_frames = frames[Split.TEST] * (2 if options.score_decoys else 1) + sum(halved)
     estimate = check_budget(
@@ -318,8 +350,13 @@ def prepare_round(
         frames[Split.VAL],
         test_frames,
         load_cloud_guardrails().max_batch_cost_usd,
+        cost_factor=arch.cost_factor,
+        reference=frames[Split.TEST] + sum(halved),
     )
-    print(f"Estimated {DEFAULT_GPU} GPU cost: ${estimate:.2f}", flush=True)
+    print(
+        f"Estimated {DEFAULT_GPU} GPU cost for {arch.name} from {arch.base_model}: ${estimate:.2f}",
+        flush=True,
+    )
     if not dry_run:
         upload_clips(plan, cache)
     return clips

@@ -120,7 +120,7 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
     centre = validation_decoys(_clip(3))["clip"][0]
     loaded: set[int] = set()
 
-    def load(_, items, __, step=1):
+    def load(_, items, __, step=1, arch=None):
         result = data if items == [clip] and step == 1 else []
         result = result or [w for c in items for w in _clip(3, name=c.id, step=step)]
         loaded.update(id(w.images) for w in result)

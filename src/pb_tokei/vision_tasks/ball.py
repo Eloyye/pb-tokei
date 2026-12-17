@@ -462,23 +462,32 @@ def preprocess_window(frames_bgr: Sequence[np.ndarray]) -> np.ndarray:
     does: a 16:9 frame fills it exactly.
     """
     height, width = frames_bgr[0].shape[:2]
+    return normalise_window([warp_frame(frame, width, height) for frame in frames_bgr])
+
+
+def warp_frame(frame_bgr: np.ndarray, width: int, height: int) -> np.ndarray:
+    """One BGR frame as (288, 512, 3) RGB, scaled about its centre by `width` x `height` as
+    WASB-SBDT does, with black outside the frame."""
     k = _scale(width, height)
     affine = np.array(
         [[k, 0.0, INPUT_WIDTH / 2 - k * width / 2], [0.0, k, INPUT_HEIGHT / 2 - k * height / 2]]
     )
-    channels = []
-    for frame in frames_bgr:
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        warped = cv2.warpAffine(
-            rgb,
-            affine,
-            (INPUT_WIDTH, INPUT_HEIGHT),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(0, 0, 0),
-        )
-        normalised = (warped.astype(np.float32) / 255.0 - _MEAN) / _STD
-        channels.append(normalised.transpose(2, 0, 1))
+    return cv2.warpAffine(
+        cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB),
+        affine,
+        (INPUT_WIDTH, INPUT_HEIGHT),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0),
+    )
+
+
+def normalise_window(frames_rgb: Sequence[np.ndarray]) -> np.ndarray:
+    """Warped RGB frames, oldest first, as WASB-SBDT's channel-stacked ImageNet-normalised input."""
+    channels = [
+        ((frame.astype(np.float32) / 255.0 - _MEAN) / _STD).transpose(2, 0, 1)
+        for frame in frames_rgb
+    ]
     return np.ascontiguousarray(np.concatenate(channels, axis=0), dtype=np.float32)
 
 
