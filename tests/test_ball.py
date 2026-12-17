@@ -698,7 +698,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
     assert active_ball_model() == default
     assert main(["ball-model", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "  tracknetv3/pickleball-v1  threshold 0.35",
+        "  tracknetv3/pickleball-v1  threshold 0.25",
         f"* {default}  threshold 0.30 (chosen, default)",
         f"  {tennis}  threshold 0.50",
     ]
@@ -709,7 +709,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
     capsys.readouterr()
     assert main(["ball-model", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "  tracknetv3/pickleball-v1  threshold 0.35",
+        "  tracknetv3/pickleball-v1  threshold 0.25",
         f"  {default}  threshold 0.30 (default)",
         f"* {tennis}  threshold 0.50 (chosen)",
     ]
@@ -1887,8 +1887,8 @@ def test_the_tracknet_model_gets_its_own_backend_and_threshold() -> None:
     def net(batch: torch.Tensor) -> torch.Tensor:
         seen.append(batch)
         logits = torch.full((len(batch), 8, 288, 512), -10.0)
-        logits[:, :4, 100, 200] = math.log(0.4 / 0.6)
-        logits[:, 4:, 100, 200] = math.log(0.3 / 0.7)
+        logits[:, :4, 100, 200] = math.log(0.3 / 0.7)
+        logits[:, 4:, 100, 200] = math.log(0.2 / 0.8)
         return logits
 
     backend._net = net

@@ -141,7 +141,7 @@ class BallWeights:
 
 _PICKLEBALL_V1_SHA256 = "ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759"
 _TRACKNETV3_PICKLEBALL_V1_SHA256 = (
-    "94eea4a00e43dc4b24e460b4a8cbb8c243e442193fad29f3a189f89dbe17c8db"
+    "09726938eac794f39eff5842f02033ad4809dbf9ff52ca344fffaa5b95c6a88a"
 )
 
 BALL_WEIGHTS: Mapping[str, BallWeights] = {
@@ -164,7 +164,7 @@ BALL_WEIGHTS: Mapping[str, BallWeights] = {
         source=PrivateR2(round_weights_key(_TRACKNETV3_PICKLEBALL_V1_SHA256)),
         filename="tracknetv3_pickleball_v1.pth",
         sha256=_TRACKNETV3_PICKLEBALL_V1_SHA256,
-        threshold=0.35,
+        threshold=0.25,
         architecture=TRACKNETV3_ARCHITECTURE,
     ),
 }
