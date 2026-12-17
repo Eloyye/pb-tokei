@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pb_tokei.cloud.clips import upload_play_segment
 from pb_tokei.cloud.cost import DEFAULT_GPU, GPU_PRICE_PER_SECOND_USD
+from pb_tokei.cloud.smoke import run_cloud_job
 from pb_tokei.convert import video_sha256
 from pb_tokei.vision_tasks.ball import (
     BALL_WEIGHTS,
@@ -121,22 +122,21 @@ def run_ball_check(
         )
         store.delete(result_key(request))
         on_status(f"Running {model} on the cloud worker…")
-        started = clock()
-        job = platform.submit(request, clip.key)
-        while not (status := platform.poll(job)).state.finished:
-            sleep(poll_seconds)
-        seconds = clock() - started
+        job = run_cloud_job(
+            platform, request, clip.key, poll_seconds=poll_seconds, sleep=sleep, clock=clock
+        )
+        status = job.status
         if status.state is not JobState.SUCCEEDED:
             raise BallCheckError(
                 f"The {model} job {status.state.value}: {status.error or 'no details'}"
             )
-        result: SegmentBall = decode_payload(request, platform.fetch(job))
+        result: SegmentBall = decode_payload(request, platform.fetch(job.job_id))
         if len(result.points) != frames:
             raise BallCheckError(f"{model} returned {len(result.points)} frames, not {frames}")
         runs.append(
             ModelRun(
                 model=model,
-                seconds=seconds,
+                seconds=job.seconds,
                 gpu_seconds=status.metrics.gpu_seconds if status.metrics else None,
                 device=status.metrics.device if status.metrics else None,
                 points=result.points,
