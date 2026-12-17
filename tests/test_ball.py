@@ -121,6 +121,18 @@ def _request(start: int, end: int, *, frame_offset: int = 0) -> VisionTaskReques
     )
 
 
+def test_every_private_ball_model_is_the_round_its_pin_names() -> None:
+    private = {
+        model: weights
+        for model, weights in ball.BALL_WEIGHTS.items()
+        if isinstance(weights.source, ball.PrivateR2)
+    }
+    assert ball.DEFAULT_BALL_MODEL_ID in private
+    for weights in private.values():
+        assert isinstance(weights.source, ball.PrivateR2)
+        assert weights.source.key == ball.round_weights_key(weights.sha256)
+
+
 def test_ball_is_a_registered_task_kind_with_its_own_worker_version() -> None:
     assert TaskKind.BALL in TASK_KINDS
     version = worker_version().kinds[TaskKind.BALL]
@@ -723,6 +735,52 @@ def test_detection_uses_each_ball_models_own_threshold(two_ball_models) -> None:
     assert all(p and p.confidence == pytest.approx(0.4) for p in found[PICKLEBALL])
     with pytest.raises(UnknownBallModelError):
         WasbBallBackend(device="cpu", model="nope")
+
+
+def test_track_builds_the_ball_backend_for_the_chosen_or_overridden_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, two_ball_models: BallWeights
+) -> None:
+    db, match_id, _conv = _ball_match(tmp_path)
+    built: list[str] = []
+
+    def backend(*, device: str, model: str) -> _FrameNumberBall:
+        built.append(model)
+        return _FrameNumberBall()
+
+    monkeypatch.setattr(ball, "WasbBallBackend", backend)
+    track = ["track", str(match_id), "--db", str(db), "--ball"]
+    assert main(track) == 0
+    assert main(["ball-model", "use", PICKLEBALL]) == 0
+    assert main(track) == 0
+    assert main([*track, "--ball-model", ball.TENNIS_MODEL_ID]) == 0
+    assert built == [ball.DEFAULT_BALL_MODEL_ID, PICKLEBALL, ball.TENNIS_MODEL_ID]
+    with pytest.raises(SystemExit) as exit_info:
+        main(["track", str(match_id), "--db", str(db), "--ball-model", PICKLEBALL])
+    assert exit_info.value.code == 2
+
+
+def test_annotate_tracks_with_the_default_when_the_saved_ball_model_is_unknown(
+    tmp_path: Path, isolate_state_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    isolate_state_dir.mkdir(parents=True, exist_ok=True)
+    (isolate_state_dir / ball.BALL_MODEL_FILE).write_text('{"model": "wasb-sbdt/gone"}\n')
+    db, match_id, _conv = _ball_match(tmp_path)
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _NoVisionBackend(),
+        ball_backend_factory=lambda _pref: _FrameNumberBall(),
+    )
+    url = f"/api/matches/{match_id}/player-tracking/track"
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        status = client.post(url, json={"task_kind": "ball", "wait": True})
+    assert status.status_code == 200
+    assert {s["status"] for s in status.json()["ball_spans"]} == {"done"}
+    assert f"Using {ball.DEFAULT_BALL_MODEL_ID}." in capsys.readouterr().err
+    cache = BallTrackingCache(default_ball_cache_dir(db), model=ball.DEFAULT_BALL_MODEL_ID)
+    assert cache.has(video_sha256(_conv), MAIN_SEGMENT)
 
 
 def _moving_segment(

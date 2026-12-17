@@ -42,6 +42,7 @@ from pb_tokei.cloud.modal_worker import GPU, WORKER_SECRET, image
 from pb_tokei.cloud.r2 import R2ObjectStore
 from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.state import atomic_write_text
+from pb_tokei.vision_tasks.ball import round_weights_key
 
 app = modal.App("pb-tokei-ball-training")
 
@@ -65,12 +66,12 @@ def train(clips: list[TrainingClip], tournament: str, options: RoundOptions) -> 
 
     weights, results = run_round(clips, MAX_EPOCHS, options)
     digest = hashlib.sha256(weights).hexdigest()
-    prefix = f"ball-training/{digest}"
+    key = round_weights_key(digest)
     store = R2ObjectStore.from_config(R2Config.from_env())
-    store.put(f"{prefix}/weights.pth", weights)
+    store.put(key, weights)
     report = {
         "sha256": digest,
-        "weights": f"{prefix}/weights.pth",
+        "weights": key,
         "test_tournament": tournament,
         "radius_px": RADIUS_PX,
         "layer2_version": LAYER2_METHOD_VERSION,
@@ -78,7 +79,7 @@ def train(clips: list[TrainingClip], tournament: str, options: RoundOptions) -> 
         "options": asdict(options),
         **results,
     }
-    store.put(f"{prefix}/report.json", json.dumps(report, allow_nan=False).encode())
+    store.put(f"ball-training/{digest}/report.json", json.dumps(report, allow_nan=False).encode())
     return report
 
 
@@ -182,7 +183,7 @@ def load_replay(
     if dry_run:
         return clips, None
     try:
-        if not R2ObjectStore.from_settings().exists(f"ball-training/{sha256}/weights.pth"):
+        if not R2ObjectStore.from_settings().exists(round_weights_key(sha256)):
             raise ValueError(f"No round checkpoint {sha256} in R2")
         upload_clips(plan, cache)
         with modal.enable_output(), app.run():

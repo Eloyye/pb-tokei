@@ -3,8 +3,8 @@ ADR 0022).
 
 Runs WASB-SBDT's HRNet on non-overlapping windows of 3 consecutive frames and keeps each frame's
 heatmap peak above the model's threshold. `BALL_WEIGHTS` pins each ball model by ID, and
-`active_ball_model` says which one runs. The pretrained tennis weights are the default until a
-pickleball model is chosen. The payload is a single compressed `.npz` file holding one point
+`active_ball_model` says which one runs: `DEFAULT_BALL_MODEL_ID` unless another is chosen with
+`pb-tokei ball-model use`. The payload is a single compressed `.npz` file holding one point
 or no detection per frame, with a `meta` that records the payload version, the request fields
 that key it, and the device that produced it. Calibration-free: the points are in normalised
 image coordinates of the original frame.
@@ -103,6 +103,11 @@ class PrivateR2:
 type WeightsSource = PublicUrl | PrivateR2
 
 
+def round_weights_key(sha256: str) -> str:
+    """Where a Training Round's checkpoint lives in private R2: its sha256 names it."""
+    return f"ball-training/{sha256}/weights.pth"
+
+
 @dataclass(frozen=True)
 class BallWeights:
     """A ball model's pinned checkpoint: where it comes from, its sha256, and the threshold a
@@ -118,6 +123,8 @@ class BallWeights:
             raise ValueError(f"A detection threshold lies between 0 and 1, not {self.threshold}")
 
 
+_PICKLEBALL_V1_SHA256 = "ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759"
+
 BALL_WEIGHTS: Mapping[str, BallWeights] = {
     TENNIS_MODEL_ID: BallWeights(
         source=PublicUrl(
@@ -129,11 +136,9 @@ BALL_WEIGHTS: Mapping[str, BallWeights] = {
         threshold=WASB_THRESHOLD,
     ),
     PICKLEBALL_V1_MODEL_ID: BallWeights(
-        source=PrivateR2(
-            "ball-training/ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759/weights.pth"
-        ),
+        source=PrivateR2(round_weights_key(_PICKLEBALL_V1_SHA256)),
         filename="wasb_pickleball_v1.pth",
-        sha256="ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759",
+        sha256=_PICKLEBALL_V1_SHA256,
         threshold=0.30,
     ),
 }

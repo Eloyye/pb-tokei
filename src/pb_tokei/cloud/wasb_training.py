@@ -265,7 +265,7 @@ def repeated_frames(data: list[Window]) -> dict[str, list[bool]]:
 
 
 def _round_weights(store: R2ObjectStore, sha256: str) -> bytes:
-    weights = store.get(f"ball-training/{sha256}/weights.pth")
+    weights = store.get(ball.round_weights_key(sha256))
     if (digest := hashlib.sha256(weights).hexdigest()) != sha256:
         raise ValueError(f"Checkpoint {sha256} in R2 has sha256 {digest}")
     return weights

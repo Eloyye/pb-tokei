@@ -1,8 +1,9 @@
 """The HRNet that WASB-SBDT uses to find the ball, in its tennis configuration (ADR 0022).
 
 Vendored from nttcom/WASB-SBDT `src/models/hrnet.py`, itself adapted from Microsoft's HRNet
-`cls_hrnet.py`, and reduced to the one configuration the stand-in weights need: 3 stacked RGB
-frames in, one heatmap logit per frame out, both at 288x512. Module and parameter names match
+`cls_hrnet.py`, and reduced to the one configuration that the tennis checkpoint and the models
+fine-tuned from it need: 3 stacked RGB frames in, one heatmap logit per frame out, both at
+288x512. Module and parameter names match
 upstream so its checkpoints load strictly. Where upstream leaves a `None` in a layer list (a
 branch passed through as is), this keeps the parameter-free `nn.Identity`.
 
