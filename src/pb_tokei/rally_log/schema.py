@@ -533,7 +533,7 @@ def migrate(db: duckdb.DuckDBPyConnection) -> None:
     _migrate_player_anchors_ignore(db)
     _migrate_match_video_sha256(db)
     _migrate_match_franchise_position(db)
-    _migrate_shot_faults(db)
+    _migrate_shots(db)
     _migrate_players(db)
     _migrate_game_bounds(db)
     _migrate_tournament_rulebooks(db)
@@ -722,6 +722,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     {_fact("shot_number", "INTEGER")},
     {_fact("hitter_id", _PLAYER)},
     {_fact("contact_frame", "INTEGER")},
+    {_fact("bounce_frame", "INTEGER", default_unknown=True)},
     {_fact("contact_zone", "VARCHAR", values=_one_of("contact_zone", Zone))},
     {_fact("shot_class", "VARCHAR", values=_one_of("shot_class", ShotClass))},
     {_fact("contact_kind", "VARCHAR", values=_one_of("contact_kind", ContactKind))},
@@ -890,12 +891,13 @@ def _migrate_match_franchise_position(db: duckdb.DuckDBPyConnection) -> None:
         _rebuild_table(db, "matches", matches_table)
 
 
-def _migrate_shot_faults(db: duckdb.DuckDBPyConnection) -> None:
-    """Add Net Cord as Unknown and replace the Error Kind constraint in the same rebuild."""
-    has_net_cord = db.execute(
-        "SELECT 1 FROM duckdb_columns() WHERE table_name = 'shots' AND column_name = 'net_cord'"
-    ).fetchone()
-    if has_net_cord is None:
+def _migrate_shots(db: duckdb.DuckDBPyConnection) -> None:
+    """Default missing Facts to Unknown and update the Error Kind constraint in one rebuild."""
+    columns = db.execute(
+        "SELECT column_name FROM duckdb_columns() WHERE table_name = 'shots' "
+        "AND column_name IN ('net_cord', 'bounce_frame')"
+    ).fetchall()
+    if len(columns) < 2:
         _rebuild_table(db, "shots", shots_table)
 
 

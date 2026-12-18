@@ -103,6 +103,9 @@ class ShotIO(BaseModel):
     shot_number: FactIO[int]
     hitter_id: FactIO[UUID]
     contact_frame: FactIO[int]
+    bounce_frame: FactIO[int] = Field(
+        default_factory=lambda: FactIO[int](value=None, certainty=Certainty.UNKNOWN)
+    )
     contact_zone: FactIO[Zone]
     shot_class: FactIO[ShotClass]
     contact_kind: FactIO[ContactKind]
@@ -249,8 +252,11 @@ def frames_in(games: Iterable[GameIO]) -> Iterable[tuple[str, int]]:
                 if let.end_frame is not None:
                     yield f"{where} Let {number} end", let.end_frame
             for entry in rally.entries:
-                if isinstance(entry, ShotIO) and entry.contact_frame.value is not None:
-                    yield f"{where} Shot contact", entry.contact_frame.value
+                if isinstance(entry, ShotIO):
+                    if entry.contact_frame.value is not None:
+                        yield f"{where} Shot contact", entry.contact_frame.value
+                    if entry.bounce_frame.value is not None:
+                        yield f"{where} Shot bounce", entry.bounce_frame.value
 
 
 # --- Conversion ---------------------------------------------------------------------------
@@ -277,6 +283,7 @@ def _shot(s: ShotIO) -> Shot:
         shot_number=s.shot_number.to_domain(_same),
         hitter_id=s.hitter_id.to_domain(PlayerId),
         contact_frame=s.contact_frame.to_domain(_same),
+        bounce_frame=s.bounce_frame.to_domain(_same),
         contact_zone=s.contact_zone.to_domain(_same),
         shot_class=s.shot_class.to_domain(_same),
         contact_kind=s.contact_kind.to_domain(_same),
@@ -300,6 +307,7 @@ def _shot_io(s: Shot) -> ShotIO:
         shot_number=FactIO[int].from_domain(s.shot_number),
         hitter_id=FactIO[UUID].from_domain(s.hitter_id),
         contact_frame=FactIO[int].from_domain(s.contact_frame),
+        bounce_frame=FactIO[int].from_domain(s.bounce_frame),
         contact_zone=FactIO[Zone].from_domain(s.contact_zone),
         shot_class=FactIO[ShotClass].from_domain(s.shot_class),
         contact_kind=FactIO[ContactKind].from_domain(s.contact_kind),

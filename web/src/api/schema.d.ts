@@ -3504,6 +3504,7 @@ export interface components {
     /** ShotIO */
     ShotIO: {
       atp: components["schemas"]["FactIO_bool_"];
+      bounce_frame?: components["schemas"]["FactIO_int_"];
       contact_frame: components["schemas"]["FactIO_int_"];
       contact_kind: components["schemas"]["FactIO_ContactKind_"];
       contact_zone: components["schemas"]["FactIO_Zone_"];

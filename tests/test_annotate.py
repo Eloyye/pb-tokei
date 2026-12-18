@@ -2860,6 +2860,7 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "shot_number": fact(1),
         "hitter_id": fact(p1),
         "contact_frame": fact(105),
+        "bounce_frame": unknown(),
         "contact_zone": fact("backcourt"),
         "shot_class": fact("hard"),
         "contact_kind": unknown(),
@@ -2922,6 +2923,34 @@ def a_game(db: Path, match_id: MatchId) -> dict[str, Any]:
         "rallies": [framed, unseen],
         "adjustments": [],
     }
+
+
+def test_bounce_frame_round_trip_and_video_bounds(
+    client: TestClient, db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    match_id = add_match(db)
+    set_video(db, match_id, footage(tmp_path, converted=True))
+    monkeypatch.setattr("pb_tokei.annotate.app.video_frame_count", lambda _path: 161)
+    url = f"/api/matches/{match_id}/games"
+    game = a_game(db, match_id)
+    shot = game["rallies"][0]["entries"][0]
+    shot["error"] = None
+    del shot["bounce_frame"]
+    response = client.put(url, json=[game])
+    assert response.status_code == 200
+    assert response.json()[0]["rallies"][0]["entries"][0]["bounce_frame"] == unknown()
+
+    shot["bounce_frame"] = fact(160, "inferred")
+    assert client.put(url, json=[game]).status_code == 200
+    assert client.get(url).json() == [game]
+
+    shot["bounce_frame"] = fact(161)
+    response = client.put(url, json=[game])
+    assert response.status_code == 422
+    assert "Shot bounce frame 161 is outside the video" in response.json()["detail"]
+    assert client.get(url).json()[0]["rallies"][0]["entries"][0]["bounce_frame"] == fact(
+        160, "inferred"
+    )
 
 
 @pytest.mark.parametrize("kind", ["net_touch", "net_plane", "service_fault", "two_bounce"])
@@ -3622,6 +3651,7 @@ def test_game_frames_up_to_the_last_one_are_accepted(
         lambda rally: rally.update(start_frame=2**31, end_frame=2**31),
         lambda rally: rally.update(number=2**31),
         lambda rally: rally["entries"][0].update(contact_frame=fact(2**31)),
+        lambda rally: rally["entries"][0].update(bounce_frame=fact(2**31)),
         lambda rally: rally.update(
             score=fact({"serving": 2**31, "receiving": 0, "server_number": 1})
         ),
