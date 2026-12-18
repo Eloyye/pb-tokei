@@ -439,6 +439,7 @@ class Shot:
     shot_number: Fact[int] = _unknown()
     hitter_id: Fact[PlayerId] = _unknown()
     contact_frame: Fact[int] = _unknown()
+    bounce_frame: Fact[int] = _unknown()
     contact_zone: Fact[Zone] = _unknown()
     shot_class: Fact[ShotClass] = _unknown()
     contact_kind: Fact[ContactKind] = _unknown()
@@ -629,11 +630,22 @@ def check_games(games: Iterable[Game], roster: MatchRoster) -> None:
             player(rally.returner_id, f"{where} Returner")
             if rally.challenge is not None:
                 player(rally.challenge.challenger_id, f"{where} challenger")
+            last_bounce = None
             for shot in rally.shots:
                 frame = shot.contact_frame.value
                 if frame is not None and frame < 0:
                     raise ValueError(f"{where} has a Shot before frame 0: {frame}")
                 storable(frame, f"{where} Shot contact frame")
+                if frame is not None and last_bounce is not None and frame <= last_bounce:
+                    raise ValueError(f"{where} bounce {last_bounce} must precede contact {frame}")
+                bounce = shot.bounce_frame.value
+                if bounce is not None:
+                    storable(bounce, f"{where} Shot bounce frame")
+                    if bounce < 0:
+                        raise ValueError(f"{where} has a bounce before frame 0: {bounce}")
+                    if frame is not None and bounce <= frame:
+                        raise ValueError(f"{where} bounce {bounce} must follow contact {frame}")
+                    last_bounce = bounce
                 storable(shot.shot_number.value, f"{where} Shot Number")
                 player(shot.hitter_id, f"{where} hitter")
                 if shot.error is not None:

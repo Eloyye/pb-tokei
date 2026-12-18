@@ -5451,7 +5451,8 @@ button.panel-tab {
   color: var(--warn);
 }
 
-.insp-title .button {
+.insp-title .button,
+.insp-row .keys .button {
   padding: 0.0625rem 0.375rem;
   font: 0.6875rem var(--ui);
 }

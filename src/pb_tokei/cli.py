@@ -50,6 +50,7 @@ from pb_tokei.footage import (
 )
 from pb_tokei.rally_log import (
     DEFAULT_DB_PATH,
+    CameraView,
     Gender,
     MatchId,
     MatchNotFound,
@@ -394,11 +395,12 @@ def build_parser() -> argparse.ArgumentParser:
     eval_cmd.add_argument(
         "--tolerance",
         type=int,
-        default=CONTACT_EVAL_TOLERANCE_FRAMES,
-        help=(
-            "Contact frame matching tolerance in ±N frames "
-            f"(default: {CONTACT_EVAL_TOLERANCE_FRAMES})."
-        ),
+        help="Score contacts and bounces within ±N frames (default: report both ±2 and ±5).",
+    )
+    eval_cmd.add_argument(
+        "--ball-model",
+        metavar="ID",
+        help="Use this registered model's cached ball tracks without changing the chosen model.",
     )
     eval_cmd.set_defaults(handler=_ball_events_eval)
 
@@ -1212,7 +1214,7 @@ class _EvalMatchInputs:
 
 
 def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentParser) -> int:
-    if args.tolerance < 0:
+    if args.tolerance is not None and args.tolerance < 0:
         parser.error(f"--tolerance must be a non-negative integer, got {args.tolerance}")
 
     requested_ids: list[MatchId] = []
@@ -1351,25 +1353,34 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
 
     motion_cache = CameraMotionCache(default_cache_dir(db_path))
     player_cache = PlayerTrackingCache(default_player_cache_dir(db_path))
-    model = _ball_model()
+    model = _ball_model(args.ball_model)
     if model is None:
         return 1
     ball_cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
 
-    evaluations: list[BallEventsEvaluation] = []
+    tolerances = (2, CONTACT_EVAL_TOLERANCE_FRAMES) if args.tolerance is None else (args.tolerance,)
+    evaluations: dict[int, list[BallEventsEvaluation]] = {t: [] for t in tolerances}
     try:
         for item in eligible:
-            tracked_main_segments = ball_cache.tracked_main_segments(item.sha256, item.segments)
-            if not tracked_main_segments or item.sha256 is None:
-                evaluations.append(
-                    evaluate_match_ball_events(
-                        item.games,
-                        (),
-                        (),
-                        tolerance_frames=args.tolerance,
-                    )
-                )
+            spans = [
+                (rally.start_frame, rally.end_frame)
+                for game in item.games
+                for rally in game.rallies
+                if rally.shots and rally.start_frame is not None and rally.end_frame is not None
+            ]
+            segments = [
+                seg
+                for seg in item.segments
+                if seg.camera_view is CameraView.MAIN
+                and any(start <= seg.end_frame and end >= seg.start_frame for start, end in spans)
+            ]
+            if not segments:
                 continue
+            if item.sha256 is None or any(not ball_cache.has(item.sha256, seg) for seg in segments):
+                raise ValueError(
+                    f"Missing ball tracking for {model} on Match {item.summary.id}. "
+                    "Track all Main View segments with annotated Rallies before comparing models."
+                )
 
             inputs, reg_map, motion = player_cache.resolve_layer2_inputs(
                 item.video_path,
@@ -1396,9 +1407,22 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 )
                 player_layer2_key = inputs.key
 
-            tracked_segments: list[PlaySegment] = []
+            tracked_frames: set[int] = set()
             match_events: list[BallEvent] = []
-            for seg in tracked_main_segments:
+            for seg in segments:
+                solved = ball_cache.load_or_solve_segment(
+                    item.sha256, seg, item.calibrations, motion, reg_map
+                )
+                if solved is None:
+                    raise ValueError(
+                        f"Cannot read {model} tracking for Match {item.summary.id} "
+                        f"at frame {seg.start_frame}"
+                    )
+                tracked_frames.update(
+                    frame
+                    for frame, point in enumerate(solved.points, solved.start_frame)
+                    if point is not None
+                )
                 solved_events = ball_cache.load_or_detect_events(
                     item.sha256,
                     seg,
@@ -1407,26 +1431,37 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                     reg_map,
                     player_tracking=player_tracking,
                     player_layer2_key=player_layer2_key,
+                    solved_ball=solved,
                 )
                 if solved_events is None:
-                    continue
-                tracked_segments.append(seg)
+                    raise ValueError(
+                        f"Cannot load events for Match {item.summary.id} at frame {seg.start_frame}"
+                    )
                 match_events.extend(solved_events.events)
 
-            evaluations.append(
-                evaluate_match_ball_events(
-                    item.games,
-                    tracked_segments,
-                    match_events,
-                    tolerance_frames=args.tolerance,
+            for tolerance, results in evaluations.items():
+                results.append(
+                    evaluate_match_ball_events(
+                        item.games,
+                        segments,
+                        match_events,
+                        tracked_frames=tracked_frames,
+                        match_id=item.summary.id,
+                        tolerance_frames=tolerance,
+                    )
                 )
-            )
     except (PlayerTrackingError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    merged = merge_evaluations(evaluations, tolerance_frames=args.tolerance)
-    print(format_evaluation(merged, refused_gold_set=refused_count))
+    if not any(result.rallies for results in evaluations.values() for result in results):
+        print("error: No scorable Main View Shots in bounded Rallies", file=sys.stderr)
+        return 1
+
+    print(f"Ball model: {model}")
+    for tolerance, results in evaluations.items():
+        merged = merge_evaluations(results, tolerance_frames=tolerance)
+        print(format_evaluation(merged, refused_gold_set=refused_count))
     return 0
 
 

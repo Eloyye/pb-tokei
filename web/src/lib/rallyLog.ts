@@ -188,6 +188,7 @@ export function newShot(contactFrame: number): Shot {
     shot_number: UNKNOWN,
     hitter_id: UNKNOWN,
     contact_frame: observed(contactFrame),
+    bounce_frame: UNKNOWN,
     contact_zone: UNKNOWN,
     shot_class: UNKNOWN,
     contact_kind: UNKNOWN,
@@ -247,17 +248,15 @@ export function sameFact<T>(a: Fact<T>, b: Fact<T>): boolean {
   return a.certainty === b.certainty && JSON.stringify(a.value) === JSON.stringify(b.value);
 }
 
-/** Entries in frame order: Shots by `contact_frame`, each Observation Gap kept after the Shot it
- * followed (a leading gap stays first). */
+/** Keep gaps and untimed Shots with the preceding timed Shot when a new contact is added. */
 export function sortEntries(entries: readonly RallyEntry[]): RallyEntry[] {
-  const groups: { shot: Shot | null; gaps: ObservationGap[] }[] = [{ shot: null, gaps: [] }];
+  const groups: { frame: number; entries: RallyEntry[] }[] = [{ frame: -1, entries: [] }];
   for (const entry of entries) {
-    if (entry.type === "gap") groups[groups.length - 1]!.gaps.push(entry);
-    else groups.push({ shot: entry, gaps: [] });
+    const frame = isShot(entry) ? (entry.contact_frame.value ?? entry.bounce_frame?.value) : null;
+    if (frame == null) groups[groups.length - 1]!.entries.push(entry);
+    else groups.push({ frame, entries: [entry] });
   }
-  const [lead, ...rest] = groups;
-  rest.sort((a, b) => (a.shot!.contact_frame.value ?? 0) - (b.shot!.contact_frame.value ?? 0));
-  return [...lead!.gaps, ...rest.flatMap((g) => [g.shot!, ...g.gaps])];
+  return groups.toSorted((a, b) => a.frame - b.frame).flatMap((g) => g.entries);
 }
 
 /** Renumbers a Game's Rallies 1..N in their order. */

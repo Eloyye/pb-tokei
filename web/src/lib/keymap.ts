@@ -194,6 +194,7 @@ export type AnnotateAction =
   | { type: "deleteGame"; game: number }
   | { type: "addAdjustment"; game: number; afterRally: number }
   | { type: "addShot" }
+  | { type: "setBounceFrame" }
   | { type: "shotClass"; value: "soft" | "hard" | "lob" | "overhead" }
   | { type: "contactKind"; value: "volley" | "bounce" }
   | { type: "swapPartner" }
@@ -251,6 +252,8 @@ export function annotateKeyAction(event: KeyInput): AnnotateAction | null {
         return { type: "unseenRally" };
       case "KeyH":
         return { type: "switchTeam" };
+      case "KeyB":
+        return { type: "setBounceFrame" };
       case "KeyG":
         return { type: "gap", parity: "even" };
       case "Backspace":

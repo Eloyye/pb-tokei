@@ -38,6 +38,7 @@ import {
   type ShotFlag,
   selectedEntry,
   selectedRally,
+  setBounceFrame,
   setChallenge,
   setChallengeField,
   setContactKind,
@@ -536,15 +537,22 @@ function ShotTab({
         <div className="s">
           {contact === null ? "contact Unknown" : `frame ${contact} · ${formatTimecode(contact)}`}
           {contact !== null && contact !== frame && (
-            <>
-              <span className="insp-offset" title="The playhead isn't on this Shot's contact">
-                {frame > contact ? "+" : "−"}
-                {Math.abs(frame - contact)} f
-              </span>
-              <button type="button" className="button" onClick={onMoveContactHere}>
-                Move contact here
-              </button>
-            </>
+            <span className="insp-offset" title="The playhead isn't on this Shot's contact">
+              {frame > contact ? "+" : "−"}
+              {Math.abs(frame - contact)} f
+            </span>
+          )}
+          {contact !== frame && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                onCursor(at("contact_frame"));
+                onMoveContactHere();
+              }}
+            >
+              {contact === null ? "Set contact here" : "Move contact here"}
+            </button>
           )}
         </div>
       </div>
@@ -582,6 +590,35 @@ function ShotTab({
       {flagRow("erne", "Erne", "E")}
       {flagRow("atp", "ATP", "T")}
       {flagRow("net_cord", "Net Cord")}
+      <Row
+        label="Contact frame"
+        {...row("contact_frame")}
+        onClick={() => onCursor(at("contact_frame"))}
+      >
+        <FactValue fact={shot.contact_frame} format={String} />
+      </Row>
+      <Row
+        label="Bounce frame"
+        {...row("bounce_frame")}
+        onClick={() => onCursor(at("bounce_frame"))}
+        keys={
+          <span className="keys">
+            <button
+              type="button"
+              className="button"
+              aria-keyshortcuts="Shift+B"
+              onClick={() => {
+                onCursor(at("bounce_frame"));
+                onEdit(setBounceFrame);
+              }}
+            >
+              Set bounce here <kbd aria-hidden="true">⇧B</kbd>
+            </button>
+          </span>
+        }
+      >
+        <FactValue fact={shot.bounce_frame ?? UNKNOWN} format={String} />
+      </Row>
       <Row
         label="Landing"
         {...row("landing")}

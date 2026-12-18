@@ -237,6 +237,22 @@ function afterMove(from: number, to: number): (oldIndex: number) => number {
   };
 }
 
+function bounceProblem(entries: readonly RallyEntry[]): string | undefined {
+  let lastBounce: number | null = null;
+  for (const shot of entries) {
+    if (!isShot(shot)) continue;
+    const contact = shot.contact_frame.value;
+    if (contact !== null && lastBounce !== null && contact <= lastBounce)
+      return `Bounce must be before the next contact at frame ${contact}`;
+    const bounce = shot.bounce_frame?.value;
+    if (bounce != null) {
+      if (contact !== null && bounce <= contact)
+        return `Bounce must be after contact at frame ${contact}`;
+      lastBounce = bounce;
+    }
+  }
+}
+
 /** An edit to the selected Rally: its first edit makes it In progress; later Rallies cascade. */
 function editRally(
   ctx: AnnotateContext,
@@ -249,6 +265,10 @@ function editRally(
     return unchanged(ctx, "Select a Rally first (Shift+I starts one)");
   const changed = change(rally);
   if (typeof changed === "string") return unchanged(ctx, changed);
+  if (changed.entries !== rally.entries) {
+    const problem = bounceProblem(changed.entries);
+    if (problem) return unchanged(ctx, problem);
+  }
   const next: Rally = {
     ...changed,
     status: changed.status === "empty" ? "in_progress" : changed.status,
@@ -281,7 +301,7 @@ function editShot(
     entries[entry] = changed;
     return { ...rally, entries };
   });
-  if (!after) return edit;
+  if (!after || edit.games === ctx.games) return edit;
   const saved = selectedShot(edit.games, edit.selection) ?? after;
   return { ...edit, message: message(saved) };
 }
@@ -365,11 +385,17 @@ function placeChronologically(rallies: Rally[], index: number): number {
 }
 
 function firstShotFrame(rally: Rally): number | null {
-  return shotsOf(rally)[0]?.contact_frame.value ?? null;
+  const first = shotsOf(rally).find(
+    (s) => s.contact_frame.value !== null || s.bounce_frame?.value != null,
+  );
+  return first?.contact_frame.value ?? first?.bounce_frame?.value ?? null;
 }
 
 function lastShotFrame(rally: Rally): number | null {
-  return shotsOf(rally).at(-1)?.contact_frame.value ?? null;
+  const last = shotsOf(rally).findLast(
+    (s) => s.contact_frame.value !== null || s.bounce_frame?.value != null,
+  );
+  return last?.bounce_frame?.value ?? last?.contact_frame.value ?? null;
 }
 
 function firstRallyStartAfterLets(lets: readonly Let[]): number | null {
@@ -439,11 +465,15 @@ function rallyEdgeLimits(
   let innerFrame = start ? (rally.end_frame ?? Infinity) : rally.start_frame;
   let innerLabel = start ? "this Rally's end" : "this Rally's start";
   for (const shot of shotsOf(rally)) {
-    const contact = shot.contact_frame.value;
-    if (contact === null || (start ? contact > innerFrame : contact < innerFrame)) continue;
-    innerFrame = contact;
     const number = shot.shot_number.value;
-    innerLabel = number === null ? "a Shot's contact" : `Shot ${number}'s contact`;
+    for (const [name, frame] of [
+      ["contact", shot.contact_frame.value],
+      ["bounce", shot.bounce_frame?.value],
+    ] as const) {
+      if (frame == null || (start ? frame > innerFrame : frame < innerFrame)) continue;
+      innerFrame = frame;
+      innerLabel = `${number === null ? "a Shot" : `Shot ${number}`}'s ${name}`;
+    }
   }
 
   const [low, high] = start ? [outerFrame, innerFrame] : [innerFrame, outerFrame];
@@ -1478,6 +1508,7 @@ export function addShot(
     (r) => ({ ...r, entries }),
     () => ({ ...selection, entry: index }),
   );
+  if (edit.games === ctx.games) return edit;
   const label = number === null ? "Shot ?" : `Shot ${number}`;
   edit.message = `${label} at frame ${frame}: hitter ${playerName(roster, hitter)} (inferred)${
     snapshot ? "" : "; positions Unknown until Players are tracked"
@@ -1822,14 +1853,30 @@ export function moveContact(ctx: AnnotateContext, entryIndex: number, frame: num
   }
   const moved: Shot = { ...shot, contact_frame: observed(frame) };
   const entries = rally.entries.map((e) => (e === shot ? moved : e));
-  const sorted = shot.contact_frame.value === null ? entries : sortEntries(entries);
+  const sorted = sortEntries(entries);
   const at = sorted.indexOf(moved);
   const edit = editRally(
     { ...ctx, selection: { ...ctx.selection, entry: entryIndex } },
     (r) => ({ ...r, entries: sorted }),
     () => ({ ...ctx.selection, entry: at }),
   );
+  if (edit.games === ctx.games) return edit;
   return { ...edit, message: `Contact moved to frame ${frame}` };
+}
+
+export function setBounceFrame(ctx: AnnotateContext): AnnotateEdit {
+  const { frame } = ctx;
+  return editShot(
+    ctx,
+    (shot, rally) => {
+      if (rally.start_frame !== null && frame < rally.start_frame)
+        return `This Rally starts at frame ${rally.start_frame}`;
+      if (rally.end_frame !== null && frame > rally.end_frame)
+        return `This Rally ends at frame ${rally.end_frame}`;
+      return { ...shot, bounce_frame: observed(frame) };
+    },
+    () => `Bounce at frame ${frame}`,
+  );
 }
 
 /** Clicking the court: the Shot's landing. */
@@ -1955,6 +2002,8 @@ export type ShotField =
   | "contact_kind"
   | "contact_zone"
   | ShotFlag
+  | "contact_frame"
+  | "bounce_frame"
   | "landing"
   | "error";
 export type RallyField =
@@ -1978,6 +2027,8 @@ export const SHOT_FIELDS: ShotField[] = [
   "erne",
   "atp",
   "net_cord",
+  "contact_frame",
+  "bounce_frame",
   "landing",
   "error",
 ];
@@ -2108,7 +2159,16 @@ export function cycleCertainty(
   const nextStash = new Map(stash);
   if (cycled.stash === undefined) nextStash.delete(key);
   else nextStash.set(key, cycled.stash);
-  const edit = focused.apply(cycled.fact);
+  const restored = focused.fact.value === null ? cycled.fact.value : null;
+  let edit: AnnotateEdit;
+  if (field === "contact_frame" && typeof restored === "number") {
+    edit = moveContact(ctx, ctx.selection.entry!, restored);
+  } else if (field === "bounce_frame" && typeof restored === "number") {
+    edit = setBounceFrame({ ...ctx, frame: restored });
+  } else {
+    edit = focused.apply(cycled.fact);
+  }
+  if (edit.games === ctx.games) return { edit, stash };
   return { edit: { ...edit, message: `Certainty: ${cycled.fact.certainty}` }, stash: nextStash };
 }
 

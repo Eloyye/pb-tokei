@@ -1007,7 +1007,10 @@ def test_opening_an_older_database_allows_one_frame_play_segments(tmp_path: Path
 # --- Settled migration, Player anchors, and Team ends -------------------------------------
 
 
-def test_migrating_shots_preserves_existing_facts_and_accepts_new_faults(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing", ["net_cord", "bounce_frame"])
+def test_migrating_shots_preserves_existing_facts_and_accepts_new_faults(
+    tmp_path: Path, missing: str
+) -> None:
     path = tmp_path / "legacy_shots.duckdb"
     match = small_match()
     with RallyLog.open(path) as log:
@@ -1015,18 +1018,26 @@ def test_migrating_shots_preserves_existing_facts_and_accepts_new_faults(tmp_pat
         log.save_match(match)
     with duckdb.connect(str(path)) as conn:
         conn.execute(
-            "CREATE TABLE legacy AS SELECT * EXCLUDE (net_cord, net_cord_certainty) FROM shots"
+            f"CREATE TABLE legacy AS SELECT * EXCLUDE ({missing}, {missing}_certainty) FROM shots"
         )
         conn.execute("DROP TABLE shots")
         conn.execute("ALTER TABLE legacy RENAME TO shots")
 
     with RallyLog.open(path) as log:
-        assert log.load_match(match.id) == match  # Net Cord starts Unknown on every Shot.
+        assert log.load_match(match.id) == match  # The new Fact starts Unknown on every Shot.
     with duckdb.connect(str(path)) as conn:
         conn.execute(
             "UPDATE shots SET error_kind = 'net_touch', net_cord = false, "
             "net_cord_certainty = 'observed' WHERE error_kind = 'net'"
         )
+        conn.execute(
+            "UPDATE shots SET bounce_frame = 150, bounce_frame_certainty = 'observed' "
+            "WHERE contact_frame = 120"
+        )
+        with pytest.raises(duckdb.ConstraintException):
+            conn.execute(
+                "UPDATE shots SET bounce_frame_certainty = 'unknown' WHERE bounce_frame = 150"
+            )
         with pytest.raises(duckdb.ConstraintException):
             conn.execute("UPDATE shots SET error_kind = 'invalid' WHERE has_error")
         table = "SELECT table_oid FROM duckdb_tables() WHERE table_name = 'shots'"
@@ -1035,6 +1046,7 @@ def test_migrating_shots_preserves_existing_facts_and_accepts_new_faults(tmp_pat
         assert conn.execute(table).fetchone() == before
 
     with RallyLog.open(path) as log:
+        assert log.get_games(match.id)[0].rallies[0].shots[0].bounce_frame == observed(150)
         shot = log.get_games(match.id)[0].rallies[0].shots[-1]
         assert shot.error is not None and shot.error.kind == observed(ErrorKind.NET_TOUCH)
         assert shot.net_cord == observed(False)
@@ -1536,6 +1548,19 @@ def test_replacing_games_checks_numbers_and_frames(
     log.save_match(match)
     with pytest.raises(ValueError, match=message):
         log.replace_games(match.id, games)
+    assert log.get_games(match.id) == match.games
+
+
+@pytest.mark.parametrize("bounce", [-1, 10, 20, 21])
+def test_bounce_must_follow_contact_and_precede_the_next(log: RallyLog, bounce: int) -> None:
+    match = small_match()
+    log.save_match(match)
+    shots = (
+        Shot(contact_frame=observed(10), bounce_frame=inferred(bounce)),
+        Shot(contact_frame=observed(20)),
+    )
+    with pytest.raises(ValueError, match="bounce"):
+        log.replace_games(match.id, (Game(1, (Rally(1, entries=shots),)),))
     assert log.get_games(match.id) == match.games
 
 

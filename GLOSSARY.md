@@ -125,6 +125,12 @@ _Avoid_: side (that is a Team), even court, odd court (those are serving positio
 One contact of the ball by a Player's paddle within a Rally.
 _Avoid_: hit, stroke
 
+**Contact Frame**:
+The frame when the hitter's paddle meets the ball, recorded as the Shot's `contact_frame` Fact.
+
+**Bounce Frame**:
+The first frame the ball touches the court after this Shot's contact. The Shot's `bounce_frame` Fact times the bounce described by its landing. If the next Player volleys the ball or the time is unclear, the frame stays Unknown.
+
 **Shot Number**:
 A Shot's position in its Rally, counting the Serve as 1.
 _Avoid_: shot index
@@ -338,7 +344,7 @@ _Avoid_: clip on its own (a Play Segment is not a clip)
 One cloud job that fine-tunes the ball detector on finished Label Clips, picks its epoch and threshold on validation clips, scores it against the starting checkpoint on held-out footage once and saves the weights and report privately.
 
 **Keyframe**:
-A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark.
+A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark as a clip note. Only the Shot's Contact Frame and Bounce Frame supply timing for event scores.
 
 **Suspect Frame**:
 A frame in a Label Clip flagged for manual review because the ball proposal has low confidence, departs from the fitted path, is near a detection gap, or is close to a sharp turn, or because ball tracking doubts it: Layer 2 drops it or fills the frame in, it lies on a short track or at either end of one, or it stays still. Bulk acceptance leaves these frames for the operator to label.

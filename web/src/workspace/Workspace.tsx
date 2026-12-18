@@ -75,6 +75,7 @@ import {
   selectedRally,
   selectedShot,
   selectRally,
+  setBounceFrame,
   setChallenge,
   setContactKind,
   setError,
@@ -1066,6 +1067,9 @@ export function Workspace({
         return edit((c) => addAdjustment(c, action.game, action.afterRally));
       case "addShot":
         return addShotAt(at);
+      case "setBounceFrame":
+        focusField("shot", "bounce_frame");
+        return edit(setBounceFrame);
       case "shotClass":
         focusField("shot", "shot_class");
         return edit((c) => setShotClass(c, action.value));

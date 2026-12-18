@@ -76,6 +76,7 @@ from pb_tokei.rally_log import (
     ErrorKind,
     Game,
     ImagePoint,
+    MatchId,
     MatchRoster,
     ObservationGap,
     Parity,
@@ -831,26 +832,22 @@ def test_evaluate_match_ball_events_contacts_hitters_and_bounces() -> None:
         (Game(number=1, rallies=(rally1, rally_unframed, rally_sideline)),),
         (seg, sideline),
         pred_events,
+        tracked_frames=set(),
         tolerance_frames=CONTACT_EVAL_TOLERANCE_FRAMES,
     )
 
-    assert ev.matches_evaluated == 1
-    assert ev.rallies_evaluated == 1
-    assert ev.gt_contacts == 4
-    assert ev.pred_contacts == 5
-    assert ev.matched_contacts == 4
-    assert ev.contact_recall == pytest.approx(1.0)
-    assert ev.contact_precision == pytest.approx(4 / 5)
-    assert ev.mean_contact_error_frames == pytest.approx((2 + 0 + 1 + 3) / 4)
-    assert ev.hitter_eligible == 3
-    assert ev.hitter_agreed == 1
-    assert ev.hitter_agreement == pytest.approx(1 / 3)
-    assert ev.bounce_eligible == 2
-    assert ev.bounce_matched == 2
-    assert ev.bounce_errors_ft == pytest.approx((1.0, 2.0))
-    assert ev.mean_bounce_error_ft == pytest.approx(1.5)
-    assert ev.median_bounce_error_ft == pytest.approx(1.5)
-    assert ev.max_bounce_error_ft == pytest.approx(2.0)
+    report = format_evaluation(ev)
+    assert "Matches evaluated: 1, Rallies: 1" in report
+    assert "Contacts: recall 100.0% (4/4)" in report
+    assert "precision 80.0% (4/5)" in report
+    assert "mean error 1.50 frames" in report
+    assert "Hitter agreement: 33.3% (1/3)" in report
+    assert "Bounces: recall n/a (0/0), precision n/a (0/0)" in report
+    assert (
+        "Bounce landing error Observed: matched 2/2, mean 1.50 ft "
+        "[95% CI 1.50 to 1.50], median 1.50 ft, max 2.00 ft" in report
+    )
+    assert "Bounce landing error Inferred: matched 0/1" in report
 
 
 def test_evaluate_match_ball_events_excludes_net_body_hit_gaps_and_unframed_next_shot() -> None:
@@ -921,17 +918,16 @@ def test_evaluate_match_ball_events_excludes_net_body_hit_gaps_and_unframed_next
             ContactEvent(55, 0.9, ImagePoint(0.5, 0.5), p1, 0.9),
             BounceEvent(135, 0.9, ImagePoint(0.5, 0.5), CourtPoint(0.0, 12.0)),
         ),
+        tracked_frames=set(),
         tolerance_frames=CONTACT_EVAL_TOLERANCE_FRAMES,
     )
 
-    assert ev.rallies_evaluated == 3
-    assert ev.gt_contacts == 5
-    assert ev.pred_contacts == 2
-    assert ev.matched_contacts == 1
-    assert ev.hitter_eligible == 1
-    assert ev.hitter_agreed == 1
-    assert ev.bounce_eligible == 0
-    assert ev.bounce_matched == 0
+    report = format_evaluation(ev)
+    assert "Rallies: 3" in report
+    assert "Contacts: recall 20.0% (1/5)" in report
+    assert "precision 50.0% (1/2)" in report
+    assert "Hitter agreement: 100.0% (1/1)" in report
+    assert "Bounce landing error: matched 0/0" in report
 
 
 def test_evaluate_match_ball_events_optimal_matching_merge_and_format() -> None:
@@ -948,65 +944,203 @@ def test_evaluate_match_ball_events_optimal_matching_merge_and_format() -> None:
             ContactEvent(5, 0.9, ImagePoint(0.5, 0.5), None, 0.0),
             ContactEvent(10, 0.9, ImagePoint(0.5, 0.5), None, 0.0),
         ),
+        tracked_frames={5, 10},
         tolerance_frames=5,
     )
-    assert opt_ev.matched_contacts == 2
-    assert opt_ev.mean_contact_error_frames == pytest.approx(5.0)
+    report = format_evaluation(opt_ev)
+    assert "Contacts: recall 100.0% (2/2)" in report
+    assert "mean error 5.00 frames" in report
 
-    other_ev = BallEventsEvaluation(
-        tolerance_frames=5,
-        matches_evaluated=1,
-        rallies_evaluated=1,
-        gt_contacts=2,
-        pred_contacts=2,
-        matched_contacts=2,
-        mean_contact_error_frames=1.5,
-        hitter_eligible=2,
-        hitter_agreed=1,
-        bounce_eligible=2,
-        bounce_matched=2,
-        bounce_errors_ft=(1.0, 2.0),
+    second_rally = Rally(
+        number=1,
+        start_frame=0,
+        end_frame=50,
+        entries=(
+            Shot(
+                contact_frame=observed(10),
+                bounce_frame=observed(20),
+                landing=observed(CourtPoint(0.0, 1.0)),
+            ),
+            Shot(
+                contact_frame=observed(30),
+                bounce_frame=observed(40),
+                landing=observed(CourtPoint(0.0, 2.0)),
+            ),
+        ),
     )
-
-    merged = merge_evaluations(
-        (other_ev, opt_ev),
-        tolerance_frames=CONTACT_EVAL_TOLERANCE_FRAMES,
+    other_ev = evaluate_match_ball_events(
+        (Game(number=1, rallies=(second_rally,)),),
+        (PlaySegment(0, 50, CameraView.MAIN),),
+        (
+            ContactEvent(11, 0.9, ImagePoint(0.5, 0.5), None, 0.0),
+            BounceEvent(20, 0.9, ImagePoint(0.5, 0.5), CourtPoint(0.0, 0.0)),
+            ContactEvent(32, 0.9, ImagePoint(0.5, 0.5), None, 0.0),
+            BounceEvent(40, 0.9, ImagePoint(0.5, 0.5), CourtPoint(0.0, 0.0)),
+        ),
+        tracked_frames={11, 20, 32, 40},
     )
-    assert merged.matches_evaluated == 2
-    assert merged.matched_contacts == 4
-    assert merged.mean_contact_error_frames == pytest.approx((3.0 + 10.0) / 4.0)
-
+    merged = merge_evaluations((other_ev, opt_ev))
     with pytest.raises(ValueError, match="tolerance"):
         merge_evaluations((other_ev,), tolerance_frames=3)
 
     report = format_evaluation(merged, refused_gold_set=1)
     assert "±5 frames" in report
-    assert "refused Gold Set: 1" in report
-    assert "recall" in report and "precision" in report
-    assert "Hitter agreement" in report
-    assert "1.50 ft" in report
+    assert "Matches evaluated: 2 (refused Gold Set: 1), Rallies: 2" in report
+    assert "Contacts: recall 100.0% (4/4)" in report
+    assert "mean error 3.25 frames" in report
+    assert "Bounce landing error: matched 2/2, mean 1.50 ft" in report
 
-    empty = BallEventsEvaluation(
-        tolerance_frames=5,
-        matches_evaluated=0,
-        rallies_evaluated=0,
-        gt_contacts=0,
-        pred_contacts=0,
-        matched_contacts=0,
-        mean_contact_error_frames=None,
-        hitter_eligible=0,
-        hitter_agreed=0,
-        bounce_eligible=0,
-        bounce_matched=0,
-        bounce_errors_ft=(),
+    empty = format_evaluation(merge_evaluations(()))
+    assert "Contacts: recall n/a (0/0), precision n/a (0/0)" in empty
+    assert "Bounces: recall n/a (0/0), precision n/a (0/0)" in empty
+    assert "Hitter agreement: n/a (0/0)" in empty
+    assert "Bounce landing error: matched 0/0, mean n/a, median n/a, max n/a" in empty
+
+
+def test_event_timing_matches_once_across_certainties_and_labels_each_miss() -> None:
+    match_id = MatchId(new_id())
+    rally = Rally(
+        number=2,
+        start_frame=0,
+        end_frame=90,
+        entries=(
+            Shot(contact_frame=observed(10)),
+            Shot(
+                contact_frame=inferred(13),
+                bounce_frame=inferred(20),
+                landing=observed(CourtPoint(0.0, 3.0)),
+            ),
+            Shot(
+                contact_frame=observed(35),
+                bounce_frame=observed(45),
+                landing=inferred(CourtPoint(0.0, 2.0)),
+            ),
+            Shot(
+                contact_frame=UNKNOWN,
+                bounce_frame=observed(60),
+                landing=inferred(CourtPoint(0.0, 1.0)),
+            ),
+            Shot(contact_frame=UNKNOWN, bounce_frame=UNKNOWN),
+        ),
     )
-    assert empty.contact_recall is None
-    assert empty.contact_precision is None
-    assert empty.hitter_agreement is None
-    assert empty.mean_bounce_error_ft is None
-    assert empty.median_bounce_error_ft is None
-    assert empty.max_bounce_error_ft is None
-    assert "n/a" in format_evaluation(empty)
+    point = ImagePoint(0.5, 0.5)
+    events = (
+        ContactEvent(12, 0.9, point, None, 0.0),
+        BounceEvent(16, 0.9, point, CourtPoint(0.0, 12.0)),
+        BounceEvent(22, 0.9, point, CourtPoint(0.0, 0.0)),
+        BounceEvent(50, 0.9, point, CourtPoint(0.0, 0.0)),
+        BounceEvent(62, 0.9, point, CourtPoint(0.0, 0.0)),
+        ContactEvent(71, 0.9, point, None, 0.0),
+    )
+
+    def score(tolerance: int) -> str:
+        return format_evaluation(
+            evaluate_match_ball_events(
+                (Game(number=1, rallies=(rally,)),),
+                (PlaySegment(0, 90, CameraView.MAIN),),
+                events,
+                tracked_frames={12, 16, 22, 32, 43, 50, 62, 71},
+                match_id=match_id,
+                tolerance_frames=tolerance,
+            )
+        )
+
+    tight = score(2)
+    assert "Contacts: recall 33.3% (1/3)" in tight
+    assert (
+        "Contacts Inferred: recall 100.0% (1/1) [95% CI 100.0% to 100.0%], precision 50.0% (1/2)"
+        in tight
+    )
+    assert (
+        "Contacts Observed: recall 0.0% (0/2) [95% CI 0.0% to 0.0%], precision 0.0% (0/1)" in tight
+    )
+    assert "Bounces: recall 66.7% (2/3) [95% CI 66.7% to 66.7%], precision 50.0% (2/4)" in tight
+    assert "Bounces Inferred: recall 100.0% (1/1)" in tight
+    assert "Bounces Observed: recall 50.0% (1/2)" in tight
+    assert "Bounce landing error Observed: matched 1/1, mean 3.00 ft" in tight
+    assert "Bounce landing error Inferred: matched 1/2, mean 1.00 ft" in tight
+    assert "unmatched predictions" in tight
+    assert tight.count("Missed") == 3
+    assert (
+        f"Match {match_id} Game 1 Rally 2: Missed contact (Observed) at frame 10: rule missed"
+        in tight
+    )
+    assert "Missed contact (Observed) at frame 35: untracked" in tight
+    assert "Missed bounce (Observed) at frame 45: rule missed" in tight
+
+    loose = score(5)
+    assert "Bounces: recall 100.0% (3/3) [95% CI 100.0% to 100.0%], precision 75.0% (3/4)" in loose
+    assert "Bounce landing error Inferred: matched 2/2, mean 1.50 ft" in loose
+    assert "Missed contact (Observed) at frame 35: untracked" in loose
+    assert "Missed bounce" not in loose
+
+
+def test_timed_and_untimed_landings_cannot_claim_the_same_bounce() -> None:
+    rally = Rally(
+        number=1,
+        start_frame=0,
+        end_frame=50,
+        entries=(
+            Shot(contact_frame=observed(5), landing=observed(CourtPoint(0, 10))),
+            Shot(
+                contact_frame=observed(30),
+                contact_kind=observed(ContactKind.BOUNCE),
+                bounce_frame=inferred(32),
+                landing=inferred(CourtPoint(0, 2)),
+            ),
+        ),
+    )
+    ev = evaluate_match_ball_events(
+        (Game(number=1, rallies=(rally,)),),
+        (PlaySegment(0, 50, CameraView.MAIN),),
+        (BounceEvent(29, 0.9, ImagePoint(0.5, 0.5), CourtPoint(0, 1)),),
+        tracked_frames={29},
+    )
+    report = format_evaluation(ev)
+    assert "Bounce landing error: matched 1/2, mean 1.00 ft" in report
+    assert "Bounce landing error Observed: matched 0/1" in report
+    assert "Bounce landing error Inferred: matched 1/1" in report
+
+
+def test_event_intervals_resample_whole_rallies_and_skip_unlabelled_timing() -> None:
+    def score(start: int, count: int, offset: int) -> BallEventsEvaluation:
+        rally = Rally(
+            number=1,
+            start_frame=start,
+            end_frame=start + 100,
+            entries=tuple(
+                Shot(
+                    contact_frame=observed(frame),
+                    bounce_frame=inferred(frame + 10),
+                )
+                for frame in range(start, start + 20 * count, 20)
+            ),
+        )
+        events: list[ContactEvent | BounceEvent] = []
+        point = ImagePoint(0.5, 0.5)
+        for frame in range(start + offset, start + offset + 20 * max(1, count), 20):
+            events.extend(
+                (
+                    ContactEvent(frame, 0.9, point, None, 0.0),
+                    BounceEvent(frame + 10, 0.9, point, CourtPoint(0.0, 0.0)),
+                )
+            )
+        return evaluate_match_ball_events(
+            (Game(number=1, rallies=(rally,)),),
+            (PlaySegment(start, start + 100, CameraView.MAIN),),
+            events,
+            tracked_frames={event.frame for event in events},
+        )
+
+    ev = merge_evaluations((score(0, 4, 0), score(110, 3, 6), score(220, 0, 0)))
+    report = format_evaluation(ev)
+    assert report == format_evaluation(ev)
+    assert "Matches evaluated: 2, Rallies: 2" in report
+    for kind in ("Contacts Observed", "Bounces Inferred"):
+        row = next(line for line in report.splitlines() if kind in line)
+        assert "recall 57.1% (4/7) [95% CI 0.0% to 100.0%]" in row
+        assert "precision 57.1% (4/7) [95% CI 0.0% to 100.0%]" in row
+    assert "Missed bounce (Inferred) at frame 120: untracked" in report
 
 
 class _ScriptedBallBackend:

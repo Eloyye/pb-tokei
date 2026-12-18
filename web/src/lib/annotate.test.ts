@@ -26,6 +26,7 @@ import {
   type Selection,
   selectedRally,
   selectedShot,
+  setBounceFrame,
   setChallenge,
   setChallengeField,
   setContactZone,
@@ -1487,6 +1488,71 @@ describe("Shot entry", () => {
     expect(frames).toEqual([150, 200]);
     expect(moved.selection.entry).toBe(1);
     expect(moveContact(ctx(base.games, base.selection), 0, 150).message).toMatch(/already/);
+  });
+
+  it("keeps the bounce strictly between contacts, including when contacts change", () => {
+    const base = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, null)],
+      [130, setBounceFrame],
+      [150, (c) => addShot(c, null)],
+      [200, markRallyEnd],
+    ]);
+    const first = { ...base.selection, entry: 0 };
+    const second = { ...base.selection, entry: 1 };
+    expect(setBounceFrame(ctx(base.games, first, 150)).message).toMatch(/before the next contact/);
+    expect(setBounceFrame(ctx(base.games, second, 201)).message).toMatch(/ends at frame/);
+    expect(moveContact(ctx(base.games, first), 0, 130).games).toBe(base.games);
+    expect(moveContact(ctx(base.games, second), 1, 129).games).toBe(base.games);
+    expect(addShot(ctx(base.games, first, 130), null).games).toBe(base.games);
+    const hidden = cycleCertainty(ctx(base.games, first), "shot", "bounce_frame", new Map());
+    const cleared = cycleCertainty(
+      ctx(hidden.edit.games, first),
+      "shot",
+      "bounce_frame",
+      hidden.stash,
+    );
+    const moved = moveContact(ctx(cleared.edit.games, first), 0, 135);
+    const restore = cycleCertainty(ctx(moved.games, first), "shot", "bounce_frame", cleared.stash);
+    expect(restore.edit.games).toBe(moved.games);
+    expect(restore.edit.message).toMatch(/after contact/);
+  });
+
+  it("keeps an untimed contact in Shot order when the next Shot is added", () => {
+    const base = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, null)],
+      [150, (c) => addShot(c, null)],
+      [150, (c) => cycleCertainty(c, "shot", "contact_frame", new Map()).edit],
+      [150, (c) => cycleCertainty(c, "shot", "contact_frame", new Map()).edit],
+      [180, (c) => addShot(c, null)],
+    ]);
+    expect(shotAt(base, 0).contact_frame).toEqual(observed(120));
+    expect(shotAt(base, 1).contact_frame).toEqual(UNKNOWN);
+    expect(shotAt(base, 2).contact_frame).toEqual(observed(180));
+  });
+
+  it("refuses to restore a contact frame now occupied by another Shot", () => {
+    const base = run([
+      [100, markRallyStart],
+      [120, (c) => addShot(c, null)],
+      [120, (c) => cycleCertainty(c, "shot", "contact_frame", new Map()).edit],
+    ]);
+    const cleared = cycleCertainty(
+      ctx(base.games, base.selection),
+      "shot",
+      "contact_frame",
+      new Map(),
+    );
+    const next = addShot(ctx(cleared.edit.games, base.selection, 120), null);
+    const restore = cycleCertainty(
+      ctx(next.games, base.selection),
+      "shot",
+      "contact_frame",
+      cleared.stash,
+    );
+    expect(restore.edit.games).toBe(next.games);
+    expect(restore.edit.message).toMatch(/already a Shot/);
   });
 
   it("Backspace deletes the selected Shot", () => {

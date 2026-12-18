@@ -12,7 +12,7 @@ import hashlib
 import json
 import math
 import statistics
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Sequence, Set
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -24,10 +24,13 @@ from pb_tokei.rally_log import (
     ContactKind,
     CourtPoint,
     ErrorKind,
+    Fact,
     Game,
     ImagePoint,
+    MatchId,
     PlayerId,
     PlaySegment,
+    Rally,
     Shot,
 )
 
@@ -101,7 +104,16 @@ NET_CROSSING_MIN_SEPARATION_FRAMES = 6
 """Minimum frame separation enforced between consecutive Net Crossing events."""
 
 CONTACT_EVAL_TOLERANCE_FRAMES = 5
-"""Default `±` frame tolerance when matching detected Contacts against annotated Shot contacts."""
+"""Default `±` frame tolerance for matching detected contacts and bounces."""
+
+MISS_TRACK_WINDOW_FRAMES = 2
+"""Diagnose misses at the target resolution even when scoring a wider tolerance."""
+
+BOOTSTRAP_SEED = 294
+BOOTSTRAP_RESAMPLES = 2_000
+"""Use the same resampling settings as the ball model rounds in cloud.ball_scores."""
+
+CONFIDENCE_LEVEL = 0.95
 
 _BOUNCE_Y_LOCAL_MAX_EPS = 1e-4
 _PEAK_TIE_EPS = 1e-12
@@ -1012,94 +1024,89 @@ def decode_ball_events(
 
 
 @dataclass(frozen=True)
+class _Miss:
+    frame: int
+    certainty: Certainty
+    reason: Literal["untracked", "rule missed"]
+
+
+@dataclass(frozen=True)
+class _Timing:
+    errors: tuple[tuple[Certainty, int], ...]
+    misses: tuple[_Miss, ...]
+    false_positives: int
+
+
+@dataclass(frozen=True)
+class _RallyScore:
+    match_id: MatchId | None
+    game: int
+    rally: int
+    contacts: _Timing
+    bounces: _Timing
+    hitter_agreements: tuple[bool, ...]
+    landings: tuple[tuple[Certainty, float | None], ...]
+
+
+@dataclass(frozen=True)
 class BallEventsEvaluation:
-    """Evaluation summary of detected ball events against annotated Rally Log Shots."""
+    """Keep whole Rallies together for resampling, including when merging Matches."""
 
     tolerance_frames: int
     matches_evaluated: int
-    rallies_evaluated: int
-    gt_contacts: int
-    pred_contacts: int
-    matched_contacts: int
-    mean_contact_error_frames: float | None
-    hitter_eligible: int
-    hitter_agreed: int
-    bounce_eligible: int
-    bounce_matched: int
-    bounce_errors_ft: tuple[float, ...]
-
-    @property
-    def contact_recall(self) -> float | None:
-        if self.gt_contacts == 0:
-            return None
-        return self.matched_contacts / self.gt_contacts
-
-    @property
-    def contact_precision(self) -> float | None:
-        if self.pred_contacts == 0:
-            return None
-        return self.matched_contacts / self.pred_contacts
-
-    @property
-    def hitter_agreement(self) -> float | None:
-        if self.hitter_eligible == 0:
-            return None
-        return self.hitter_agreed / self.hitter_eligible
-
-    @property
-    def mean_bounce_error_ft(self) -> float | None:
-        if not self.bounce_errors_ft:
-            return None
-        return sum(self.bounce_errors_ft) / len(self.bounce_errors_ft)
-
-    @property
-    def median_bounce_error_ft(self) -> float | None:
-        if not self.bounce_errors_ft:
-            return None
-        return float(statistics.median(self.bounce_errors_ft))
-
-    @property
-    def max_bounce_error_ft(self) -> float | None:
-        if not self.bounce_errors_ft:
-            return None
-        return max(self.bounce_errors_ft)
+    rallies: tuple[_RallyScore, ...]
 
 
 def _in_spans(frame: int, spans: Sequence[tuple[int, int]]) -> bool:
     return any(lo <= frame <= hi for lo, hi in spans)
 
 
-def _match_contacts(
-    gt_shots: Sequence[Shot],
-    pred_contacts: Sequence[ContactEvent],
-    tolerance_frames: int,
-) -> list[tuple[int, int, int]]:
-    n_gt = len(gt_shots)
-    n_pred = len(pred_contacts)
-    if n_gt == 0 or n_pred == 0:
-        return []
+def _match_frames(
+    truth: Sequence[int], predictions: Sequence[int], tolerance: int
+) -> dict[int, int]:
+    """Match as many events as possible, then minimize total frame error."""
+    if not truth or not predictions:
+        return {}
 
     import numpy as np
     from scipy.optimize import linear_sum_assignment
 
-    big = float((tolerance_frames + 1) * min(n_gt, n_pred) + 1_000_000)
-    cost = np.full((n_gt, n_pred), big, dtype=np.float64)
-    for i, shot in enumerate(gt_shots):
-        gt_frame = shot.contact_frame.value
-        assert gt_frame is not None
-        for j, pred in enumerate(pred_contacts):
-            err = abs(gt_frame - pred.frame)
-            if err <= tolerance_frames:
-                cost[i, j] = float(err)
+    errors = np.abs(np.subtract.outer(truth, predictions))
+    penalty = int(errors.max()) * min(errors.shape) + 1
+    rows, cols = linear_sum_assignment(np.where(errors <= tolerance, errors, penalty))
+    return {int(i): int(j) for i, j in zip(rows, cols, strict=True) if errors[i, j] <= tolerance}
 
-    row_ind, col_ind = linear_sum_assignment(cost)
-    matched: list[tuple[int, int, int]] = []
-    for r, c in zip(row_ind.tolist(), col_ind.tolist(), strict=True):
-        if cost[r, c] <= tolerance_frames:
-            gt_frame = gt_shots[r].contact_frame.value
-            assert gt_frame is not None
-            matched.append((r, c, abs(gt_frame - pred_contacts[c].frame)))
-    return matched
+
+def _timing[E: ContactEvent | BounceEvent](
+    labels: dict[int, Fact[int]],
+    predictions: Sequence[E],
+    spans: Sequence[tuple[int, int]],
+    tracked_frames: Set[int],
+    tolerance: int,
+) -> tuple[_Timing, dict[int, E]]:
+    """Assign predictions once across both certainties. Keys are Rally entry indices."""
+    known = [
+        (idx, label.value, label.certainty)
+        for idx, label in labels.items()
+        if label.value is not None and _in_spans(label.value, spans)
+    ]
+    pairs = _match_frames(
+        [frame for _, frame, _ in known], [p.frame for p in predictions], tolerance
+    )
+    errors: list[tuple[Certainty, int]] = []
+    misses: list[_Miss] = []
+    matched: dict[int, E] = {}
+    for i, (idx, frame, certainty) in enumerate(known):
+        if i in pairs:
+            prediction = predictions[pairs[i]]
+            matched[idx] = prediction
+            errors.append((certainty, abs(frame - prediction.frame)))
+        else:
+            window = range(frame - MISS_TRACK_WINDOW_FRAMES, frame + MISS_TRACK_WINDOW_FRAMES + 1)
+            tracked = not tracked_frames.isdisjoint(window)
+            misses.append(_Miss(frame, certainty, "rule missed" if tracked else "untracked"))
+    false_positives = len(predictions) - len(matched)
+    return _Timing(tuple(errors), tuple(misses), false_positives), matched
 
 
 def _shot_bounced_after(entries: Sequence[Any], idx: int) -> bool:
@@ -1142,37 +1149,61 @@ def _first_bounce_by_preceding_shot(
     return first_bounce_for_entry
 
 
+def _landing_errors(
+    rally: Rally,
+    spans: Sequence[tuple[int, int]],
+    predictions: Sequence[BounceEvent],
+    matched: dict[int, BounceEvent],
+) -> tuple[tuple[Certainty, float | None], ...]:
+    """Score untimed landings against the first remaining bounce after contact."""
+    used = set(matched.values())
+    untimed = _first_bounce_by_preceding_shot(
+        rally.entries, [event for event in predictions if event not in used]
+    )
+    errors: list[tuple[Certainty, float | None]] = []
+    for idx, entry in enumerate(rally.entries):
+        if not isinstance(entry, Shot) or entry.landing.value is None:
+            continue
+        if entry.bounce_frame.value is not None:
+            if not _in_spans(entry.bounce_frame.value, spans):
+                continue
+            bounce = matched.get(idx)
+        else:
+            contact = entry.contact_frame.value
+            if (
+                contact is None
+                or not _in_spans(contact, spans)
+                or not _shot_bounced_after(rally.entries, idx)
+            ):
+                continue
+            bounce = untimed.get(idx)
+        error = None
+        if bounce is not None:
+            actual = entry.landing.value
+            error = math.hypot(bounce.court_point.x - actual.x, bounce.court_point.y - actual.y)
+        errors.append((entry.landing.certainty, error))
+    return tuple(errors)
+
+
 def evaluate_match_ball_events(
     games: Sequence[Game],
     tracked_segments: Sequence[PlaySegment],
     events: Sequence[BallEvent],
     *,
+    tracked_frames: Set[int],
+    match_id: MatchId | None = None,
     tolerance_frames: int = CONTACT_EVAL_TOLERANCE_FRAMES,
 ) -> BallEventsEvaluation:
-    """Evaluates detected ball events for one Match against annotated Rallies and Shots."""
+    """Score labelled Main View events. tracked_frames contains non-null Layer 2 points."""
     if tolerance_frames < 0:
         raise ValueError(f"tolerance_frames must be non-negative, got {tolerance_frames}")
 
-    main_segments = sorted(
-        (seg for seg in tracked_segments if seg.camera_view is CameraView.MAIN),
-        key=lambda seg: seg.start_frame,
-    )
+    main_segments = [s for s in tracked_segments if s.camera_view is CameraView.MAIN]
     all_contacts = [ev for ev in events if isinstance(ev, ContactEvent)]
     all_bounces = sorted(
         (ev for ev in events if isinstance(ev, BounceEvent)), key=lambda ev: ev.frame
     )
-
-    rallies_evaluated = 0
-    gt_contacts = 0
-    pred_contacts = 0
-    matched_contacts = 0
-    total_contact_error = 0
-    hitter_eligible = 0
-    hitter_agreed = 0
-    bounce_eligible = 0
-    bounce_matched = 0
-    bounce_errors: list[float] = []
-
+    scores: list[_RallyScore] = []
     for game in games:
         for rally in game.rallies:
             if (
@@ -1189,71 +1220,36 @@ def evaluate_match_ball_events(
             if not spans:
                 continue
 
-            rallies_evaluated += 1
-            entries = rally.entries
-
-            rally_gt_shots = [
-                entry
-                for entry in entries
-                if isinstance(entry, Shot)
-                and entry.contact_frame.value is not None
-                and _in_spans(entry.contact_frame.value, spans)
-            ]
-            rally_pred_contacts = [ev for ev in all_contacts if _in_spans(ev.frame, spans)]
-            gt_contacts += len(rally_gt_shots)
-            pred_contacts += len(rally_pred_contacts)
-
-            for r, c, err in _match_contacts(rally_gt_shots, rally_pred_contacts, tolerance_frames):
-                matched_contacts += 1
-                total_contact_error += err
-                gt_hitter = rally_gt_shots[r].hitter_id.value
-                if gt_hitter is not None:
-                    hitter_eligible += 1
-                    if rally_pred_contacts[c].hitter_id == gt_hitter:
-                        hitter_agreed += 1
-
-            rally_bounces = [ev for ev in all_bounces if _in_spans(ev.frame, spans)]
-            first_bounce_for_entry = _first_bounce_by_preceding_shot(entries, rally_bounces)
-
-            for idx, entry in enumerate(entries):
-                if not isinstance(entry, Shot):
-                    continue
-                c_frame = entry.contact_frame.value
-                if c_frame is None or not _in_spans(c_frame, spans):
-                    continue
-                if entry.landing.certainty is not Certainty.OBSERVED or entry.landing.value is None:
-                    continue
-                if not _shot_bounced_after(entries, idx):
-                    continue
-
-                bounce_eligible += 1
-                matched_bounce = first_bounce_for_entry.get(idx)
-                if matched_bounce is not None:
-                    bounce_matched += 1
-                    gt_landing = entry.landing.value
-                    bounce_errors.append(
-                        math.hypot(
-                            matched_bounce.court_point.x - gt_landing.x,
-                            matched_bounce.court_point.y - gt_landing.y,
-                        )
+            shots = {i: e for i, e in enumerate(rally.entries) if isinstance(e, Shot)}
+            contacts, matched_contacts = _timing(
+                {i: shot.contact_frame for i, shot in shots.items()},
+                [ev for ev in all_contacts if _in_spans(ev.frame, spans)],
+                spans,
+                tracked_frames,
+                tolerance_frames,
+            )
+            predictions = [ev for ev in all_bounces if _in_spans(ev.frame, spans)]
+            bounces, matched_bounces = _timing(
+                {i: shot.bounce_frame for i, shot in shots.items()},
+                predictions,
+                spans,
+                tracked_frames,
+                tolerance_frames,
+            )
+            hitters = tuple(
+                ev.hitter_id == shots[i].hitter_id.value
+                for i, ev in matched_contacts.items()
+                if shots[i].hitter_id.value is not None
+            )
+            landings = _landing_errors(rally, spans, predictions, matched_bounces)
+            if contacts.errors or contacts.misses or bounces.errors or bounces.misses or landings:
+                scores.append(
+                    _RallyScore(
+                        match_id, game.number, rally.number, contacts, bounces, hitters, landings
                     )
+                )
 
-    return BallEventsEvaluation(
-        tolerance_frames=tolerance_frames,
-        matches_evaluated=1 if rallies_evaluated > 0 else 0,
-        rallies_evaluated=rallies_evaluated,
-        gt_contacts=gt_contacts,
-        pred_contacts=pred_contacts,
-        matched_contacts=matched_contacts,
-        mean_contact_error_frames=(
-            None if matched_contacts == 0 else total_contact_error / matched_contacts
-        ),
-        hitter_eligible=hitter_eligible,
-        hitter_agreed=hitter_agreed,
-        bounce_eligible=bounce_eligible,
-        bounce_matched=bounce_matched,
-        bounce_errors_ft=tuple(bounce_errors),
-    )
+    return BallEventsEvaluation(tolerance_frames, int(bool(scores)), tuple(scores))
 
 
 def merge_evaluations(
@@ -1268,34 +1264,74 @@ def merge_evaluations(
                 f"Cannot merge evaluation with tolerance {ev.tolerance_frames} "
                 f"into tolerance {tolerance_frames}"
             )
-    matched_contacts = sum(e.matched_contacts for e in evaluations)
-    total_err = sum(
-        e.mean_contact_error_frames * e.matched_contacts
-        for e in evaluations
-        if e.mean_contact_error_frames is not None and e.matched_contacts > 0
-    )
     return BallEventsEvaluation(
         tolerance_frames=tolerance_frames,
         matches_evaluated=sum(e.matches_evaluated for e in evaluations),
-        rallies_evaluated=sum(e.rallies_evaluated for e in evaluations),
-        gt_contacts=sum(e.gt_contacts for e in evaluations),
-        pred_contacts=sum(e.pred_contacts for e in evaluations),
-        matched_contacts=matched_contacts,
-        mean_contact_error_frames=(None if matched_contacts == 0 else total_err / matched_contacts),
-        hitter_eligible=sum(e.hitter_eligible for e in evaluations),
-        hitter_agreed=sum(e.hitter_agreed for e in evaluations),
-        bounce_eligible=sum(e.bounce_eligible for e in evaluations),
-        bounce_matched=sum(e.bounce_matched for e in evaluations),
-        bounce_errors_ft=tuple(err for e in evaluations for err in e.bounce_errors_ft),
+        rallies=tuple(r for e in evaluations for r in e.rallies),
     )
 
 
-def _fmt_pct(ratio: float | None) -> str:
-    return "n/a" if ratio is None else f"{100.0 * ratio:.1f}%"
+def _interval(values: Sequence[tuple[float, int]], fmt: str) -> str:
+    """Bootstrap a ratio of sums by Rally, omitting samples with no denominator."""
+    if not any(denominator for _, denominator in values):
+        return ""
+
+    import numpy as np
+
+    samples = (
+        np.random.default_rng(BOOTSTRAP_SEED)
+        .choice(np.asarray(values), size=(BOOTSTRAP_RESAMPLES, len(values)), axis=0)
+        .sum(axis=1)
+    )
+    totals, counts = samples[samples[:, 1] > 0].T
+    tail = (1 - CONFIDENCE_LEVEL) / 2
+    lo, hi = np.quantile(totals / counts, [tail, 1 - tail])
+    return f" [{CONFIDENCE_LEVEL:.0%} CI {lo:{fmt}} to {hi:{fmt}}]"
 
 
-def _fmt_float(value: float | None, suffix: str) -> str:
-    return "n/a" if value is None else f"{value:.2f}{suffix}"
+def _rate(hits: int, total: int) -> str:
+    percent = f"{hits / total:.1%}" if total else "n/a"
+    return f"{percent} ({hits}/{total})"
+
+
+def _timing_row(timings: Sequence[_Timing], certainty: Certainty | None) -> str:
+    recall: list[tuple[int, int]] = []
+    precision: list[tuple[int, int]] = []
+    errors: list[int] = []
+    for timing in timings:
+        group = [error for c, error in timing.errors if certainty is None or c is certainty]
+        misses = sum(certainty is None or m.certainty is certainty for m in timing.misses)
+        errors.extend(group)
+        labels = len(group) + misses
+        recall.append((len(group), labels))
+        false_positives = timing.false_positives if labels else 0
+        precision.append((len(group), len(group) + false_positives))
+    hits = len(errors)
+    mean_error = f"{statistics.mean(errors):.2f} frames" if hits else "n/a"
+    return (
+        f"recall {_rate(hits, sum(n for _, n in recall))}{_interval(recall, '.1%')}, "
+        f"precision {_rate(hits, sum(n for _, n in precision))}{_interval(precision, '.1%')}, "
+        f"mean error {mean_error}"
+    )
+
+
+def _landing_row(rallies: Sequence[_RallyScore], certainty: Certainty | None) -> str:
+    means: list[tuple[float, int]] = []
+    errors: list[float] = []
+    eligible = 0
+    for rally in rallies:
+        group = [err for c, err in rally.landings if certainty is None or c is certainty]
+        eligible += len(group)
+        measured = [err for err in group if err is not None]
+        errors.extend(measured)
+        means.append((sum(measured), len(measured)))
+    if not errors:
+        return f"matched 0/{eligible}, mean n/a, median n/a, max n/a"
+    return (
+        f"matched {len(errors)}/{eligible}, mean {statistics.mean(errors):.2f} ft"
+        f"{_interval(means, '.2f')}, median {statistics.median(errors):.2f} ft, "
+        f"max {max(errors):.2f} ft"
+    )
 
 
 def format_evaluation(
@@ -1303,31 +1339,35 @@ def format_evaluation(
     *,
     refused_gold_set: int = 0,
 ) -> str:
-    """Formats a `BallEventsEvaluation` as a human-readable summary report."""
+    """Formats a BallEventsEvaluation as a human-readable summary report."""
     refused_note = f" (refused Gold Set: {refused_gold_set})" if refused_gold_set > 0 else ""
+    rallies = evaluation.rallies
     lines = [
         f"Ball events evaluation (±{evaluation.tolerance_frames} frames)",
-        (
-            f"  Matches evaluated: {evaluation.matches_evaluated}{refused_note}, "
-            f"Rallies: {evaluation.rallies_evaluated}"
-        ),
-        (
-            f"  Contacts: recall {_fmt_pct(evaluation.contact_recall)} "
-            f"({evaluation.matched_contacts}/{evaluation.gt_contacts}), "
-            f"precision {_fmt_pct(evaluation.contact_precision)} "
-            f"({evaluation.matched_contacts}/{evaluation.pred_contacts}), "
-            f"mean error {_fmt_float(evaluation.mean_contact_error_frames, ' frames')}"
-        ),
-        (
-            f"  Hitter agreement: {_fmt_pct(evaluation.hitter_agreement)} "
-            f"({evaluation.hitter_agreed}/{evaluation.hitter_eligible})"
-        ),
-        (
-            f"  Bounce landing error: matched {evaluation.bounce_matched}"
-            f"/{evaluation.bounce_eligible}, "
-            f"mean {_fmt_float(evaluation.mean_bounce_error_ft, ' ft')}, "
-            f"median {_fmt_float(evaluation.median_bounce_error_ft, ' ft')}, "
-            f"max {_fmt_float(evaluation.max_bounce_error_ft, ' ft')}"
-        ),
+        f"  Matches evaluated: {evaluation.matches_evaluated}{refused_note}, "
+        f"Rallies: {len(rallies)}",
     ]
+    contacts = [r.contacts for r in rallies]
+    bounces = [r.bounces for r in rallies]
+    for certainty in (None, Certainty.OBSERVED, Certainty.INFERRED):
+        suffix = f" {certainty.value.title()}" if certainty else ""
+        lines.append(f"  Contacts{suffix}: {_timing_row(contacts, certainty)}")
+        lines.append(f"  Bounces{suffix}: {_timing_row(bounces, certainty)}")
+        lines.append(f"  Bounce landing error{suffix}: {_landing_row(rallies, certainty)}")
+    hitters = [hit for r in rallies for hit in r.hitter_agreements]
+    lines.append(f"  Hitter agreement: {_rate(sum(hitters), len(hitters))}")
+    lines.append(
+        "  Precision by Certainty counts all unmatched predictions of that kind "
+        "in Rallies with a timed label of that Certainty. The pooled row counts each once."
+    )
+    for r in rallies:
+        where = f"Game {r.game} Rally {r.rally}"
+        if r.match_id is not None:
+            where = f"Match {r.match_id} {where}"
+        for kind, timing in (("contact", r.contacts), ("bounce", r.bounces)):
+            for m in timing.misses:
+                lines.append(
+                    f"  {where}: Missed {kind} ({m.certainty.value.title()}) "
+                    f"at frame {m.frame}: {m.reason}"
+                )
     return "\n".join(lines)
