@@ -58,6 +58,13 @@ type OverlayInteraction =
       alreadySelected: boolean;
     };
 
+/** What a click on the picture does. */
+type PictureClick =
+  | { kind: "assign"; playerId: string; hit: FrameDetectionOut }
+  | { kind: "place"; playerId: string }
+  | { kind: "landing"; setLanding: (imagePoint: Point) => void }
+  | { kind: "background" };
+
 export interface MonitorLanding {
   /** Projected normalised image coordinates `[0, 1]^2` on the playhead frame. */
   at: Point;
@@ -239,37 +246,47 @@ export function PlayerOverlay({
     selectedPlayerId !== null &&
     (clickEmptyPlaces || selectedKnownUnknown);
 
+  /** What a plain (non-`Alt`) click on the picture does, given the detection box under it. */
+  const plainClick = (hit: FrameDetectionOut | null): PictureClick =>
+    hit && editable && selectedPlayerId
+      ? { kind: "assign", playerId: selectedPlayerId, hit }
+      : allowEmptyPlacement && selectedPlayerId
+        ? { kind: "place", playerId: selectedPlayerId }
+        : onSetLanding
+          ? { kind: "landing", setLanding: onSetLanding }
+          : { kind: "background" };
+
   // The magnifier shows only where a plain click would set the landing.
-  const pointerHit = pointer && findDetectionAtPoint(detections, pointer);
   const showLoupe =
     magnify &&
     landingMapped &&
-    onSetLanding &&
     pointer &&
     !moving &&
     !menu &&
-    !allowEmptyPlacement &&
-    !(pointerHit && editable && selectedPlayerId);
+    plainClick(findDetectionAtPoint(detections, pointer)).kind === "landing";
 
   const cancelPointerInteraction = (event: PointerEvent) => {
     if ((moving ?? boxTap)?.pointerId === event.pointerId) setInteraction(null);
   };
 
   const activatePicture = (event: PointerEvent, at: Point, hit: FrameDetectionOut | null) => {
-    if (event.altKey && onSetLanding) {
-      event.stopPropagation();
-      onSetLanding(at);
-    } else if (hit && editable && selectedPlayerId) {
-      event.stopPropagation();
-      onAssignDetection(selectedPlayerId, at, hit);
-    } else if (allowEmptyPlacement && selectedPlayerId) {
-      event.stopPropagation();
-      onMovePlayer(selectedPlayerId, at);
-    } else if (onSetLanding) {
-      event.stopPropagation();
-      onSetLanding(at);
-    } else {
-      onBackgroundClick?.();
+    const click: PictureClick =
+      event.altKey && onSetLanding
+        ? { kind: "landing", setLanding: onSetLanding }
+        : plainClick(hit);
+    if (click.kind !== "background") event.stopPropagation();
+    switch (click.kind) {
+      case "assign":
+        onAssignDetection(click.playerId, at, click.hit);
+        break;
+      case "place":
+        onMovePlayer(click.playerId, at);
+        break;
+      case "landing":
+        click.setLanding(at);
+        break;
+      case "background":
+        onBackgroundClick?.();
     }
   };
 
@@ -284,12 +301,13 @@ export function PlayerOverlay({
           }
         }}
         onPointerMove={(event) => {
-          setPointer(fraction(event.currentTarget, event.clientX, event.clientY));
+          const at = fraction(event.currentTarget, event.clientX, event.clientY);
+          // Only Annotate with a Shot selected can magnify, so only it tracks the pointer.
+          if (onSetLanding) setPointer(at);
           if (!moving || (moving.pointerId !== null && moving.pointerId !== event.pointerId))
             return;
           if (moving.kind === "drag" && !event.currentTarget.hasPointerCapture?.(event.pointerId))
             return;
-          const at = fraction(event.currentTarget, event.clientX, event.clientY);
           setInteraction({ ...moving, at });
         }}
         onPointerDown={(event) => {
