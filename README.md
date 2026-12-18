@@ -145,7 +145,9 @@ The choice applies to the annotation app and the CLI; restart the app after you 
 
 ### Ball labels
 
-The annotation app's **Label ball** workspace labels the ball frame by frame in Label Clips, to train and test the ball model. Labels live in `ball_labels.sqlite` beside the Rally Log in `databases/`, or beside an external Rally Log. To export every finished Label Clip, run:
+Use **Label ball** to [label contacts and first bounces](docs/annotation-ui.md#label-contacts-and-bounces) and confirm the ranges you reviewed. Run [`pb-tokei ball-events eval`](docs/ball-model-choice.md#event-baseline) to score those ranges, even on a Match with no Rallies or Shots.
+
+For frame-by-frame training and testing, label ball positions in Label Clips. Labels live in `ball_labels.sqlite` beside the Rally Log in `databases/`, or beside an external Rally Log. To export every finished Label Clip, run:
 
 ```bash
 uv run pb-tokei ball-labels export <out-dir> [--db <path>]

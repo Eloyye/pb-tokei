@@ -6,10 +6,11 @@ Ball labels are training and test data for the ball model, not Match facts. They
 
 - **Keyed by video, not Match.** Each label is keyed by the converted video's sha256 and the absolute frame. Nothing keys on the ball `METHOD_VERSION`, so rebuilding ball points never touches labels.
 - **The Gold Set is per video too.** A video that any Gold Set Match uses is never labelled, through whichever Match it is opened, and never exported. `RallyLog.gold_set_videos()` is the one source of that rule for the API and the export.
-- **SQLite, not DuckDB.** Each key press upserts one row, and the export command reads the file while the annotation server may have it open. SQLite in WAL mode allows both. DuckDB lets only one process open a file read-write.
+- **SQLite, not DuckDB.** Position edits upsert individual rows, and the export command reads the file while the annotation server may have it open. SQLite in WAL mode allows both. DuckDB lets only one process open a file read-write.
 - **Schema version.** A `meta` row holds `schema_version`. A file from a newer pb-tokei is refused. Bumping the version means migrating older files on open.
 - **Schema v2** (#292). Each label records its `source` (`confirmed`, `changed`, `interpolated` or `bulk_accepted`), the model its proposal came from (null when none was consulted) and an optional `contact` or `bounce` mark. Label Clips have hard-case tags, and a `test_video` table flags at most one video as the test set. Splits are computed from the clip id, never stored. Opening a v1 file migrates it in the open transaction: SQLite can't change a CHECK, so the labels table is rebuilt. Every v1 label keeps its source and records `wasb-sbdt/tennis` as its model. That is a literal, not the current default model: it records what v1 used and must not follow a later default. Each version's migration is one step in a table, so v3 adds one entry.
 - **Schema v3** (#255). Each Label Clip records its `camera_view` (`main` or `sideline`), derived from the Play Segment it lies in, and `clips.csv` appends it as a `camera_view` column while `clip_id` (and train/val splits) stays unchanged. Opening a v2 file rebuilds `clips` in the open transaction, assigning `main` to every existing clip.
+- **Schema v4** (#347). [Event ranges](0030-score-reviewed-event-ranges-in-label-ball.md) and their labels live alongside position data. Existing clips, labels, marks, tags and test video settings carry over. No range is created from a clip.
 
 ## Considered Options
 

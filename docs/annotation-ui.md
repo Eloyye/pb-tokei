@@ -95,6 +95,26 @@ Annotate and Review share the saved panel swap. In the small slot, the Monitor s
 
 Label ball makes training and test data for the ball model. It is not part of annotating a Match, so it records no operator time and doesn't count toward the Operator Time Ratio. A Match in the Gold Set, or one sharing its video with a Gold Set Match, shows a refusal instead, because the Gold Set only measures the system. Labels are stored per video ([ADR 0023](adr/0023-ball-labels-live-in-their-own-sqlite-file.md)).
 
+### Label contacts and bounces
+
+Open **Label ball → Events** on the Greater Zion test video. Work by hand across Main View and Sideline View, without tracking overlays or proposals. Never tune event rules on this video. You can start with just the video and Play Segments, even if the Match has no Games, Rallies or Shots.
+
+1. Choose a Play Segment. Press `Shift+I` at the first frame and `Shift+O` at the last. Both frames count. The playhead returns to the start. Stay inside one segment and avoid overlapping any saved range. You can review part of a rally or several rallies together.
+2. Step to each paddle contact, including the serve, and press `C`. Use `1`–`4` to identify the hitter when known.
+3. Press `B` at the first bounce between that contact and the next. If the next player volleys, skip the bounce. Click the Court to place a visible landing. Set its Certainty independently of the time.
+4. A new time is Observed. Use `I` for Inferred or `U` for Unknown. Keep an event even when you cannot time it. Select an event to correct it at the playhead or delete it with `Backspace`. Undo with `Cmd+Z` or `Ctrl+Z`.
+5. Select a saved draft to resume. Once you've checked the entire range for both kinds of event, mark it reviewed, even if neither occurred. Changing the bounds or any event requires another review.
+
+| Certainty | Contact example | Bounce example |
+| --- | --- | --- |
+| Observed | You see the ball meet the paddle. | You see the ball touch the court. |
+| Inferred | The hitter hides the ball, but the swing and sound place contact within about two frames. | The net hides the ball, but the incoming and outgoing paths place the turn within about two frames. |
+| Unknown | The Player blocks the swing for too long to place contact within two frames. Keep the event and clear the time. | A Player hides the bounce and the ball reappears too late to time it within two frames. Leave the frame empty. |
+
+[Event scores](ball-model-choice.md#event-baseline) use only reviewed ranges. Label Clips and position labels are optional.
+
+### Label positions
+
 - **Label Clips.** `Shift+I` marks a Label Clip's start at the playhead and `Shift+O` its end, which adds the clip. A clip lies inside one Main View or Sideline View Play Segment, never overlaps another, and is at most 3,600 frames (a minute). It is finished once every frame in it has a label, and only finished clips are exported (`pb-tokei ball-labels export`).
 - **Proposals.** The ball model's cached point shows as a hollow ring. Ball tracking is optional: on an untracked Play Segment, Label Clips, Keyframes and fill-in work as usual, the Proposal row reads "Ball not tracked", and labels record no proposal and no model, as on the test video, so a Keyframe is always `changed`. Reviewing proposals, Accept preview and bulk accept need the Play Segment ball-tracked. The page tells the server, label by label, whether it showed proposals, so a label made blind records no proposal even if tracking finished elsewhere meanwhile. Tracking a Play Segment later leaves its earlier labels as they were.
 - **Track ball.** Press **Track ball** on an untracked Play Segment bar in the timeline, or use Calibrate's Ball tab. The button follows the shared **Run on** setting. On Cloud it reads **Track ball on cloud** and first shows the cost confirmation for that one Play Segment. While the run is active, the bar shows Queued, Running, or Error. When the run finishes, the bar reads Ball tracked without a reload. Neither `Shift+I` nor `Shift+O` starts tracking.
@@ -107,7 +127,7 @@ Label ball makes training and test data for the ball model. It is not part of an
 - **Fill-in.** Label ball fills each unlabelled frame between two Keyframes along a smooth curve in image coordinates, fitted through the neighbouring Keyframes: a quadratic where there are enough of them, a line where there aren't. Filled frames are `visible`, or `occluded` when both Keyframes around them are. Nothing is filled next to an `absent` Keyframe or one with no point, so keyframe where the ball leaves and comes back. Fill-in only writes unlabelled frames and its own filled ones. Moving or deleting a Keyframe refits the filled frames around it, in the same undo step. Labelling a filled frame by hand makes it a Keyframe, and `A` on a filled frame keeps it where it is as a Keyframe. `Backspace` on a filled frame does nothing, because the fill would come straight back.
 - **Placing.** While the video is paused, a 4× magnifier follows the pointer over the Monitor, with a crosshair at the point a click places. It copies the video's own pixels, so no marker covers the ball in it. Holding `H` hides every marker on the Monitor (proposal, label, path, trail and Suspect Frame diamonds) until it is released.
 - **Drawing.** A filled frame shows as a small dotted ring instead of the solid Keyframe marker. The clip's path within 30 frames of the playhead is drawn as a line, with solid dots at Keyframes and hollow dots at filled frames, so the curve can be checked at a glance. A marked Keyframe is tagged `C` or `B`.
-- **Marks.** `C` toggles a `contact` mark and `B` a `bounce` mark on the playhead Keyframe; the other mark is replaced. An absent Keyframe or a filled frame takes no mark. Fill-in never crosses a mark: the path on each side is fitted separately. These marks are clip notes. Event scoring reads only the Shot’s `contact_frame` and `bounce_frame` in the Rally Log.
+- **Marks.** `C` toggles a `contact` mark and `B` a `bounce` mark on the playhead Keyframe; the other mark is replaced. An absent Keyframe or a filled frame takes no mark. Fill-in never crosses a mark: the path on each side is fitted separately. These marks are clip notes. They never create events or confirm coverage in Events.
 - **Hard-case tags.** `1` Fast, `2` Lob top, `3` In front of player, `4` Serve and `5` Net dink toggle that tag on the Label Clip at the playhead. A clip's row lists its tags.
 - **Test video.** The **Test video** checkbox flags this Match's video as the test video. At most one video holds the flag; on any other Match the checkbox is off, disabled, and names a Match using the flagged video. On the test video, Label ball shows no proposals (the Proposal row reads "Hidden on the test video"), and ball tracking is never consulted. Its labels record no proposal and are `changed` (Keyframes) or `interpolated`, so the test set stays neutral between ball models. A video with labels made against proposals can't take the flag; the status bar shows the refusal.
 - **Splits.** Every Label Clip on the test video is `test`. A clip on any other video is `val` when a hash of its clip id falls in the lowest 10%, else `train`. The split is computed, never stored, and shows on the clip's row once the server reports it.
@@ -218,7 +238,7 @@ Rows show the field label, its value or choices, and any key hints.
   - Contact Kind (`V B`)
   - Contact Zone (fills in from the hitter's position and can be set by hand using the Zone chips)
   - Erne (`E`), ATP (`T`), and Net Cord. Clicking the active chip clears to Unknown. The keys toggle between Yes and No.
-  - [Contact frame and Bounce frame](#label-contacts-and-bounces)
+  - [Contact frame and Bounce frame](#record-timing-on-a-shot)
   - Landing (click the court, or click the ground bounce on the Monitor video; `Alt`+click over a Player)
   - Error. Click a kind chip or press `1`–`9`. Click the selected kind again or press `0` to clear the Error. The Player defaults to the hitter, or for a Body Hit to the opponent nearest the landing (or the first opponent). Pressing `5` again cycles between opponents and `3` again between the hitter and partner. Repeating the same kind with `6`–`9` keeps the current Error's Player. The Player chips set or clear the attribution.
 - Positions at contact, with a **Sync from tracking** button that re-pulls Player Tracking for the Shot (undoable): one row per Player with Team swatch, name, `(x, |y| ft, Zone)` in certainty style, and a clickable Settled badge (`Settled` / `Moving` / `Unknown`, ADR 0012).
@@ -261,22 +281,14 @@ One rule, used everywhere:
 
 Model confidence (Review only) is a separate channel: an amber outline and a percentage. Certainty and confidence never share a visual channel.
 
-### Label contacts and bounces
+### Record timing on a Shot
 
-On the Greater Zion test Match, label Main View and Sideline View by hand. Keep the **Ball** overlay off. Use no ball event or Shot proposals. Never tune event rules on this Match.
+For structured match annotation, use the Shot tab. For the event baseline, [label contacts and bounces in Label ball](#label-contacts-and-bounces).
 
 1. At each paddle contact, press `M` to add a Shot. Check the hitter. To correct the time, seek to the contact and click **Move contact here** or **Set contact here**.
 2. Keep that Shot selected. Step to the first bounce after contact and press `Shift+B` or click **Set bounce here**. The bounce must fall inside the Rally, after this contact and before the next. If the next Player volleys the ball, leave **Bounce frame** Unknown. Plain `B` sets Contact Kind for the incoming ball.
 3. If you can place the landing, click the bounce spot on the Monitor or Court. The landing and its frame have independent Certainties. Changing one leaves the other alone.
 4. Click **Contact frame**, **Bounce frame**, or **Landing** and press `C` to cycle its Certainty. Setting a frame records it as Observed. Press `C` once for Inferred or twice for Unknown.
-
-| Certainty | Contact example | Bounce example |
-| --- | --- | --- |
-| Observed | You see the ball meet the paddle. | You see the ball touch the court. |
-| Inferred | The hitter hides the ball, but the swing and sound place contact within about two frames. | The net hides the ball, but the incoming and outgoing paths place the turn within about two frames. |
-| Unknown | The Player blocks the swing for too long to place contact within two frames. Keep the Shot and clear the time. | A Player hides the bounce and the ball reappears too late to time it within two frames. Leave the frame empty. |
-
-[Event scores](ball-model-choice.md#event-baseline) separate Observed and Inferred Facts and omit Unknown times.
 
 ## Rallies panel
 
