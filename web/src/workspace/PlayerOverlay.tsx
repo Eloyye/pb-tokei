@@ -16,6 +16,7 @@ import type { Point } from "../lib/calibrations";
 import { findDetectionAtPoint, playerInitialsMap } from "../lib/players";
 import { ContextMenu } from "./ContextMenu";
 import type { MenuItem } from "./contextMenuItems";
+import { Loupe } from "./Loupe";
 import { usePictureRect } from "./usePictureRect";
 
 type BoxCommand =
@@ -67,7 +68,8 @@ export interface MonitorLanding {
 /**
  * Interactive layer over the Monitor picture (shared by `Calibrate → Players` and `Annotate`).
  * Draws detected person boxes, foot dots, and Player labels (when `showPlayers` is true), plus
- * the selected Shot's projected landing ✕ in Annotate.
+ * the selected Shot's projected landing ✕ in Annotate. While `magnify` is on and a click would set
+ * the landing, a 4× magnifier follows the pointer.
  *
  * Unified 1-click / 1-drag interaction:
  * - `Alt`+click (with a Shot selected) -> always sets the Shot's landing, even over a Player.
@@ -87,6 +89,7 @@ export function PlayerOverlay({
   clickEmptyPlaces,
   landing = null,
   landingMapped = false,
+  magnify = false,
   onSetLanding,
   onSelectPlayer,
   onDeselectPlayer,
@@ -111,6 +114,8 @@ export function PlayerOverlay({
   landing?: MonitorLanding | null;
   /** Whether the playhead frame has a court mapping (shows the landing crosshair cursor). */
   landingMapped?: boolean;
+  /** Whether the landing magnifier may follow the pointer, as it should while the video is paused. */
+  magnify?: boolean;
   /** Fired when a click or `Alt`+click on the Monitor sets the selected Shot's landing. */
   onSetLanding?: (imagePoint: Point) => void;
   onSelectPlayer: (playerId: string) => void;
@@ -127,6 +132,7 @@ export function PlayerOverlay({
 }) {
   const rect = usePictureRect(videoRef);
   const [interaction, setInteraction] = useState<OverlayInteraction | null>(null);
+  const [pointer, setPointer] = useState<Point | null>(null);
   // Kept: without it the compiler treats these Maps as mutable up to their last read and merges
   // the JSX below into one cache block, so every frame rebuilds all of it.
   const initials = useMemo(() => playerInitialsMap(players), [players]);
@@ -233,6 +239,18 @@ export function PlayerOverlay({
     selectedPlayerId !== null &&
     (clickEmptyPlaces || selectedKnownUnknown);
 
+  // The magnifier shows only where a plain click would set the landing.
+  const pointerHit = pointer && findDetectionAtPoint(detections, pointer);
+  const showLoupe =
+    magnify &&
+    landingMapped &&
+    onSetLanding &&
+    pointer &&
+    !moving &&
+    !menu &&
+    !allowEmptyPlacement &&
+    !(pointerHit && editable && selectedPlayerId);
+
   const cancelPointerInteraction = (event: PointerEvent) => {
     if ((moving ?? boxTap)?.pointerId === event.pointerId) setInteraction(null);
   };
@@ -266,6 +284,7 @@ export function PlayerOverlay({
           }
         }}
         onPointerMove={(event) => {
+          setPointer(fraction(event.currentTarget, event.clientX, event.clientY));
           if (!moving || (moving.pointerId !== null && moving.pointerId !== event.pointerId))
             return;
           if (moving.kind === "drag" && !event.currentTarget.hasPointerCapture?.(event.pointerId))
@@ -325,6 +344,7 @@ export function PlayerOverlay({
             onDeselectPlayer?.();
           }
         }}
+        onPointerLeave={() => setPointer(null)}
         onPointerCancel={cancelPointerInteraction}
         onLostPointerCapture={cancelPointerInteraction}
       >
@@ -406,17 +426,17 @@ export function PlayerOverlay({
           <svg
             className={`monitor-landing team-${landing.team ?? "none"}`}
             style={{ left: `${landing.at.x * 100}%`, top: `${landing.at.y * 100}%` }}
-            viewBox="-9 -9 18 18"
+            viewBox="-6 -6 12 12"
             role="img"
             aria-label="Landing"
           >
             <g className="halo">
-              <line x1={-6} y1={-6} x2={6} y2={6} />
-              <line x1={-6} y1={6} x2={6} y2={-6} />
+              <line x1={-4} y1={-4} x2={4} y2={4} />
+              <line x1={-4} y1={4} x2={4} y2={-4} />
             </g>
             <g className="mark">
-              <line x1={-6} y1={-6} x2={6} y2={6} />
-              <line x1={-6} y1={6} x2={6} y2={-6} />
+              <line x1={-4} y1={-4} x2={4} y2={4} />
+              <line x1={-4} y1={4} x2={4} y2={-4} />
             </g>
           </svg>
         )}
@@ -465,6 +485,7 @@ export function PlayerOverlay({
           );
         })}
         {move && <output className="player-move-hint">Click to place feet. Esc to cancel.</output>}
+        {showLoupe && <Loupe videoRef={videoRef} rect={rect} pointer={pointer} label="Landing" />}
       </div>
       {menu && (
         <ContextMenu

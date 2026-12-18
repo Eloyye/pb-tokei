@@ -1581,6 +1581,7 @@ export function Workspace({
         clickEmptyPlaces={calibrating && calibrateTab === "players"}
         landing={monitorLanding}
         landingMapped={frameMapping.ok}
+        magnify={!playing}
         onSetLanding={annotating && currentShot ? setLandingFromMonitor : undefined}
         onSelectPlayer={setSelectedPlayerId}
         onDeselectPlayer={deselectPlayer}

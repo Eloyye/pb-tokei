@@ -2791,21 +2791,21 @@ button.panel-tab {
 
 .monitor-landing {
   position: absolute;
-  width: 1.125rem;
-  height: 1.125rem;
-  margin: -0.5625rem 0 0 -0.5625rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin: -0.375rem 0 0 -0.375rem;
   pointer-events: none;
   overflow: visible;
 }
 
 .monitor-landing .halo {
   stroke: var(--media-halo);
-  stroke-width: 5;
+  stroke-width: 3.6;
   stroke-linecap: round;
 }
 
 .monitor-landing .mark {
-  stroke-width: 2.6;
+  stroke-width: 1.8;
   stroke-linecap: round;
 }
 

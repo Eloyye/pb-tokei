@@ -1718,7 +1718,7 @@ describe("Workspace Shot and Rally deselection", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Set the landing (ground bounce on mapped frames; Alt+click video over a Player)",
+        "Set the landing (ground bounce on mapped frames; Alt+click video over a Player); paused, a 4× magnifier follows the pointer",
       ),
     ).toBeTruthy();
     expect(screen.getByText("Cancel Player placement in Annotate")).toBeTruthy();
@@ -1767,6 +1767,20 @@ function mappedCalibration(
   };
 }
 
+/** Opens R1 in Annotate and steps to bounce frame 121, where a Monitor click sets the landing. */
+async function openBounceFrame() {
+  const view = renderWorkspace("annotate");
+  const rallyList = view.container.querySelector<HTMLElement>(".rally-list")!;
+  fireEvent.click(await within(rallyList).findByRole("button", { name: /R1/ }));
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  // A static Calibration can show the crosshair before the tracked window starts loading.
+  await waitFor(() => {
+    expect(apiMocks.getCameraMotionFrames).toHaveBeenCalled();
+    expect(view.container.querySelector(".player-layer.landing-click")).not.toBeNull();
+  });
+  return view;
+}
+
 describe("Monitor landing clicks and leaving Player placement (#94)", () => {
   const CONTACT_MATRIX = [
     [0.04, 0, 0.5],
@@ -1782,7 +1796,8 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
   ];
   const BOUNCE_LENS = { k1: 0.09, aspect: 16 / 9 };
 
-  it("maps Monitor click at the playhead frame with lens distortion, draws landing ✕, works with Players off, and undoes in one step", async () => {
+  /** A sideline Play Segment whose bounce frame 121 has its own tracked matrix and lens. */
+  const mockTrackedSideline = () => {
     apiMocks.getPlaySegments.mockResolvedValue([
       { start_frame: 0, end_frame: 600, camera_view: "sideline" },
     ]);
@@ -1821,18 +1836,12 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
       lens: Array.from({ length: 601 }, (_, f) => (f === 121 ? BOUNCE_LENS : null)),
       unmapped: Array.from({ length: 601 }, () => false),
     });
+  };
 
-    const { container } = renderWorkspace("annotate");
-    const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
-    const rallyRow = await within(rallyList).findByRole("button", { name: /R1/ });
-    fireEvent.click(rallyRow);
-    // Step 1 frame forward from contact frame 120 -> bounce frame 121.
-    fireEvent.keyDown(window, { key: "ArrowRight" });
-    // A static Calibration can show the crosshair before the tracked window starts loading.
-    await waitFor(() => {
-      expect(apiMocks.getCameraMotionFrames).toHaveBeenCalled();
-      expect(container.querySelector(".player-layer.landing-click")).not.toBeNull();
-    });
+  it("maps Monitor click at the playhead frame with lens distortion, draws landing ✕, works with Players off, and undoes in one step", async () => {
+    mockTrackedSideline();
+    // Steps 1 frame forward from contact frame 120 to bounce frame 121.
+    const { container } = await openBounceFrame();
 
     const layer = container.querySelector<HTMLElement>(".player-layer")!;
     mockLayerRect(layer);
@@ -1879,6 +1888,26 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
         Number.parseFloat(container.querySelector<SVGSVGElement>(".monitor-landing")!.style.left),
       ).toBeCloseTo(70, 1),
     );
+  });
+
+  it("magnifies the picture under the pointer while paused, where a click sets the landing", async () => {
+    mockTrackedSideline();
+    const { container } = await openBounceFrame();
+    const layer = container.querySelector<HTMLElement>(".player-layer")!;
+    mockLayerRect(layer);
+    expect(container.querySelector(".loupe")).toBeNull();
+
+    fireEvent.pointerMove(layer, { clientX: 700, clientY: 150 });
+    expect(container.querySelector(".loupe")?.textContent).toBe("Landing");
+
+    const video = container.querySelector("video")!;
+    fireEvent.play(video);
+    expect(container.querySelector(".loupe")).toBeNull();
+    fireEvent.pause(video);
+    expect(container.querySelector(".loupe")).not.toBeNull();
+
+    fireEvent.pointerLeave(layer);
+    expect(container.querySelector(".loupe")).toBeNull();
   });
 
   it("treats unmapped frames (loading, outside segment, no Calibration, unmapped motion, above/near horizon) as no-ops with status reasons", async () => {
