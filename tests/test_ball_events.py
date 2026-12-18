@@ -1674,7 +1674,7 @@ def test_range_matching_cannot_cross_boundaries_even_within_tolerance() -> None:
     assert "precision 0.0% (0/1)" in report
     assert "Range 10-20: Missed contact (Observed) at frame 10: rule missed" in report
     assert "Range 10-20: Missed contact (Inferred) at frame 20: untracked" in report
-    with pytest.raises(ValueError, match="Overlapping"):
+    with pytest.raises(ValueError, match="must not overlap"):
         evaluate_reviewed_ranges((first, first), predictions, tracked_frames=set())
 
 

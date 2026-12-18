@@ -1220,6 +1220,10 @@ class _EvalMatchInputs:
     ranges: tuple[EventRange, ...]
 
 
+class ReviewedRangeError(ValueError):
+    """A reviewed video cannot be assigned to a unique, unchanged Match."""
+
+
 def _load_reviewed_ranges(
     db_path: Path,
     eligible_matches: Sequence[tuple[MatchSummary, Path | None, str | None]],
@@ -1235,7 +1239,7 @@ def _load_reviewed_ranges(
             if sha256 is None:
                 continue
             if sha256 in reviewed:
-                raise ValueError(
+                raise ReviewedRangeError(
                     "Multiple Matches use the same reviewed video. "
                     "Specify one Match UUID per video."
                 )
@@ -1246,7 +1250,7 @@ def _load_reviewed_ranges(
                 and stored != sha256
                 and (ranges or any(r.reviewed for r in store.event_ranges(stored)))
             ):
-                raise ValueError(
+                raise ReviewedRangeError(
                     f"Converted video changed for Match {summary.id}. "
                     "Check the reviewed video before evaluating."
                 )
@@ -1423,7 +1427,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                         ranges=ranges,
                     )
                 )
-    except (duckdb.Error, OSError, sqlite3.Error, NewerBallLabelsError, ValueError) as exc:
+    except (duckdb.Error, OSError, sqlite3.Error, NewerBallLabelsError, ReviewedRangeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

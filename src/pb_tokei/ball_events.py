@@ -18,7 +18,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
 
-from pb_tokei.ball_labels import BallMark, EventRange
+from pb_tokei.ball_labels import BallMark, EventRange, non_overlapping_ranges
 from pb_tokei.rally_log import (
     CameraView,
     Certainty,
@@ -1271,13 +1271,8 @@ def evaluate_reviewed_ranges(
     if tolerance_frames < 0:
         raise ValueError(f"tolerance_frames must be non-negative, got {tolerance_frames}")
     scores: list[_SampleScore] = []
-    previous_end = -1
-    for r in sorted(ranges, key=lambda r: r.start_frame):
-        if not r.reviewed or r.camera_view is not CameraView.MAIN:
-            continue
-        if r.start_frame <= previous_end:
-            raise ValueError("Overlapping reviewed ranges")
-        previous_end = r.end_frame
+    reviewed = (r for r in ranges if r.reviewed and r.camera_view is CameraView.MAIN)
+    for r in non_overlapping_ranges(reviewed):
         spans = [(r.start_frame, r.end_frame)]
         predictions = [ev for ev in events if r.start_frame <= ev.frame <= r.end_frame]
         contacts, matched_contacts = _timing(

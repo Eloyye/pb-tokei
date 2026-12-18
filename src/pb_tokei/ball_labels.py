@@ -22,6 +22,7 @@ from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import pairwise
 from pathlib import Path
 
 from pydantic import TypeAdapter
@@ -131,6 +132,13 @@ class EventRange:
             if key in seen:
                 raise ValueError(f"Duplicate {event.kind} at frame {event.frame}")
             seen.add(key)
+
+
+def non_overlapping_ranges(ranges: Iterable[EventRange]) -> tuple[EventRange, ...]:
+    ordered = tuple(sorted(ranges, key=lambda r: r.start_frame))
+    if any(left.end_frame >= right.start_frame for left, right in pairwise(ordered)):
+        raise ValueError("Event ranges must not overlap")
+    return ordered
 
 
 class EventRangeConflict(ValueError):
@@ -559,7 +567,7 @@ class BallLabelStore:
         self, video_sha256: str, before: Sequence[EventRange], after: Sequence[EventRange]
     ) -> tuple[EventRange, ...]:
         """Compare and swap one video's ranges. Only an unchanged range can be confirmed."""
-        ordered = tuple(sorted(after, key=lambda r: r.start_frame))
+        ordered = non_overlapping_ranges(after)
         with _transaction(self._db):
             current = self.event_ranges(video_sha256)
             if current == ordered:
@@ -567,13 +575,9 @@ class BallLabelStore:
             if current != tuple(before):
                 raise EventRangeConflict("Event ranges have changed. Reload before editing.")
             confirmable = {replace(r, reviewed=True) for r in current}
-            previous_end = -1
             for r in ordered:
-                if r.start_frame <= previous_end:
-                    raise ValueError("Event ranges must not overlap")
                 if r.reviewed and r not in confirmable:
                     raise ValueError("Save new or changed ranges as drafts before reviewing")
-                previous_end = r.end_frame
             self._db.execute("DELETE FROM event_ranges WHERE video_sha256 = ?", [video_sha256])
             self._db.executemany(
                 "INSERT INTO event_ranges "

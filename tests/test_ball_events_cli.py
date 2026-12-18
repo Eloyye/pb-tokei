@@ -333,6 +333,30 @@ def test_reviewed_ranges_reject_stale_segments_duplicates_and_unreviewed_labels(
     assert "Play Segment" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("reviewed_video", ["stored", "live", "neither"])
+def test_changed_video_blocks_only_evaluation_of_affected_ranges(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], reviewed_video: str
+) -> None:
+    db = tmp_path / "log.duckdb"
+    mid, _, stored, converted = _add_eval_match(db, "changed", populate_caches=False)
+    converted.write_bytes(b"replacement footage")
+    live = video_sha256(converted)
+    _, _, other, _ = _add_eval_match(db, "other", video_bytes=b"other footage")
+    draft = EventRange(0, 80, CameraView.MAIN, False)
+    _review(db, other, draft)
+    if reviewed_video != "neither":
+        _review(db, stored if reviewed_video == "stored" else live, draft)
+
+    code = main(["ball-events", "eval", "--db", str(db)])
+    output = capsys.readouterr()
+    if reviewed_video == "neither":
+        assert code == 0
+        assert "Reviewed Main View ranges: 1" in output.out
+    else:
+        assert code == 1
+        assert f"Converted video changed for Match {mid}" in output.err
+
+
 def test_ball_events_eval_uses_only_selected_models_tracks(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from pb_tokei.ball_labels import (
     BallMark,
     ClipNotFoundError,
     ClipOverlapError,
+    EventLabel,
     EventRange,
     ExportClip,
     ExportVideo,
@@ -52,6 +54,7 @@ from pb_tokei.convert import video_sha256
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import (
     CameraView,
+    Certainty,
     Match,
     MatchId,
     PlaySegment,
@@ -463,6 +466,31 @@ def test_event_review_is_per_video_and_independent_of_clip_deletion(tmp_path: Pa
         assert store.event_ranges(SHA) == (reviewed,)
         assert store.event_ranges(OTHER_SHA) == (draft,)
         assert store.videos() == ()
+
+
+def test_adjacent_ranges_and_retry_after_an_unacknowledged_save(tmp_path: Path) -> None:
+    first = EventRange(10, 13, CameraView.MAIN, reviewed=False)
+    second = EventRange(14, 15, CameraView.MAIN, reviewed=False)
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        saved = store.replace_event_ranges(SHA, [], [second, first])
+        assert saved == (first, second)
+        assert store.replace_event_ranges(SHA, [], [second, first]) == saved
+        assert store.event_ranges(SHA) == saved
+
+
+def test_review_cannot_survive_a_changed_end_or_hitter(tmp_path: Path) -> None:
+    roster = _make_roster()[-1]
+    contact = EventLabel(BallMark.CONTACT, 11, Certainty.OBSERVED, roster.players[0].id)
+    draft = EventRange(10, 13, CameraView.MAIN, reviewed=False, events=(contact,))
+    reviewed = replace(draft, reviewed=True)
+    other = replace(contact, hitter_id=roster.players[1].id)
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        store.replace_event_ranges(SHA, [], [draft])
+        store.replace_event_ranges(SHA, [draft], [reviewed])
+        for edit in (replace(reviewed, end_frame=14), replace(reviewed, events=(other,))):
+            with pytest.raises(ValueError, match="draft"):
+                store.replace_event_ranges(SHA, [reviewed], [edit])
+            assert store.event_ranges(SHA) == (reviewed,)
 
 
 def test_camera_view_round_trips_resizes_and_is_enforced_by_sqlite(tmp_path: Path) -> None:
