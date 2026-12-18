@@ -102,6 +102,30 @@ An earlier round (`ball-training/94eea4a0…/`) sampled the background from only
 
 BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic block, trained on table tennis. Its code is vendored (`WasbHRNet(squeeze_excite=True)`) and `--architecture blurball` is ready, with a $1.17 dry-run estimate on the same split. Its weights come only from the authors' Nextcloud share (`cloud.cs.uni-tuebingen.de/index.php/s/6Z8TpM3sXRKHzGC`). On 16 and 17 December 2026, that host timed out from a workstation, from a browser and from Modal, so `ball-labels fetch-base blurball` could not copy them. With a copy downloaded by hand, run `ball-labels fetch-base blurball --file <path>`, pin the printed sha256 in `ball_architectures.py`, and then run the round.
 
+## Event baseline
+
+**Greater Zion is awaiting human labels.** On 17 December 2026 its evaluation Rally Log had 13 Play Segments, no Rallies and no Shots. Neither `wasb-sbdt/pickleball-v1` nor `tracknetv3/pickleball-v1` has an event baseline yet. The frame scores above cannot confirm an event target.
+
+[Label the test Match](annotation-ui.md#label-contacts-and-bounces) without proposals. Log about 300 contacts with hitters and 200 first bounces across Main View and Sideline View. Record landings where visible. Keep event thresholds fixed. The current detector scores Main View only. [#306](https://github.com/Eloyye/pb-tokei/issues/306) covers Sideline View rules.
+
+After labelling, check Calibration and Player Tracking, then use **Calibrate > Ball** on **Cloud** to cache each model's tracks on Modal. Select each model with `pb-tokei ball-model use` before starting Annotate. Score the same Rally Log with both caches.
+
+```sh
+for model in wasb-sbdt/pickleball-v1 tracknetv3/pickleball-v1; do
+	pb-tokei ball-events eval --db databases/evaluation_set_rally_log.duckdb --ball-model "$model"
+done
+```
+
+The override reads cached tracks without changing the selected model. Missing tracking on any Main View Play Segment overlapping a bounded Rally with Shots stops the comparison. Gold Set exclusions still apply.
+
+- **Timing.** At ±2 and ±5 frames, the scorer matches predictions one-to-one within each Rally. It first maximizes matches and then minimizes total frame error. Use `--tolerance N` to request a single window.
+- **Certainty.** A match inherits its label's Certainty. Unknown times supply no labels. A Rally with no timed labels of a kind contributes no predictions for that kind. In a partly timed Rally, unmatched predictions count as false positives. Each Certainty present shares those false positives because detections have no Certainty of their own. The pooled row counts each prediction once.
+- **Misses.** A miss is *untracked* if there is no Layer 2 ball point within two frames, even in the ±5 report. Otherwise it is *rule missed*.
+- **Landings.** Error is the distance in feet to the matched bounce, grouped by the landing's own Certainty. For older Shots without bounce timing, the scorer keeps the first detected bounce after contact when the Rally Log indicates a bounce.
+- **Uncertainty.** The 95% percentile intervals for precision, recall and mean landing error resample whole Rallies 2,000 times. Each sample pools counts before division. Samples with no denominator drop out.
+
+The proposed ±2 targets are 90% precision and recall for contacts and 85% recall for bounces. Revisit them and set a landing error target after both baseline runs. A target also has to hold on a second tournament that neither model trained on.
+
 ## Limits
 
 - The v1 rounds picked 0.30, the lowest threshold they tried. `THRESHOLDS` now runs from 0.05, and TrackNetV3 picked 0.25, below the old grid. v1 was not retrained over the wider grid.
