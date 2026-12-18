@@ -369,6 +369,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/ball-labels/clips/{start_frame}/events-checked": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set Label Clip Events Checked
+     * @description Says whether every contact and first bounce in a Label Clip is marked. 404 if no
+     *     Label Clip starts at `start_frame`.
+     */
+    put: operations["setLabelClipEventsChecked"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/ball-labels/clips/{start_frame}/tags": {
     parameters: {
       query?: never;
@@ -1381,7 +1402,9 @@ export interface components {
     };
     /**
      * BallMark
-     * @description A ball event on a Keyframe, where fill-in stops: the path is fitted on each side.
+     * @description A ball event on a Keyframe, where fill-in stops: the path is fitted on each side. In a
+     *     Label Clip whose events are checked, the marks are ground truth for ball event scoring: a
+     *     visible mark is Observed and an occluded one Inferred (ADR 0030).
      * @enum {string}
      */
     BallMark: "contact" | "bounce";
@@ -2396,6 +2419,14 @@ export interface components {
     };
     JsonValue: unknown;
     /**
+     * LabelClipEventsCheckedIn
+     * @description Whether every contact and first bounce in a Label Clip is marked.
+     */
+    LabelClipEventsCheckedIn: {
+      /** Events Checked */
+      events_checked: boolean;
+    };
+    /**
      * LabelClipIn
      * @description A Label Clip's frames, inclusive.
      */
@@ -2410,6 +2441,11 @@ export interface components {
       camera_view: components["schemas"]["CameraView"];
       /** End Frame */
       end_frame: number;
+      /**
+       * Events Checked
+       * @description Whether every contact and first bounce in the clip is marked, so it is scored. Changing a mark or the clip's frames clears it.
+       */
+      events_checked: boolean;
       /**
        * Finished
        * @description Whether every frame in the clip has a label.
@@ -4982,6 +5018,42 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  setLabelClipEventsChecked: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        start_frame: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LabelClipEventsCheckedIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LabelClipOut"];
+        };
       };
       /** @description Validation Error */
       422: {

@@ -34,6 +34,8 @@ const api = vi.hoisted(() => ({
     vi.fn<(id: string, startFrame: number, clip: LabelClipIn) => Promise<LabelClipOut>>(),
   setLabelClipTags:
     vi.fn<(id: string, startFrame: number, tags: HardCase[]) => Promise<LabelClipOut>>(),
+  setLabelClipEventsChecked:
+    vi.fn<(id: string, startFrame: number, eventsChecked: boolean) => Promise<LabelClipOut>>(),
   setBallTestVideo: vi.fn<(id: string, test: boolean) => Promise<BallLabels>>(),
   getPlayerTracking: vi.fn<(id: string) => Promise<PlayerTrackingOut>>(),
   trackPlayers: vi.fn<(id: string, body?: Partial<TrackPlayersIn>) => Promise<PlayerTrackingOut>>(),
@@ -148,6 +150,7 @@ function clipOut(start: number, end: number, more: Partial<LabelClipOut> = {}): 
     labels: [],
     tags: [],
     split: "train",
+    events_checked: false,
     ...more,
   };
 }
@@ -970,6 +973,46 @@ it("toggles a hard-case tag on the playhead's Label Clip with a digit key", asyn
   fireEvent.keyDown(window, { key: "4" });
   expect(await screen.findByText("Label Clip 10–12: Serve tag off")).toBeTruthy();
   await waitFor(() => expect(api.setLabelClipTags).toHaveBeenLastCalledWith("match-ball", 10, []));
+});
+
+function eventsCheckedBox(): HTMLInputElement {
+  return screen.getByRole("checkbox", { name: /Events checked/ }) as HTMLInputElement;
+}
+
+it("checks a Label Clip's events from its checkbox or E, and a mark change unchecks it", async () => {
+  api.setLabelClipEventsChecked.mockResolvedValue(clipOut(10, 12, { events_checked: true }));
+  renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  expect(eventsCheckedBox().checked).toBe(false);
+  expect(eventsCheckedBox().parentElement?.textContent).toContain("0 contacts, 0 bounces");
+
+  fireEvent.click(eventsCheckedBox());
+  expect(await screen.findByText("Label Clip 10–12: events checked, so it is scored")).toBeTruthy();
+  await waitFor(() =>
+    expect(api.setLabelClipEventsChecked).toHaveBeenCalledWith("match-ball", 10, true),
+  );
+  expect(eventsCheckedBox().checked).toBe(true);
+
+  fireEvent.keyDown(window, { key: "a" });
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(11));
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(10));
+  fireEvent.keyDown(window, { key: "c" });
+  await screen.findByText("Frame 10: contact mark on");
+  expect(eventsCheckedBox().checked).toBe(false);
+  expect(eventsCheckedBox().parentElement?.textContent).toContain("1 contact, 0 bounces");
+
+  fireEvent.keyDown(window, { key: "e" });
+  expect(await screen.findByText("Label Clip 10–12: events checked, so it is scored")).toBeTruthy();
+  await waitFor(() =>
+    expect(api.setLabelClipEventsChecked).toHaveBeenLastCalledWith("match-ball", 10, true),
+  );
+  expect(api.setLabelClipEventsChecked).toHaveBeenCalledTimes(2);
+  expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
+    { frame: 10, label: expect.objectContaining({ mark: "contact" }) },
+  ]);
 });
 
 it("flags the test video, hides proposals and takes clips on untracked Play Segments", async () => {

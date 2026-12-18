@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,6 +10,16 @@ from test_calibration import MAIN
 from test_player_tracking import _det_at_court, _make_roster, _unit_emb
 
 from pb_tokei.annotate.app import create_app
+from pb_tokei.ball_labels import (
+    BallLabel,
+    BallLabelStore,
+    BallMark,
+    LabelClip,
+    LabelSource,
+    LabelState,
+    default_ball_labels_path,
+)
+from pb_tokei.ball_labels import ImagePoint as LabelPoint
 from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
 from pb_tokei.calibration import fit_landmarks
 from pb_tokei.cli import main
@@ -56,6 +67,7 @@ from pb_tokei.vision_tasks.player_layer1 import encode_payload as encode_player_
 from pb_tokei.vision_tasks.request import sample_frames_for_segment
 
 _DEFAULT_BOUNCE_GT_POINT = CourtPoint(2.5, 10.0)
+SHOTS_EVAL = ("ball-events", "eval", "--source", "shots")
 
 
 def _add_eval_match(
@@ -246,7 +258,7 @@ def test_ball_events_eval_uses_only_selected_models_tracks(
     db = tmp_path / "log.duckdb"
     model = "tracknetv3/pickleball-v1"
     _add_eval_match(db, "alternative", ball_model=model, shot1_contact_frame=13)
-    args = ["ball-events", "eval", "--db", str(db), "--ball-model"]
+    args = [*SHOTS_EVAL, "--db", str(db), "--ball-model"]
     assert main([*args, DEFAULT_BALL_MODEL_ID]) == 1
     assert "Missing ball tracking" in capsys.readouterr().err
     assert main([*args, "unregistered"]) == 1
@@ -270,7 +282,7 @@ def test_ball_events_eval_requires_full_tracking_only_for_annotated_main_view(
 ) -> None:
     db = tmp_path / "log.duckdb"
     match_id, *_ = _add_eval_match(db, "partial")
-    args = ["ball-events", "eval", "--db", str(db)]
+    args = [*SHOTS_EVAL, "--db", str(db)]
     with RallyLog.open(db) as log:
         (first,) = log.get_play_segments(match_id)
         (game,) = log.get_games(match_id)
@@ -306,7 +318,7 @@ def test_ball_events_eval_refuses_unreadable_tracks(
         (segment,) = log.get_play_segments(match_id)
     cache = BallTrackingCache(default_ball_cache_dir(db), model=DEFAULT_BALL_MODEL_ID)
     cache.put(sha, segment, b"invalid")
-    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    assert main([*SHOTS_EVAL, "--db", str(db)]) == 1
     assert "Cannot read" in capsys.readouterr().err
 
 
@@ -316,7 +328,7 @@ def test_ball_events_eval_refuses_missing_events_after_solving(
     db = tmp_path / "log.duckdb"
     _add_eval_match(db, "missing-events")
     monkeypatch.setattr(BallTrackingCache, "load_or_detect_events", lambda *a, **kw: None)
-    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    assert main([*SHOTS_EVAL, "--db", str(db)]) == 1
     assert "Cannot load events" in capsys.readouterr().err
 
 
@@ -327,7 +339,7 @@ def test_ball_events_eval_refuses_a_baseline_without_shots(
     match_id, *_ = _add_eval_match(db, "unlabelled", populate_caches=False)
     with RallyLog.open(db) as log:
         log.replace_games(match_id, ())
-    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    assert main([*SHOTS_EVAL, "--db", str(db)]) == 1
     captured = capsys.readouterr()
     assert "No scorable Main View Shots" in captured.err
     assert captured.out == ""
@@ -344,12 +356,13 @@ def test_ball_events_eval_happy_path_scores_contacts_hitters_bounces_and_writes_
         bounce_gt_point=CourtPoint(2.5, 10.0),
     )
 
-    code = main(["ball-events", "eval", str(match_id), "--db", str(db)])
+    code = main([*SHOTS_EVAL, str(match_id), "--db", str(db)])
     captured = capsys.readouterr()
 
     assert code == 0
     assert "Ball events evaluation (±5 frames)" in captured.out
     assert "Matches evaluated: 1, Rallies: 1" in captured.out
+    assert "fewer than 10 scored Rallies" in captured.out
     assert "recall 100.0% (3/3)" in captured.out
     assert "precision 100.0% (3/3)" in captured.out
     assert "mean error 0.00 frames" in captured.out
@@ -377,7 +390,7 @@ def test_ball_events_eval_works_from_cached_l1_when_video_file_is_absent(
     )
     assert not conv.exists()
 
-    code = main(["ball-events", "eval", str(match_id), "--db", str(db)])
+    code = main([*SHOTS_EVAL, str(match_id), "--db", str(db)])
     captured = capsys.readouterr()
 
     assert code == 0
@@ -398,7 +411,7 @@ def test_ball_events_eval_without_player_l1_or_anchors_skips_player_l2_and_score
         bounce_gt_point=CourtPoint(2.5, 10.0),
     )
 
-    code = main(["ball-events", "eval", str(match_id), "--db", str(db)])
+    code = main([*SHOTS_EVAL, str(match_id), "--db", str(db)])
     captured = capsys.readouterr()
 
     assert code == 0
@@ -418,7 +431,7 @@ def test_ball_events_eval_refuses_explicit_gold_set_match(
         db, "normal", video_bytes=b"distinct-normal-video", gold_set=False
     )
 
-    code = main(["ball-events", "eval", str(gold_id), "--db", str(db)])
+    code = main([*SHOTS_EVAL, str(gold_id), "--db", str(db)])
     captured = capsys.readouterr()
     assert code == 1
     assert captured.out == ""
@@ -426,7 +439,7 @@ def test_ball_events_eval_refuses_explicit_gold_set_match(
     assert "it is in the Gold Set" in captured.err
     assert list(default_ball_cache_dir(db).glob("ball_events_*.json")) == []
 
-    code_mixed = main(["ball-events", "eval", str(normal_id), str(gold_id), "--db", str(db)])
+    code_mixed = main([*SHOTS_EVAL, str(normal_id), str(gold_id), "--db", str(db)])
     captured_mixed = capsys.readouterr()
     assert code_mixed == 1
     assert captured_mixed.out == ""
@@ -465,7 +478,7 @@ def test_ball_events_eval_refuses_non_gold_match_sharing_gold_set_video_sha256(
     )
 
     for target_id in (same_recorded_id, same_live_id):
-        code = main(["ball-events", "eval", str(target_id), "--db", str(db)])
+        code = main([*SHOTS_EVAL, str(target_id), "--db", str(db)])
         captured = capsys.readouterr()
         assert code == 1
         assert captured.out == ""
@@ -493,7 +506,7 @@ def test_ball_events_eval_db_wide_on_mixed_db_skips_gold_set_and_scores_normal_m
         shot1_contact_frame=10,
     )
 
-    code = main(["ball-events", "eval", "--db", str(db)])
+    code = main([*SHOTS_EVAL, "--db", str(db)])
     captured = capsys.readouterr()
 
     assert code == 0
@@ -511,7 +524,7 @@ def test_ball_events_eval_db_wide_on_gold_set_only_db_refuses_and_exits_1(
     db = tmp_path / "log.duckdb"
     gold_id, _roster, _sha, _conv = _add_eval_match(db, "gold-only", gold_set=True)
 
-    code = main(["ball-events", "eval", "--db", str(db)])
+    code = main([*SHOTS_EVAL, "--db", str(db)])
     captured = capsys.readouterr()
 
     assert code == 1
@@ -531,7 +544,7 @@ def test_ball_events_eval_tolerance_controls_contact_matching(
         shot1_contact_frame=13,
     )
 
-    code_loose = main(["ball-events", "eval", str(match_id), "--tolerance", "3", "--db", str(db)])
+    code_loose = main([*SHOTS_EVAL, str(match_id), "--tolerance", "3", "--db", str(db)])
     out_loose = capsys.readouterr().out
     assert code_loose == 0
     assert out_loose.count("Ball events evaluation") == 1
@@ -540,7 +553,7 @@ def test_ball_events_eval_tolerance_controls_contact_matching(
     assert "precision 100.0% (3/3)" in out_loose
     assert "mean error 1.00 frames" in out_loose
 
-    code_tight = main(["ball-events", "eval", str(match_id), "--tolerance", "2", "--db", str(db)])
+    code_tight = main([*SHOTS_EVAL, str(match_id), "--tolerance", "2", "--db", str(db)])
     out_tight = capsys.readouterr().out
     assert code_tight == 0
     assert "Ball events evaluation (±2 frames)" in out_tight
@@ -556,24 +569,24 @@ def test_ball_events_eval_rejects_invalid_args_and_missing_inputs(
     match_id, _roster, _sha, _conv = _add_eval_match(db, "err")
 
     with pytest.raises(SystemExit) as neg_exc:
-        main(["ball-events", "eval", str(match_id), "--tolerance", "-1", "--db", str(db)])
+        main([*SHOTS_EVAL, str(match_id), "--tolerance", "-1", "--db", str(db)])
     assert neg_exc.value.code != 0
     assert "--tolerance" in capsys.readouterr().err
 
     with pytest.raises(SystemExit) as uuid_exc:
-        main(["ball-events", "eval", "not-a-uuid", "--db", str(db)])
+        main([*SHOTS_EVAL, "not-a-uuid", "--db", str(db)])
     assert uuid_exc.value.code != 0
     assert "Invalid match UUID" in capsys.readouterr().err
 
     missing_id = uuid4()
-    code_missing = main(["ball-events", "eval", str(missing_id), "--db", str(db)])
+    code_missing = main([*SHOTS_EVAL, str(missing_id), "--db", str(db)])
     captured_missing = capsys.readouterr()
     assert code_missing == 1
     assert captured_missing.out == ""
     assert "Match not found" in captured_missing.err
     assert str(missing_id) in captured_missing.err
 
-    code_no_db = main(["ball-events", "eval", "--db", str(tmp_path / "missing.duckdb")])
+    code_no_db = main([*SHOTS_EVAL, "--db", str(tmp_path / "missing.duckdb")])
     captured_no_db = capsys.readouterr()
     assert code_no_db == 1
     assert captured_no_db.out == ""
@@ -582,7 +595,7 @@ def test_ball_events_eval_rejects_invalid_args_and_missing_inputs(
     empty_db = tmp_path / "empty.duckdb"
     with RallyLog.open(empty_db):
         pass
-    code_empty = main(["ball-events", "eval", "--db", str(empty_db)])
+    code_empty = main([*SHOTS_EVAL, "--db", str(empty_db)])
     captured_empty = capsys.readouterr()
     assert code_empty == 1
     assert captured_empty.out == ""
@@ -597,7 +610,7 @@ def test_ball_events_eval_shares_cache_entry_with_annotate_server(
     db = tmp_path / "log.duckdb"
     match_id, _roster, _sha, _conv = _add_eval_match(db, "shared", populate_player_cache=False)
 
-    assert main(["ball-events", "eval", str(match_id), "--db", str(db)]) == 0
+    assert main([*SHOTS_EVAL, str(match_id), "--db", str(db)]) == 0
     capsys.readouterr()
     cli_files = set(default_ball_cache_dir(db).glob("ball_events_*.json"))
     assert len(cli_files) == 1
@@ -625,8 +638,126 @@ def test_ball_events_eval_handles_player_tracking_error(
         raise PlayerTrackingError("corrupt layer 1 detections")
 
     monkeypatch.setattr(PlayerTrackingCache, "load_or_solve", boom)
-    code = main(["ball-events", "eval", str(match_id), "--db", str(db)])
+    code = main([*SHOTS_EVAL, str(match_id), "--db", str(db)])
     captured = capsys.readouterr()
     assert code == 1
     assert captured.out == ""
     assert "corrupt layer 1 detections" in captured.err
+
+
+def _label_ball(
+    db: Path, sha: str, clips: list[tuple[LabelClip, dict[int, BallMark], bool]]
+) -> None:
+    """Writes Label Clips with contact and bounce Keyframe marks beside the Rally Log."""
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        for clip, marks, checked in clips:
+            store.add_clip(sha, clip)
+            store.put_labels(
+                sha,
+                {
+                    frame: BallLabel(
+                        frame,
+                        LabelState.VISIBLE,
+                        LabelPoint(0.5, 0.5),
+                        LabelSource.CHANGED,
+                        None,
+                        None,
+                        mark,
+                    )
+                    for frame, mark in marks.items()
+                },
+            )
+            store.set_events_checked(sha, clip.start_frame, checked)
+
+
+def test_ball_events_eval_scores_keyframe_marks_in_checked_label_clips_by_default(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    match_id, _roster, sha, _conv = _add_eval_match(db, "labels", shot1_contact_frame=10)
+    contact, bounce = BallMark.CONTACT, BallMark.BOUNCE
+    _label_ball(
+        db,
+        sha,
+        [
+            (LabelClip(0, 60), {10: contact, 34: bounce, 46: contact}, True),
+            # Unchecked: its contact at 68 and any prediction in it are ignored.
+            (LabelClip(61, 80), {68: contact}, False),
+            # Sideline View: reported, not scored.
+            (LabelClip(200, 210, CameraView.SIDELINE), {205: bounce}, True),
+        ],
+    )
+
+    code = main(["ball-events", "eval", str(match_id), "--db", str(db), "--tolerance", "5"])
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert "Main View: 1 clips, 61 frames, 2 contacts, 1 bounces" in captured.out
+    assert (
+        "Sideline View: 1 clips, 11 frames, 0 contacts, 1 bounces (not scored yet)" in captured.out
+    )
+    assert "Matches evaluated: 1, Label Clips: 1" in captured.out
+    assert "fewer than 10 scored Label Clips" in captured.out
+    assert "Contacts: recall 100.0% (2/2)" in captured.out
+    assert "Bounces: recall 100.0% (1/1)" in captured.out
+    assert "Hitter agreement" not in captured.out
+
+
+def test_ball_events_eval_refuses_labels_with_no_checked_main_view_clip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _match_id, _roster, sha, _conv = _add_eval_match(db, "unchecked")
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    assert "No Main View Label Clips with their events checked" in capsys.readouterr().err
+
+    _label_ball(db, sha, [(LabelClip(0, 60), {10: BallMark.CONTACT}, False)])
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    assert "No Main View Label Clips with their events checked" in capsys.readouterr().err
+
+
+def test_ball_events_eval_requires_tracking_for_every_checked_clip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _match_id, _roster, sha, _conv = _add_eval_match(db, "untracked", populate_caches=False)
+    _label_ball(db, sha, [(LabelClip(0, 60), {10: BallMark.CONTACT}, True)])
+
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    err = capsys.readouterr().err
+    assert "Missing ball tracking" in err
+    assert "checked Main View Label Clips" in err
+
+
+def test_ball_events_eval_scores_a_video_shared_by_two_matches_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _first, _roster, sha, _conv = _add_eval_match(db, "first", video_bytes=b"shared")
+    _second, _roster, shared, _conv = _add_eval_match(db, "second", video_bytes=b"shared")
+    assert shared == sha
+    _label_ball(db, sha, [(LabelClip(0, 60), {10: BallMark.CONTACT}, True)])
+
+    code = main(["ball-events", "eval", "--db", str(db), "--tolerance", "5"])
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert "Main View: 1 clips" in captured.out
+    assert "Matches evaluated: 1, Label Clips: 1" in captured.out
+    assert "Contacts: recall 100.0% (1/1)" in captured.out
+
+
+def test_ball_events_eval_refuses_a_labels_file_from_a_newer_pb_tokei(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _match_id, _roster, sha, _conv = _add_eval_match(db, "newer")
+    _label_ball(db, sha, [(LabelClip(0, 60), {10: BallMark.CONTACT}, True)])
+    with sqlite3.connect(default_ball_labels_path(db)) as labels:
+        labels.execute("UPDATE meta SET value = 99 WHERE key = 'schema_version'")
+    labels.close()
+
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    err = capsys.readouterr().err
+    assert "error: Cannot read" in err
+    assert "newer pb-tokei" in err

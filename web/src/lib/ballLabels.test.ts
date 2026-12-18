@@ -16,6 +16,7 @@ import {
   labelledCount,
   labelsOutside,
   markAbsent,
+  markCounts,
   markOccluded,
   type ModelView,
   nextUnlabelled,
@@ -24,6 +25,7 @@ import {
   syncPlan,
   toggleMark,
   toggleTag,
+  withEventsChecked,
   withFramesFrom,
 } from "./ballLabels";
 import { commit, redo, startHistory, undo } from "./history";
@@ -32,8 +34,8 @@ const PROPOSAL: BallProposal = { point: { x: 0.5, y: 0.25 }, confidence: 0.9 };
 const SEEN: ModelView = { consulted: true, proposal: PROPOSAL };
 const NOTHING: ModelView = { consulted: true, proposal: null };
 const HIDDEN: ModelView = { consulted: false, proposal: null };
-const CLIP = { start_frame: 10, end_frame: 13, tags: [] };
-const LONG = { start_frame: 0, end_frame: 40, tags: [] };
+const CLIP = { start_frame: 10, end_frame: 13, tags: [], eventsChecked: false };
+const LONG = { start_frame: 0, end_frame: 40, tags: [], eventsChecked: false };
 
 function withClip(clip = CLIP): Labelling {
   const result = addClip({ clips: [], labels: new Map() }, clip);
@@ -446,7 +448,7 @@ describe("clips", () => {
     expect(addClip(labelling, { start_frame: 100, end_frame: 4000 })).toMatch(/at most/);
     const added = addClip(labelling, { start_frame: 0, end_frame: 2 });
     expect(typeof added === "string" ? added : added.clips).toEqual([
-      { start_frame: 0, end_frame: 2, tags: [] },
+      { start_frame: 0, end_frame: 2, tags: [], eventsChecked: false },
       CLIP,
     ]);
   });
@@ -469,7 +471,7 @@ describe("clips", () => {
     const shrunk = { start_frame: 0, end_frame: 4 };
     expect(labelsOutside(labelling, LONG, shrunk)).toBe(2);
     const resized = mustMark(resizeClip(labelling, 0, shrunk));
-    expect(resized.clips).toEqual([{ ...shrunk, tags: ["serve"] }]);
+    expect(resized.clips).toEqual([{ ...shrunk, tags: ["serve"], eventsChecked: false }]);
     expect([...resized.labels.keys()].toSorted((a, b) => a - b)).toEqual([2]);
     const grown = mustMark(resizeClip(resized, 0, { start_frame: 0, end_frame: 3599 }));
     expect(grown.clips[0]?.end_frame).toBe(3599);
@@ -497,6 +499,81 @@ describe("clips", () => {
   });
 });
 
+function checked(labelling: Labelling): boolean[] {
+  return labelling.clips.map((c) => c.eventsChecked);
+}
+
+/** A checked clip 10–13 with a contact at 10, and a checked clip 20–25 with no marks. */
+function marked(): Labelling {
+  const contact = mustMark(toggleMark(place(withClip(), [[10, 0.1, 0.1]]), 10, "contact"));
+  const both = mustMark(addClip(contact, { start_frame: 20, end_frame: 25 }));
+  return withEventsChecked(withEventsChecked(both, 10, true), 20, true);
+}
+
+describe("checking a clip's events", () => {
+  it("counts a clip's marks", () => {
+    const labelling = mustMark(toggleMark(place(marked(), [[12, 0.2, 0.2]]), 12, "bounce"));
+    expect(markCounts(labelling, CLIP)).toEqual({ contact: 1, bounce: 1 });
+    expect(markCounts(labelling, { start_frame: 20, end_frame: 25 })).toEqual({
+      contact: 0,
+      bounce: 0,
+    });
+  });
+
+  it("keeps the check when the ball moves, and clears only its clip's when a mark changes", () => {
+    const labelling = marked();
+    expect(checked(placePoint(labelling, 10, { x: 0.4, y: 0.4 }, NOTHING))).toEqual([true, true]);
+    expect(checked(markOccluded(labelling, 10, NOTHING))).toEqual([true, true]);
+    expect(checked(markAbsent(labelling, 10, NOTHING))).toEqual([false, true]);
+    expect(checked(clearLabel(labelling, 10))).toEqual([false, true]);
+    expect(checked(mustMark(toggleMark(labelling, 10, "bounce")))).toEqual([false, true]);
+    const point = placePoint(labelling, 21, { x: 0.3, y: 0.3 }, NOTHING);
+    expect(checked(mustMark(toggleMark(point, 21, "contact")))).toEqual([true, false]);
+  });
+
+  it("clears the check when the clip's frames move", () => {
+    const labelling = marked();
+    expect(
+      checked(mustMark(resizeClip(labelling, 10, { start_frame: 10, end_frame: 14 }))),
+    ).toEqual([false, true]);
+  });
+
+  it("sends the check last, and only where the server's differs", () => {
+    const saved = withClip();
+    const checkedClip = withEventsChecked(saved, 10, true);
+    expect(syncPlan(saved, checkedClip).eventsChecked).toEqual([
+      { start_frame: 10, events_checked: true },
+    ]);
+    expect(syncPlan(checkedClip, checkedClip).eventsChecked).toEqual([]);
+    // A mark sent in the same plan clears the server's check, so it is sent again.
+    const remarked = withEventsChecked(
+      mustMark(toggleMark(place(checkedClip, [[11, 0.1, 0.1]]), 11, "bounce")),
+      10,
+      true,
+    );
+    expect(syncPlan(checkedClip, remarked).eventsChecked).toEqual([
+      { start_frame: 10, events_checked: true },
+    ]);
+    // An added clip starts unchecked on the server.
+    expect(syncPlan(deleteClip(checkedClip, 10), checkedClip).eventsChecked).toEqual([
+      { start_frame: 10, events_checked: true },
+    ]);
+    // Unchecking a kept clip is sent; a mark change that already cleared it needs nothing.
+    expect(syncPlan(checkedClip, saved).eventsChecked).toEqual([
+      { start_frame: 10, events_checked: false },
+    ]);
+    const unmarked = mustMark(toggleMark(place(checkedClip, [[11, 0.1, 0.1]]), 11, "bounce"));
+    expect(syncPlan(checkedClip, unmarked).eventsChecked).toEqual([]);
+  });
+
+  it("unchecks the saved clip when a sent chunk changes one of its marks", () => {
+    const saved = withEventsChecked(place(withClip(), [[11, 0.1, 0.1]]), 10, true);
+    const next = mustMark(toggleMark(saved, 11, "contact"));
+    expect(checked(withFramesFrom(saved, next, [12]))).toEqual([true]);
+    expect(checked(withFramesFrom(saved, next, [11]))).toEqual([false]);
+  });
+});
+
 describe("syncing to the server", () => {
   it("sends only changed frames, and clip changes first", () => {
     const saved = accept(withClip(), 10, SEEN);
@@ -513,6 +590,7 @@ describe("syncing to the server", () => {
           label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: true },
         },
       ],
+      eventsChecked: [],
     });
     expect(syncPlan(next, next)).toEqual({
       deleteClips: [],
@@ -520,6 +598,7 @@ describe("syncing to the server", () => {
       addClips: [],
       clipTags: [],
       frames: [],
+      eventsChecked: [],
     });
   });
 
@@ -567,6 +646,7 @@ describe("syncing to the server", () => {
       addClips: [{ start_frame: 10, end_frame: 13 }],
       clipTags: [{ start_frame: 10, tags: ["lob_top"] }],
       frames: [],
+      eventsChecked: [],
     });
   });
 
@@ -579,6 +659,7 @@ describe("syncing to the server", () => {
       addClips: [],
       clipTags: [],
       frames: [],
+      eventsChecked: [],
     });
     expect(syncPlan(deleted, saved)).toEqual({
       deleteClips: [],
@@ -597,6 +678,7 @@ describe("syncing to the server", () => {
           },
         },
       ],
+      eventsChecked: [],
     });
   });
 
@@ -617,6 +699,7 @@ describe("syncing to the server", () => {
       addClips: [],
       clipTags: [],
       frames: [3, 4, 5, 6, 7, 8, 9].map((frame) => ({ frame, label: null })),
+      eventsChecked: [],
     });
     const restored = syncPlan(history.present, undo(history).present);
     expect(restored.resizeClips).toEqual([
@@ -650,7 +733,7 @@ describe("syncing to the server", () => {
   it("sends a clip replaced by two as a delete and two adds", () => {
     const saved = withClip(LONG);
     const next = mustMark(
-      addClip(withClip({ start_frame: 0, end_frame: 10, tags: [] }), {
+      addClip(withClip({ start_frame: 0, end_frame: 10, tags: [], eventsChecked: false }), {
         start_frame: 20,
         end_frame: 30,
       }),
@@ -716,6 +799,7 @@ describe("syncing to the server", () => {
           finished: false,
           tags: ["serve", "fast"],
           split: "train",
+          events_checked: true,
           labels: [
             {
               frame: 10,
@@ -739,7 +823,7 @@ describe("syncing to the server", () => {
         },
       ],
     });
-    expect(labelling.clips).toEqual([{ ...CLIP, tags: ["fast", "serve"] }]);
+    expect(labelling.clips).toEqual([{ ...CLIP, tags: ["fast", "serve"], eventsChecked: true }]);
     expect(labelling.labels.get(10)).toEqual({
       state: "visible",
       point: { x: 0.1, y: 0.1 },

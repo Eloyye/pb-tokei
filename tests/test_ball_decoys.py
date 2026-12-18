@@ -118,12 +118,14 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
     clip = item("clip", Split.TEST)
     clips = [item("train", Split.TRAIN), item("val", Split.VAL), clip]
     centre = validation_decoys(_clip(3))["clip"][0]
-    loaded: set[int] = set()
+    # Keyed by id, holding each image so it stays alive: a freed image's id can be reused by
+    # a pasted decoy, which would then pass for a loaded image.
+    loaded: dict[int, object] = {}
 
     def load(_, items, __, step=1, arch=None):
         result = data if items == [clip] and step == 1 else []
         result = result or [w for c in items for w in _clip(3, name=c.id, step=step)]
-        loaded.update(id(w.images) for w in result)
+        loaded.update((id(w.images), w.images) for w in result)
         return result
 
     def peaks(net, batch):

@@ -153,6 +153,14 @@ uv run pb-tokei ball-labels export <out-dir> [--db <path>]
 
 The export follows TrackNet's CSV layout. `<out-dir>/clips.csv` lists each clip with its video's sha256, path and frame size. `<out-dir>/<clip>/Label.csv` has one row per frame: the frame's file name (frame 12345 is `0012345.jpg`; frames are referenced, not extracted), the visibility (1 visible, 3 occluded, 0 absent) and the ball's pixel coordinates. Unfinished clips and every video of a Gold Set Match are skipped, and stderr says so. Export into a new or empty directory.
 
+Contact and bounce marks on Keyframes, in clips whose events are checked, are the ground truth for comparing ball models' event detection:
+
+```bash
+uv run pb-tokei ball-events eval [--ball-model <id>] [--db <path>]
+```
+
+Add `--source shots` to score Rally Log Shots instead, with hitter agreement and landing error.
+
 #### Import reviewed ball keyframes
 
 In a checkout with Bun, put one object per Label Clip in a JSON array. Use the Match ID and the converted video's SHA-256 from the Rally Log. Use absolute frame numbers and coordinates between 0 and 1, measured from the top left.

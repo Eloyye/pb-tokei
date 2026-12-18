@@ -1019,6 +1019,26 @@ export async function setLabelClipTags(
   return data;
 }
 
+/**
+ * Says whether every contact and first bounce in a Label Clip is marked; 404 if no Label Clip
+ * starts at `startFrame`.
+ */
+export async function setLabelClipEventsChecked(
+  matchId: string,
+  startFrame: number,
+  eventsChecked: boolean,
+): Promise<LabelClipOut> {
+  const { data, error, response } = await api.PUT(
+    "/api/matches/{match_id}/ball-labels/clips/{start_frame}/events-checked",
+    {
+      params: { path: { match_id: matchId, start_frame: startFrame } },
+      body: { events_checked: eventsChecked },
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
 /** Flags or unflags this Match's video as the test video; 409 when that isn't allowed. */
 export async function setBallTestVideo(matchId: string, test: boolean): Promise<BallLabels> {
   const { data, error, response } = await api.PUT(

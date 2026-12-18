@@ -26,6 +26,11 @@ export interface ClipRange {
 export interface LabelClip extends ClipRange {
   /** The clip's hard-case tags, sorted. */
   tags: readonly HardCase[];
+  /**
+   * Whether every contact and first bounce in the clip is marked, so the clip is scored. Adding,
+   * moving or removing a mark in the clip, or moving its edges, clears it, on the server too.
+   */
+  eventsChecked: boolean;
 }
 
 export interface FrameLabel {
@@ -75,10 +80,11 @@ export function fromServer(out: BallLabels): Labelling {
     }
   }
   return {
-    clips: out.clips.map(({ start_frame, end_frame, tags }) => ({
+    clips: out.clips.map(({ start_frame, end_frame, tags, events_checked }) => ({
       start_frame,
       end_frame,
       tags: [...tags].toSorted(),
+      eventsChecked: events_checked,
     })),
     labels,
   };
@@ -148,7 +154,25 @@ function withLabel(labelling: Labelling, frame: number, label: FrameLabel | null
   const labels = new Map(labelling.labels);
   if (label === null) labels.delete(frame);
   else labels.set(frame, label);
-  return refill({ ...labelling, labels }, clip);
+  const clips = markChanged(current, label ?? undefined)
+    ? uncheck(labelling.clips, frame)
+    : labelling.clips;
+  return refill({ clips, labels }, clip);
+}
+
+/**
+ * The un-check rule (ADR 0030): a clip's check clears when a mark in it changes. It mirrors
+ * `BallLabelStore.put_labels` and `resize_clip` on the server: keep them in step.
+ */
+function markChanged(before: FrameLabel | undefined, after: FrameLabel | undefined): boolean {
+  return (before?.mark ?? null) !== (after?.mark ?? null);
+}
+
+/** `clips` with the one holding `frame` no longer checked. */
+function uncheck(clips: readonly LabelClip[], frame: number): readonly LabelClip[] {
+  return clips.map((c) =>
+    c.eventsChecked && inRange(c, frame) ? { ...c, eventsChecked: false } : c,
+  );
 }
 
 function sameLabel(a: FrameLabel | undefined, b: FrameLabel): boolean {
@@ -267,6 +291,28 @@ export function withTags(
   };
 }
 
+/** How many contact and bounce marks the clip holds. */
+export function markCounts(labelling: Labelling, clip: ClipRange): Record<BallMark, number> {
+  const counts: Record<BallMark, number> = { contact: 0, bounce: 0 };
+  for (let frame = clip.start_frame; frame <= clip.end_frame; frame++) {
+    const mark = labelling.labels.get(frame)?.mark;
+    if (mark) counts[mark]++;
+  }
+  return counts;
+}
+
+/** Says whether every contact and first bounce in the clip starting at `startFrame` is marked. */
+export function withEventsChecked(
+  labelling: Labelling,
+  startFrame: number,
+  eventsChecked: boolean,
+): Labelling {
+  return {
+    ...labelling,
+    clips: labelling.clips.map((c) => (c.start_frame === startFrame ? { ...c, eventsChecked } : c)),
+  };
+}
+
 /** Adds a clip, with no tags, or explains why it can't be added. */
 export function addClip(labelling: Labelling, range: ClipRange): Labelling | string {
   if (range.end_frame < range.start_frame) return "A Label Clip can't end before it starts";
@@ -277,7 +323,12 @@ export function addClip(labelling: Labelling, range: ClipRange): Labelling | str
   if (overlap) {
     return `Frames ${range.start_frame}–${range.end_frame} overlap the Label Clip ${overlap.start_frame}–${overlap.end_frame}`;
   }
-  const clip: LabelClip = { start_frame: range.start_frame, end_frame: range.end_frame, tags: [] };
+  const clip: LabelClip = {
+    start_frame: range.start_frame,
+    end_frame: range.end_frame,
+    tags: [],
+    eventsChecked: false,
+  };
   const clips = [...labelling.clips, clip].toSorted((a, b) => a.start_frame - b.start_frame);
   return { ...labelling, clips };
 }
@@ -302,7 +353,8 @@ export function labelsOutside(labelling: Labelling, clip: ClipRange, range: Clip
 
 /**
  * Moves the edges of the clip starting at `startFrame` to `range`, keeping its tags, deleting its
- * labels outside `range` and refitting its filled frames. Explains why when it can't.
+ * labels outside `range`, unchecking its events and refitting its filled frames. Explains why when
+ * it can't.
  */
 export function resizeClip(
   labelling: Labelling,
@@ -336,7 +388,9 @@ export function withResize(labelling: Labelling, startFrame: number, range: Clip
   }
   const clips = labelling.clips
     .map((c) =>
-      c === clip ? { ...c, start_frame: range.start_frame, end_frame: range.end_frame } : c,
+      c === clip && !sameClip(c, range)
+        ? { ...c, start_frame: range.start_frame, end_frame: range.end_frame, eventsChecked: false }
+        : c,
     )
     .toSorted((a, b) => a.start_frame - b.start_frame);
   return { clips, labels };
@@ -522,6 +576,8 @@ export interface SyncPlan {
   addClips: ClipRange[];
   clipTags: { start_frame: number; tags: HardCase[] }[];
   frames: FrameLabelIn[];
+  /** Sent last: the frames before them may clear a clip's check on the server. */
+  eventsChecked: { start_frame: number; events_checked: boolean }[];
 }
 
 /** Whether two ranges have the same start and end. */
@@ -570,10 +626,12 @@ export function syncPlan(
     deleted.some((c) => inRange(c, frame)) ||
     resizes.some(({ from, to }) => inRange(from, frame) && !inRange(to, frame));
   const frames: FrameLabelIn[] = [];
+  const marksMoved: number[] = [];
   const all = new Set([...saved.labels.keys(), ...next.labels.keys()]);
   for (const frame of [...all].toSorted((a, b) => a - b)) {
     const before = goneOnServer(frame) ? undefined : saved.labels.get(frame);
     const after = next.labels.get(frame);
+    if (markChanged(before, after)) marksMoved.push(frame);
     if (after === undefined) {
       if (before !== undefined) frames.push({ frame, label: null });
     } else if (!sameLabel(before, after)) {
@@ -592,6 +650,16 @@ export function syncPlan(
       });
     }
   }
+  // What the server holds once the other requests land: an added or resized clip is unchecked,
+  // and so is one whose marks changed.
+  const eventsChecked = next.clips.flatMap((clip) => {
+    const kept = saved.clips.find((s) => sameClip(s, clip));
+    const onServer =
+      kept !== undefined && kept.eventsChecked && !marksMoved.some((f) => inRange(clip, f));
+    return onServer === clip.eventsChecked
+      ? []
+      : [{ start_frame: clip.start_frame, events_checked: clip.eventsChecked }];
+  });
   return {
     deleteClips: deleted.map((c) => c.start_frame),
     resizeClips: resizes.map(({ from, to }) => ({
@@ -601,6 +669,7 @@ export function syncPlan(
     addClips: added.map(rangeOf),
     clipTags,
     frames,
+    eventsChecked,
   };
 }
 
@@ -611,12 +680,14 @@ export function withFramesFrom(
   frames: readonly number[],
 ): Labelling {
   const labels = new Map(saved.labels);
+  let clips = saved.clips;
   for (const frame of frames) {
     const label = next.labels.get(frame);
+    if (markChanged(labels.get(frame), label)) clips = uncheck(clips, frame);
     if (label === undefined) labels.delete(frame);
     else labels.set(frame, label);
   }
-  return { ...saved, labels };
+  return { clips, labels };
 }
 
 export function isEmptyPlan(plan: SyncPlan): boolean {
@@ -625,6 +696,7 @@ export function isEmptyPlan(plan: SyncPlan): boolean {
     plan.resizeClips.length === 0 &&
     plan.addClips.length === 0 &&
     plan.clipTags.length === 0 &&
-    plan.frames.length === 0
+    plan.frames.length === 0 &&
+    plan.eventsChecked.length === 0
   );
 }

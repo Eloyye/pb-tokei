@@ -36,6 +36,7 @@ from pb_tokei.ball_events import (
     BallEventsEvaluation,
     BounceEvent,
     ContactEvent,
+    EvaluationUnit,
     NetCrossingDirection,
     NetCrossingEvent,
     SolvedBallEvents,
@@ -43,11 +44,22 @@ from pb_tokei.ball_events import (
     decode_ball_events,
     detect_ball_events,
     encode_ball_events,
+    evaluate_label_clips,
     evaluate_match_ball_events,
     events_max_bytes,
+    format_clip_coverage,
     format_evaluation,
     merge_evaluations,
 )
+from pb_tokei.ball_labels import (
+    BallLabel,
+    BallMark,
+    LabelClip,
+    LabelledClip,
+    LabelSource,
+    LabelState,
+)
+from pb_tokei.ball_labels import ImagePoint as LabelPoint
 from pb_tokei.ball_tracking import (
     BallTrackingCache,
     SolvedBallSegment,
@@ -1640,3 +1652,121 @@ def test_http_ball_events_switch_models_live_without_restart(
         assert len(bounces_a_again) == 1
         assert bounces_a_again[0]["court_y"] == pytest.approx(10.0, abs=0.8)
         assert backends[DEFAULT_BALL_MODEL_ID].calls == calls_a_before
+
+
+def _mark(frame: int, mark: BallMark | None, state: LabelState = LabelState.VISIBLE) -> BallLabel:
+    return BallLabel(frame, state, LabelPoint(0.5, 0.5), LabelSource.CHANGED, None, None, mark)
+
+
+def _contact(frame: int) -> ContactEvent:
+    return ContactEvent(frame, 0.9, ImagePoint(0.5, 0.5), None, 0.0)
+
+
+def _bounce(frame: int) -> BounceEvent:
+    return BounceEvent(frame, 0.9, ImagePoint(0.5, 0.5), CourtPoint(0.0, 0.0))
+
+
+def test_label_clips_score_only_checked_main_view_clips_inside_main_view_segments() -> None:
+    main = PlaySegment(0, 200, CameraView.MAIN)
+    sideline = PlaySegment(300, 400, CameraView.SIDELINE)
+    clips = (
+        # Checked: an Observed contact matched by 12, an Inferred bounce missed, and a
+        # prediction at 40 with no mark, which is a false positive.
+        LabelledClip(
+            LabelClip(10, 60),
+            (
+                _mark(10, BallMark.CONTACT),
+                _mark(11, None),
+                _mark(30, BallMark.BOUNCE, LabelState.OCCLUDED),
+            ),
+            events_checked=True,
+        ),
+        # Checked with no marks: both predictions in it are false positives.
+        LabelledClip(LabelClip(100, 120), (), events_checked=True),
+        # Unchecked, Sideline View, and outside every Main View segment: all ignored.
+        LabelledClip(LabelClip(140, 160), (_mark(150, BallMark.CONTACT),)),
+        LabelledClip(
+            LabelClip(310, 320, CameraView.SIDELINE),
+            (_mark(315, BallMark.CONTACT),),
+            events_checked=True,
+        ),
+        LabelledClip(LabelClip(250, 260), (_mark(255, BallMark.CONTACT),), events_checked=True),
+    )
+    events = (
+        _contact(9),  # just before the first clip: outside it, so never a match
+        _contact(12),
+        _contact(40),
+        _bounce(105),
+        _contact(110),
+        _contact(150),
+        _contact(315),
+        _contact(255),
+    )
+
+    ev = evaluate_label_clips(
+        clips, (main, sideline), events, tracked_frames={29, 30}, tolerance_frames=2
+    )
+    report = format_evaluation(ev)
+
+    assert ev.unit is EvaluationUnit.LABEL_CLIPS
+    assert [unit.where for unit in ev.units] == ["Label Clip 10–60", "Label Clip 100–120"]
+    assert "Matches evaluated: 1, Label Clips: 2" in report
+    assert "fewer than 10 scored Label Clips" in report
+    # One matched contact and a false positive in each checked clip, the empty one included.
+    assert (
+        "Contacts: recall 100.0% (1/1) [95% CI 100.0% to 100.0%], precision 33.3% (1/3)" in report
+    )
+    assert "Contacts Observed: recall 100.0% (1/1)" in report
+    # The bounce at 105, in the checked clip with no marks, is a false positive.
+    assert "Bounces: recall 0.0% (0/1) [95% CI 0.0% to 0.0%], precision 0.0% (0/1)" in report
+    assert "Bounces Inferred: recall 0.0% (0/1)" in report
+    assert "Label Clip 10–60: Missed bounce (Inferred) at frame 30: rule missed" in report
+    assert "Hitter agreement" not in report
+    assert "Bounce landing error" not in report
+
+
+def test_label_clips_merge_only_with_label_clips_and_pass_the_interval_warning() -> None:
+    main = PlaySegment(0, 2_000, CameraView.MAIN)
+    clips = tuple(
+        LabelledClip(
+            LabelClip(start, start + 50), (_mark(start + 5, BallMark.CONTACT),), events_checked=True
+        )
+        for start in range(0, 1_100, 100)
+    )
+    events = tuple(_contact(start + 6) for start in range(0, 1_100, 100))
+    ev = evaluate_label_clips(
+        clips, (main,), events, tracked_frames=set(), match_id=MatchId(uuid4())
+    )
+    rallies = evaluate_match_ball_events((), (main,), (), tracked_frames=set())
+
+    merged = merge_evaluations((ev,), unit=EvaluationUnit.LABEL_CLIPS)
+    report = format_evaluation(merged)
+
+    assert len(merged.units) == 11
+    assert "Warning" not in report
+    assert "Contacts: recall 100.0% (11/11)" in report
+    assert "[95% CI" in report
+    with pytest.raises(ValueError, match="Rallies"):
+        merge_evaluations((ev, rallies), unit=EvaluationUnit.LABEL_CLIPS)
+
+
+def test_clip_coverage_counts_checked_clips_by_view() -> None:
+    clips = (
+        LabelledClip(
+            LabelClip(0, 9),
+            (_mark(1, BallMark.CONTACT), _mark(3, BallMark.BOUNCE), _mark(5, BallMark.CONTACT)),
+            events_checked=True,
+        ),
+        LabelledClip(LabelClip(20, 29), (_mark(21, BallMark.CONTACT),)),
+        LabelledClip(
+            LabelClip(40, 44, CameraView.SIDELINE),
+            (_mark(41, BallMark.BOUNCE),),
+            events_checked=True,
+        ),
+    )
+
+    assert format_clip_coverage(clips) == (
+        "Checked Label Clips:\n"
+        "  Main View: 1 clips, 10 frames, 2 contacts, 1 bounces\n"
+        "  Sideline View: 1 clips, 5 frames, 0 contacts, 1 bounces (not scored yet)"
+    )

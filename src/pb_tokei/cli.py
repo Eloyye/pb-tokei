@@ -16,7 +16,8 @@ from uuid import UUID
 import duckdb
 
 if TYPE_CHECKING:
-    from pb_tokei.ball_labels import ExportVideo
+    from pb_tokei.ball_events import BallEvent, BallEventsEvaluation
+    from pb_tokei.ball_labels import ExportVideo, LabelledClip
     from pb_tokei.cloud.r2 import R2ObjectStore
     from pb_tokei.player_vision import DeviceKind, VisionBackend
     from pb_tokei.rally_log import (
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
     from pb_tokei.vision_tasks.ball import AnyBallBackend, BallBackend
     from pb_tokei.vision_tasks.platform import ComputePlatform
 
-from pb_tokei.ball_events import CONTACT_EVAL_TOLERANCE_FRAMES
+from pb_tokei.ball_events import CONTACT_EVAL_TOLERANCE_FRAMES, EvaluationUnit
 from pb_tokei.convert import (
     ConvertProgress,
     FootageConversionError,
@@ -373,14 +374,14 @@ def build_parser() -> argparse.ArgumentParser:
     recheck.set_defaults(handler=_ball_labels_recheck)
 
     ball_events = subparsers.add_parser(
-        "ball-events", help="Evaluate detected ball events against annotated Rally Logs."
+        "ball-events", help="Evaluate detected ball events against labelled contacts and bounces."
     )
     ball_events_commands = ball_events.add_subparsers(dest="ball_events_command", required=True)
     eval_cmd = ball_events_commands.add_parser(
         "eval",
         help=(
-            "Score detected ball events against annotated Rally Log Shots, refusing Gold Set "
-            "Matches."
+            "Score detected ball events against the contact and bounce marks of checked Label "
+            "Clips, or against Rally Log Shots, refusing Gold Set Matches."
         ),
     )
     eval_cmd.add_argument(
@@ -401,6 +402,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--ball-model",
         metavar="ID",
         help="Use this registered model's cached ball tracks without changing the chosen model.",
+    )
+    eval_cmd.add_argument(
+        "--source",
+        choices=("labels", "shots"),
+        default="labels",
+        help=(
+            "Ground truth: Keyframe marks in Label Clips whose events are checked in Label ball "
+            "(default), or Rally Log Shots, which also score hitters and landings."
+        ),
     )
     eval_cmd.set_defaults(handler=_ball_events_eval)
 
@@ -1211,6 +1221,8 @@ class _EvalMatchInputs:
     anchors: tuple[PlayerAnchor, ...]
     team_ends: tuple[TeamEnd, ...]
     games: tuple[Game, ...]
+    clips: tuple[LabelledClip, ...] = ()
+    """The video's Label Clips whose events are checked, for `--source labels`."""
 
 
 def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentParser) -> int:
@@ -1233,12 +1245,11 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
         return 1
 
     from pb_tokei.ball_events import (
-        BallEvent,
-        BallEventsEvaluation,
-        evaluate_match_ball_events,
+        format_clip_coverage,
         format_evaluation,
         merge_evaluations,
     )
+    from pb_tokei.ball_labels import default_ball_labels_path
     from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
     from pb_tokei.camera_motion import CameraMotionCache, default_cache_dir
     from pb_tokei.player_tracking import (
@@ -1351,6 +1362,22 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    source = _eval_source(args.source)
+    if source is _LABELS_SOURCE:
+        try:
+            eligible = _with_checked_clips(eligible, default_ball_labels_path(db_path))
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        coverage = [clip for item in eligible for clip in item.clips]
+        if not any(clip.clip.camera_view is CameraView.MAIN for clip in coverage):
+            print(
+                "error: No Main View Label Clips with their events checked. Mark contacts and "
+                "bounces on Keyframes in Label ball and check each clip's events.",
+                file=sys.stderr,
+            )
+            return 1
+
     motion_cache = CameraMotionCache(default_cache_dir(db_path))
     player_cache = PlayerTrackingCache(default_player_cache_dir(db_path))
     model = _ball_model(args.ball_model)
@@ -1362,12 +1389,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
     evaluations: dict[int, list[BallEventsEvaluation]] = {t: [] for t in tolerances}
     try:
         for item in eligible:
-            spans = [
-                (rally.start_frame, rally.end_frame)
-                for game in item.games
-                for rally in game.rallies
-                if rally.shots and rally.start_frame is not None and rally.end_frame is not None
-            ]
+            spans = source.spans(item)
             segments = [
                 seg
                 for seg in item.segments
@@ -1379,7 +1401,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
             if item.sha256 is None or any(not ball_cache.has(item.sha256, seg) for seg in segments):
                 raise ValueError(
                     f"Missing ball tracking for {model} on Match {item.summary.id}. "
-                    "Track all Main View segments with annotated Rallies before comparing models."
+                    f"Track all Main View segments with {source.scored} before comparing models."
                 )
 
             inputs, reg_map, motion = player_cache.resolve_layer2_inputs(
@@ -1441,28 +1463,146 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
 
             for tolerance, results in evaluations.items():
                 results.append(
-                    evaluate_match_ball_events(
-                        item.games,
-                        segments,
-                        match_events,
-                        tracked_frames=tracked_frames,
-                        match_id=item.summary.id,
-                        tolerance_frames=tolerance,
-                    )
+                    source.evaluate(item, segments, match_events, tracked_frames, tolerance)
                 )
     except (PlayerTrackingError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    if not any(result.rallies for results in evaluations.values() for result in results):
-        print("error: No scorable Main View Shots in bounded Rallies", file=sys.stderr)
+    if not any(result.units for results in evaluations.values() for result in results):
+        print(f"error: No scorable {source.missing}", file=sys.stderr)
         return 1
 
     print(f"Ball model: {model}")
+    if source is _LABELS_SOURCE:
+        print(format_clip_coverage([clip for item in eligible for clip in item.clips]))
     for tolerance, results in evaluations.items():
-        merged = merge_evaluations(results, tolerance_frames=tolerance)
+        merged = merge_evaluations(results, tolerance_frames=tolerance, unit=source.unit)
         print(format_evaluation(merged, refused_gold_set=refused_count))
     return 0
+
+
+@dataclass(frozen=True)
+class _EvalSource:
+    """Where `ball-events eval` takes its ground truth from: the spans of each Match it scores,
+    how it names them in errors, and the evaluator and unit it reports."""
+
+    unit: EvaluationUnit
+    scored: str
+    """What ball tracking must cover, for the missing-tracking error."""
+    missing: str
+    """What there was none of, when nothing scored."""
+    spans: Callable[[_EvalMatchInputs], list[tuple[int, int]]]
+    evaluate: Callable[
+        [_EvalMatchInputs, list[PlaySegment], list[BallEvent], set[int], int],
+        BallEventsEvaluation,
+    ]
+
+
+def _clip_spans(item: _EvalMatchInputs) -> list[tuple[int, int]]:
+    from pb_tokei.rally_log import CameraView
+
+    return [
+        (c.clip.start_frame, c.clip.end_frame)
+        for c in item.clips
+        if c.clip.camera_view is CameraView.MAIN
+    ]
+
+
+def _rally_spans(item: _EvalMatchInputs) -> list[tuple[int, int]]:
+    return [
+        (rally.start_frame, rally.end_frame)
+        for game in item.games
+        for rally in game.rallies
+        if rally.shots and rally.start_frame is not None and rally.end_frame is not None
+    ]
+
+
+def _evaluate_clips(
+    item: _EvalMatchInputs,
+    segments: list[PlaySegment],
+    events: list[BallEvent],
+    tracked_frames: set[int],
+    tolerance: int,
+) -> BallEventsEvaluation:
+    from pb_tokei.ball_events import evaluate_label_clips
+
+    return evaluate_label_clips(
+        item.clips,
+        segments,
+        events,
+        tracked_frames=tracked_frames,
+        match_id=item.summary.id,
+        tolerance_frames=tolerance,
+    )
+
+
+def _evaluate_rallies(
+    item: _EvalMatchInputs,
+    segments: list[PlaySegment],
+    events: list[BallEvent],
+    tracked_frames: set[int],
+    tolerance: int,
+) -> BallEventsEvaluation:
+    from pb_tokei.ball_events import evaluate_match_ball_events
+
+    return evaluate_match_ball_events(
+        item.games,
+        segments,
+        events,
+        tracked_frames=tracked_frames,
+        match_id=item.summary.id,
+        tolerance_frames=tolerance,
+    )
+
+
+_LABELS_SOURCE = _EvalSource(
+    EvaluationUnit.LABEL_CLIPS,
+    scored="checked Main View Label Clips",
+    missing="checked Main View Label Clips inside Main View Play Segments",
+    spans=_clip_spans,
+    evaluate=_evaluate_clips,
+)
+_SHOTS_SOURCE = _EvalSource(
+    EvaluationUnit.RALLIES,
+    scored="annotated Rallies",
+    missing="Main View Shots in bounded Rallies",
+    spans=_rally_spans,
+    evaluate=_evaluate_rallies,
+)
+
+
+def _eval_source(name: str) -> _EvalSource:
+    """`--source`: `labels` (Keyframe marks in checked Label Clips) or `shots`."""
+    return _LABELS_SOURCE if name == "labels" else _SHOTS_SOURCE
+
+
+def _with_checked_clips(
+    eligible: Sequence[_EvalMatchInputs], labels_path: Path
+) -> list[_EvalMatchInputs]:
+    """Each Match with its video's Label Clips whose events are checked. A video shared by two
+    Matches is scored once, with the first. Raises `ValueError` for a labels file this
+    pb-tokei can't read."""
+    import sqlite3
+
+    from pb_tokei.ball_labels import BallLabelStore, NewerBallLabelsError
+    from pb_tokei.database_paths import existing_database_path
+
+    if not existing_database_path(labels_path).is_file():
+        return list(eligible)
+    seen: set[str] = set()
+    try:
+        with BallLabelStore.open(labels_path) as store:
+            result = []
+            for item in eligible:
+                clips: tuple[LabelledClip, ...] = ()
+                if item.sha256 is not None and item.sha256 not in seen:
+                    seen.add(item.sha256)
+                    clips = tuple(c for c in store.clips(item.sha256) if c.events_checked)
+                result.append(replace(item, clips=clips))
+    except (NewerBallLabelsError, sqlite3.Error) as exc:
+        raise ValueError(f"Cannot read {labels_path}: {exc}") from exc
+    return result
 
 
 def _run_track(

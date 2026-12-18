@@ -33,6 +33,7 @@ import {
   putBallLabels,
   resizeLabelClip,
   setBallTestVideo,
+  setLabelClipEventsChecked,
   setLabelClipTags,
   type TestVideoState,
   trackPlayers,
@@ -58,6 +59,7 @@ import {
   type Labelling,
   labelledCount,
   labelsOutside,
+  markCounts,
   MAX_CLIP_FRAMES,
   markAbsent,
   markOccluded,
@@ -70,6 +72,7 @@ import {
   syncPlan,
   toggleMark,
   toggleTag,
+  withEventsChecked,
   withFramesFrom,
   withResize,
   withTags,
@@ -158,6 +161,7 @@ const KEYS: [string, string][] = [
   ["X", "Absent, next"],
   ["C / B", "Contact / bounce mark on this Keyframe"],
   ...TAG_KEYS.map(([key, tag]): [string, string] => [key, `${TAG_LABELS[tag]} tag on this clip`]),
+  ["E", "Events checked: every contact and first bounce in this clip is marked"],
   ["Backspace", "Clear this frame's label"],
   ["⇧⌫", "Delete this Label Clip"],
   ["F", "Fit the timeline to this Label Clip, or its Play Segment"],
@@ -198,6 +202,11 @@ function rangeText(range: ClipRange): string {
 
 function labelsText(count: number): string {
   return `${count} label${count === 1 ? "" : "s"}`;
+}
+
+function eventCounts(labelling: Labelling, clip: ClipRange): string {
+  const { contact, bounce } = markCounts(labelling, clip);
+  return `${contact} contact${contact === 1 ? "" : "s"}, ${bounce} bounce${bounce === 1 ? "" : "s"}`;
 }
 
 function clipKey(clip: ClipRange): string {
@@ -400,6 +409,10 @@ function useLabelSync(
             next,
             chunk.map((f) => f.frame),
           );
+        }
+        for (const { start_frame, events_checked } of plan.eventsChecked) {
+          clipSaved(await setLabelClipEventsChecked(matchId, start_frame, events_checked));
+          saved = withEventsChecked(saved, start_frame, events_checked);
         }
         saved = next;
       },
@@ -675,6 +688,16 @@ function BallLabeller({
     const on = !clip.tags.includes(tag);
     setMessage(
       `Label Clip ${clip.start_frame}–${clip.end_frame}: ${TAG_LABELS[tag]} tag ${on ? "on" : "off"}`,
+    );
+  };
+
+  const checkEvents = (target: LabelClip) => {
+    const on = !target.eventsChecked;
+    record(commit(history, withEventsChecked(labelling, target.start_frame, on)));
+    setMessage(
+      `Label Clip ${target.start_frame}–${target.end_frame}: ${
+        on ? "events checked, so it is scored" : "events not checked"
+      }`,
     );
   };
 
@@ -985,6 +1008,10 @@ function BallLabeller({
             event.preventDefault();
             if (!event.repeat) markFrame(key === "c" ? "contact" : "bounce");
             return;
+          case "e":
+            event.preventDefault();
+            if (event.repeat) return;
+            return clip ? checkEvents(clip) : setMessage(START_HINT);
         }
         const tag = TAG_KEYS.find(([tagKey]) => tagKey === key)?.[1];
         if (tag) {
@@ -1188,6 +1215,17 @@ function BallLabeller({
                             </span>
                           )}
                         </button>
+                        <label
+                          className="ball-events-checked"
+                          title="Every contact and first bounce in this clip is marked, so the clip is scored. Changing a mark or the clip's frames clears it."
+                        >
+                          <input
+                            type="checkbox"
+                            checked={c.eventsChecked}
+                            onChange={() => checkEvents(c)}
+                          />
+                          Events checked <span className="mono">{eventCounts(labelling, c)}</span>
+                        </label>
                         <button
                           type="button"
                           className="icon-button"
