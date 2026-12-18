@@ -112,6 +112,7 @@ const GROUPS: [string, [string[], string][]][] = [
     "Annotate: Shots",
     [
       [["M"], "Add a Shot here, with Players' tracked positions and Settled"],
+      [["⇧B"], "Set the selected Shot’s first bounce at the playhead"],
       [["↑", "↓"], "Previous / next Shot"],
       [["S", "H", "L", "O"], "Shot Class: Soft / Hard / Lob / Overhead"],
       [["V", "B"], "Contact Kind: Volley / Bounce"],

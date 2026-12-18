@@ -918,6 +918,44 @@ describe("Workspace Timeline paging", () => {
 });
 
 describe("Workspace Shot chip editing", () => {
+  it("records the selected Shot’s bounce at the playhead and cycles each timing independently", async () => {
+    const { container } = renderAnnotateWorkspace();
+    const list = within(container.querySelector<HTMLElement>(".rally-list")!);
+    fireEvent.click(await list.findByRole("button", { name: /R1/ }));
+    const button = screen.getByRole("button", { name: "Set bounce here" });
+    fireEvent.click(button);
+    expect(screen.getByText("Bounce must be after contact at frame 120")).toBeTruthy();
+    expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+
+    const expectSaved = (contact: Fact<number>, bounce: Fact<number>) =>
+      waitFor(() => {
+        const saved = apiMocks.replaceGames.mock.lastCall?.[1][0]?.rallies[0]?.entries[0];
+        expect(saved).toMatchObject({
+          contact_frame: contact,
+          bounce_frame: bounce,
+          landing: UNKNOWN,
+        });
+      });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.click(button);
+    await expectSaved(observed(120), observed(121));
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "B", code: "KeyB", shiftKey: true });
+    await expectSaved(observed(120), observed(122));
+    fireEvent.keyDown(window, { key: "c" });
+    await expectSaved(observed(120), inferred(122));
+    fireEvent.keyDown(window, { key: "c" });
+    await expectSaved(observed(120), UNKNOWN);
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await expectSaved(observed(120), inferred(122));
+    fireEvent.click(screen.getByRole("button", { name: "Contact frame" }));
+    fireEvent.keyDown(window, { key: "c" });
+    await expectSaved(inferred(120), inferred(122));
+    fireEvent.keyDown(window, { key: "c" });
+    await expectSaved(UNKNOWN, inferred(122));
+    expect(screen.getByRole("button", { name: "Set contact here" })).toBeTruthy();
+  });
+
   it.each([
     ["Erne", "Erne E", "erne"],
     ["Net Cord", "Net Cord", "net_cord"],
