@@ -12,6 +12,8 @@ In Antigravity, use the native `self` subagent for pstack roles set to `inherit-
 
 For `/deliver` or "deliver this" with a feature, bug, or issue, load `.agents/skills/deliver/SKILL.md` and follow it. It runs implement, PR, CI, review, and end-to-end proof.
 
+Asking for `/deliver` or "deliver this" counts as an explicit request to use subagents: spawn them wherever the deliver or poteto-mode steps call for them (for example, Feature playbook step 4 delegates the implementation), without asking again.
+
 ### Issue tracker
 
 Issues are tracked in GitHub Issues (Eloyye/pb-tokei) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
