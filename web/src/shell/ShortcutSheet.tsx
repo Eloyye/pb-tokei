@@ -126,7 +126,7 @@ const GROUPS: [string, [string[], string][]][] = [
       [["⌫"], "Delete the selected Shot or gap"],
       [
         ["Click court", "Click video"],
-        "Set the landing (ground bounce on mapped frames; Alt+click video over a Player)",
+        "Set the landing (ground bounce on mapped frames; Alt+click video over a Player); paused, a 4× magnifier follows the pointer",
       ],
       [["Drag dot"], "Fix this Shot's position (no Calibration needed)"],
       [["Tab", "⇧Tab"], "Move the field cursor"],

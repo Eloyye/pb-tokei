@@ -1718,7 +1718,7 @@ describe("Workspace Shot and Rally deselection", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Set the landing (ground bounce on mapped frames; Alt+click video over a Player)",
+        "Set the landing (ground bounce on mapped frames; Alt+click video over a Player); paused, a 4× magnifier follows the pointer",
       ),
     ).toBeTruthy();
     expect(screen.getByText("Cancel Player placement in Annotate")).toBeTruthy();
@@ -1767,6 +1767,79 @@ function mappedCalibration(
   };
 }
 
+/** Frame 120 with a1 tracked inside a detection box and a2 Unknown. */
+function trackingWithA1Box(): PlayerTrackingFramesOut {
+  return {
+    start_frame: 120,
+    end_frame: 120,
+    solve: "idle",
+    frames: [
+      {
+        frame: 120,
+        near_team_id: "A",
+        players: [
+          {
+            player_id: "a1",
+            position_x: -4,
+            position_y: -8,
+            position_certainty: "observed",
+            zone: "frontcourt",
+            settled: true,
+            settled_certainty: "observed",
+            image_x: 0.3,
+            image_y: 0.7,
+            bbox: [0.25, 0.45, 0.35, 0.72],
+            anchor_kind: null,
+          },
+          {
+            player_id: "a2",
+            position_x: null,
+            position_y: null,
+            position_certainty: "unknown",
+            zone: null,
+            settled: null,
+            settled_certainty: "unknown",
+            image_x: null,
+            image_y: null,
+            bbox: null,
+            anchor_kind: null,
+          },
+        ],
+        detections: [
+          {
+            x1: 0.25,
+            y1: 0.45,
+            x2: 0.35,
+            y2: 0.72,
+            foot_x: 0.3,
+            foot_y: 0.7,
+            score: 0.9,
+            ankles_visible: true,
+            feet_cropped: false,
+            court_x: -4,
+            court_y: -8,
+            player_id: "a1",
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/** Opens R1 in Annotate and steps to bounce frame 121, where a Monitor click sets the landing. */
+async function openBounceFrame() {
+  const view = renderWorkspace("annotate");
+  const rallyList = view.container.querySelector<HTMLElement>(".rally-list")!;
+  fireEvent.click(await within(rallyList).findByRole("button", { name: /R1/ }));
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  // A static Calibration can show the crosshair before the tracked window starts loading.
+  await waitFor(() => {
+    expect(apiMocks.getCameraMotionFrames).toHaveBeenCalled();
+    expect(view.container.querySelector(".player-layer.landing-click")).not.toBeNull();
+  });
+  return view;
+}
+
 describe("Monitor landing clicks and leaving Player placement (#94)", () => {
   const CONTACT_MATRIX = [
     [0.04, 0, 0.5],
@@ -1782,7 +1855,8 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
   ];
   const BOUNCE_LENS = { k1: 0.09, aspect: 16 / 9 };
 
-  it("maps Monitor click at the playhead frame with lens distortion, draws landing ✕, works with Players off, and undoes in one step", async () => {
+  /** A sideline Play Segment whose bounce frame 121 has its own tracked matrix and lens. */
+  const mockTrackedSideline = () => {
     apiMocks.getPlaySegments.mockResolvedValue([
       { start_frame: 0, end_frame: 600, camera_view: "sideline" },
     ]);
@@ -1821,18 +1895,12 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
       lens: Array.from({ length: 601 }, (_, f) => (f === 121 ? BOUNCE_LENS : null)),
       unmapped: Array.from({ length: 601 }, () => false),
     });
+  };
 
-    const { container } = renderWorkspace("annotate");
-    const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
-    const rallyRow = await within(rallyList).findByRole("button", { name: /R1/ });
-    fireEvent.click(rallyRow);
-    // Step 1 frame forward from contact frame 120 -> bounce frame 121.
-    fireEvent.keyDown(window, { key: "ArrowRight" });
-    // A static Calibration can show the crosshair before the tracked window starts loading.
-    await waitFor(() => {
-      expect(apiMocks.getCameraMotionFrames).toHaveBeenCalled();
-      expect(container.querySelector(".player-layer.landing-click")).not.toBeNull();
-    });
+  it("maps Monitor click at the playhead frame with lens distortion, draws landing ✕, works with Players off, and undoes in one step", async () => {
+    mockTrackedSideline();
+    // Steps 1 frame forward from contact frame 120 to bounce frame 121.
+    const { container } = await openBounceFrame();
 
     const layer = container.querySelector<HTMLElement>(".player-layer")!;
     mockLayerRect(layer);
@@ -1879,6 +1947,54 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
         Number.parseFloat(container.querySelector<SVGSVGElement>(".monitor-landing")!.style.left),
       ).toBeCloseTo(70, 1),
     );
+  });
+
+  it("magnifies the picture under the pointer while paused, where a click sets the landing", async () => {
+    mockTrackedSideline();
+    const { container } = await openBounceFrame();
+    const layer = container.querySelector<HTMLElement>(".player-layer")!;
+    mockLayerRect(layer);
+    expect(container.querySelector(".loupe")).toBeNull();
+
+    fireEvent.pointerMove(layer, { clientX: 700, clientY: 150 });
+    expect(container.querySelector(".loupe")?.textContent).toBe("Landing");
+
+    const video = container.querySelector("video")!;
+    fireEvent.play(video);
+    expect(container.querySelector(".loupe")).toBeNull();
+    fireEvent.pause(video);
+    expect(container.querySelector(".loupe")).not.toBeNull();
+
+    fireEvent.pointerLeave(layer);
+    expect(container.querySelector(".loupe")).toBeNull();
+  });
+
+  it("hides the magnifier over a Player box that a click would assign the selected Player to", async () => {
+    apiMocks.getCalibrations.mockResolvedValue([mappedCalibration(CONTACT_MATRIX, "main")]);
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingWithA1Box());
+    const { container } = renderWorkspace("annotate");
+    const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
+    fireEvent.click(await within(rallyList).findByRole("button", { name: /R1/ }));
+    await waitFor(() =>
+      expect(container.querySelector(".player-layer.landing-click")).not.toBeNull(),
+    );
+    const layer = container.querySelector<HTMLElement>(".player-layer")!;
+    mockLayerRect(layer);
+    // The a1 box spans x 0.25–0.35 and y 0.45–0.72 of the picture.
+    const overBox = { clientX: 300, clientY: 300 };
+
+    fireEvent.pointerMove(layer, overBox);
+    expect(container.querySelector(".loupe")).not.toBeNull();
+
+    // With a1 selected, a click on the box assigns instead of setting the landing.
+    const dotA1 = screen.getByRole("button", { name: "Anna Bright foot position" });
+    fireEvent.pointerDown(dotA1, { pointerId: 1, button: 0, clientX: 300, clientY: 350 });
+    fireEvent.pointerUp(layer, { pointerId: 1, button: 0, clientX: 300, clientY: 350 });
+    expect(dotA1.classList.contains("selected")).toBe(true);
+    fireEvent.pointerMove(layer, overBox);
+    expect(container.querySelector(".loupe")).toBeNull();
+    fireEvent.pointerMove(layer, { clientX: 700, clientY: 150 });
+    expect(container.querySelector(".loupe")).not.toBeNull();
   });
 
   it("treats unmapped frames (loading, outside segment, no Calibration, unmapped motion, above/near horizon) as no-ops with status reasons", async () => {
@@ -1928,6 +2044,9 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
 
     // 0) Frame 121 while tracked Camera Motion window is still loading -> no-op with loading reason.
     fireEvent.keyDown(window, { key: "ArrowRight" });
+    // No magnifier where a click can't set the landing.
+    fireEvent.pointerMove(layer, { clientX: 500, clientY: 250 });
+    expect(container.querySelector(".loupe")).toBeNull();
     fireEvent.pointerDown(layer, { pointerId: 10, button: 0, clientX: 500, clientY: 250 });
     expect(
       screen.getByText("Loading Camera Motion for this frame; try again in a moment"),
@@ -1968,6 +2087,8 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
 
     // 2) Step back to frame 120: unmapped by Camera Motion.
     fireEvent.keyDown(window, { key: "ArrowLeft" });
+    fireEvent.pointerMove(layer, { clientX: 500, clientY: 250 });
+    expect(container.querySelector(".loupe")).toBeNull();
     fireEvent.pointerDown(layer, { pointerId: 1, button: 0, clientX: 500, clientY: 250 });
     expect(
       screen.getByText("Frame unmapped by Camera Motion; set the landing on the Court"),
@@ -2009,61 +2130,7 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
 
   it("Esc clears a selected Player before deselecting the Shot, and clicking the selected Player again deselects them", async () => {
     apiMocks.getCalibrations.mockResolvedValue([mappedCalibration(CONTACT_MATRIX, "main")]);
-    apiMocks.getPlayerTrackingFrames.mockResolvedValue({
-      start_frame: 120,
-      end_frame: 120,
-      solve: "idle",
-      frames: [
-        {
-          frame: 120,
-          near_team_id: "A",
-          players: [
-            {
-              player_id: "a1",
-              position_x: -4,
-              position_y: -8,
-              position_certainty: "observed",
-              zone: "frontcourt",
-              settled: true,
-              settled_certainty: "observed",
-              image_x: 0.3,
-              image_y: 0.7,
-              bbox: [0.25, 0.45, 0.35, 0.72],
-              anchor_kind: null,
-            },
-            {
-              player_id: "a2",
-              position_x: null,
-              position_y: null,
-              position_certainty: "unknown",
-              zone: null,
-              settled: null,
-              settled_certainty: "unknown",
-              image_x: null,
-              image_y: null,
-              bbox: null,
-              anchor_kind: null,
-            },
-          ],
-          detections: [
-            {
-              x1: 0.25,
-              y1: 0.45,
-              x2: 0.35,
-              y2: 0.72,
-              foot_x: 0.3,
-              foot_y: 0.7,
-              score: 0.9,
-              ankles_visible: true,
-              feet_cropped: false,
-              court_x: -4,
-              court_y: -8,
-              player_id: "a1",
-            },
-          ],
-        },
-      ],
-    });
+    apiMocks.getPlayerTrackingFrames.mockResolvedValue(trackingWithA1Box());
 
     const { container } = renderWorkspace("annotate");
     const rallyList = container.querySelector<HTMLElement>(".rally-list")!;
