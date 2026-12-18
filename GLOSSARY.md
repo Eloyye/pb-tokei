@@ -336,6 +336,12 @@ Careful manual annotation of a Match with no time limit, producing the Gold Set 
 **Gold Set**:
 The fixed group of Gold-Annotated Matches used only to measure the system, never to train it. A Match is in it when its Gold Set flag is set in Match set-up. Ball labelling refuses those Matches and their videos.
 
+**Event Range**:
+A continuous stretch of footage selected in Label ball to check paddle contacts and first bounces. Its first and last frames belong to the same Play Segment and both count. A Reviewed range confirms that the operator checked both event kinds throughout, even if neither occurred.
+
+**Event Label**:
+A contact or first bounce recorded in an Event Range in `ball_labels.sqlite`. The time can be Observed, Inferred or Unknown. A contact can identify the hitter. A bounce can have a landing with its own Certainty.
+
 **Label Clip**:
 A run of consecutive Main View or Sideline View frames on which the operator labels the ball as visible, occluded or absent, to train and test the ball model. It counts once every frame in it is labelled.
 _Avoid_: clip on its own (a Play Segment is not a clip)
@@ -344,7 +350,7 @@ _Avoid_: clip on its own (a Play Segment is not a clip)
 One cloud job that fine-tunes the ball detector on finished Label Clips, picks its epoch and threshold on validation clips, scores it against the starting checkpoint on held-out footage once and saves the weights and report privately.
 
 **Keyframe**:
-A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark as a clip note. Only the Shot's Contact Frame and Bounce Frame supply timing for event scores.
+A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark as a clip note. The mark does not establish event coverage.
 
 **Suspect Frame**:
 A frame in a Label Clip flagged for manual review because the ball proposal has low confidence, departs from the fitted path, is near a detection gap, or is close to a sharp turn, or because ball tracking doubts it: Layer 2 drops it or fills the frame in, it lies on a short track or at either end of one, or it stays still. Bulk acceptance leaves these frames for the operator to label.

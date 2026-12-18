@@ -389,6 +389,24 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/ball-labels/event-ranges": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Event Ranges */
+    get: operations["getEventRanges"];
+    /** Replace Event Ranges */
+    put: operations["replaceEventRanges"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/ball-labels/frames": {
     parameters: {
       query?: never;
@@ -1381,7 +1399,7 @@ export interface components {
     };
     /**
      * BallMark
-     * @description A ball event on a Keyframe, where fill-in stops: the path is fitted on each side.
+     * @description A contact or bounce. On a Keyframe, either mark stops fill-in.
      * @enum {string}
      */
     BallMark: "contact" | "bounce";
@@ -2068,6 +2086,36 @@ export interface components {
      * @enum {string}
      */
     EstimateBasis: "fixed" | "median";
+    /** EventLabelIO */
+    EventLabelIO: {
+      certainty: components["schemas"]["Certainty"];
+      /** Frame */
+      frame: number | null;
+      /** Hitter Id */
+      hitter_id: string | null;
+      kind: components["schemas"]["BallMark"];
+      landing: components["schemas"]["CourtPointIO"] | null;
+      landing_certainty: components["schemas"]["Certainty"];
+    };
+    /** EventRangeIO */
+    EventRangeIO: {
+      camera_view: components["schemas"]["CameraView"];
+      /** End Frame */
+      end_frame: number;
+      /** Events */
+      events: components["schemas"]["EventLabelIO"][];
+      /** Reviewed */
+      reviewed: boolean;
+      /** Start Frame */
+      start_frame: number;
+    };
+    /** EventRangesIn */
+    EventRangesIn: {
+      /** After */
+      after: components["schemas"]["EventRangeIO"][];
+      /** Before */
+      before: components["schemas"]["EventRangeIO"][];
+    };
     /** ExistingPlayerBackfillIn */
     ExistingPlayerBackfillIn: {
       gender: components["schemas"]["Gender"];
@@ -5017,6 +5065,72 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["LabelClipOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  getEventRanges: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventRangeIO"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  replaceEventRanges: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EventRangesIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventRangeIO"][];
         };
       };
       /** @description Validation Error */

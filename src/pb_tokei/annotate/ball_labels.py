@@ -20,12 +20,16 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from pb_tokei.annotate.games import CourtPointIO
 from pb_tokei.ball_labels import (
     BallLabel,
     BallLabelStore,
     BallMark,
     ClipNotFoundError,
     ClipOverlapError,
+    EventLabel,
+    EventRange,
+    EventRangeConflict,
     HardCase,
     ImagePoint,
     LabelClip,
@@ -41,7 +45,14 @@ from pb_tokei.ball_labels import (
 )
 from pb_tokei.ball_suspects import FrameSuspects, SuspectReason, tracker_suspects
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, BallTrackingCache
-from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
+from pb_tokei.rally_log import (
+    CameraView,
+    Certainty,
+    CourtPoint,
+    MatchSummary,
+    PlayerId,
+    PlaySegment,
+)
 from pb_tokei.vision_tasks.ball import BALL_WEIGHTS, BallPoint, SegmentBall
 
 MAX_LABEL_CLIP_FRAMES = 3_600
@@ -53,6 +64,43 @@ GOLD_SET_REFUSAL = (
 GOLD_SET_VIDEO_REFUSAL = (
     "This Match's video belongs to a Match in the Gold Set, so its ball is never labelled"
 )
+
+
+class EventLabelIO(BaseModel):
+    kind: BallMark
+    frame: int | None = Field(strict=True)
+    certainty: Certainty
+    hitter_id: PlayerId | None
+    landing: CourtPointIO | None
+    landing_certainty: Certainty
+
+    def to_domain(self) -> EventLabel:
+        point = None if self.landing is None else CourtPoint(self.landing.x, self.landing.y)
+        return EventLabel(
+            self.kind, self.frame, self.certainty, self.hitter_id, point, self.landing_certainty
+        )
+
+
+class EventRangeIO(BaseModel):
+    start_frame: int = Field(ge=0, strict=True)
+    end_frame: int = Field(ge=0, strict=True)
+    camera_view: CameraView
+    reviewed: bool = Field(strict=True)
+    events: list[EventLabelIO]
+
+    def to_domain(self) -> EventRange:
+        return EventRange(
+            self.start_frame,
+            self.end_frame,
+            self.camera_view,
+            self.reviewed,
+            tuple(event.to_domain() for event in self.events),
+        )
+
+
+class EventRangesIn(BaseModel):
+    before: list[EventRangeIO]
+    after: list[EventRangeIO]
 
 
 class LabelPointIO(BaseModel):
@@ -283,6 +331,31 @@ class BallLabelService:
         self._path = labels_path
         self._ball_cache = ball_cache
         self._match_name_of = match_name_of
+
+    def event_ranges(self, target: BallLabelTarget) -> list[EventRangeIO]:
+        with BallLabelStore.open(self._path) as store:
+            ranges = store.event_ranges(target.video_sha256)
+        return [EventRangeIO.model_validate(r, from_attributes=True) for r in ranges]
+
+    def replace_event_ranges(
+        self, target: BallLabelTarget, body: EventRangesIn, roster: frozenset[PlayerId]
+    ) -> list[EventRangeIO]:
+        try:
+            before = [r.to_domain() for r in body.before]
+            after = [r.to_domain() for r in body.after]
+            for r in after:
+                segment = self._segment(target, r.start_frame, r.end_frame)
+                if segment.camera_view != r.camera_view:
+                    raise ValueError("Event range view must match the Play Segment")
+                if any(e.hitter_id is not None and e.hitter_id not in roster for e in r.events):
+                    raise ValueError("Hitter must be on the Match roster")
+            with BallLabelStore.open(self._path) as store:
+                saved = store.replace_event_ranges(target.video_sha256, before, after)
+        except EventRangeConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return [EventRangeIO.model_validate(r, from_attributes=True) for r in saved]
 
     def overview(self, target: BallLabelTarget) -> BallLabelsOut:
         cache = self._ball_cache(None)

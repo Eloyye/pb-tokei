@@ -1,8 +1,7 @@
-"""Ball labels: the operator's frame-by-frame ball positions, kept as training and test data for
-the ball model.
+"""Ball labels: frame-by-frame positions and independently reviewed contact and bounce ranges.
 
-Labels are training data, not Match facts. They live in their own SQLite file beside the Rally
-Log (`ball_labels.sqlite`), not in the Rally Log and not in the rebuildable cache. They are keyed
+The operator's labels live in their own SQLite file beside the Rally Log
+(`ball_labels.sqlite`). They are keyed
 by the converted video's sha256 and the absolute video frame, so a ball `METHOD_VERSION` bump
 never touches them.
 
@@ -21,9 +20,12 @@ import math
 import sqlite3
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import pairwise
 from pathlib import Path
+
+from pydantic import TypeAdapter
 
 from pb_tokei.database_paths import (
     database_creation_path,
@@ -31,11 +33,11 @@ from pb_tokei.database_paths import (
     open_or_create_database_path,
     rally_log_workspace,
 )
-from pb_tokei.rally_log import CameraView
+from pb_tokei.rally_log import CameraView, Certainty, CourtPoint, PlayerId
 
 BALL_LABELS_FILE_NAME = "ball_labels.sqlite"
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 """Bump when the tables change, and add a step to `_MIGRATIONS` for the previous version."""
 
 V1_PROPOSAL_MODEL = "wasb-sbdt/tennis"
@@ -80,10 +82,67 @@ KEYFRAME_SOURCES = frozenset({LabelSource.CONFIRMED, LabelSource.CHANGED})
 
 
 class BallMark(StrEnum):
-    """A ball event on a Keyframe, where fill-in stops: the path is fitted on each side."""
+    """A contact or bounce. On a Keyframe, either mark stops fill-in."""
 
     CONTACT = "contact"
     BOUNCE = "bounce"
+
+
+@dataclass(frozen=True)
+class EventLabel:
+    kind: BallMark
+    frame: int | None
+    certainty: Certainty
+    hitter_id: PlayerId | None = None
+    landing: CourtPoint | None = None
+    landing_certainty: Certainty = Certainty.UNKNOWN
+
+    def __post_init__(self) -> None:
+        if (self.frame is None) != (self.certainty is Certainty.UNKNOWN):
+            raise ValueError("Only Unknown event times have no frame")
+        if (self.landing is None) != (self.landing_certainty is Certainty.UNKNOWN):
+            raise ValueError("Only Unknown landings have no point")
+        if self.kind is BallMark.BOUNCE and self.hitter_id is not None:
+            raise ValueError("Only a contact can have a hitter")
+        if self.landing is not None:
+            if self.kind is not BallMark.BOUNCE:
+                raise ValueError("Only a bounce can have a landing")
+            if not math.isfinite(self.landing.x) or not math.isfinite(self.landing.y):
+                raise ValueError("Landing coordinates must be finite")
+
+
+@dataclass(frozen=True)
+class EventRange:
+    start_frame: int
+    end_frame: int
+    camera_view: CameraView
+    reviewed: bool
+    events: tuple[EventLabel, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.start_frame <= self.end_frame:
+            raise ValueError("Event range must start at or before its end")
+        seen: set[tuple[BallMark, int]] = set()
+        for event in self.events:
+            if event.frame is None:
+                continue
+            if not self.start_frame <= event.frame <= self.end_frame:
+                raise ValueError(f"Frame {event.frame} is outside the event range")
+            key = event.kind, event.frame
+            if key in seen:
+                raise ValueError(f"Duplicate {event.kind} at frame {event.frame}")
+            seen.add(key)
+
+
+def non_overlapping_ranges(ranges: Iterable[EventRange]) -> tuple[EventRange, ...]:
+    ordered = tuple(sorted(ranges, key=lambda r: r.start_frame))
+    if any(left.end_frame >= right.start_frame for left, right in pairwise(ordered)):
+        raise ValueError("Event ranges must not overlap")
+    return ordered
+
+
+class EventRangeConflict(ValueError):
+    """The video has changed since the editor loaded it."""
 
 
 class HardCase(StrEnum):
@@ -371,11 +430,25 @@ _TEST_VIDEO = f"""
     ) STRICT
     """
 
+_EVENTS = TypeAdapter(tuple[EventLabel, ...])
+_EVENT_RANGES = f"""
+    CREATE TABLE event_ranges (
+        video_sha256 TEXT NOT NULL CHECK ({_SHA256}),
+        start_frame INTEGER NOT NULL CHECK (start_frame >= 0),
+        end_frame INTEGER NOT NULL CHECK (end_frame >= start_frame),
+        camera_view TEXT NOT NULL CHECK (camera_view IN ({_CAMERA_VIEWS})),
+        reviewed INTEGER NOT NULL CHECK (reviewed IN (0, 1)),
+        events TEXT NOT NULL,
+        PRIMARY KEY (video_sha256, start_frame)
+    ) STRICT
+    """
+
 _SCHEMA = (
     _clips_table("clips"),
     _labels_table("labels"),
     _CLIP_TAGS,
     _TEST_VIDEO,
+    _EVENT_RANGES,
 )
 """The current schema, for a new file."""
 
@@ -417,9 +490,14 @@ def _migrate_v2_to_v3(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE clips_v3 RENAME TO clips")
 
 
+def _migrate_v3_to_v4(db: sqlite3.Connection) -> None:
+    db.execute(_EVENT_RANGES)
+
+
 _MIGRATIONS: Mapping[int, Callable[[sqlite3.Connection], None]] = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
+    3: _migrate_v3_to_v4,
 }
 """The step that takes a file from each older schema version to the next."""
 
@@ -473,6 +551,51 @@ class BallLabelStore:
         """Every video with a Label Clip, by sha256."""
         rows = self._db.execute("SELECT DISTINCT video_sha256 FROM clips ORDER BY 1").fetchall()
         return tuple(sha256 for (sha256,) in rows)
+
+    def event_ranges(self, video_sha256: str) -> tuple[EventRange, ...]:
+        rows = self._db.execute(
+            "SELECT start_frame, end_frame, camera_view, reviewed, events FROM event_ranges "
+            "WHERE video_sha256 = ? ORDER BY start_frame",
+            [video_sha256],
+        )
+        return tuple(
+            EventRange(start, end, CameraView(view), bool(reviewed), _EVENTS.validate_json(events))
+            for start, end, view, reviewed, events in rows
+        )
+
+    def replace_event_ranges(
+        self, video_sha256: str, before: Sequence[EventRange], after: Sequence[EventRange]
+    ) -> tuple[EventRange, ...]:
+        """Compare and swap one video's ranges. Only an unchanged range can be confirmed."""
+        ordered = non_overlapping_ranges(after)
+        with _transaction(self._db):
+            current = self.event_ranges(video_sha256)
+            if current == ordered:
+                return current
+            if current != tuple(before):
+                raise EventRangeConflict("Event ranges have changed. Reload before editing.")
+            confirmable = {replace(r, reviewed=True) for r in current}
+            for r in ordered:
+                if r.reviewed and r not in confirmable:
+                    raise ValueError("Save new or changed ranges as drafts before reviewing")
+            self._db.execute("DELETE FROM event_ranges WHERE video_sha256 = ?", [video_sha256])
+            self._db.executemany(
+                "INSERT INTO event_ranges "
+                "(video_sha256, start_frame, end_frame, camera_view, reviewed, events) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        video_sha256,
+                        r.start_frame,
+                        r.end_frame,
+                        r.camera_view,
+                        r.reviewed,
+                        _EVENTS.dump_json(r.events).decode(),
+                    )
+                    for r in ordered
+                ],
+            )
+        return ordered
 
     def clips(self, video_sha256: str) -> tuple[LabelledClip, ...]:
         """A video's Label Clips in frame order, each with its labels and tags."""

@@ -41,6 +41,8 @@ from pb_tokei.annotate.ball_labels import (
     BallLabelsOut,
     BallLabelTarget,
     BallProposalsOut,
+    EventRangeIO,
+    EventRangesIn,
     FrameLabelIn,
     LabelClipIn,
     LabelClipOut,
@@ -2486,6 +2488,18 @@ def create_app(
         """The Main View and Sideline View Play Segments and Label Clips with their labels. 409 in
         the Gold Set."""
         return rally_log.ball_labels.overview(rally_log.ball_label_target(match_id))
+
+    @app.get("/api/matches/{match_id}/ball-labels/event-ranges", operation_id="getEventRanges")
+    def get_event_ranges(match_id: UUID, rally_log: OpenLog) -> list[EventRangeIO]:
+        return rally_log.ball_labels.event_ranges(rally_log.ball_label_target(match_id))
+
+    @app.put("/api/matches/{match_id}/ball-labels/event-ranges", operation_id="replaceEventRanges")
+    def replace_event_ranges(
+        match_id: UUID, body: EventRangesIn, rally_log: OpenLog
+    ) -> list[EventRangeIO]:
+        target = rally_log.ball_label_target(match_id)
+        players = rally_log.run(lambda log: log.get_match_roster(MatchId(match_id)).player_ids)
+        return rally_log.ball_labels.replace_event_ranges(target, body, players)
 
     @app.get("/api/matches/{match_id}/ball-labels/proposals", operation_id="getBallProposals")
     def get_ball_proposals(

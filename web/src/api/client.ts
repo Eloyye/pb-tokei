@@ -1124,3 +1124,34 @@ function apiError(response: Response, body: unknown): ApiError {
   }
   return new ApiError(response.status, message, conflict);
 }
+
+export type EventRange = Schemas["EventRangeIO"];
+export type EventLabel = Schemas["EventLabelIO"];
+
+export async function getEventRanges(matchId: string, signal?: AbortSignal): Promise<EventRange[]> {
+  const { data, error, response } = await api.GET(
+    "/api/matches/{match_id}/ball-labels/event-ranges",
+    {
+      params: { path: { match_id: matchId } },
+      signal,
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function replaceEventRanges(
+  matchId: string,
+  before: EventRange[],
+  after: EventRange[],
+): Promise<EventRange[]> {
+  const { data, error, response } = await api.PUT(
+    "/api/matches/{match_id}/ball-labels/event-ranges",
+    {
+      params: { path: { match_id: matchId } },
+      body: { before, after },
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
