@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +24,6 @@ from pb_tokei.ball_labels import (
     BallMark,
     ClipNotFoundError,
     ClipOverlapError,
-    EventLabel,
-    EventRange,
     ExportClip,
     ExportVideo,
     HardCase,
@@ -54,7 +51,6 @@ from pb_tokei.convert import video_sha256
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import (
     CameraView,
-    Certainty,
     Match,
     MatchId,
     PlaySegment,
@@ -311,7 +307,7 @@ _V1_SCHEMA = (
 )
 
 
-def test_a_v1_file_migrates_to_v4_keeping_sources_model_and_main_view(
+def test_a_v1_file_migrates_to_v3_keeping_sources_model_and_main_view(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / BALL_LABELS_FILE_NAME
@@ -351,7 +347,7 @@ def test_a_v1_file_migrates_to_v4_keeping_sources_model_and_main_view(
     ]
     assert {label.proposal_model for label in migrated.labels} == {"wasb-sbdt/tennis"}
     assert reopened == LabelledClip(migrated.clip, migrated.labels, frozenset({HardCase.SERVE}))
-    assert version == SCHEMA_VERSION == 4
+    assert version == SCHEMA_VERSION == 3
 
 
 _V2_SCHEMA = (
@@ -400,7 +396,7 @@ _V2_SCHEMA = (
 )
 
 
-def test_a_v2_file_migrates_to_v4_assigning_main_view_to_existing_clips(tmp_path: Path) -> None:
+def test_a_v2_file_migrates_to_v3_assigning_main_view_to_existing_clips(tmp_path: Path) -> None:
     path = tmp_path / BALL_LABELS_FILE_NAME
     with sqlite3.connect(path) as db:
         for statement in _V2_SCHEMA:
@@ -431,66 +427,7 @@ def test_a_v2_file_migrates_to_v4_assigning_main_view_to_existing_clips(tmp_path
         LabelClip(10, 11, CameraView.MAIN),
         LabelClip(20, 22, CameraView.SIDELINE),
     ]
-    assert version == SCHEMA_VERSION == 4
-
-
-def test_v3_keyframe_marks_survive_without_creating_event_coverage(tmp_path: Path) -> None:
-    path = tmp_path / BALL_LABELS_FILE_NAME
-    with BallLabelStore.open(path) as store:
-        store.add_clip(SHA, LabelClip(10, 13))
-        store.set_test_video(SHA, on=True)
-        store.set_clip_tags(SHA, 10, [HardCase.SERVE])
-        contact = _keyframe(10, LabelState.VISIBLE, POINT, None, None, BallMark.CONTACT)
-        store.put_labels(SHA, {10: contact})
-        original = store.clips(SHA)
-    with sqlite3.connect(path) as db:
-        db.execute("DROP TABLE event_ranges")
-        db.execute("UPDATE meta SET value = 3 WHERE key = 'schema_version'")
-    db.close()
-
-    with BallLabelStore.open(path) as store:
-        assert store.event_ranges(SHA) == ()
-        assert store.clips(SHA) == original
-        assert store.test_video() == SHA
-
-
-def test_event_review_is_per_video_and_independent_of_clip_deletion(tmp_path: Path) -> None:
-    draft = EventRange(10, 13, CameraView.MAIN, reviewed=False)
-    reviewed = EventRange(10, 13, CameraView.MAIN, reviewed=True)
-    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
-        store.add_clip(SHA, LabelClip(10, 13))
-        store.replace_event_ranges(SHA, [], [draft])
-        store.replace_event_ranges(SHA, [draft], [reviewed])
-        store.replace_event_ranges(OTHER_SHA, [], [draft])
-        store.delete_clip(SHA, 10)
-        assert store.event_ranges(SHA) == (reviewed,)
-        assert store.event_ranges(OTHER_SHA) == (draft,)
-        assert store.videos() == ()
-
-
-def test_adjacent_ranges_and_retry_after_an_unacknowledged_save(tmp_path: Path) -> None:
-    first = EventRange(10, 13, CameraView.MAIN, reviewed=False)
-    second = EventRange(14, 15, CameraView.MAIN, reviewed=False)
-    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
-        saved = store.replace_event_ranges(SHA, [], [second, first])
-        assert saved == (first, second)
-        assert store.replace_event_ranges(SHA, [], [second, first]) == saved
-        assert store.event_ranges(SHA) == saved
-
-
-def test_review_cannot_survive_a_changed_end_or_hitter(tmp_path: Path) -> None:
-    roster = _make_roster()[-1]
-    contact = EventLabel(BallMark.CONTACT, 11, Certainty.OBSERVED, roster.players[0].id)
-    draft = EventRange(10, 13, CameraView.MAIN, reviewed=False, events=(contact,))
-    reviewed = replace(draft, reviewed=True)
-    other = replace(contact, hitter_id=roster.players[1].id)
-    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
-        store.replace_event_ranges(SHA, [], [draft])
-        store.replace_event_ranges(SHA, [draft], [reviewed])
-        for edit in (replace(reviewed, end_frame=14), replace(reviewed, events=(other,))):
-            with pytest.raises(ValueError, match="draft"):
-                store.replace_event_ranges(SHA, [reviewed], [edit])
-            assert store.event_ranges(SHA) == (reviewed,)
+    assert version == SCHEMA_VERSION == 3
 
 
 def test_camera_view_round_trips_resizes_and_is_enforced_by_sqlite(tmp_path: Path) -> None:
@@ -644,103 +581,6 @@ def _client(db: Path, tmp_path: Path) -> TestClient:
     static = tmp_path / "static"
     static.mkdir(exist_ok=True)
     return TestClient(create_app(db, static_dir=static), base_url=LOCAL, headers={"Origin": LOCAL})
-
-
-def test_event_review_on_a_blind_video_without_clips_or_rallies(tmp_path: Path) -> None:
-    db, match_id, sha = _labelling_match(tmp_path)
-    with RallyLog.open(db) as log:
-        player = log.get_match_roster(match_id).players[0]
-    base = f"/api/matches/{match_id}/ball-labels"
-    url = f"{base}/event-ranges"
-    contact = dict(
-        kind="contact",
-        frame=0,
-        certainty="observed",
-        hitter_id=str(player.id),
-        landing=None,
-        landing_certainty="unknown",
-    )
-    bounce = dict(
-        kind="bounce",
-        frame=16,
-        certainty="inferred",
-        hitter_id=None,
-        landing={"x": -4.5, "y": 12},
-        landing_certainty="observed",
-    )
-    unknown = dict(contact, frame=None, certainty="unknown", hitter_id=None)
-    draft = dict(
-        start_frame=0,
-        end_frame=16,
-        camera_view="main",
-        reviewed=False,
-        events=[contact, bounce, unknown],
-    )
-    empty = dict(start_frame=20, end_frame=36, camera_view="sideline", reviewed=False, events=[])
-    reviewed = [dict(r, reviewed=True) for r in [draft, empty]]
-
-    with _client(db, tmp_path) as client:
-        assert client.put(f"{base}/test-video", json={"test": True}).status_code == 200
-        assert client.get(url).json() == []
-        assert client.put(url, json={"before": [], "after": reviewed}).status_code == 422
-        saved = client.put(url, json={"before": [], "after": [empty, draft]})
-        assert saved.json() == [draft, empty]
-        assert client.put(url, json={"before": saved.json(), "after": reviewed}).json() == reviewed
-
-    with _client(db, tmp_path) as client:
-        assert client.get(url).json() == reviewed
-        stale = client.put(url, json={"before": saved.json(), "after": []})
-        assert stale.status_code == 409
-        for changed in [dict(reviewed[0], events=[]), dict(reviewed[1], start_frame=21)]:
-            invalid = client.put(url, json={"before": reviewed, "after": [changed]})
-            assert invalid.status_code == 422
-        edited = [dict(draft, events=[contact]), reviewed[1]]
-        assert client.put(url, json={"before": reviewed, "after": edited}).json() == edited
-        assert client.get(url).json() == edited
-        assert client.put(url, json={"before": edited, "after": []}).json() == []
-
-    with BallLabelStore.open(default_ball_labels_path(db)) as store:
-        assert store.test_video() == sha
-        assert store.clips(sha) == ()
-        assert store.event_ranges(sha) == ()
-
-
-def test_event_review_rejects_invalid_edits_atomically(tmp_path: Path) -> None:
-    db, match_id, _ = _labelling_match(tmp_path)
-    url = f"/api/matches/{match_id}/ball-labels/event-ranges"
-    contact = dict(
-        kind="contact",
-        frame=10,
-        certainty="observed",
-        hitter_id=None,
-        landing=None,
-        landing_certainty="unknown",
-    )
-    draft = dict(start_frame=5, end_frame=12, camera_view="main", reviewed=False, events=[contact])
-    invalid = [
-        [draft, dict(draft, start_frame=12, end_frame=15, events=[])],
-        [dict(draft, camera_view="sideline")],
-        [dict(draft, end_frame=20)],
-        [dict(draft, start_frame=13)],
-        [dict(draft, events=[contact, contact])],
-    ]
-    for event in [
-        dict(contact, frame=4),
-        dict(contact, frame=None),
-        dict(contact, certainty="unknown"),
-        dict(contact, hitter_id="00000000-0000-0000-0000-000000000000"),
-        dict(contact, kind="bounce", hitter_id="00000000-0000-0000-0000-000000000000"),
-        dict(contact, landing={"x": 1, "y": 2}, landing_certainty="observed"),
-        dict(contact, kind="bounce", landing_certainty="inferred"),
-        dict(contact, kind="bounce", landing={"x": 1, "y": 2}),
-    ]:
-        invalid.append([dict(draft, events=[event])])
-    with _client(db, tmp_path) as client:
-        assert client.put(url, json={"before": [], "after": [draft]}).json() == [draft]
-        for after in invalid:
-            response = client.put(url, json={"before": [draft], "after": after})
-            assert response.status_code == 422, after
-        assert client.get(url).json() == [draft]
 
 
 def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -> None:
@@ -1175,8 +1015,6 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
     ("method", "path", "body"),
     [
         ("GET", "", None),
-        ("GET", "/event-ranges", None),
-        ("PUT", "/event-ranges", {"before": [], "after": []}),
         ("GET", "/proposals?start_frame=0&end_frame=3", None),
         ("POST", "/clips", {"start_frame": 0, "end_frame": 3}),
         ("DELETE", "/clips/0", None),
