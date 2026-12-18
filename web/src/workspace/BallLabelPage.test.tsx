@@ -19,6 +19,7 @@ import type {
   TrackingSpanOut,
   TrackPlayersIn,
 } from "../api/client";
+import { ApiError } from "../api/client";
 import { FPS, timeToFrame } from "../lib/frames";
 import { fitRange } from "../lib/timeline";
 import { setComputeBackend, setShowAcceptPreview } from "../lib/settings";
@@ -1705,4 +1706,50 @@ it("refuses to cross camera views and saves inclusive Sideline View boundaries",
       events: [{ kind: "contact", frame: 601 }],
     }),
   );
+});
+
+it("keeps a rejected review in draft and compares later edits to the last saved snapshot", async () => {
+  const { press, stored } = await openEvents([{ ...SEGMENT, reviewed: false, events: [] }]);
+  press("c");
+  await screen.findByText("Saved");
+  const saved = stored();
+  const conflict = new ApiError(409, "Event ranges have changed. Reload before editing.");
+  api.replaceEventRanges.mockRejectedValueOnce(conflict);
+  fireEvent.click(screen.getByText("Mark reviewed"));
+  expect(screen.queryByText("Reviewed")).toBeNull();
+  expect((await screen.findByRole("alert")).textContent).toBe(conflict.message);
+  expect(screen.getByText("Draft")).toBeTruthy();
+  expect(screen.getByText(/0\/1 reviewed/)).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Mark reviewed" }).disabled).toBe(
+    true,
+  );
+  api.replaceEventRanges.mockRejectedValueOnce(conflict);
+  press("2");
+  await screen.findByRole("alert");
+  expect(api.replaceEventRanges).toHaveBeenLastCalledWith(MATCH.id, saved, [
+    expect.objectContaining({ reviewed: false }),
+  ]);
+  press("i");
+  await screen.findByText("Saved");
+  expect(api.replaceEventRanges).toHaveBeenLastCalledWith(MATCH.id, saved, [
+    expect.objectContaining({ reviewed: false }),
+  ]);
+  expect(stored()[0]?.events[0]).toMatchObject({ hitter_id: "a2", certainty: "inferred" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("directs the playhead back inside the selected range when assigning a time", async () => {
+  const { press } = await openEvents([{ ...SEGMENT, end_frame: 0, reviewed: false, events: [] }]);
+  press("c");
+  press("ArrowRight");
+  fireEvent.click(screen.getByText("Use playhead"));
+  expect(screen.getByRole("alert").textContent).toBe("Move the playhead inside the range first.");
+  press("u");
+  expect(screen.queryByRole("alert")).toBeNull();
+  press("i");
+  expect(screen.getByRole("alert").textContent).toBe("Move the playhead inside the range first.");
+  press("ArrowLeft");
+  press("i");
+  expect(screen.queryByRole("alert")).toBeNull();
+  await screen.findByText("Saved");
 });

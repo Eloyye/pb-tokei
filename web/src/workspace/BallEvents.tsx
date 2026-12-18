@@ -78,12 +78,14 @@ export function BallEvents(props: Props) {
 
 function useEventSync(matchId: string, initial: EventRange[]) {
   const [status, setStatus] = useState<SaveStatus>({ state: "saved" });
+  const [accepted, setAccepted] = useState(initial);
   const queue = useRef<SaveQueue<EventRange[]> | null>(null);
   useEffect(() => {
     let lastAcknowledged = initial;
     const saves = createSaveQueue<EventRange[]>(
       async (after) => {
         lastAcknowledged = await replaceEventRanges(matchId, lastAcknowledged, after);
+        setAccepted(after);
       },
       {
         retryable: isRetryable,
@@ -99,7 +101,7 @@ function useEventSync(matchId: string, initial: EventRange[]) {
       void saves.settled().then(() => reportSaveStatus(saves, null));
     };
   }, [matchId, initial]);
-  return { status, save: (next: EventRange[]) => queue.current?.push(next) };
+  return { status, accepted, save: (next: EventRange[]) => queue.current?.push(next) };
 }
 
 type Bounds = Pick<EventRange, "start_frame" | "end_frame">;
@@ -134,17 +136,18 @@ function EventEditor({
   seek,
   onPositions,
 }: Props & { initial: EventRange[] }) {
-  const { status, save } = useEventSync(match.id, initial);
+  const { status, accepted, save } = useEventSync(match.id, initial);
   const [history, setHistory] = useState(() => startHistory(initial));
   const [start, setStart] = useState<number | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [index, setIndex] = useState(-1);
   const [message, setMessage] = useState("");
-  const ranges = history.present;
+  const ranges =
+    status.state === "refused" ? reopenRestoredRanges(accepted, history.present) : history.present;
   const range = ranges.find((r) => r.start_frame === selected);
   const event = range?.events[index];
   const segment = segments.find((s) => contains(s, frame));
-  const reviewed = ranges.filter((r) => r.reviewed);
+  const reviewed = ranges.filter((r) => r.reviewed && accepted.includes(r));
   const labels = reviewed.flatMap((r) => r.events);
   const contacts = labels.filter((e) => e.kind === "contact").length;
 
@@ -221,6 +224,8 @@ function EventEditor({
     const events = range.events.slice();
     if (patch) {
       const updated = { ...event, ...patch };
+      if (updated.frame !== null && !contains(range, updated.frame))
+        return setMessage("Move the playhead inside the range first.");
       if (
         updated.frame !== null &&
         events.some((e, i) => i !== index && e.kind === updated.kind && e.frame === updated.frame)
@@ -342,7 +347,8 @@ function EventEditor({
           {range && (
             <section>
               <h3>
-                {range.start_frame}–{range.end_frame} · {range.reviewed ? "Reviewed" : "Draft"}
+                {range.start_frame}–{range.end_frame} ·{" "}
+                {reviewed.includes(range) ? "Reviewed" : "Draft"}
               </h3>
               <div className="event-actions">
                 <button
@@ -372,7 +378,7 @@ function EventEditor({
                 disabled={status.state !== "saved"}
                 onClick={() => change(range, { ...range, reviewed: !range.reviewed }, index)}
               >
-                {range.reviewed ? "Reopen draft" : "Mark reviewed"}
+                {reviewed.includes(range) ? "Reopen draft" : "Mark reviewed"}
               </button>
             </section>
           )}
@@ -551,8 +557,8 @@ function EventEditor({
                     }}
                   >
                     {VIEW_TAGS[r.camera_view]} · {r.start_frame}–{r.end_frame}{" "}
-                    <span className={r.reviewed ? "ball-finished" : "ball-untracked"}>
-                      {r.reviewed ? "Reviewed" : "Draft"}
+                    <span className={reviewed.includes(r) ? "ball-finished" : "ball-untracked"}>
+                      {reviewed.includes(r) ? "Reviewed" : "Draft"}
                     </span>{" "}
                     {countLabel(r.events.length, "event")}
                   </button>
