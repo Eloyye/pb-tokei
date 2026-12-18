@@ -42,6 +42,8 @@ it("shows the shared queue and supports cancel and reorder through buttons and d
     tracked_segments: 1,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
     ball_spans: [],
     spans: [first, second, span(30, "done", null), span(40, "pending", null), running],
     queue: [
@@ -167,6 +169,8 @@ it("shows other Matches ahead of the first item for this Match", () => {
         tracked_segments: 0,
         opposite_end_flip_y_ft: 2,
         solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+        ball_model: "wasb-sbdt/pickleball-v1",
+        ball_model_warning: null,
         ball_spans: [],
         spans: [],
         queue: [
@@ -228,6 +232,8 @@ const idle = (spans: PlayerTrackingSpanOut[]): PlayerTrackingOut => ({
   tracked_segments: 0,
   opposite_end_flip_y_ft: 2,
   solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+  ball_model: "wasb-sbdt/pickleball-v1",
+  ball_model_warning: null,
   ball_spans: [],
   spans,
   queue: [],

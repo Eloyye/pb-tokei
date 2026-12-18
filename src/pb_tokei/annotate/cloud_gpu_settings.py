@@ -16,10 +16,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from pb_tokei.annotate.cloud_settings import secret_settings_route
+from pb_tokei.annotate.http import NoStoreRoute
 from pb_tokei.cloud import modal_client
 from pb_tokei.cloud.cost import (
     DEFAULT_GPU,
@@ -173,19 +173,7 @@ class CloudGpuErrorOut(BaseModel):
     detail: str
 
 
-class _NoStoreRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handle_request = super().get_route_handler()
-
-        async def handle_no_store(request: Request) -> Response:
-            response = await handle_request(request)
-            response.headers["Cache-Control"] = "no-store"
-            return response
-
-        return handle_no_store
-
-
-class _GuardrailsRoute(APIRoute):
+class _GuardrailsRoute(NoStoreRoute):
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handle_request = super().get_route_handler()
         limit_message = (
@@ -195,22 +183,20 @@ class _GuardrailsRoute(APIRoute):
 
         async def handle_guardrails(request: Request) -> Response:
             try:
-                response = await handle_request(request)
+                return await handle_request(request)
             except RequestValidationError:
                 raise HTTPException(
                     status_code=422,
                     detail=limit_message,
                     headers={"Cache-Control": "no-store"},
                 ) from None
-            response.headers["Cache-Control"] = "no-store"
-            return response
 
         return handle_guardrails
 
 
 router = APIRouter(
     prefix="/api/cloud-gpu",
-    route_class=_NoStoreRoute,
+    route_class=NoStoreRoute,
     responses={500: {"model": CloudGpuErrorOut}, 502: {"model": CloudGpuErrorOut}},
 )
 

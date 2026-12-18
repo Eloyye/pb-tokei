@@ -217,6 +217,8 @@ beforeEach(() => {
     error: null,
     opposite_end_flip_y_ft: 2.0,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
     ball_spans: [],
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue({
@@ -228,10 +230,12 @@ beforeEach(() => {
   apiMocks.getBallTrackingFrames.mockResolvedValue({
     start_frame: 0,
     end_frame: 0,
+    model: null,
     frames: [],
   });
   apiMocks.getBallTrackingEvents.mockResolvedValue({
     events: [],
+    model: null,
     player_solve: "idle",
   });
 });

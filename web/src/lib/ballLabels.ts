@@ -541,6 +541,7 @@ export function syncPlan(
   saved: Labelling,
   next: Labelling,
   consultedAt: (frame: number) => boolean = () => true,
+  proposalModelAt?: (frame: number) => string | null,
 ): SyncPlan {
   const gone = saved.clips.filter((c) => !next.clips.some((n) => sameClip(c, n)));
   const fresh = next.clips.filter((c) => !saved.clips.some((s) => sameClip(c, s)));
@@ -576,6 +577,8 @@ export function syncPlan(
     if (after === undefined) {
       if (before !== undefined) frames.push({ frame, label: null });
     } else if (!sameLabel(before, after)) {
+      const consulted = consultedAt(frame);
+      const proposalModel = consulted ? (proposalModelAt?.(frame) ?? null) : null;
       frames.push({
         frame,
         label: {
@@ -583,7 +586,8 @@ export function syncPlan(
           point: after.point,
           kind: LABEL_KIND[after.source],
           mark: after.mark,
-          consulted: consultedAt(frame),
+          consulted,
+          ...(proposalModel !== null ? { proposal_model: proposalModel } : {}),
         },
       });
     }

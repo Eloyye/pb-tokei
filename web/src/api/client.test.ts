@@ -383,3 +383,80 @@ it("estimates cloud Player Tracking batches via POST /api/matches/{id}/player-tr
     { task_kind: "ball", segments: null, priority_frame: 7 },
   ]);
 });
+
+describe("ball model settings", () => {
+  const MODELS = [
+    { id: "tracknetv3/pickleball-v1", threshold: 0.5, default: false },
+    { id: "wasb-sbdt/pickleball-v1", threshold: 0.5, default: true },
+  ];
+
+  it("reads GET /api/ball-model and notifies subscribers on successful PUT /api/ball-model", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: Request) => {
+        requests.push(input);
+        const body =
+          input.method === "PUT"
+            ? {
+                active: "tracknetv3/pickleball-v1",
+                default: "wasb-sbdt/pickleball-v1",
+                warning: null,
+                models: MODELS,
+              }
+            : {
+                active: "wasb-sbdt/pickleball-v1",
+                default: "wasb-sbdt/pickleball-v1",
+                warning: null,
+                models: MODELS,
+              };
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    const client = await freshClient();
+    const onChange = vi.fn<() => void>();
+    const unsubscribe = client.subscribeBallModelChange(onChange);
+
+    const current = await client.getBallModel();
+    expect(current.active).toBe("wasb-sbdt/pickleball-v1");
+    expect(new URL(requests[0]!.url).pathname).toBe("/api/ball-model");
+    expect(requests[0]!.method).toBe("GET");
+    expect(onChange).not.toHaveBeenCalled();
+
+    const saved = await client.saveBallModel("tracknetv3/pickleball-v1");
+    expect(saved.active).toBe("tracknetv3/pickleball-v1");
+    expect(requests[1]!.method).toBe("PUT");
+    expect(new URL(requests[1]!.url).pathname).toBe("/api/ball-model");
+    expect(await requests[1]!.json()).toEqual({ model: "tracknetv3/pickleball-v1" });
+    expect(onChange).toHaveBeenCalledOnce();
+
+    unsubscribe();
+    client.notifyBallModelChanged();
+    expect(onChange).toHaveBeenCalledOnce();
+  });
+
+  it("throws ApiError(422) without notifying when PUT /api/ball-model rejects an unknown model", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ detail: "Unknown ball model 'missing-v9'." }), {
+            status: 422,
+            headers: { "Content-Type": "application/json" },
+          }),
+      ),
+    );
+    const client = await freshClient();
+    const onChange = vi.fn<() => void>();
+    const unsubscribe = client.subscribeBallModelChange(onChange);
+
+    await expect(client.saveBallModel("missing-v9")).rejects.toMatchObject({
+      status: 422,
+      message: "Unknown ball model 'missing-v9'.",
+    });
+    expect(onChange).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+});

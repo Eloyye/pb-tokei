@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
+from pb_tokei.annotate.http import NoStoreRoute
 from pb_tokei.cloud.r2 import (
     R2Config,
     R2ConfigError,
@@ -26,21 +27,19 @@ def secret_settings_route(invalid_input: str) -> type[APIRoute]:
     """A route class for write-only secrets: never cached, and a bad request body gets
     `invalid_input` as its message without echoing what was sent."""
 
-    class SecretSettingsRoute(APIRoute):
+    class SecretSettingsRoute(NoStoreRoute):
         def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
             handle_request = super().get_route_handler()
 
             async def handle_secret_settings(request: Request) -> Response:
                 try:
-                    response = await handle_request(request)
+                    return await handle_request(request)
                 except RequestValidationError:
                     raise HTTPException(
                         status_code=422,
                         detail=invalid_input,
                         headers={"Cache-Control": "no-store"},
                     ) from None
-                response.headers["Cache-Control"] = "no-store"
-                return response
 
             return handle_secret_settings
 

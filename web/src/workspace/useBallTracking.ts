@@ -31,16 +31,24 @@ interface WindowScope {
 interface LoadedBallWindow {
   startFrame: number;
   endFrame: number;
+  model: string | null;
   byFrame: Map<number, BallTrackingFrameOut>;
 }
 
 export interface BallTrackingState {
   currentPoint: BallTrackingFrameOut | null;
   trail: readonly BallTrackingFrameOut[];
+  model: string | null;
+}
+
+export interface BallEventsState {
+  events: readonly BallEventOut[];
+  model: string | null;
 }
 
 const EMPTY_TRAIL: readonly BallTrackingFrameOut[] = [];
 const EMPTY_EVENTS: readonly BallEventOut[] = [];
+const EMPTY_BALL_EVENTS_STATE: BallEventsState = { events: EMPTY_EVENTS, model: null };
 
 function trackedSpansKey(
   spans: readonly (PlaySegment & { tracked: boolean })[] | undefined,
@@ -66,6 +74,7 @@ export function useBallTracking(
   trackedMotionSpans: number,
   ballSpans: readonly TrackingSpanOut[] | undefined,
   frame: number,
+  ballModel?: string | null,
 ): BallTrackingState {
   const [windows, setWindows] = useState<Map<string, LoadedBallWindow>>(() => new Map());
   const windowsRef = useRef<Map<string, LoadedBallWindow>>(new Map());
@@ -89,12 +98,21 @@ export function useBallTracking(
   const scope = useMemo(
     () =>
       enabled && saved && segments !== null
-        ? `${matchId}:${trackedMotionSpans}:${trackedBallKey}:${JSON.stringify({
+        ? `${matchId}:${ballModel ?? ""}:${trackedMotionSpans}:${trackedBallKey}:${JSON.stringify({
             segments,
             calibrations,
           })}`
         : null,
-    [matchId, enabled, saved, segments, calibrations, trackedMotionSpans, trackedBallKey],
+    [
+      matchId,
+      ballModel,
+      enabled,
+      saved,
+      segments,
+      calibrations,
+      trackedMotionSpans,
+      trackedBallKey,
+    ],
   );
   const windowScope = useMemo<WindowScope | null>(
     () => (scope === null ? null : { key: scope, pending: new Map() }),
@@ -146,6 +164,7 @@ export function useBallTracking(
             const loaded: LoadedBallWindow = {
               startFrame: data.start_frame,
               endFrame: data.end_frame,
+              model: data.model,
               byFrame,
             };
             const prefix = `${requestScope}:`;
@@ -192,7 +211,7 @@ export function useBallTracking(
     frame < loadedWindow.startFrame ||
     frame > loadedWindow.endFrame
   ) {
-    return { currentPoint: null, trail: EMPTY_TRAIL };
+    return { currentPoint: null, trail: EMPTY_TRAIL, model: null };
   }
 
   const currentPoint = loadedWindow.byFrame.get(frame) ?? null;
@@ -202,7 +221,7 @@ export function useBallTracking(
     const point = loadedWindow.byFrame.get(f);
     if (point !== undefined) trail.push(point);
   }
-  return { currentPoint, trail };
+  return { currentPoint, trail, model: loadedWindow.model };
 }
 
 /**
@@ -222,10 +241,11 @@ export function useBallEvents(
   playerSpans: readonly PlayerTrackingSpanOut[] | undefined,
   playerSolveState: Layer2SolveState | null,
   ballSpans: readonly TrackingSpanOut[] | undefined,
-): readonly BallEventOut[] {
+  ballModel?: string | null,
+): BallEventsState {
   const [loaded, setLoaded] = useState<{
     scope: string;
-    events: readonly BallEventOut[];
+    state: BallEventsState;
   } | null>(null);
   const mountedRef = useRef(true);
 
@@ -247,7 +267,7 @@ export function useBallEvents(
   const scope = useMemo(
     () =>
       enabled && saved && segments !== null && hasTrackedBallSpans
-        ? `${matchId}:${trackedMotionSpans}:${trackedBallKey}:${trackedPlayerKey}:${playerSolveState ?? ""}:${JSON.stringify(
+        ? `${matchId}:${ballModel ?? ""}:${trackedMotionSpans}:${trackedBallKey}:${trackedPlayerKey}:${playerSolveState ?? ""}:${JSON.stringify(
             {
               segments,
               calibrations,
@@ -258,6 +278,7 @@ export function useBallEvents(
         : null,
     [
       matchId,
+      ballModel,
       enabled,
       saved,
       segments,
@@ -286,7 +307,7 @@ export function useBallEvents(
       void getBallTrackingEvents(matchId).then(
         (data) => {
           if (cancelled || !mountedRef.current || scopeRef.current !== requestScope) return;
-          setLoaded({ scope: requestScope, events: data.events });
+          setLoaded({ scope: requestScope, state: { events: data.events, model: data.model } });
           if (data.player_solve === "solving") {
             retryTimer = setTimeout(load, BALL_RETRY_MS);
           }
@@ -312,7 +333,7 @@ export function useBallEvents(
   }, [matchId, scope]);
 
   if (scope === null || loaded?.scope !== scope) {
-    return EMPTY_EVENTS;
+    return EMPTY_BALL_EVENTS_STATE;
   }
-  return loaded.events;
+  return loaded.state;
 }

@@ -24,7 +24,10 @@ function renderTimeline(
     totalFrames = 3000,
     segments = SEGMENTS,
     ballEvents,
-  }: Partial<Pick<TimelineProps, "rallyLog" | "totalFrames" | "segments" | "ballEvents">> = {},
+    ballEventsModel,
+  }: Partial<
+    Pick<TimelineProps, "rallyLog" | "totalFrames" | "segments" | "ballEvents" | "ballEventsModel">
+  > = {},
 ) {
   const onViewChange = vi.fn<TimelineProps["onViewChange"]>();
   const onPanningChange = vi.fn<NonNullable<TimelineProps["onPanningChange"]>>();
@@ -57,6 +60,7 @@ function renderTimeline(
         onPreviewEdge={onPreviewEdge}
         rallyLog={rallyLog}
         ballEvents={ballEvents}
+        ballEventsModel={ballEventsModel}
       />
     );
   }
@@ -1287,5 +1291,44 @@ describe("Timeline Ball events lane", () => {
 
     fireEvent.click(nearToFar);
     expect(onSeek).toHaveBeenLastCalledWith(750);
+  });
+
+  it("shows the producing model ID in the Ball lane and appends it to tick labels without changing the track head", () => {
+    const rallyLog: TimelineRallies = {
+      roster: ROSTER,
+      selection: NO_SELECTION,
+      issues: [],
+      games: [],
+      onSelectRally: vi.fn<TimelineRallies["onSelectRally"]>(),
+      onSelectEntry: vi.fn<TimelineRallies["onSelectEntry"]>(),
+    };
+    const { container } = renderTimeline(undefined, {
+      rallyLog,
+      ballEvents: SAMPLE_BALL_EVENTS,
+      ballEventsModel: "tracknetv3/pickleball-v1",
+    });
+
+    const heads = [...container.querySelectorAll(".track-head")].map((h) => h.textContent);
+    expect(heads.indexOf("BallCBN")).toBe(heads.indexOf("Shots") + 1);
+
+    const modelBadge = container.querySelector<HTMLElement>(".lane.ball .ball-events-model");
+    expect(modelBadge?.textContent).toBe("tracknetv3/pickleball-v1");
+    expect(modelBadge?.title).toBe("Ball events from tracknetv3/pickleball-v1");
+
+    expect(
+      screen.getByRole("button", {
+        name: "Contact at frame 500, Anna Bright (91%) · tracknetv3/pickleball-v1",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Bounce at frame 650 (-3.3, 9.4 ft, 85%) · tracknetv3/pickleball-v1",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Net crossing (near to far) at frame 750 (77%) · tracknetv3/pickleball-v1",
+      }),
+    ).toBeTruthy();
   });
 });

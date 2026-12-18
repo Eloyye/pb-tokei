@@ -101,7 +101,12 @@ const PROPOSAL = { point: { x: 0.5, y: 0.25 }, confidence: 0.9 };
 const SEGMENT = { start_frame: 0, end_frame: 600, camera_view: "main" } as const;
 const SIDELINE_SEGMENT = { start_frame: 601, end_frame: 900, camera_view: "sideline" } as const;
 
-function ballTracking(span: Partial<TrackingSpanOut>): PlayerTrackingOut {
+const DEFAULT_MODEL = "wasb-sbdt/pickleball-v1";
+
+function ballTracking(
+  span: Partial<TrackingSpanOut>,
+  overrides: Partial<PlayerTrackingOut> = {},
+): PlayerTrackingOut {
   return {
     status: "idle",
     error: null,
@@ -111,6 +116,8 @@ function ballTracking(span: Partial<TrackingSpanOut>): PlayerTrackingOut {
     total_segments: 1,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: DEFAULT_MODEL,
+    ball_model_warning: null,
     spans: [],
     queue: [],
     ball_spans: [
@@ -126,6 +133,7 @@ function ballTracking(span: Partial<TrackingSpanOut>): PlayerTrackingOut {
         ...span,
       },
     ],
+    ...overrides,
   };
 }
 
@@ -159,12 +167,13 @@ const UNTRACKED_SEGMENTS = [
 ];
 
 function renderPage(match: MatchDetail = MATCH) {
+  const queryClient = new QueryClient();
   const view = render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <BallLabelPage match={match} />
     </QueryClientProvider>,
   );
-  return view;
+  return { ...view, queryClient };
 }
 
 async function openVideo() {
@@ -193,6 +202,7 @@ beforeEach(() => {
   api.getBallProposals.mockImplementation(async (_id, start, end) => ({
     start_frame: start,
     end_frame: end,
+    model: DEFAULT_MODEL,
     proposals: Array.from({ length: end - start + 1 }, () => PROPOSAL),
     suspects: Array.from({ length: end - start + 1 }, () => []),
   }));
@@ -226,6 +236,7 @@ it("accepts the proposal with A, saves it, and moves to the next frame", async (
           kind: "keyframe",
           mark: null,
           consulted: true,
+          proposal_model: DEFAULT_MODEL,
         },
       },
     ]),
@@ -316,7 +327,14 @@ it("undoes a label and syncs the undo to the server", async () => {
   expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
     {
       frame: 10,
-      label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: true },
+      label: {
+        state: "absent",
+        point: null,
+        kind: "keyframe",
+        mark: null,
+        consulted: true,
+        proposal_model: DEFAULT_MODEL,
+      },
     },
   ]);
 
@@ -331,7 +349,14 @@ it("undoes a label and syncs the undo to the server", async () => {
   expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
     {
       frame: 10,
-      label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: true },
+      label: {
+        state: "absent",
+        point: null,
+        kind: "keyframe",
+        mark: null,
+        consulted: true,
+        proposal_model: DEFAULT_MODEL,
+      },
     },
   ]);
 });
@@ -369,6 +394,7 @@ it("requires slow playback of every frame before bulk accept, then saves and und
   api.getBallProposals.mockResolvedValue({
     start_frame: 10,
     end_frame: 17,
+    model: DEFAULT_MODEL,
     proposals: points,
     suspects: points.map(() => []),
   });
@@ -446,11 +472,19 @@ it("requires slow playback of every frame before bulk accept, then saves and und
         point: PROPOSAL.point,
         state: "visible",
         consulted: true,
+        proposal_model: DEFAULT_MODEL,
       },
     })),
     ...[16, 17].map((frame) => ({
       frame,
-      label: { kind: "bulk_accepted", mark: null, point: null, state: "absent", consulted: true },
+      label: {
+        kind: "bulk_accepted",
+        mark: null,
+        point: null,
+        state: "absent",
+        consulted: true,
+        proposal_model: DEFAULT_MODEL,
+      },
     })),
   ]);
   expect(screen.getByRole("button", { name: /^10–17/ }).textContent).toContain("5/8");
@@ -499,6 +533,7 @@ it("previews what bulk accept will write in place of the proposals, and follows 
   api.getBallProposals.mockResolvedValue({
     start_frame: 10,
     end_frame: 17,
+    model: DEFAULT_MODEL,
     proposals: points,
     suspects: points.map(() => []),
   });
@@ -600,6 +635,7 @@ it("makes a frame ball tracking doubts a Suspect Frame and names the tracker's r
   api.getBallProposals.mockResolvedValue({
     start_frame: 10,
     end_frame: 12,
+    model: DEFAULT_MODEL,
     proposals: [PROPOSAL, PROPOSAL, PROPOSAL],
     suspects: [[], ["short_track", "stationary"], []],
   });
@@ -638,6 +674,7 @@ function doubtedClipLabelledAt11(source: LabelSource) {
   api.getBallProposals.mockResolvedValue({
     start_frame: 10,
     end_frame: 12,
+    model: DEFAULT_MODEL,
     proposals: [PROPOSAL, PROPOSAL, PROPOSAL],
     suspects: [["stationary"], ["short_track", "stationary"], []],
   });
@@ -867,6 +904,7 @@ it("fills the frames between two Keyframes and saves them as interpolated", asyn
           kind: "interpolated",
           mark: null,
           consulted: true,
+          proposal_model: DEFAULT_MODEL,
         },
       },
       {
@@ -877,6 +915,7 @@ it("fills the frames between two Keyframes and saves them as interpolated", asyn
           kind: "keyframe",
           mark: null,
           consulted: true,
+          proposal_model: DEFAULT_MODEL,
         },
       },
     ]),
@@ -1321,10 +1360,216 @@ it("draws a Label Clip on a tracked Sideline View Play Segment, tags it SIDE, an
           kind: "keyframe",
           mark: null,
           consulted: true,
+          proposal_model: DEFAULT_MODEL,
         },
       },
     ]),
   );
   expect(clipButton.textContent).toContain("1/3");
   expect(clipButton.textContent).toContain("SIDE");
+});
+
+it("shows the proposal model ID in the panel and overlay, shows any saved-model warning, and reloads proposals while resetting watch passes on model switch", async () => {
+  const warning = "The saved ball model 'retired-v0' is not known. Using wasb-sbdt/pickleball-v1.";
+  api.getPlayerTracking.mockResolvedValue(
+    ballTracking({}, { ball_model: DEFAULT_MODEL, ball_model_warning: warning }),
+  );
+  let onPresent: VideoFrameRequestCallback | undefined;
+  HTMLVideoElement.prototype.requestVideoFrameCallback = (callback) => {
+    onPresent = callback;
+    return 1;
+  };
+
+  const { container, queryClient } = renderPage();
+  const video = await openVideo();
+  let paused = true;
+  Object.defineProperty(video, "paused", { get: () => paused });
+  const present = (frame: number) =>
+    act(() => onPresent?.(0, { mediaTime: frame / FPS } as VideoFrameCallbackMetadata));
+
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(10));
+  await screen.findByText("0.500, 0.250 · 90%");
+
+  const facts = container.querySelector<HTMLElement>(".ball-frame-facts")!;
+  expect(within(facts).getByText("Model")).toBeTruthy();
+  expect(within(facts).getByText(DEFAULT_MODEL)).toBeTruthy();
+
+  const overlayBadge = container.querySelector<HTMLElement>(".ball-label-layer .ball-model-badge");
+  expect(overlayBadge?.querySelector(".ball-model-id")?.textContent).toBe(DEFAULT_MODEL);
+  expect(overlayBadge?.querySelector('[role="alert"]')?.textContent).toBe(warning);
+
+  const panelAlerts = within(
+    container.querySelector<HTMLElement>(".ball-label-panel")!,
+  ).getAllByRole("alert");
+  expect(panelAlerts.map((node) => node.textContent)).toEqual([warning]);
+
+  const proposalRing = container.querySelector<HTMLElement>(".ball-proposal");
+  expect(proposalRing?.title).toBe(`Ball model proposal (${DEFAULT_MODEL})`);
+
+  video.playbackRate = 0.5;
+  paused = false;
+  present(10);
+  present(11);
+  present(12);
+  paused = true;
+  await screen.findByText("Watched 3/3 frames at 0.5× or slower");
+
+  const nextModel = "tracknetv3/pickleball-v1";
+  const nextProposal = { point: { x: 0.75, y: 0.6 }, confidence: 0.82 };
+  api.getPlayerTracking.mockResolvedValue(
+    ballTracking({}, { ball_model: nextModel, ball_model_warning: null }),
+  );
+  api.getBallProposals.mockResolvedValue({
+    start_frame: 10,
+    end_frame: 12,
+    model: nextModel,
+    proposals: [nextProposal, nextProposal, nextProposal],
+    suspects: [[], [], []],
+  });
+
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: ["ball-tracking"] });
+    await queryClient.invalidateQueries({ queryKey: ["ball-proposals"] });
+  });
+
+  await screen.findByText("0.750, 0.600 · 82%");
+  expect(within(facts).getByText(nextModel)).toBeTruthy();
+  expect(container.querySelector(".ball-label-layer .ball-model-id")?.textContent).toBe(nextModel);
+  expect(container.querySelector(".ball-proposal")?.getAttribute("title")).toBe(
+    `Ball model proposal (${nextModel})`,
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("Watched 0/3 frames at 0.5× or slower")).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Accept reviewed frames (⇧A)" }).disabled,
+  ).toBe(true);
+});
+
+it("sends BallProposalsOut.model as proposal_model on consulted Keyframes and bulk-accepted labels, and omits it on blind and test-video labels", async () => {
+  const proposalModel = "tracknetv3/pickleball-v1";
+  const proposalPoint = { x: 0.6, y: 0.4 };
+  api.getPlayerTracking.mockResolvedValue(ballTracking({}, { ball_model: proposalModel }));
+  api.getBallProposals.mockResolvedValue({
+    start_frame: 10,
+    end_frame: 12,
+    model: proposalModel,
+    proposals: [
+      { point: proposalPoint, confidence: 0.9 },
+      { point: proposalPoint, confidence: 0.9 },
+      { point: proposalPoint, confidence: 0.9 },
+    ],
+    suspects: [[], [], []],
+  });
+  let onPresent: VideoFrameRequestCallback | undefined;
+  HTMLVideoElement.prototype.requestVideoFrameCallback = (callback) => {
+    onPresent = callback;
+    return 1;
+  };
+
+  renderPage();
+  const video = await openVideo();
+  let paused = true;
+  Object.defineProperty(video, "paused", { get: () => paused });
+  const present = (frame: number) =>
+    act(() => onPresent?.(0, { mediaTime: frame / FPS } as VideoFrameCallbackMetadata));
+
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.600, 0.400 · 90%");
+
+  // Consulted Keyframe sends proposal_model from BallProposalsOut.model.
+  fireEvent.keyDown(window, { key: "a" });
+  await waitFor(() =>
+    expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
+      {
+        frame: 10,
+        label: {
+          state: "visible",
+          point: proposalPoint,
+          kind: "keyframe",
+          mark: null,
+          consulted: true,
+          proposal_model: proposalModel,
+        },
+      },
+    ]),
+  );
+
+  // Watch the remaining clip frames and bulk accept: sends proposal_model on every bulk label.
+  video.playbackRate = 0.5;
+  paused = false;
+  present(10);
+  present(11);
+  present(12);
+  paused = true;
+  await screen.findByText("Watched 3/3 frames at 0.5× or slower");
+
+  fireEvent.keyDown(video, { key: "A", shiftKey: true });
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(2));
+  expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
+    {
+      frame: 11,
+      label: {
+        state: "visible",
+        point: proposalPoint,
+        kind: "bulk_accepted",
+        mark: null,
+        consulted: true,
+        proposal_model: proposalModel,
+      },
+    },
+    {
+      frame: 12,
+      label: {
+        state: "visible",
+        point: proposalPoint,
+        kind: "bulk_accepted",
+        mark: null,
+        consulted: true,
+        proposal_model: proposalModel,
+      },
+    },
+  ]);
+
+  // Blind label on an untracked segment omits proposal_model.
+  cleanup();
+  api.putBallLabels.mockClear();
+  api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS }));
+  api.getPlayerTracking.mockResolvedValue(UNTRACKED);
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("Ball not tracked");
+  fireEvent.keyDown(window, { key: "x" });
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  const blindSent = api.putBallLabels.mock.calls[0]?.[1]?.[0]?.label;
+  expect(blindSent).toEqual({
+    state: "absent",
+    point: null,
+    kind: "keyframe",
+    mark: null,
+    consulted: false,
+  });
+  expect("proposal_model" in (blindSent ?? {})).toBe(false);
+
+  // Test-video label omits proposal_model even when the segment is tracked.
+  cleanup();
+  api.putBallLabels.mockClear();
+  api.getBallLabels.mockResolvedValue(overview({ test_video: "this" }));
+  api.getPlayerTracking.mockResolvedValue(ballTracking({}, { ball_model: proposalModel }));
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("Hidden on the test video");
+  fireEvent.keyDown(window, { key: "x" });
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  const testSent = api.putBallLabels.mock.calls[0]?.[1]?.[0]?.label;
+  expect(testSent).toEqual({
+    state: "absent",
+    point: null,
+    kind: "keyframe",
+    mark: null,
+    consulted: false,
+  });
+  expect("proposal_model" in (testSent ?? {})).toBe(false);
 });

@@ -66,6 +66,7 @@ import {
   placePoint,
   type ProposalReview,
   resizeClip,
+  sameClip,
   syncPlan,
   toggleMark,
   toggleTag,
@@ -203,8 +204,17 @@ function clipKey(clip: ClipRange): string {
   return `${clip.start_frame}-${clip.end_frame}`;
 }
 
-function proposalsKey(matchId: string, clip: ClipRange | undefined, tracked: boolean) {
-  return ["ball-proposals", matchId, clip?.start_frame, clip?.end_frame, tracked];
+function watchPassKey(model: string | null, clip: ClipRange): string {
+  return `${model ?? ""}:${clipKey(clip)}`;
+}
+
+function proposalsKey(
+  matchId: string,
+  clip: ClipRange | undefined,
+  tracked: boolean,
+  model: string | null,
+) {
+  return ["ball-proposals", matchId, clip?.start_frame, clip?.end_frame, tracked, model];
 }
 
 function clipMetaOf(clips: LabelClipOut[]): ClipMetaMap {
@@ -267,7 +277,12 @@ function useBallTracking(matchId: string) {
       return cause instanceof Error ? cause.message : "Could not track the ball";
     }
   };
-  return { spans: status.data?.ball_spans, track };
+  return {
+    spans: status.data?.ball_spans,
+    model: status.data?.ball_model ?? null,
+    warning: status.data?.ball_model_warning ?? null,
+    track,
+  };
 }
 
 /**
@@ -317,21 +332,29 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
 
 /**
  * Saves each Labelling by sending the server what changed since the last one it took, with
- * `consultedAt` as it stood at the edit: whether each frame was labelled against proposals. The
- * baseline moves on with each request that lands, so a save cut short resumes where it stopped.
- * Frames go in requests of at most `MAX_CLIP_FRAMES`. Each clip the server returns updates
- * `setClipMeta`.
+ * `consultedAt` and `proposalModelAt` as they stood at the edit: whether each frame was labelled
+ * against proposals and which model produced them. The baseline moves on with each request that
+ * lands, so a save cut short resumes where it stopped. Frames go in requests of at most
+ * `MAX_CLIP_FRAMES`. Each clip the server returns updates `setClipMeta`.
  */
 interface PendingSave {
   labelling: Labelling;
   consultedAt: (frame: number) => boolean;
+  proposalModelAt: (frame: number) => string | null;
 }
 
 function useLabelSync(
   matchId: string,
   initial: Labelling,
   setClipMeta: (update: (current: ClipMetaMap) => ClipMetaMap) => void,
-): [SaveStatus, (next: Labelling, consultedAt: (frame: number) => boolean) => void] {
+): [
+  SaveStatus,
+  (
+    next: Labelling,
+    consultedAt: (frame: number) => boolean,
+    proposalModelAt: (frame: number) => string | null,
+  ) => void,
+] {
   const [status, setStatus] = useState<SaveStatus>({ state: "saved" });
   const initialRef = useRef(initial);
   const queueRef = useRef<SaveQueue<PendingSave> | null>(null);
@@ -344,8 +367,8 @@ function useLabelSync(
         new Map(current).set(clipKey(out), { split: out.split, camera_view: out.camera_view }),
       );
     const queue = createSaveQueue<PendingSave>(
-      async ({ labelling: next, consultedAt }) => {
-        const plan = syncPlan(saved, next, consultedAt);
+      async ({ labelling: next, consultedAt, proposalModelAt }) => {
+        const plan = syncPlan(saved, next, consultedAt, proposalModelAt);
         for (const start of plan.deleteClips) {
           await deleteLabelClip(matchId, start);
           saved = deleteClip(saved, start);
@@ -396,7 +419,11 @@ function useLabelSync(
       void queue.settled().then(() => reportSaveStatus(owner, null));
     };
   }, [matchId, setClipMeta]);
-  return [status, (labelling, consultedAt) => queueRef.current?.push({ labelling, consultedAt })];
+  return [
+    status,
+    (labelling, consultedAt, proposalModelAt) =>
+      queueRef.current?.push({ labelling, consultedAt, proposalModelAt }),
+  ];
 }
 
 function BallLabeller({
@@ -491,13 +518,14 @@ function BallLabeller({
   /** Labels here are made against the ball model's proposals; elsewhere they record no model. */
   const consulted = !isTest && hasTracking;
   const proposals = useQuery({
-    queryKey: proposalsKey(match.id, clip, hasTracking),
+    queryKey: proposalsKey(match.id, clip, hasTracking, ballTracking.model),
     queryFn:
       clip && consulted
         ? ({ signal }) => getBallProposals(match.id, clip.start_frame, clip.end_frame, signal)
         : skipToken,
     staleTime: Infinity,
   });
+  const proposalModel = clip && consulted ? (proposals.data?.model ?? null) : null;
   const points = proposals.data?.proposals;
   const trackerSuspects = proposals.data?.suspects;
   const sourceWidth = rect?.sourceWidth;
@@ -534,7 +562,7 @@ function BallLabeller({
     [previewOn, clip, review, labelling],
   );
   const accepting = preview?.labels ?? null;
-  const watched = clip ? (watchPasses.get(clipKey(clip))?.size ?? 0) : 0;
+  const watched = clip ? (watchPasses.get(watchPassKey(ballTracking.model, clip))?.size ?? 0) : 0;
   const watchComplete = clip !== undefined && watched === clipFrames(clip);
   const awaitingProposals = proposals.isError
     ? proposals.error.message
@@ -545,9 +573,11 @@ function BallLabeller({
     if (isTest || !rect || rate > MAX_WATCH_RATE || rate <= 0) return;
     const watchedClip = clipAt(labelling, played);
     if (!watchedClip) return;
-    const data = queryClient.getQueryData<BallProposals>(proposalsKey(match.id, watchedClip, true));
+    const data = queryClient.getQueryData<BallProposals>(
+      proposalsKey(match.id, watchedClip, true, ballTracking.model),
+    );
     if (data?.proposals.length !== clipFrames(watchedClip)) return;
-    const key = clipKey(watchedClip);
+    const key = watchPassKey(ballTracking.model, watchedClip);
     setWatchPasses((passes) => {
       const seen = passes.get(key);
       if (seen?.has(played)) return passes;
@@ -573,7 +603,24 @@ function BallLabeller({
   };
   const record = (next: History<Labelling>) => {
     setHistory(next);
-    save(next.present, consultedAt);
+    const clipModels = new Map<string, string | null>();
+    if (!isTest) {
+      for (const targetClip of next.present.clips) {
+        const model =
+          clip && sameClip(targetClip, clip)
+            ? proposalModel
+            : (queryClient.getQueryData<BallProposals>(
+                proposalsKey(match.id, targetClip, true, ballTracking.model),
+              )?.model ?? null);
+        clipModels.set(clipKey(targetClip), model);
+      }
+    }
+    const proposalModelAt = (f: number): string | null => {
+      if (isTest) return null;
+      const targetClip = clipAt(next.present, f);
+      return targetClip ? (clipModels.get(clipKey(targetClip)) ?? null) : null;
+    };
+    save(next.present, consultedAt, proposalModelAt);
   };
   const edit = (change: (current: Labelling) => Labelling): Labelling => {
     const next = change(labelling);
@@ -589,7 +636,7 @@ function BallLabeller({
     if (isTest) return setMessage("Bulk accept is unavailable on the test video");
     if (testBusy) return setMessage("Wait for the test video setting to save");
     if (!clip) return setMessage(START_HINT);
-    if (!review) return setMessage(awaitingReview);
+    if (!review || !proposalModel) return setMessage(awaitingReview);
     if (!watchComplete) return setMessage(WATCH_HINT);
     const next = edit((current) => bulkAccept(current, clip, review));
     const added = next.labels.size - labelling.labels.size;
@@ -703,12 +750,22 @@ function BallLabeller({
     if (lost > 0 && !window.confirm(question)) return;
     record(commit(history, resized));
     setWatchPasses((passes) => {
-      const seen = passes.get(clipKey(from));
-      if (!seen) return passes;
-      const next = new Map(passes);
-      next.delete(clipKey(from));
-      const kept = new Set([...seen].filter((f) => inRange(range, f)));
-      return kept.size > 0 ? next.set(clipKey(range), kept) : next;
+      const fromSuffix = `:${clipKey(from)}`;
+      const activeFromKey = watchPassKey(ballTracking.model, from);
+      let changed = false;
+      const next = new Map<string, ReadonlySet<number>>();
+      for (const [key, seen] of passes) {
+        if (!key.endsWith(fromSuffix)) {
+          next.set(key, seen);
+          continue;
+        }
+        changed = true;
+        if (key === activeFromKey) {
+          const kept = new Set([...seen].filter((f) => inRange(range, f)));
+          if (kept.size > 0) next.set(watchPassKey(ballTracking.model, range), kept);
+        }
+      }
+      return changed ? next : passes;
     });
     const was = clipMeta.get(clipKey(from))?.split;
     if (was) setSplitWatch({ range, was });
@@ -724,9 +781,14 @@ function BallLabeller({
     if (count > 0 && !window.confirm(question)) return;
     edit((current) => deleteClip(current, target.start_frame));
     setWatchPasses((passes) => {
-      const next = new Map(passes);
-      next.delete(clipKey(target));
-      return next;
+      const suffix = `:${clipKey(target)}`;
+      let changed = false;
+      const next = new Map<string, ReadonlySet<number>>();
+      for (const [key, seen] of passes) {
+        if (key.endsWith(suffix)) changed = true;
+        else next.set(key, seen);
+      }
+      return changed ? next : passes;
     });
     setMessage(`Deleted Label Clip ${rangeText(target)}`);
   };
@@ -787,7 +849,9 @@ function BallLabeller({
     const reviewOf = (c: LabelClip): ProposalReview | undefined => {
       if (c === clip) return review ?? undefined;
       if (isTest || !picture) return undefined;
-      const cached = queryClient.getQueryData<BallProposals>(proposalsKey(match.id, c, true));
+      const cached = queryClient.getQueryData<BallProposals>(
+        proposalsKey(match.id, c, true, ballTracking.model),
+      );
       return cached?.proposals.length === clipFrames(c)
         ? {
             proposals: cached.proposals,
@@ -818,6 +882,7 @@ function BallLabeller({
     sourceHeight,
     queryClient,
     match.id,
+    ballTracking.model,
   ]);
 
   const openSegmentMenu: OpenContextMenu<BallTimelineMenuTarget> = (event, target) => {
@@ -978,6 +1043,8 @@ function BallLabeller({
                 magnify={!playing}
                 markersHidden={markersHidden}
                 proposal={clip && !accepting ? (proposal ?? null) : null}
+                proposalModel={proposalModel}
+                warning={ballTracking.warning}
                 settled={settled}
                 label={label ?? accepting?.get(frame) ?? null}
                 accepting={!label && accepting?.has(frame) === true}
@@ -1006,6 +1073,11 @@ function BallLabeller({
           tabs={<PanelTitle>Ball labels</PanelTitle>}
         >
           <div className="panel-body ball-label-panel">
+            {ballTracking.warning && (
+              <p className="fit-summary flagged" role="alert">
+                {ballTracking.warning}
+              </p>
+            )}
             <section aria-labelledby="ball-frame-heading">
               <h3 id="ball-frame-heading">Frame {frame.toLocaleString("en-US")}</h3>
               <dl className="ball-frame-facts">
@@ -1017,6 +1089,12 @@ function BallLabeller({
                       ? "Ball not tracked"
                       : proposalText(clip !== undefined, proposal)}
                 </dd>
+                {proposalModel && (
+                  <>
+                    <dt>Model</dt>
+                    <dd className="mono">{proposalModel}</dd>
+                  </>
+                )}
                 <dt>Label</dt>
                 <dd>{label ? labelText(label) : clip ? "Unlabelled" : "Not in a Label Clip"}</dd>
                 <dt>Source</dt>
@@ -1044,7 +1122,7 @@ function BallLabeller({
                 <button
                   type="button"
                   className="button"
-                  disabled={!review || !watchComplete || testBusy}
+                  disabled={!review || !proposalModel || !watchComplete || testBusy}
                   onClick={acceptReviewed}
                 >
                   Accept reviewed frames (⇧A)
@@ -1376,6 +1454,8 @@ function BallOverlay({
   magnify,
   markersHidden,
   proposal,
+  proposalModel,
+  warning,
   settled,
   label,
   accepting,
@@ -1389,6 +1469,8 @@ function BallOverlay({
   magnify: boolean;
   markersHidden: boolean;
   proposal: BallProposal | null;
+  proposalModel: string | null;
+  warning: string | null;
   /** The frame has a Keyframe, so the proposal is only shown for comparison. */
   settled: boolean;
   label: FrameLabel | null;
@@ -1404,6 +1486,13 @@ function BallOverlay({
   const markerClass = accepting ? "accepting" : filled ? "filled" : label?.state;
   const [pointer, setPointer] = useState<LabelPoint | null>(null);
   const show = !markersHidden;
+  const proposalTitle = proposalModel
+    ? settled
+      ? `Ball model proposal (${proposalModel}; your label stands)`
+      : `Ball model proposal (${proposalModel})`
+    : settled
+      ? "Ball model proposal (your label stands)"
+      : "Ball model proposal";
   return (
     <div
       className="ball-label-layer"
@@ -1466,8 +1555,18 @@ function BallOverlay({
         <span
           className={settled ? "ball-proposal settled" : "ball-proposal"}
           style={at(proposal.point)}
-          title={settled ? "Ball model proposal (your label stands)" : "Ball model proposal"}
+          title={proposalTitle}
         />
+      )}
+      {show && (proposalModel || warning) && (
+        <div className="ball-model-badge">
+          {proposalModel && <span className="ball-model-id mono">{proposalModel}</span>}
+          {warning && (
+            <span className="ball-model-warning" role="alert">
+              {warning}
+            </span>
+          )}
+        </div>
       )}
       {show && label?.point && (
         <span

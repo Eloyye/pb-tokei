@@ -13,6 +13,7 @@ import {
   reorderPlayerTracking,
   type ReorderTrackingIn,
   retryLayer2Solve,
+  subscribeBallModelChange,
   type TeamEnd,
   trackPlayers,
   type TrackPlayersIn,
@@ -222,8 +223,6 @@ export function usePlayerTracking(
     );
   const windowSolve = loadedWindow?.solve ?? (windowOutdated ? "solving" : null);
 
-  // Status reads also refresh when the playhead changes segments, Camera Motion completes, or the
-  // loaded window's solve starts, lands, or fails.
   const solveRead = windowSolve ?? "idle";
   const statusRead = useMemo(
     () => ({ request: statusRequest, activeSegment, trackedMotionSpans, solveRead }),
@@ -249,6 +248,11 @@ export function usePlayerTracking(
   useEffect(() => {
     void refreshStatus().catch(() => {});
   }, [refreshStatus]);
+
+  useEffect(
+    () => subscribeBallModelChange(() => void refreshStatus().catch(() => {})),
+    [refreshStatus],
+  );
 
   const pollQueue =
     watchQueue ||

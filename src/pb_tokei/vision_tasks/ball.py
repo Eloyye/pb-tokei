@@ -205,6 +205,26 @@ def active_ball_model() -> str:
     return model
 
 
+@dataclass(frozen=True)
+class ResolvedBallModel:
+    """The active ball model from `ball_model.json` and any fallback warning."""
+
+    model: str
+    warning: str | None = None
+
+
+def resolve_ball_model() -> ResolvedBallModel:
+    """The active ball model, falling back to `DEFAULT_BALL_MODEL_ID` with a warning when
+    `ball_model.json` names an unknown model."""
+    try:
+        return ResolvedBallModel(active_ball_model())
+    except UnknownBallModelError as error:
+        return ResolvedBallModel(
+            DEFAULT_BALL_MODEL_ID,
+            warning=f"{error} Using {DEFAULT_BALL_MODEL_ID}.",
+        )
+
+
 def use_ball_model(model: str) -> None:
     """Saves `model` as the ball model to run."""
     check_ball_model(model)

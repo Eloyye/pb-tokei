@@ -79,16 +79,20 @@ function makePoint(
   };
 }
 
+const MODEL_A = "wasb-sbdt/pickleball-v1";
+const MODEL_B = "tracknetv3/pickleball-v1";
+
 function makeWindow(
   start: number,
   end: number,
   filter: (frame: number) => boolean = () => true,
+  model: string | null = MODEL_A,
 ): BallTrackingFramesOut {
   const frames: BallTrackingFrameOut[] = [];
   for (let f = start; f <= end; f++) {
     if (filter(f)) frames.push(makePoint(f));
   }
-  return { start_frame: start, end_frame: end, frames };
+  return { start_frame: start, end_frame: end, model, frames };
 }
 
 function deferred<T>() {
@@ -107,6 +111,7 @@ beforeEach(() => {
   );
   vi.mocked(getBallTrackingEvents).mockResolvedValue({
     events: [],
+    model: null,
     player_solve: "idle",
   });
 });
@@ -151,26 +156,27 @@ describe("useBallTracking", () => {
     );
 
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ currentPoint: null, trail: [] });
+    expect(result.current).toEqual({ currentPoint: null, trail: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedMainSpans, frame: 350 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ currentPoint: null, trail: [] });
+    expect(result.current).toEqual({ currentPoint: null, trail: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedMainSpans, frame: 700 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ currentPoint: null, trail: [] });
+    expect(result.current).toEqual({ currentPoint: null, trail: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: untrackedSpans, frame: 50 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ currentPoint: null, trail: [] });
+    expect(result.current).toEqual({ currentPoint: null, trail: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVING, ballSpans: trackedMainSpans, frame: 50 });
     expect(getBallTrackingFrames).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ currentPoint: null, trail: [] });
+    expect(result.current).toEqual({ currentPoint: null, trail: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVED, ballSpans: trackedMainSpans, frame: 50 });
     await waitFor(() => expect(result.current.currentPoint?.frame).toBe(50));
+    expect(result.current.model).toBe(MODEL_A);
     expect(getBallTrackingFrames).toHaveBeenCalledExactlyOnceWith("match-1", 0, 300);
     expect(result.current.trail).toHaveLength(BALL_TRAIL_FRAMES + 1);
     expect(result.current.trail[0]?.frame).toBe(50 - BALL_TRAIL_FRAMES);
@@ -190,7 +196,7 @@ describe("useBallTracking", () => {
     expect(result.current.trail.at(-1)?.frame).toBe(350);
 
     rerender({ enabled: false, saveStatus: SAVED, ballSpans: trackedSidelineSpans, frame: 350 });
-    expect(result.current).toEqual({ currentPoint: null, trail: [] });
+    expect(result.current).toEqual({ currentPoint: null, trail: [], model: null });
     expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
   });
 
@@ -320,6 +326,7 @@ describe("useBallTracking", () => {
     stale.resolve({
       start_frame: 0,
       end_frame: 300,
+      model: MODEL_A,
       frames: [makePoint(50, { x: 0.99 })],
     });
     await Promise.resolve();
@@ -364,7 +371,7 @@ describe("useBallTracking", () => {
       { initialProps: { enabled: true } },
     );
     await waitFor(() => expect(getBallTrackingFrames).toHaveBeenCalledTimes(2));
-    expect(second.result.current).toEqual({ currentPoint: null, trail: [] });
+    expect(second.result.current).toEqual({ currentPoint: null, trail: [], model: null });
 
     second.rerender({ enabled: false });
     second.rerender({ enabled: true });
@@ -491,6 +498,41 @@ describe("useBallTracking", () => {
     expect(polling.result.current.currentPoint?.frame).toBe(50);
     polling.unmount();
   });
+
+  it("refetches and clears stale points immediately when ballModel switches between tracked models", async () => {
+    const spans = [ballSpan(MAIN_SEG, true)];
+    const modelBPending = deferred<BallTrackingFramesOut>();
+    vi.mocked(getBallTrackingFrames)
+      .mockResolvedValueOnce({
+        start_frame: 0,
+        end_frame: 300,
+        model: MODEL_A,
+        frames: [makePoint(50, { x: 0.25 })],
+      })
+      .mockReturnValueOnce(modelBPending.promise);
+
+    const { result, rerender } = renderHook(
+      ({ ballModel }: { ballModel: string }) =>
+        useBallTracking("match-1", true, SAVED, SEGMENTS, CALIBRATIONS, 1, spans, 50, ballModel),
+      { initialProps: { ballModel: MODEL_A } },
+    );
+
+    await waitFor(() => expect(result.current.currentPoint?.x).toBe(0.25));
+    expect(result.current.model).toBe(MODEL_A);
+
+    rerender({ ballModel: MODEL_B });
+    expect(result.current).toEqual({ currentPoint: null, trail: [], model: null });
+    expect(getBallTrackingFrames).toHaveBeenCalledTimes(2);
+
+    modelBPending.resolve({
+      start_frame: 0,
+      end_frame: 300,
+      model: MODEL_B,
+      frames: [makePoint(50, { x: 0.72 })],
+    });
+    await waitFor(() => expect(result.current.currentPoint?.x).toBe(0.72));
+    expect(result.current.model).toBe(MODEL_B);
+  });
 });
 
 function playerSpan(segment: PlaySegment, tracked: boolean): PlayerTrackingSpanOut {
@@ -532,6 +574,7 @@ describe("useBallEvents", () => {
   it("fetches only when enabled, saved, segments loaded, and at least one ball span is tracked", async () => {
     vi.mocked(getBallTrackingEvents).mockResolvedValue({
       events: [...SAMPLE_EVENTS],
+      model: MODEL_A,
       player_solve: "idle",
     });
     const trackedBall = [ballSpan(MAIN_SEG, true)];
@@ -570,15 +613,15 @@ describe("useBallEvents", () => {
     );
 
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ events: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVED, segments: null, ballSpans: trackedBall });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ events: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVED, segments: SEGMENTS, ballSpans: untrackedBall });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ events: [], model: null });
 
     rerender({
       enabled: true,
@@ -587,25 +630,25 @@ describe("useBallEvents", () => {
       ballSpans: [ballSpan(MAIN_SEG, false), ballSpan(SIDELINE_SEG, true)],
     });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ events: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVING, segments: SEGMENTS, ballSpans: trackedBall });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ events: [], model: null });
 
     rerender({ enabled: true, saveStatus: SAVED, segments: SEGMENTS, ballSpans: trackedBall });
-    await waitFor(() => expect(result.current).toEqual(SAMPLE_EVENTS));
+    await waitFor(() => expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A }));
     expect(getBallTrackingEvents).toHaveBeenCalledExactlyOnceWith("match-1");
 
     rerender({ enabled: false, saveStatus: SAVED, segments: SEGMENTS, ballSpans: trackedBall });
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ events: [], model: null });
   });
 
-  it("refetches when Calibration, Camera Motion, anchors, teamEnds, player spans, or player solve state change and ignores stale responses", async () => {
+  it("refetches when Calibration, Camera Motion, anchors, teamEnds, player spans, player solve state, or ballModel change and ignores stale responses", async () => {
     const stale = deferred<BallTrackingEventsOut>();
     vi.mocked(getBallTrackingEvents)
       .mockReturnValueOnce(stale.promise)
-      .mockResolvedValue({ events: [...SAMPLE_EVENTS], player_solve: "idle" });
+      .mockResolvedValue({ events: [...SAMPLE_EVENTS], model: MODEL_A, player_solve: "idle" });
 
     interface Props {
       calibrations: Calibration[];
@@ -615,6 +658,7 @@ describe("useBallEvents", () => {
       playerSpans: PlayerTrackingSpanOut[];
       playerSolveState: Layer2SolveState | null;
       ballSpans: TrackingSpanOut[];
+      ballModel: string;
     }
     const initialBall = [ballSpan(MAIN_SEG, true)];
     const initialPlayers = [playerSpan(MAIN_SEG, true)];
@@ -626,6 +670,7 @@ describe("useBallEvents", () => {
       playerSpans: initialPlayers,
       playerSolveState: "solving",
       ballSpans: initialBall,
+      ballModel: MODEL_A,
     };
 
     const { result, rerender } = renderHook(
@@ -642,6 +687,7 @@ describe("useBallEvents", () => {
           props.playerSpans,
           props.playerSolveState,
           props.ballSpans,
+          props.ballModel,
         ),
       { initialProps },
     );
@@ -650,7 +696,7 @@ describe("useBallEvents", () => {
 
     const nextCalibrations: Calibration[] = [{ ...CALIBRATIONS[0]!, reference_frame: 12 }];
     rerender({ ...initialProps, calibrations: nextCalibrations });
-    await waitFor(() => expect(result.current).toEqual(SAMPLE_EVENTS));
+    await waitFor(() => expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A }));
     expect(getBallTrackingEvents).toHaveBeenCalledTimes(2);
 
     stale.resolve({
@@ -664,10 +710,11 @@ describe("useBallEvents", () => {
           direction: "far_to_near",
         },
       ],
+      model: MODEL_A,
       player_solve: "idle",
     });
     await Promise.resolve();
-    expect(result.current).toEqual(SAMPLE_EVENTS);
+    expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A });
 
     const anchor: PlayerAnchor = {
       frame: 20,
@@ -734,6 +781,28 @@ describe("useBallEvents", () => {
       ballSpans: [ballSpan(MAIN_SEG, true), ballSpan(otherMain, false)],
     });
     await waitFor(() => expect(getBallTrackingEvents).toHaveBeenCalledTimes(7));
+
+    vi.mocked(getBallTrackingEvents).mockResolvedValueOnce({
+      events: [SAMPLE_EVENTS[0]!],
+      model: MODEL_B,
+      player_solve: "idle",
+    });
+    rerender({
+      ...initialProps,
+      calibrations: nextCalibrations,
+      anchors: [anchor],
+      teamEnds: [teamEnd],
+      trackedMotionSpans: 1,
+      playerSolveState: "idle",
+      playerSpans: [playerSpan(MAIN_SEG, true), playerSpan(otherMain, true)],
+      ballSpans: [ballSpan(MAIN_SEG, true), ballSpan(otherMain, false)],
+      ballModel: MODEL_B,
+    });
+    expect(result.current).toEqual({ events: [], model: null });
+    await waitFor(() =>
+      expect(result.current).toEqual({ events: [SAMPLE_EVENTS[0]!], model: MODEL_B }),
+    );
+    expect(getBallTrackingEvents).toHaveBeenCalledTimes(8);
   });
 
   it("retries transient errors, stops on 4xx, and polls while player_solve is solving", async () => {
@@ -753,8 +822,16 @@ describe("useBallEvents", () => {
       ];
       vi.mocked(getBallTrackingEvents)
         .mockRejectedValueOnce(new Error("offline"))
-        .mockResolvedValueOnce({ events: intermediateEvents, player_solve: "solving" })
-        .mockResolvedValueOnce({ events: [...SAMPLE_EVENTS], player_solve: "idle" });
+        .mockResolvedValueOnce({
+          events: intermediateEvents,
+          model: MODEL_A,
+          player_solve: "solving",
+        })
+        .mockResolvedValueOnce({
+          events: [...SAMPLE_EVENTS],
+          model: MODEL_A,
+          player_solve: "idle",
+        });
 
       const hook = renderHook(() =>
         useBallEvents(
@@ -775,19 +852,19 @@ describe("useBallEvents", () => {
         await Promise.resolve();
       });
       expect(getBallTrackingEvents).toHaveBeenCalledTimes(1);
-      expect(hook.result.current).toEqual([]);
+      expect(hook.result.current).toEqual({ events: [], model: null });
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(BALL_RETRY_MS);
       });
       expect(getBallTrackingEvents).toHaveBeenCalledTimes(2);
-      expect(hook.result.current).toEqual(intermediateEvents);
+      expect(hook.result.current).toEqual({ events: intermediateEvents, model: MODEL_A });
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(BALL_RETRY_MS);
       });
       expect(getBallTrackingEvents).toHaveBeenCalledTimes(3);
-      expect(hook.result.current).toEqual(SAMPLE_EVENTS);
+      expect(hook.result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A });
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(BALL_RETRY_MS * 3);
@@ -823,6 +900,7 @@ describe("useBallEvents", () => {
 
       vi.mocked(getBallTrackingEvents).mockResolvedValueOnce({
         events: intermediateEvents,
+        model: MODEL_A,
         player_solve: "solving",
       });
       const cancelled = renderHook(() =>

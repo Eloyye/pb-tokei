@@ -250,6 +250,7 @@ class CloudWork(Protocol):
     match_id: MatchId
     video_path: Path
     task_kind: TaskKind
+    model: str | None
     segment: PlaySegment
     video_sha256: str | None
     job: SavedCloudJob | None
@@ -281,7 +282,7 @@ class CloudDispatcher:
 
     def __init__(
         self,
-        caches: Mapping[TaskKind, TaskCache],
+        cache_for: Callable[[TaskKind, str | None], TaskCache],
         queue_lock: threading.Lock,
         *,
         jobs_dir: Path,
@@ -289,7 +290,7 @@ class CloudDispatcher:
         poll_seconds: float,
         run_log: CloudRunLog | None = None,
     ) -> None:
-        self._caches = caches
+        self._cache_for = cache_for
         self._queue_lock = queue_lock
         self._factory = factory
         self._poll_seconds = poll_seconds
@@ -361,7 +362,7 @@ class CloudDispatcher:
             return CloudItemResult(None)
         if item.video_sha256 is None:
             item.video_sha256 = convert.video_sha256(item.video_path)
-        cache = self._caches[item.task_kind]
+        cache = self._cache_for(item.task_kind, item.model)
         request = cache.request(item.video_sha256, item.segment)
         key = result_key(request)
         if item.job is not None and not item.cancel.is_set():
@@ -401,9 +402,8 @@ class CloudDispatcher:
             self.forget(job.job_id)
             raise RuntimeError("The cloud job was cancelled on the GPU platform.")
         self._set(item, phase=CloudPhase.FETCHING)
-        job_request = VisionTaskRequest.from_json(job.request)
         try:
-            payload = _checked(job_request, cloud.platform.fetch(job.job_id))
+            payload = _checked(request, cloud.platform.fetch(job.job_id))
         except InvalidPayloadError:
             self.forget(job.job_id)
             raise
@@ -413,19 +413,19 @@ class CloudDispatcher:
             and math.isfinite(status.metrics.gpu_seconds)
             and status.metrics.gpu_seconds > 0
         ):
-            frames = len(job_request.sample_frames())
+            frames = len(request.sample_frames())
             device = (
                 status.metrics.device.strip()
                 if status.metrics.device and status.metrics.device.strip()
                 else DEFAULT_GPU
             )
             run = CloudRunRecord(
-                task_kind=job_request.task_kind,
+                task_kind=request.task_kind,
                 device=device,
                 frames=frames,
                 gpu_seconds=status.metrics.gpu_seconds,
-                models=dict(job_request.models),
-                method_version=job_request.method_version,
+                models=dict(request.models),
+                method_version=request.method_version,
             )
         return CloudItemResult(payload, run=run)
 
@@ -567,7 +567,8 @@ class CloudDispatcher:
                             payload_version=TASK_KINDS[kind].version.payload_version,
                             models=dict(cache.worker_models),
                         )
-                        for kind, cache in self._caches.items()
+                        for kind in (TaskKind.PLAYER_LAYER1, TaskKind.BALL)
+                        for cache in (self._cache_for(kind, None),)
                     }
                 )
                 check = _WorkerCheck(worker_mismatch(cloud.deployed_version(), expected))

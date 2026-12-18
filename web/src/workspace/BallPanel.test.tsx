@@ -8,6 +8,7 @@ import type {
   ReorderTrackingIn,
   TrackingSpanOut,
 } from "../api/client";
+import { OpenSettingsContext, type OpenSettings } from "../shell/settings";
 import { BallPanel } from "./BallPanel";
 
 afterEach(cleanup);
@@ -30,7 +31,10 @@ const ballSpan = (
   ...overrides,
 });
 
-function tracking(ballSpans: TrackingSpanOut[]): PlayerTrackingOut {
+function tracking(
+  ballSpans: TrackingSpanOut[],
+  overrides: Partial<PlayerTrackingOut> = {},
+): PlayerTrackingOut {
   return {
     status: "idle",
     error: null,
@@ -40,6 +44,8 @@ function tracking(ballSpans: TrackingSpanOut[]): PlayerTrackingOut {
     total_segments: 0,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
     spans: [],
     ball_spans: ballSpans,
     queue: ballSpans
@@ -55,28 +61,36 @@ function tracking(ballSpans: TrackingSpanOut[]): PlayerTrackingOut {
         backend: "local" as const,
         phase: null,
       })),
+    ...overrides,
   };
 }
 
-function renderPanel(ballSpans: TrackingSpanOut[]) {
+function renderPanel(ballSpans: TrackingSpanOut[], overrides: Partial<PlayerTrackingOut> = {}) {
   const onTrack =
     vi.fn<
       (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void
     >();
+  const openSettings = vi.fn<OpenSettings>();
   const panel = (status: PlayerTrackingOut | null) => (
-    <BallPanel
-      matchId="match-1"
-      tracking={status}
-      busy={false}
-      error={null}
-      onTrack={onTrack}
-      onCancel={vi.fn<(id: string) => void>()}
-      onReorder={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
-      onSeek={vi.fn<(frame: number) => void>()}
-    />
+    <OpenSettingsContext.Provider value={openSettings}>
+      <BallPanel
+        matchId="match-1"
+        tracking={status}
+        busy={false}
+        error={null}
+        onTrack={onTrack}
+        onCancel={vi.fn<(id: string) => void>()}
+        onReorder={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
+        onSeek={vi.fn<(frame: number) => void>()}
+      />
+    </OpenSettingsContext.Provider>
   );
-  const { rerender } = render(panel(tracking(ballSpans)));
-  return { onTrack, rerender: (status: PlayerTrackingOut | null) => rerender(panel(status)) };
+  const { rerender } = render(panel(tracking(ballSpans, overrides)));
+  return {
+    onTrack,
+    openSettings,
+    rerender: (status: PlayerTrackingOut | null) => rerender(panel(status)),
+  };
 }
 
 const checkbox = (start: number, view: "Main View" | "Sideline View" = "Main View") =>
@@ -187,4 +201,18 @@ it("shows an empty Play Segments message when there are no spans", () => {
   renderPanel([]);
   expect(screen.getByText("No Play Segments")).toBeTruthy();
   expect(screen.queryByText(/Sideline View Play Segments are not ball-tracked/i)).toBeNull();
+});
+
+it("shows the active ball model, opens Settings > Ball model, and displays any warning", () => {
+  const warning = "The saved ball model 'old-model' is not known. Using wasb-sbdt/pickleball-v1.";
+  const { openSettings } = renderPanel([ballSpan(0, "pending")], {
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: warning,
+  });
+
+  expect(screen.getByText("wasb-sbdt/pickleball-v1")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toBe(warning);
+
+  fireEvent.click(screen.getByRole("button", { name: "Change model" }));
+  expect(openSettings).toHaveBeenCalledExactlyOnceWith("ball-model");
 });

@@ -671,6 +671,38 @@ describe("syncing to the server", () => {
     expect(syncPlan(half, next).frames.map((f) => f.frame)).toEqual([11]);
   });
 
+  it("includes proposal_model only on consulted frames with a loaded model", () => {
+    const saved = withClip();
+    const next = markAbsent(markAbsent(accept(saved, 10, SEEN), 11, NOTHING), 12, HIDDEN);
+    const plan = syncPlan(
+      saved,
+      next,
+      (frame) => frame !== 12,
+      (frame) => (frame === 11 ? null : "wasb-sbdt/pickleball-v1"),
+    );
+    expect(plan.frames).toEqual([
+      {
+        frame: 10,
+        label: {
+          state: "visible",
+          point: PROPOSAL.point,
+          kind: "keyframe",
+          mark: null,
+          consulted: true,
+          proposal_model: "wasb-sbdt/pickleball-v1",
+        },
+      },
+      {
+        frame: 11,
+        label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: true },
+      },
+      {
+        frame: 12,
+        label: { state: "absent", point: null, kind: "keyframe", mark: null, consulted: false },
+      },
+    ]);
+  });
+
   it("reads the server's clips, labels and tags", () => {
     const labelling = fromServer({
       segments: [],
