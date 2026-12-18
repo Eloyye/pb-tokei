@@ -1394,7 +1394,8 @@ def _timing_row(timings: Sequence[_Timing], certainty: Certainty | None, reviewe
     hits = len(errors)
     mean_error = f"{statistics.mean(errors):.2f} frames" if hits else "n/a"
     return (
-        f"recall {_rate(hits, sum(n for _, n in recall))}{_bootstrap_ratio_interval(recall, '.1%', reviewed)}, "
+        f"recall {_rate(hits, sum(n for _, n in recall))}"
+        f"{_bootstrap_ratio_interval(recall, '.1%', reviewed)}, "
         f"precision {_rate(hits, sum(n for _, n in precision))}"
         f"{_bootstrap_ratio_interval(precision, '.1%', reviewed)}, "
         f"mean error {mean_error}"
@@ -1417,7 +1418,8 @@ def _landing_row(
         return f"matched 0/{eligible}, mean n/a, median n/a, max n/a"
     return (
         f"matched {len(errors)}/{eligible}, mean {statistics.mean(errors):.2f} ft"
-        f"{_bootstrap_ratio_interval(means, '.2f', reviewed)}, median {statistics.median(errors):.2f} ft, "
+        f"{_bootstrap_ratio_interval(means, '.2f', reviewed)}, "
+        f"median {statistics.median(errors):.2f} ft, "
         f"max {max(errors):.2f} ft"
     )
 

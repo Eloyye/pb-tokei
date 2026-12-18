@@ -1399,7 +1399,7 @@ export interface components {
     };
     /**
      * BallMark
-     * @description A ball event on a Keyframe, where fill-in stops: the path is fitted on each side.
+     * @description A contact or bounce. On a Keyframe, either mark stops fill-in.
      * @enum {string}
      */
     BallMark: "contact" | "bounce";
