@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
+  EventRange,
   BallLabels,
   BallProposal,
   BallProposals,
@@ -25,6 +26,9 @@ import { ROSTER } from "../lib/testRoster";
 import { BallLabelPage } from "./BallLabelPage";
 
 const api = vi.hoisted(() => ({
+  getEventRanges: vi.fn<() => Promise<EventRange[]>>(),
+  replaceEventRanges:
+    vi.fn<(id: string, before: EventRange[], after: EventRange[]) => Promise<EventRange[]>>(),
   getBallLabels: vi.fn<() => Promise<BallLabels>>(),
   getBallProposals: vi.fn<(id: string, start: number, end: number) => Promise<BallProposals>>(),
   putBallLabels: vi.fn<(id: string, frames: FrameLabelIn[]) => Promise<void>>(),
@@ -1572,4 +1576,133 @@ it("sends BallProposalsOut.model as proposal_model on consulted Keyframes and bu
     consulted: false,
   });
   expect("proposal_model" in (testSent ?? {})).toBe(false);
+});
+
+async function openEvents(initial: EventRange[] = []) {
+  let stored = initial;
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      test_video: "this",
+      clips: [],
+      segments: [...UNTRACKED_SEGMENTS, { ...SIDELINE_SEGMENT, ball_tracked: false }],
+    }),
+  );
+  api.getEventRanges.mockImplementation(async () => stored);
+  api.replaceEventRanges.mockImplementation(async (_id, before, after) => {
+    expect(before).toEqual(stored);
+    stored = after;
+    return after;
+  });
+  const page = renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByText("Events"));
+  await screen.findByText("Start ⇧I");
+  return {
+    ...page,
+    video,
+    stored: () => stored,
+    press: (key: string, shiftKey = false) => fireEvent.keyDown(video, { key, shiftKey }),
+  };
+}
+
+it("labels a reviewed contact and first bounce without a Label Clip, proposal or Rally", async () => {
+  const { video, press, stored } = await openEvents();
+  press("I", true);
+  press("ArrowRight", true);
+  press("O", true);
+  expect(timeToFrame(video.currentTime)).toBe(0);
+  press("c");
+  press("2");
+  press("i");
+  press("ArrowRight");
+  press("b");
+  press("u");
+  const court = screen.getByLabelText("Court diagram");
+  vi.spyOn(court, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 400));
+  fireEvent.pointerDown(court, { button: 0, clientX: 100, clientY: 200 });
+  fireEvent.click(within(screen.getByLabelText("Landing certainty")).getByText("inferred"));
+  await screen.findByText("Saved");
+  fireEvent.click(screen.getByText("Mark reviewed"));
+  await waitFor(() =>
+    expect(stored()).toEqual([
+      {
+        start_frame: 0,
+        end_frame: FPS,
+        camera_view: "main",
+        reviewed: true,
+        events: [
+          {
+            kind: "contact",
+            frame: 0,
+            certainty: "inferred",
+            hitter_id: "a2",
+            landing: null,
+            landing_certainty: "unknown",
+          },
+          {
+            kind: "bounce",
+            frame: null,
+            certainty: "unknown",
+            hitter_id: null,
+            landing: { x: 0, y: expect.closeTo(0) },
+            landing_certainty: "inferred",
+          },
+        ],
+      },
+    ]),
+  );
+  expect(screen.getByText("1/1 reviewed · 1 contact · 1 bounce · 1 untimed")).toBeTruthy();
+  expect(api.getBallProposals).not.toHaveBeenCalled();
+  expect(api.putBallLabels).not.toHaveBeenCalled();
+  expect(api.addLabelClip).not.toHaveBeenCalled();
+  expect(api.trackPlayers).not.toHaveBeenCalled();
+  expect(api.getPlayerTracking).not.toHaveBeenCalled();
+});
+
+it("resumes an empty draft, reviews it and requires review after edits and undo", async () => {
+  const draft = { ...SEGMENT, reviewed: false, events: [] };
+  const { video, press, stored } = await openEvents([draft]);
+  fireEvent.click(screen.getByText("Draft"));
+  fireEvent.click(screen.getByText("Mark reviewed"));
+  await waitFor(() => expect(stored()[0]?.reviewed).toBe(true));
+  press("c");
+  await waitFor(() => expect(stored()[0]?.reviewed).toBe(false));
+  fireEvent.keyDown(video, { key: "z", metaKey: true });
+  await waitFor(() => expect(stored()).toEqual([draft]));
+  press("ArrowRight");
+  fireEvent.click(screen.getByText("Set start here"));
+  await waitFor(() => expect(stored()[0]?.start_frame).toBe(1));
+  press("I", true);
+  press("O", true);
+  expect(screen.getByRole("alert").textContent).toContain("overlaps");
+  fireEvent.click(screen.getByText("Draft"));
+  press("b");
+  press("ArrowRight");
+  fireEvent.click(screen.getByText("Use playhead"));
+  await waitFor(() => expect(stored()[0]?.events[0]?.frame).toBe(2));
+  press("Backspace");
+  await waitFor(() => expect(stored()[0]?.events).toEqual([]));
+  fireEvent.click(screen.getByText("Delete range"));
+  await waitFor(() => expect(stored()).toEqual([]));
+});
+
+it("refuses to cross camera views and saves inclusive Sideline View boundaries", async () => {
+  const { press, stored } = await openEvents();
+  fireEvent.change(screen.getByLabelText("Seek in Play Segment"), { target: { value: "600" } });
+  press("I", true);
+  press("ArrowRight");
+  press("O", true);
+  expect(screen.getByRole("alert").textContent).toContain("one Play Segment");
+  expect(api.replaceEventRanges).not.toHaveBeenCalled();
+  press("I", true);
+  press("O", true);
+  press("c");
+  await waitFor(() =>
+    expect(stored()[0]).toMatchObject({
+      start_frame: 601,
+      end_frame: 601,
+      camera_view: "sideline",
+      events: [{ kind: "contact", frame: 601 }],
+    }),
+  );
 });
