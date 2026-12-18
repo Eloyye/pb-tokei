@@ -42,7 +42,7 @@ from pb_tokei.ball_labels import (
 from pb_tokei.ball_suspects import FrameSuspects, SuspectReason, tracker_suspects
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
-from pb_tokei.vision_tasks.ball import BALL, BallPoint, SegmentBall
+from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall
 
 MAX_LABEL_CLIP_FRAMES = 3_600
 """The longest Label Clip, and the most proposals one request returns: a minute of video."""
@@ -220,6 +220,10 @@ class BallProposalsOut(BaseModel):
         description="One per frame from `start_frame`: why ball tracking doubts the proposal "
         "there, sorted. A frame with a reason is a Suspect Frame and is never bulk-accepted."
     )
+    model: str | None = Field(
+        description="The ball model ID that produced these proposals, or null on the test video "
+        "or when the Play Segment has no cached ball points.",
+    )
 
 
 @dataclass(frozen=True)
@@ -265,15 +269,18 @@ class BallLabelService:
     def __init__(
         self,
         labels_path: Path,
-        cache: BallTrackingCache,
+        cache: BallTrackingCache | Callable[[], BallTrackingCache],
         match_name_of: Callable[[str], str | None] = lambda _video_sha256: None,
     ) -> None:
         """`match_name_of` names a Match using a video, to say which Match the test video is."""
         self._path = labels_path
-        self._cache = cache
+        self._current_cache: Callable[[], BallTrackingCache] = (
+            (lambda: cache) if isinstance(cache, BallTrackingCache) else cache
+        )
         self._match_name_of = match_name_of
 
     def overview(self, target: BallLabelTarget) -> BallLabelsOut:
+        cache = self._current_cache()
         with BallLabelStore.open(self._path) as store:
             clips = store.clips(target.video_sha256)
             test_video = store.test_video()
@@ -289,7 +296,7 @@ class BallLabelService:
                     start_frame=s.start_frame,
                     end_frame=s.end_frame,
                     camera_view=s.camera_view,
-                    ball_tracked=self._cache.has(target.video_sha256, s),
+                    ball_tracked=cache.has(target.video_sha256, s),
                 )
                 for s in target.segments
             ],
@@ -346,16 +353,18 @@ class BallLabelService:
                 detail=f"Ask for at most {MAX_LABEL_CLIP_FRAMES} frames of proposals at once",
             )
         segment = self._segment(target, start_frame, end_frame)
+        cache = self._current_cache()
         with BallLabelStore.open(self._path) as store:
             hidden = store.is_test_video(target.video_sha256)
         count = end_frame - start_frame + 1
-        tracked = None if hidden else self._proposals(target.video_sha256, segment)
+        tracked = None if hidden else self._proposals(cache, target.video_sha256, segment)
         if tracked is None:
             return BallProposalsOut(
                 start_frame=start_frame,
                 end_frame=end_frame,
                 proposals=[None] * count,
                 suspects=[[] for _ in range(count)],
+                model=None,
             )
         window = slice(start_frame - segment.start_frame, end_frame - segment.start_frame + 1)
         return BallProposalsOut(
@@ -366,6 +375,7 @@ class BallLabelService:
                 for p in tracked.proposals[window]
             ],
             suspects=[sorted(reasons) for reasons in tracked.suspects[window]],
+            model=tracked.ball.model,
         )
 
     def add_clip(self, target: BallLabelTarget, body: LabelClipIn) -> LabelClipOut:
@@ -429,6 +439,7 @@ class BallLabelService:
             raise HTTPException(
                 status_code=422, detail=f"Send at most {MAX_LABEL_CLIP_FRAMES} frames at once"
             )
+        cache = self._current_cache()
         cached: dict[PlaySegment, _Tracked | None] = {}
 
         def tracked_at(frame: int) -> tuple[PlaySegment, _Tracked | None]:
@@ -441,7 +452,7 @@ class BallLabelService:
                     "Segment, so it can't be labelled",
                 )
             if segment not in cached:
-                cached[segment] = self._proposals(target.video_sha256, segment)
+                cached[segment] = self._proposals(cache, target.video_sha256, segment)
             return segment, cached[segment]
 
         with BallLabelStore.open(self._path) as store:
@@ -462,7 +473,7 @@ class BallLabelService:
                     tracked = None
                 index = 0 if segment is None else frame - segment.start_frame
                 proposal = None if tracked is None else tracked.proposals[index]
-                model = None if tracked is None else self._cache.models[BALL]
+                model = None if tracked is None else tracked.ball.model
                 if bulk:
                     if hidden:
                         raise HTTPException(
@@ -502,10 +513,12 @@ class BallLabelService:
             )
         return segment
 
-    def _proposals(self, video_sha256: str, segment: PlaySegment) -> _Tracked | None:
+    def _proposals(
+        self, cache: BallTrackingCache, video_sha256: str, segment: PlaySegment
+    ) -> _Tracked | None:
         """The segment's proposals and Suspect Frame reasons, None when its ball points aren't
         cached."""
-        ball = self._cache.get(video_sha256, segment)
+        ball = cache.get(video_sha256, segment)
         if ball is None:
             return None
         return _Tracked(ball, segment.camera_view)

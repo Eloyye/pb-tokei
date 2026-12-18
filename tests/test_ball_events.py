@@ -90,7 +90,14 @@ from pb_tokei.rally_log import (
     new_id,
     observed,
 )
-from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall, encode_payload
+from pb_tokei.vision_tasks import ball
+from pb_tokei.vision_tasks.ball import (
+    DEFAULT_BALL_MODEL_ID,
+    TENNIS_MODEL_ID,
+    BallPoint,
+    SegmentBall,
+    encode_payload,
+)
 
 LOCAL = "http://127.0.0.1"
 
@@ -1098,7 +1105,7 @@ def test_http_get_ball_tracking_events_empty_untracked_and_populated_when_tracke
 
         empty = client.get(events_url)
         assert empty.status_code == 200
-        assert empty.json() == {"events": [], "player_solve": "idle"}
+        assert empty.json() == {"events": [], "player_solve": "idle", "model": None}
         assert not default_player_cache_dir(db).exists()
 
         anchor_payload = [
@@ -1134,6 +1141,7 @@ def test_http_get_ball_tracking_events_empty_untracked_and_populated_when_tracke
 
         body = _wait_for_ball_events(client, events_url)
         assert body["player_solve"] == "idle"
+        assert body["model"] == DEFAULT_BALL_MODEL_ID
         events = body["events"]
         contacts = [e for e in events if e["kind"] == "contact"]
         bounces = [e for e in events if e["kind"] == "bounce"]
@@ -1427,5 +1435,74 @@ def test_http_get_ball_tracking_events_returns_solving_without_caching_while_pla
         release.set()
         final = _wait_for_ball_events(client, events_url)
         assert final["player_solve"] == "idle"
+        assert final["model"] == DEFAULT_BALL_MODEL_ID
         assert any(ev["kind"] == "bounce" for ev in final["events"])
         assert len(list(default_ball_cache_dir(db).glob("ball_events_*.json"))) == 1
+
+
+def test_http_ball_events_switch_models_live_without_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match_id, _roster, conv = _setup_api_match(tmp_path)
+    _write_numbered_video(conv, 0, 39)
+    seg = PlaySegment(0, 30, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(match_id, (seg,))
+        log.replace_calibrations(match_id, CameraView.MAIN, (cal,))
+        log.set_match_video_sha256(match_id, video_sha256(conv))
+
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    bounce_a = h.to_image(CourtPoint(1.0, 10.0))
+    bounce_b = h.to_image(CourtPoint(-2.0, -8.0))
+    assert bounce_a is not None and bounce_b is not None
+
+    def bounce_script(img: ImagePoint) -> dict[int, BallPoint | None]:
+        return {
+            f: BallPoint(img.x, max(0.05, min(0.95, img.y - 0.015 * abs(f - 15))), 0.9)
+            for f in range(31)
+        }
+
+    backends = {
+        DEFAULT_BALL_MODEL_ID: _ScriptedBallBackend(bounce_script(bounce_a)),
+        TENNIS_MODEL_ID: _ScriptedBallBackend(bounce_script(bounce_b)),
+    }
+    monkeypatch.setattr(ball, "shared_backend", lambda _pref, model: backends[model])
+
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(db, static_dir=static)
+    events_url = f"/api/matches/{match_id}/ball-tracking/events"
+    track_url = f"/api/matches/{match_id}/player-tracking/track"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        assert client.post(track_url, json={"task_kind": "ball", "wait": True}).status_code == 200
+        ev_a = _wait_for_ball_events(client, events_url)
+        assert ev_a["model"] == DEFAULT_BALL_MODEL_ID
+        bounces_a = [e for e in ev_a["events"] if e["kind"] == "bounce"]
+        assert len(bounces_a) == 1
+        assert bounces_a[0]["court_y"] == pytest.approx(10.0, abs=0.8)
+
+        assert client.put("/api/ball-model", json={"model": TENNIS_MODEL_ID}).status_code == 200
+        ev_b_empty = client.get(events_url)
+        assert ev_b_empty.status_code == 200
+        assert ev_b_empty.json() == {"events": [], "player_solve": "idle", "model": None}
+
+        assert client.post(track_url, json={"task_kind": "ball", "wait": True}).status_code == 200
+        ev_b = _wait_for_ball_events(client, events_url)
+        assert ev_b["model"] == TENNIS_MODEL_ID
+        bounces_b = [e for e in ev_b["events"] if e["kind"] == "bounce"]
+        assert len(bounces_b) == 1
+        assert bounces_b[0]["court_y"] == pytest.approx(-8.0, abs=0.8)
+
+        calls_a_before = backends[DEFAULT_BALL_MODEL_ID].calls
+        assert (
+            client.put("/api/ball-model", json={"model": DEFAULT_BALL_MODEL_ID}).status_code == 200
+        )
+        ev_a_again = _wait_for_ball_events(client, events_url)
+        assert ev_a_again["model"] == DEFAULT_BALL_MODEL_ID
+        bounces_a_again = [e for e in ev_a_again["events"] if e["kind"] == "bounce"]
+        assert len(bounces_a_again) == 1
+        assert bounces_a_again[0]["court_y"] == pytest.approx(10.0, abs=0.8)
+        assert backends[DEFAULT_BALL_MODEL_ID].calls == calls_a_before

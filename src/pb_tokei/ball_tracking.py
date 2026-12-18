@@ -847,6 +847,10 @@ class BallTrackingCache:
         return 1
 
     @property
+    def model(self) -> str:
+        return self._model
+
+    @property
     def models(self) -> Mapping[str, str]:
         return {BALL: self._model}
 

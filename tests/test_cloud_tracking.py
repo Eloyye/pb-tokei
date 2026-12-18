@@ -1616,3 +1616,43 @@ def test_cloud_ball_tracking_runs_the_chosen_model_once_the_worker_serves_it(
     assert [request.models for request in h.platform.requests] == [{ball.BALL: chosen}]
     assert h.service.ball_cache.has(h.sha, segment)
     h.service.close()
+
+
+def test_cloud_ball_job_keeps_its_started_model_across_live_switch_and_restart(
+    tmp_path: Path,
+) -> None:
+    model_a, model_b = ball.DEFAULT_BALL_MODEL_ID, ball.TENNIS_MODEL_ID
+    h = Harness(tmp_path, deployed=CURRENT)
+    segment = h.segments[0]
+    try:
+        h.track([segment], task_kind=BALL)
+        wait_for(lambda: h.platform.submitted == 1)
+
+        ball.use_ball_model(model_b)
+        mid_status = h.status()
+        assert mid_status.ball_model == model_b
+        assert mid_status.ball_spans[0].tracked is False
+        assert mid_status.ball_spans[0].status == "pending"
+
+        h.service.close()
+        h.service = h.new_service()
+        deadline = time.monotonic() + 15
+        while h.saved_jobs():
+            assert time.monotonic() < deadline
+            h.platform.advance()
+            time.sleep(0.01)
+
+        after_b = h.status()
+        assert after_b.ball_model == model_b
+        assert after_b.ball_spans[0].tracked is False
+        assert after_b.ball_spans[0].status == "pending"
+        assert not h.service.ball_cache_for(model_b).has(h.sha, segment)
+        assert h.service.ball_cache_for(model_a).has(h.sha, segment)
+
+        ball.use_ball_model(model_a)
+        after_a = h.status()
+        assert after_a.ball_model == model_a
+        assert after_a.ball_spans[0].tracked is True
+        assert after_a.ball_spans[0].status == "done"
+    finally:
+        h.service.close()

@@ -60,6 +60,7 @@ from pb_tokei.rally_log import (
 from pb_tokei.vision_tasks.ball import (
     DEFAULT_BALL_MODEL_ID,
     METHOD_VERSION,
+    TENNIS_MODEL_ID,
     BallPoint,
     SegmentBall,
     encode_payload,
@@ -1130,6 +1131,7 @@ def test_the_test_video_hides_proposals_needs_no_tracking_and_holds_the_test_set
     assert flagged.status_code == 200
     assert (flagged.json()["test_video"], flagged.json()["test_video_match"]) == ("this", None)
     assert proposals.json()["proposals"] == [None, None, None]
+    assert proposals.json()["model"] is None
     assert added.status_code == 200
     assert added.json()["split"] == "test"
     assert bulk_refused.status_code == 409
@@ -1508,3 +1510,78 @@ def test_http_test_video_allows_sideline_clips_without_tracking(tmp_path: Path) 
         ("changed", None),
         ("changed", None),
     ]
+
+
+def test_http_ball_labels_switch_models_live_and_record_new_model(tmp_path: Path) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    tennis_point = {"x": 0.75, "y": 0.625}
+
+    with _client(db, tmp_path) as client:
+        overview_a = client.get(url).json()
+        assert overview_a["segments"][0]["ball_tracked"] is True
+        props_a = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 3}).json()
+        assert props_a["model"] == DEFAULT_BALL_MODEL_ID
+        assert props_a["proposals"] == [PROPOSED, None]
+
+        assert client.put("/api/ball-model", json={"model": TENNIS_MODEL_ID}).status_code == 200
+        overview_b_untracked = client.get(url).json()
+        assert overview_b_untracked["segments"][0]["ball_tracked"] is False
+        props_b_untracked = client.get(
+            f"{url}/proposals", params={"start_frame": 2, "end_frame": 3}
+        ).json()
+        assert props_b_untracked["model"] is None
+        assert props_b_untracked["proposals"] == [None, None]
+
+        cache_b = BallTrackingCache(default_ball_cache_dir(db), model=TENNIS_MODEL_ID)
+        pts_b = tuple(
+            BallPoint(tennis_point["x"], tennis_point["y"], 0.875) if f % 2 == 0 else None
+            for f in range(17)
+        )
+        raw_b = SegmentBall(0, 16, TENNIS_MODEL_ID, pts_b, DeviceKind.CPU)
+        cache_b.put(
+            sha256, MAIN_SEGMENT, encode_payload(cache_b.request(sha256, MAIN_SEGMENT), raw_b)
+        )
+
+        overview_b = client.get(url).json()
+        assert overview_b["segments"][0]["ball_tracked"] is True
+        props_b = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 3}).json()
+        assert props_b["model"] == TENNIS_MODEL_ID
+        assert props_b["proposals"] == [
+            {"point": tennis_point, "confidence": 0.875},
+            None,
+        ]
+
+        assert client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4}).is_success
+        assert (
+            client.put(
+                f"{url}/frames",
+                json=[{"frame": 2, "label": {"state": "visible", "point": tennis_point}}],
+            ).status_code
+            == 204
+        )
+
+        assert (
+            client.put("/api/ball-model", json={"model": DEFAULT_BALL_MODEL_ID}).status_code == 200
+        )
+        props_a_again = client.get(
+            f"{url}/proposals", params={"start_frame": 2, "end_frame": 4}
+        ).json()
+        assert props_a_again["model"] == DEFAULT_BALL_MODEL_ID
+        assert props_a_again["proposals"] == [PROPOSED, None, PROPOSED]
+        assert (
+            client.put(
+                f"{url}/frames",
+                json=[{"frame": 4, "label": {"state": "visible", "point": PROPOSED["point"]}}],
+            ).status_code
+            == 204
+        )
+
+        [clip] = client.get(url).json()["clips"]
+
+    by_frame = {label["frame"]: label for label in clip["labels"]}
+    assert (by_frame[2]["source"], by_frame[2]["proposal_model"]) == ("confirmed", TENNIS_MODEL_ID)
+    assert (by_frame[4]["source"], by_frame[4]["proposal_model"]) == (
+        "confirmed",
+        DEFAULT_BALL_MODEL_ID,
+    )

@@ -1290,7 +1290,7 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
         empty = client.get(frames_url, params={"start_frame": 0, "end_frame": 40})
         assert empty.status_code == 200
-        assert empty.json() == {"start_frame": 0, "end_frame": 40, "frames": []}
+        assert empty.json() == {"start_frame": 0, "end_frame": 40, "frames": [], "model": None}
 
         assert client.get(frames_url, params={"start_frame": 10, "end_frame": 5}).status_code == 422
         assert (
@@ -1319,7 +1319,11 @@ def test_http_ball_tracking_frames_and_calibration_recompute_without_rerunning_l
         resp = client.get(frames_url, params={"start_frame": 0, "end_frame": 40})
         assert resp.status_code == 200
         body = resp.json()
-        assert (body["start_frame"], body["end_frame"]) == (0, 40)
+        assert (body["start_frame"], body["end_frame"], body["model"]) == (
+            0,
+            40,
+            ball.DEFAULT_BALL_MODEL_ID,
+        )
         frames = body["frames"]
         main_frames = [f for f in frames if f["frame"] <= 16]
         sideline_frames = [f for f in frames if f["frame"] >= 20]
@@ -1898,3 +1902,282 @@ def test_the_tracknet_model_gets_its_own_backend_and_threshold() -> None:
     assert [p is not None for p in found] == [True] * 4 + [False] * 4
     assert seen[0].shape == (1, 27, 288, 512)
     assert (seen[0][0, :3] == 1).all() and torch.allclose(seen[0][0, 3:], torch.tensor(0.2))
+
+
+def test_http_ball_model_settings_lists_switches_persists_and_rejects_unknown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db, _match_id, _conv = _ball_match(tmp_path)
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _NoVisionBackend(),
+        ball_backend_factory=lambda _pref: _FrameNumberBall(),
+    )
+    default, tennis = ball.DEFAULT_BALL_MODEL_ID, ball.TENNIS_MODEL_ID
+    expected_models = [
+        {
+            "id": model_id,
+            "threshold": weights.threshold,
+            "default": model_id == default,
+        }
+        for model_id, weights in sorted(ball.BALL_WEIGHTS.items())
+    ]
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        initial = client.get("/api/ball-model")
+        assert initial.status_code == 200
+        assert initial.headers["Cache-Control"] == "no-store"
+        assert initial.json() == {
+            "active": default,
+            "default": default,
+            "warning": None,
+            "models": expected_models,
+        }
+
+        saved = client.put("/api/ball-model", json={"model": tennis})
+        assert saved.status_code == 200
+        assert saved.headers["Cache-Control"] == "no-store"
+        assert saved.json() == {
+            "active": tennis,
+            "default": default,
+            "warning": None,
+            "models": expected_models,
+        }
+
+        rejected = client.put("/api/ball-model", json={"model": "wasb-sbdt/unknown"})
+        assert rejected.status_code == 422
+        assert "Unknown ball model" in rejected.json()["detail"]
+
+        still_tennis = client.get("/api/ball-model")
+        assert still_tennis.status_code == 200
+        assert still_tennis.json()["active"] == tennis
+
+    assert active_ball_model() == tennis
+    capsys.readouterr()
+    assert main(["ball-model", "list"]) == 0
+    assert f"* {tennis}  threshold 0.50 (chosen)" in capsys.readouterr().out
+
+
+def test_http_ball_model_unknown_saved_warns_falls_back_and_clears_on_save(
+    tmp_path: Path, isolate_state_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    isolate_state_dir.mkdir(parents=True, exist_ok=True)
+    (isolate_state_dir / ball.BALL_MODEL_FILE).write_text('{"model": "wasb-sbdt/gone"}\n')
+    db, match_id, conv = _ball_match(tmp_path)
+    _write_numbered_video(conv, 0, 39)
+    with RallyLog.open(db) as log:
+        log.set_match_video_sha256(match_id, video_sha256(conv))
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _NoVisionBackend(),
+        ball_backend_factory=lambda _pref: _FrameNumberBall(),
+    )
+    status_url = f"/api/matches/{match_id}/player-tracking"
+    frames_url = f"/api/matches/{match_id}/ball-tracking/frames"
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        settings = client.get("/api/ball-model")
+        assert settings.status_code == 200
+        settings_body = settings.json()
+        assert settings_body["active"] == ball.DEFAULT_BALL_MODEL_ID
+        assert settings_body["default"] == ball.DEFAULT_BALL_MODEL_ID
+        assert settings_body["warning"] is not None
+        assert "wasb-sbdt/gone" in settings_body["warning"]
+        assert ball.DEFAULT_BALL_MODEL_ID in settings_body["warning"]
+
+        tracking = client.get(status_url).json()
+        assert tracking["ball_model"] == ball.DEFAULT_BALL_MODEL_ID
+        assert tracking["ball_model_warning"] == settings_body["warning"]
+        startup_err = capsys.readouterr().err
+        assert startup_err.count(f"Using {ball.DEFAULT_BALL_MODEL_ID}.") == 1
+        client.get(status_url)
+        assert capsys.readouterr().err == ""
+
+        tracked = client.post(f"{status_url}/track", json={"task_kind": "ball", "wait": True})
+        assert tracked.status_code == 200
+        assert tracked.json()["ball_model"] == ball.DEFAULT_BALL_MODEL_ID
+        assert tracked.json()["ball_model_warning"] == settings_body["warning"]
+        frames = client.get(frames_url, params={"start_frame": 0, "end_frame": 16}).json()
+        assert frames["model"] == ball.DEFAULT_BALL_MODEL_ID
+        assert len(frames["frames"]) > 0
+
+        cleared = client.put("/api/ball-model", json={"model": ball.TENNIS_MODEL_ID})
+        assert cleared.status_code == 200
+        assert cleared.json()["active"] == ball.TENNIS_MODEL_ID
+        assert cleared.json()["warning"] is None
+
+        after_settings = client.get("/api/ball-model").json()
+        after_tracking = client.get(status_url).json()
+        assert after_settings["warning"] is None
+        assert after_tracking["ball_model"] == ball.TENNIS_MODEL_ID
+        assert after_tracking["ball_model_warning"] is None
+
+
+class _ModelDistinctBall:
+    device = DeviceKind.CPU
+
+    def __init__(self, y: float, calls: list[str], model: str) -> None:
+        self._y = y
+        self._calls = calls
+        self._model = model
+
+    def load(self) -> None:
+        pass
+
+    def detect_windows(
+        self, windows: Sequence[Sequence[np.ndarray]]
+    ) -> list[list[BallPoint | None]]:
+        self._calls.append(self._model)
+        return [
+            [BallPoint(_frame_number(frame) / 256.0, self._y, 0.9) for frame in window]
+            for window in windows
+        ]
+
+
+def test_http_switching_ball_model_live_switches_tracking_and_frames_without_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match_id, conv = _ball_match(tmp_path)
+    _write_numbered_video(conv, 0, 39)
+    with RallyLog.open(db) as log:
+        log.set_match_video_sha256(match_id, video_sha256(conv))
+
+    model_a, model_b = ball.DEFAULT_BALL_MODEL_ID, ball.TENNIS_MODEL_ID
+    y_by_model = {model_a: 0.25, model_b: 0.75}
+    calls: list[str] = []
+    monkeypatch.setattr(
+        ball,
+        "shared_backend",
+        lambda _pref, model: _ModelDistinctBall(y_by_model[model], calls, model),
+    )
+
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _NoVisionBackend(),
+    )
+    status_url = f"/api/matches/{match_id}/player-tracking"
+    frames_url = f"/api/matches/{match_id}/ball-tracking/frames"
+    main_seg = {"start_frame": 0, "end_frame": 16, "camera_view": "main"}
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        res_a = client.post(
+            f"{status_url}/track",
+            json={"task_kind": "ball", "segments": [main_seg], "wait": True},
+        )
+        assert res_a.status_code == 200
+        assert res_a.json()["ball_model"] == model_a
+        assert res_a.json()["ball_spans"][0]["tracked"] is True
+        frames_a = client.get(frames_url, params={"start_frame": 0, "end_frame": 16}).json()
+        assert frames_a["model"] == model_a
+        assert len(frames_a["frames"]) == 17
+        assert all(f["y"] == pytest.approx(0.25) for f in frames_a["frames"])
+
+        assert client.put("/api/ball-model", json={"model": model_b}).status_code == 200
+        status_b_untracked = client.get(status_url).json()
+        assert status_b_untracked["ball_model"] == model_b
+        assert status_b_untracked["ball_spans"][0]["tracked"] is False
+        assert status_b_untracked["ball_spans"][0]["status"] == "pending"
+        frames_b_empty = client.get(frames_url, params={"start_frame": 0, "end_frame": 16}).json()
+        assert frames_b_empty == {"start_frame": 0, "end_frame": 16, "frames": [], "model": None}
+
+        res_b = client.post(
+            f"{status_url}/track",
+            json={"task_kind": "ball", "segments": [main_seg], "wait": True},
+        )
+        assert res_b.status_code == 200
+        assert res_b.json()["ball_model"] == model_b
+        assert res_b.json()["ball_spans"][0]["tracked"] is True
+        frames_b = client.get(frames_url, params={"start_frame": 0, "end_frame": 16}).json()
+        assert frames_b["model"] == model_b
+        assert len(frames_b["frames"]) == 17
+        assert all(f["y"] == pytest.approx(0.75) for f in frames_b["frames"])
+
+        calls_before_switch_back = len(calls)
+        assert client.put("/api/ball-model", json={"model": model_a}).status_code == 200
+        status_a_again = client.get(status_url).json()
+        assert status_a_again["ball_model"] == model_a
+        assert status_a_again["ball_spans"][0]["tracked"] is True
+        assert status_a_again["ball_spans"][0]["status"] == "done"
+        frames_a_again = client.get(frames_url, params={"start_frame": 0, "end_frame": 16}).json()
+        assert frames_a_again["model"] == model_a
+        assert all(f["y"] == pytest.approx(0.25) for f in frames_a_again["frames"])
+        assert len(calls) == calls_before_switch_back
+        assert set(calls) == {model_a, model_b}
+
+
+def test_http_inflight_local_ball_job_writes_under_its_started_model_after_switch(
+    tmp_path: Path,
+) -> None:
+    db, match_id, conv = _ball_match(tmp_path)
+    _write_numbered_video(conv, 0, 39)
+    sha = video_sha256(conv)
+    with RallyLog.open(db) as log:
+        log.set_match_video_sha256(match_id, sha)
+
+    model_a, model_b = ball.DEFAULT_BALL_MODEL_ID, ball.TENNIS_MODEL_ID
+    fake = _GatedFrameNumberBall()
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _NoVisionBackend(),
+        ball_backend_factory=lambda _pref: fake,
+    )
+    status_url = f"/api/matches/{match_id}/player-tracking"
+    frames_url = f"/api/matches/{match_id}/ball-tracking/frames"
+    main_seg = {"start_frame": 0, "end_frame": 16, "camera_view": "main"}
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        try:
+            started = client.post(
+                f"{status_url}/track", json={"task_kind": "ball", "segments": [main_seg]}
+            )
+            assert started.status_code == 200
+            assert fake.started.wait(timeout=10)
+
+            assert client.put("/api/ball-model", json={"model": model_b}).status_code == 200
+            mid_status = client.get(status_url).json()
+            assert mid_status["ball_model"] == model_b
+            assert mid_status["status"] == "tracking"
+            assert mid_status["ball_spans"][0]["tracked"] is False
+            assert mid_status["ball_spans"][0]["status"] == "pending"
+        finally:
+            fake.release.set()
+
+        deadline = time.monotonic() + 10.0
+        while client.get(status_url).json()["queue"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+        after_b = client.get(status_url).json()
+        assert after_b["ball_model"] == model_b
+        assert after_b["ball_spans"][0]["tracked"] is False
+        assert after_b["ball_spans"][0]["status"] == "pending"
+        assert client.get(frames_url, params={"start_frame": 0, "end_frame": 16}).json() == {
+            "start_frame": 0,
+            "end_frame": 16,
+            "frames": [],
+            "model": None,
+        }
+
+        assert client.put("/api/ball-model", json={"model": model_a}).status_code == 200
+        after_a = client.get(status_url).json()
+        assert after_a["ball_model"] == model_a
+        assert after_a["ball_spans"][0]["tracked"] is True
+        assert after_a["ball_spans"][0]["status"] == "done"
+        frames_a = client.get(frames_url, params={"start_frame": 0, "end_frame": 16}).json()
+        assert frames_a["model"] == model_a
+        assert len(frames_a["frames"]) > 0
+
+    assert BallTrackingCache(default_ball_cache_dir(db), model=model_a).has(sha, MAIN_SEGMENT)
+    assert not BallTrackingCache(default_ball_cache_dir(db), model=model_b).has(sha, MAIN_SEGMENT)

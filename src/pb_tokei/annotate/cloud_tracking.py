@@ -250,6 +250,7 @@ class CloudWork(Protocol):
     match_id: MatchId
     video_path: Path
     task_kind: TaskKind
+    model: str | None
     segment: PlaySegment
     video_sha256: str | None
     job: SavedCloudJob | None
@@ -288,8 +289,12 @@ class CloudDispatcher:
         factory: Callable[[], CloudServices],
         poll_seconds: float,
         run_log: CloudRunLog | None = None,
+        cache_for: Callable[[TaskKind, str | None], TaskCache] | None = None,
     ) -> None:
         self._caches = caches
+        self._cache_for: Callable[[TaskKind, str | None], TaskCache] = (
+            cache_for if cache_for is not None else lambda kind, _model: caches[kind]
+        )
         self._queue_lock = queue_lock
         self._factory = factory
         self._poll_seconds = poll_seconds
@@ -361,7 +366,7 @@ class CloudDispatcher:
             return CloudItemResult(None)
         if item.video_sha256 is None:
             item.video_sha256 = convert.video_sha256(item.video_path)
-        cache = self._caches[item.task_kind]
+        cache = self._cache_for(item.task_kind, item.model)
         request = cache.request(item.video_sha256, item.segment)
         key = result_key(request)
         if item.job is not None and not item.cancel.is_set():

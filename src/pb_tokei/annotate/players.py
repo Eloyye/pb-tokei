@@ -245,6 +245,12 @@ class PlayerTrackingOut(BaseModel):
             "in timeline order."
         )
     )
+    ball_model: str = Field(description="The active ball model ID that `ball_spans` reflect.")
+    ball_model_warning: str | None = Field(
+        description=(
+            "Warning when `ball_model.json` names an unknown model and the default is running."
+        ),
+    )
     queue: list[TrackingItemOut]
     solve: Layer2SolveOut = Field(
         description="The Layer 2 court solve the newest frames request asked for."
@@ -317,6 +323,7 @@ class _TrackingItem:
     preference: DevicePreference
     backend: ComputeBackend = ComputeBackend.LOCAL
     task_kind: TaskKind = TaskKind.PLAYER_LAYER1
+    model: str | None = None
     id: UUID = field(default_factory=uuid4)
     created: int = field(default_factory=itertools.count().__next__)
     """Creation order across all items, so the latest of several can be picked."""
@@ -397,11 +404,12 @@ def _span[S: TrackingSpanOut](
 class PlayerTrackingService:
     """One shared tracking queue across Matches and Task Kinds (ADR 0017, ADR 0019).
 
-    Items are keyed by Task Kind and Play Segment, so a segment's player and ball items queue,
-    run and cancel independently. Local items of both kinds run on one worker, one at a time.
-    Cloud items run on a separate dispatcher, up to `MAX_CLOUD_ITEMS` at once, alongside the
-    local worker. Each backend keeps its own order. Layer 2 is solved in the background, one
-    solve per Match, and a frames request never waits for it.
+    Items are keyed by Task Kind, Play Segment, and ball model, so a segment's player and
+    per-model ball items queue, run and cancel independently. Local items of both kinds run on
+    one worker, one at a time. Cloud items run on a separate dispatcher, up to
+    `MAX_CLOUD_ITEMS` at once, alongside the local worker. Each backend keeps its own order.
+    Layer 2 is solved in the background, one solve per Match, and a frames request never waits
+    for it.
     """
 
     def __init__(
@@ -419,15 +427,14 @@ class PlayerTrackingService:
         ball_cache_dir: Path | None = None,
     ) -> None:
         """`ball_cache_dir` defaults to `BALL_CACHE_DIR_NAME` beside `cache_dir`."""
-        try:
-            ball_model = ball.active_ball_model()
-        except ball.UnknownBallModelError as error:
-            print(f"{error} Using {ball.DEFAULT_BALL_MODEL_ID}.", file=sys.stderr)
-            ball_model = ball.DEFAULT_BALL_MODEL_ID
-        self._ball_cache = BallTrackingCache(
-            cache_dir.parent / BALL_CACHE_DIR_NAME if ball_cache_dir is None else ball_cache_dir,
-            model=ball_model,
+        self._ball_cache_dir = (
+            cache_dir.parent / BALL_CACHE_DIR_NAME if ball_cache_dir is None else ball_cache_dir
         )
+        self._ball_caches: dict[str, BallTrackingCache] = {}
+        self._ball_backend_factory = ball_backend_factory
+        self._last_ball_model_warning: str | None = None
+        self._ball_lock = threading.Lock()
+        self.resolve_ball_model()
         self._cache = PlayerTrackingCache(
             cache_dir,
             stride=stride,
@@ -436,18 +443,11 @@ class PlayerTrackingService:
         )
         self._caches: Mapping[TaskKind, TaskCache] = {
             TaskKind.PLAYER_LAYER1: self._cache,
-            TaskKind.BALL: self._ball_cache,
+            TaskKind.BALL: self.ball_cache_for(ball.DEFAULT_BALL_MODEL_ID),
         }
         self._layer2 = Layer2Solver(self._cache)
         self._motion_cache = motion_cache
         self._backend_factory = backend_factory
-        self._backends: Mapping[
-            TaskKind, Callable[[DevicePreference], VisionBackend | AnyBallBackend]
-        ] = {
-            TaskKind.PLAYER_LAYER1: self._player_backend,
-            TaskKind.BALL: ball_backend_factory
-            or (lambda preference: ball.shared_backend(preference, ball_model)),
-        }
         self._lock = threading.Lock()
         self._cloud = CloudDispatcher(
             self._caches,
@@ -457,8 +457,11 @@ class PlayerTrackingService:
             jobs_dir=self._cache.cache_dir,
             factory=cloud_factory,
             poll_seconds=poll_seconds,
+            cache_for=self._cache_for,
         )
-        self._items: dict[MatchId, dict[tuple[TaskKind, PlaySegment], _TrackingItem]] = {}
+        self._items: dict[
+            MatchId, dict[tuple[TaskKind, PlaySegment, str | None], _TrackingItem]
+        ] = {}
         self._waiting: dict[ComputeBackend, list[_TrackingItem]] = {b: [] for b in ComputeBackend}
         self._running: _TrackingItem | None = None
         self._cloud_running: list[_TrackingItem] = []
@@ -472,9 +475,43 @@ class PlayerTrackingService:
     def cache(self) -> PlayerTrackingCache:
         return self._cache
 
+    def resolve_ball_model(self) -> ball.ResolvedBallModel:
+        resolved = ball.resolve_ball_model()
+        should_warn = False
+        with self._ball_lock:
+            if resolved.warning != self._last_ball_model_warning:
+                self._last_ball_model_warning = resolved.warning
+                should_warn = resolved.warning is not None
+        if should_warn and resolved.warning is not None:
+            print(resolved.warning, file=sys.stderr)
+        return resolved
+
+    def ball_cache_for(self, model: str) -> BallTrackingCache:
+        with self._ball_lock:
+            cache = self._ball_caches.get(model)
+            if cache is None:
+                cache = BallTrackingCache(self._ball_cache_dir, model=model)
+                self._ball_caches[model] = cache
+            return cache
+
     @property
     def ball_cache(self) -> BallTrackingCache:
-        return self._ball_cache
+        return self.ball_cache_for(self.resolve_ball_model().model)
+
+    def _cache_for(self, task_kind: TaskKind, model: str | None = None) -> TaskCache:
+        if task_kind is TaskKind.PLAYER_LAYER1:
+            return self._cache
+        return self.ball_cache_for(model or self.resolve_ball_model().model)
+
+    def _backend_for(
+        self, task_kind: TaskKind, preference: DevicePreference, model: str | None
+    ) -> VisionBackend | AnyBallBackend:
+        if task_kind is TaskKind.PLAYER_LAYER1:
+            return self._player_backend(preference)
+        if self._ball_backend_factory is not None:
+            return self._ball_backend_factory(preference)
+        assert model is not None
+        return ball.shared_backend(preference, model)
 
     def tracked_segments(self, video_sha256: str | None, segments: Sequence[PlaySegment]) -> int:
         """How many Play Segments have Layer 1 detections cached. Only checks the files exist."""
@@ -555,7 +592,9 @@ class PlayerTrackingService:
 
         def current(item: _TrackingItem) -> bool:
             # A retried segment gets a waiting item while the previous one winds down.
-            latest = self._items.get(item.match_id, {}).get((item.task_kind, item.segment))
+            latest = self._items.get(item.match_id, {}).get(
+                (item.task_kind, item.segment, item.model)
+            )
             return latest is None or latest is item
 
         local = [] if self._running is None else [self._running]
@@ -577,12 +616,14 @@ class PlayerTrackingService:
         segments: Sequence[PlaySegment],
         mapped: set[PlaySegment],
     ) -> PlayerTrackingOut:
+        resolved = self.resolve_ball_model()
+        ball_cache = self.ball_cache_for(resolved.model)
         with self._lock:
             items = self._items.get(match_id, {})
             queue = self._queue_snapshot()
             local_running = None
             any_running = False
-            for (kind, _segment), item in items.items():
+            for (kind, _segment, _model), item in items.items():
                 if kind is not TaskKind.BALL or item.video_path != video_path:
                     continue
                 # Ball items keep the Match tracking, so its status is polled until they finish.
@@ -593,12 +634,14 @@ class PlayerTrackingService:
                 ):
                     local_running = item
 
-            def current(kind: TaskKind, segment: PlaySegment) -> _TrackingItem | None:
-                item = items.get((kind, segment))
+            def current(
+                kind: TaskKind, segment: PlaySegment, model: str | None = None
+            ) -> _TrackingItem | None:
+                item = items.get((kind, segment, model))
                 return item if item is not None and item.video_path == video_path else None
 
-            def tracked(kind: TaskKind, segment: PlaySegment) -> bool:
-                return video_sha256 is not None and self._caches[kind].has(video_sha256, segment)
+            def tracked(cache: TaskCache, segment: PlaySegment) -> bool:
+                return video_sha256 is not None and cache.has(video_sha256, segment)
 
             ordered = sorted(segments, key=lambda seg: seg.start_frame)
             spans = []
@@ -613,7 +656,7 @@ class PlayerTrackingService:
                         PlayerTrackingSpanOut,
                         segment,
                         item,
-                        tracked(TaskKind.PLAYER_LAYER1, segment),
+                        tracked(self._cache, segment),
                         mapped=segment in mapped,
                     )
                 )
@@ -621,8 +664,8 @@ class PlayerTrackingService:
                 _span(
                     TrackingSpanOut,
                     segment,
-                    current(TaskKind.BALL, segment),
-                    tracked(TaskKind.BALL, segment),
+                    current(TaskKind.BALL, segment, resolved.model),
+                    tracked(ball_cache, segment),
                 )
                 for segment in ordered
                 if segment.camera_view in BALL_TRACKABLE_VIEWS
@@ -655,6 +698,8 @@ class PlayerTrackingService:
             total_segments=total,
             spans=spans,
             ball_spans=ball_spans,
+            ball_model=resolved.model,
+            ball_model_warning=resolved.warning,
             queue=queue,
             solve=self._layer2.status(match_id),
         )
@@ -666,8 +711,9 @@ class PlayerTrackingService:
         video_sha256: str | None,
         segments: Sequence[PlaySegment],
         task_kind: TaskKind,
+        model: str | None,
     ) -> list[PlaySegment]:
-        cache = self._caches[task_kind]
+        cache = self._cache_for(task_kind, model)
         items = self._items.get(match_id, {})
         runnable: list[PlaySegment] = []
         seen: set[PlaySegment] = set()
@@ -677,7 +723,7 @@ class PlayerTrackingService:
             seen.add(segment)
             if video_sha256 is not None and cache.has(video_sha256, segment):
                 continue
-            item = items.get((task_kind, segment))
+            item = items.get((task_kind, segment, model))
             if (
                 item is not None
                 and item.video_path == video_path
@@ -697,10 +743,11 @@ class PlayerTrackingService:
         guardrails: CloudGuardrails,
         runs: Sequence[CloudRunRecord],
         task_kind: TaskKind,
+        model: str | None,
     ) -> CloudBatchEstimate:
-        cache = self._caches[task_kind]
+        cache = self._cache_for(task_kind, model)
         runnable = self._runnable_segments_locked(
-            match_id, video_path, video_sha256, segments, task_kind
+            match_id, video_path, video_sha256, segments, task_kind, model
         )
         segment_frames = [
             len(sample_frames_for_segment(s.start_frame, s.end_frame, cache.stride))
@@ -728,9 +775,10 @@ class PlayerTrackingService:
     ) -> CloudBatchEstimate:
         guardrails = load_cloud_guardrails()
         runs = self._cloud.run_log.load()
+        model = self.resolve_ball_model().model if task_kind is TaskKind.BALL else None
         with self._lock:
             return self._cloud_estimate_locked(
-                match_id, video_path, video_sha256, segments, guardrails, runs, task_kind
+                match_id, video_path, video_sha256, segments, guardrails, runs, task_kind, model
             )
 
     def enqueue(
@@ -758,6 +806,8 @@ class PlayerTrackingService:
             if backend is ComputeBackend.CLOUD
             else None
         )
+        model = self.resolve_ball_model().model if task_kind is TaskKind.BALL else None
+        cache = self._cache_for(task_kind, model)
 
         with self._lock:
             if self._closed:
@@ -765,17 +815,17 @@ class PlayerTrackingService:
             if cloud_inputs is not None:
                 guardrails, runs = cloud_inputs
                 estimate = self._cloud_estimate_locked(
-                    match_id, video_path, video_sha256, segments, guardrails, runs, task_kind
+                    match_id, video_path, video_sha256, segments, guardrails, runs, task_kind, model
                 )
                 if estimate.refused:
                     raise CloudBatchRefusedError(estimate)
             items = self._items.setdefault(match_id, {})
             done = []
-            cache = self._caches[task_kind]
             for segment in reversed(segments) if front else segments:
                 if video_sha256 is not None and cache.has(video_sha256, segment):
                     continue
-                item = items.get((task_kind, segment))
+                key = (task_kind, segment, model)
+                item = items.get(key)
                 if (
                     item is None
                     or item.video_path != video_path
@@ -785,9 +835,15 @@ class PlayerTrackingService:
                     if item is not None:
                         self._cancel_item(item)
                     item = _TrackingItem(
-                        match_id, video_path, segment, device, backend, task_kind=task_kind
+                        match_id,
+                        video_path,
+                        segment,
+                        device,
+                        backend,
+                        task_kind=task_kind,
+                        model=model,
                     )
-                    items[(task_kind, segment)] = item
+                    items[key] = item
                     self._waiting[backend].append(item)
                 if front and item.status is TrackingItemState.QUEUED:
                     waiting = self._waiting[item.backend]
@@ -822,11 +878,23 @@ class PlayerTrackingService:
         """Polls the jobs a previous server for this Rally Log submitted, instead of submitting
         them again. Every saved job is resumed, even past `MAX_CLOUD_ITEMS`: it is already on the
         GPU platform."""
+        fallback_ball_model: str | None = None
         with self._lock:
             for job in self._cloud.resume_jobs():
                 segment = PlaySegment(job.start_frame, job.end_frame, job.camera_view)
+                model: str | None = None
+                if job.task_kind is TaskKind.BALL:
+                    models = job.request.get("models")
+                    saved_model = models.get(ball.BALL) if isinstance(models, dict) else None
+                    if isinstance(saved_model, str) and saved_model in ball.BALL_WEIGHTS:
+                        model = saved_model
+                    else:
+                        if fallback_ball_model is None:
+                            fallback_ball_model = self.resolve_ball_model().model
+                        model = fallback_ball_model
                 items = self._items.setdefault(MatchId(job.match_id), {})
-                if (job.task_kind, segment) in items:
+                key = (job.task_kind, segment, model)
+                if key in items:
                     continue
                 item = _TrackingItem(
                     MatchId(job.match_id),
@@ -835,6 +903,7 @@ class PlayerTrackingService:
                     "auto",
                     ComputeBackend.CLOUD,
                     task_kind=job.task_kind,
+                    model=model,
                     status=TrackingItemState.RUNNING,
                     phase=CloudPhase.SUBMITTED,
                     video_sha256=job.video_sha256,
@@ -843,7 +912,7 @@ class PlayerTrackingService:
                 if job.cancelling:
                     # The operator cancelled it before the restart: cancel it again.
                     item.cancel.set()
-                items[(job.task_kind, segment)] = item
+                items[key] = item
                 self._start_cloud_thread(item)
 
     def cancel_match(self, match_id: MatchId) -> None:
@@ -923,15 +992,15 @@ class PlayerTrackingService:
             with self._lock:
                 item.progress = 100.0 * done / total
 
+        cache = self._cache_for(item.task_kind, item.model)
         sha256: str | None = None
         payload: bytes | None = None
         error = None
         try:
             if not item.cancel.is_set():
                 sha256 = convert.video_sha256(item.video_path)
-                cache = self._caches[item.task_kind]
                 if not cache.has(sha256, item.segment):
-                    backend = self._backends[item.task_kind](item.preference)
+                    backend = self._backend_for(item.task_kind, item.preference, item.model)
                     with self._lock:
                         item.device = backend.device
                         self._default_device = backend.device
@@ -953,7 +1022,7 @@ class PlayerTrackingService:
             else:
                 try:
                     if sha256 is not None and payload is not None:
-                        self._caches[item.task_kind].put(sha256, item.segment, payload)
+                        cache.put(sha256, item.segment, payload)
                 except Exception as exc:
                     error = str(exc) or type(exc).__name__
                 item.status = TrackingItemState.DONE if error is None else TrackingItemState.ERROR
@@ -1007,7 +1076,9 @@ class PlayerTrackingService:
             item.error = _describe(failure)
         else:
             if result.payload is not None and item.video_sha256 is not None:
-                self._caches[item.task_kind].put(item.video_sha256, item.segment, result.payload)
+                self._cache_for(item.task_kind, item.model).put(
+                    item.video_sha256, item.segment, result.payload
+                )
             if item.job is not None:
                 self._cloud.forget(item.job.job_id)
             if result.run is not None:

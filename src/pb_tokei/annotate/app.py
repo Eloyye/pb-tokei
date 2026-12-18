@@ -48,6 +48,7 @@ from pb_tokei.annotate.ball_labels import (
     TestVideoIn,
     ball_label_target,
 )
+from pb_tokei.annotate.ball_model_settings import router as ball_model_settings_router
 from pb_tokei.annotate.cloud_gpu_settings import Deployer
 from pb_tokei.annotate.cloud_gpu_settings import router as cloud_gpu_router
 from pb_tokei.annotate.cloud_settings import router as cloud_settings_router
@@ -838,9 +839,11 @@ class _OpenRallyLog:
             ball_cache_dir=default_ball_cache_dir(db_file),
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
-        self.ball = BallTrackingService(self.players.ball_cache, self.motion.cache)
+        self.ball = BallTrackingService(lambda: self.players.ball_cache, self.motion.cache)
         self.ball_labels = BallLabelService(
-            default_ball_labels_path(db_file), self.players.ball_cache, self.video_match_name
+            default_ball_labels_path(db_file),
+            lambda: self.players.ball_cache,
+            self.video_match_name,
         )
         self._hasher = _VideoHasher(self._record_video_sha256)
         self._io_cond = threading.Condition()
@@ -1396,6 +1399,7 @@ def create_app(
     app.state.cloud_deployer = cloud_deployer
     app.include_router(cloud_settings_router)
     app.include_router(cloud_gpu_router)
+    app.include_router(ball_model_settings_router)
 
     # Reject cross-site mutating requests (POST, PUT, DELETE, PATCH) from other pages open in the
     # browser. Added before TrustedHostMiddleware so Host is checked outermost first.
@@ -2454,7 +2458,7 @@ def create_app(
         """Detected ball contacts, bounces, and net crossings on tracked Main View segments."""
         i = rally_log.player_tracking_inputs(match_id)
         if not rally_log.ball.has_tracked_segments(i.video_sha256, i.segments):
-            return BallTrackingEventsOut(events=[], player_solve=Layer2SolveState.IDLE)
+            return BallTrackingEventsOut(events=[], player_solve=Layer2SolveState.IDLE, model=None)
         player_tracking, player_key, player_solve = rally_log.players.latest_layer2(
             i.match_id,
             i.video_path,

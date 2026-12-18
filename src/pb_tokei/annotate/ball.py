@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -49,6 +49,12 @@ class BallTrackingFramesOut(BaseModel):
     start_frame: int
     end_frame: int
     frames: list[BallTrackingFrameOut]
+    model: str | None = Field(
+        description=(
+            "The ball model ID whose detections produced these frames, or null when no "
+            "segment in the window is tracked."
+        ),
+    )
 
 
 class ContactBallEventOut(BaseModel):
@@ -97,6 +103,12 @@ class BallTrackingEventsOut(BaseModel):
 
     events: list[BallEventOut]
     player_solve: Layer2SolveState
+    model: str | None = Field(
+        description=(
+            "The ball model ID whose detections produced these events, or null when no "
+            "Main View segment is tracked."
+        ),
+    )
 
 
 def _event_out(event: BallEvent) -> BallEventOut:
@@ -134,12 +146,14 @@ class BallTrackingService:
 
     def __init__(
         self,
-        ball_cache: BallTrackingCache,
+        ball_cache: BallTrackingCache | Callable[[], BallTrackingCache],
         motion_cache: CameraMotionCache,
         *,
         max_cached_segments: int = 16,
     ) -> None:
-        self._ball_cache = ball_cache
+        self._get_ball_cache: Callable[[], BallTrackingCache] = (
+            (lambda: ball_cache) if isinstance(ball_cache, BallTrackingCache) else ball_cache
+        )
         self._motion_cache = motion_cache
         self._max_cached_segments = max(0, max_cached_segments)
         self._lock = threading.Lock()
@@ -182,7 +196,8 @@ class BallTrackingService:
         self, video_sha256: str | None, segments: Sequence[PlaySegment]
     ) -> bool:
         """Whether any Main View Play Segment has Layer 1 ball tracking cached."""
-        return bool(self._ball_cache.tracked_main_segments(video_sha256, segments))
+        cache = self._get_ball_cache()
+        return bool(cache.tracked_main_segments(video_sha256, segments))
 
     def frames(
         self,
@@ -200,24 +215,28 @@ class BallTrackingService:
         if end_frame - start_frame + 1 > MAX_BALL_FRAME_WINDOW:
             raise ValueError(f"Frame window exceeds limit of {MAX_BALL_FRAME_WINDOW} frames")
 
+        cache = self._get_ball_cache()
         tracked = [
             seg
-            for seg in self._ball_cache.tracked_segments(video_sha256, segments)
+            for seg in cache.tracked_segments(video_sha256, segments)
             if seg.end_frame >= start_frame and seg.start_frame <= end_frame
         ]
         if not tracked or video_sha256 is None:
-            return BallTrackingFramesOut(start_frame=start_frame, end_frame=end_frame, frames=[])
+            return BallTrackingFramesOut(
+                start_frame=start_frame, end_frame=end_frame, frames=[], model=None
+            )
 
         reg_map, motion = self._motion_cache.load_cached_with_registrations(
             video_path, segments, calibrations
         )
 
         frames_out: list[BallTrackingFrameOut] = []
+        loaded_any = False
         for seg in tracked:
-            l2_key = self._ball_cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
+            l2_key = cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
             solved = self._get_cached(l2_key)
             if solved is None:
-                solved = self._ball_cache.load_or_solve_segment(
+                solved = cache.load_or_solve_segment(
                     video_sha256,
                     seg,
                     calibrations,
@@ -227,6 +246,7 @@ class BallTrackingService:
                 if solved is None:
                     continue
                 self._put_cached(l2_key, solved)
+            loaded_any = True
 
             lo = max(start_frame, seg.start_frame)
             hi = min(end_frame, seg.end_frame)
@@ -251,6 +271,7 @@ class BallTrackingService:
             start_frame=start_frame,
             end_frame=end_frame,
             frames=frames_out,
+            model=cache.model if loaded_any else None,
         )
 
     def events(
@@ -270,9 +291,10 @@ class BallTrackingService:
         `IDLE`; while a Player Layer 2 solve is running or failed, runs as a non-caching
         pass-through so stale player data is never cached under a current key.
         """
-        tracked = self._ball_cache.tracked_main_segments(video_sha256, segments)
+        cache = self._get_ball_cache()
+        tracked = cache.tracked_main_segments(video_sha256, segments)
         if not tracked or video_sha256 is None:
-            return BallTrackingEventsOut(events=[], player_solve=player_solve)
+            return BallTrackingEventsOut(events=[], player_solve=player_solve, model=None)
 
         reg_map, motion = self._motion_cache.load_cached_with_registrations(
             video_path, segments, calibrations
@@ -282,13 +304,14 @@ class BallTrackingService:
         )
 
         events_out: list[BallEventOut] = []
+        loaded_any = False
         for seg in tracked:
-            l2_key = self._ball_cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
+            l2_key = cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
             if can_cache:
-                ev_key = self._ball_cache.events_key(seg, l2_key, player_layer2_key)
+                ev_key = cache.events_key(seg, l2_key, player_layer2_key)
                 solved_events = self._get_cached_events(ev_key)
                 if solved_events is None:
-                    solved_events = self._ball_cache.load_or_detect_events(
+                    solved_events = cache.load_or_detect_events(
                         video_sha256,
                         seg,
                         calibrations,
@@ -305,7 +328,7 @@ class BallTrackingService:
             else:
                 solved_ball = self._get_cached(l2_key)
                 if solved_ball is None:
-                    solved_ball = self._ball_cache.load_or_solve_segment(
+                    solved_ball = cache.load_or_solve_segment(
                         video_sha256,
                         seg,
                         calibrations,
@@ -316,7 +339,12 @@ class BallTrackingService:
                         continue
                     self._put_cached(l2_key, solved_ball)
                 solved_events = detect_ball_events(solved_ball, player_tracking)
+            loaded_any = True
 
             events_out.extend(_event_out(ev) for ev in solved_events.events)
 
-        return BallTrackingEventsOut(events=events_out, player_solve=player_solve)
+        return BallTrackingEventsOut(
+            events=events_out,
+            player_solve=player_solve,
+            model=cache.model if loaded_any else None,
+        )
