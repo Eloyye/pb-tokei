@@ -16,7 +16,7 @@ from uuid import UUID
 import duckdb
 
 if TYPE_CHECKING:
-    from pb_tokei.ball_labels import EventRange, ExportVideo
+    from pb_tokei.ball_labels import ExportVideo
     from pb_tokei.cloud.r2 import R2ObjectStore
     from pb_tokei.player_vision import DeviceKind, VisionBackend
     from pb_tokei.rally_log import (
@@ -373,13 +373,13 @@ def build_parser() -> argparse.ArgumentParser:
     recheck.set_defaults(handler=_ball_labels_recheck)
 
     ball_events = subparsers.add_parser(
-        "ball-events", help="Evaluate detected ball events against human labels."
+        "ball-events", help="Evaluate detected ball events against annotated Rally Logs."
     )
     ball_events_commands = ball_events.add_subparsers(dest="ball_events_command", required=True)
     eval_cmd = ball_events_commands.add_parser(
         "eval",
         help=(
-            "Score detected ball events against reviewed Label ball ranges, refusing Gold Set "
+            "Score detected ball events against annotated Rally Log Shots, refusing Gold Set "
             "Matches."
         ),
     )
@@ -390,12 +390,6 @@ def build_parser() -> argparse.ArgumentParser:
             "Optional Match UUIDs in the Rally Log to evaluate "
             "(default: all eligible non-Gold-Set Matches)."
         ),
-    )
-    eval_cmd.add_argument(
-        "--source",
-        choices=("ranges", "shots"),
-        default="ranges",
-        help="Ground truth: reviewed Label ball ranges (default) or legacy Rally Log Shots.",
     )
     _db_argument(eval_cmd)
     eval_cmd.add_argument(
@@ -1217,69 +1211,6 @@ class _EvalMatchInputs:
     anchors: tuple[PlayerAnchor, ...]
     team_ends: tuple[TeamEnd, ...]
     games: tuple[Game, ...]
-    ranges: tuple[EventRange, ...]
-
-
-class ReviewedRangeError(ValueError):
-    """A reviewed video cannot be assigned to a unique, unchanged Match."""
-
-
-def _load_reviewed_ranges(
-    db_path: Path,
-    eligible_matches: Sequence[tuple[MatchSummary, Path | None, str | None]],
-) -> dict[str, tuple[EventRange, ...]]:
-    from pb_tokei.ball_labels import BallLabelStore, default_ball_labels_path
-
-    reviewed: dict[str, tuple[EventRange, ...]] = {}
-    labels_path = default_ball_labels_path(db_path)
-    if not labels_path.is_file():
-        return reviewed
-    with BallLabelStore.open(labels_path) as store:
-        for summary, _, sha256 in eligible_matches:
-            if sha256 is None:
-                continue
-            if sha256 in reviewed:
-                raise ReviewedRangeError(
-                    "Multiple Matches use the same reviewed video. "
-                    "Specify one Match UUID per video."
-                )
-            ranges = tuple(r for r in store.event_ranges(sha256) if r.reviewed)
-            stored = summary.source_video_sha256
-            if (
-                stored
-                and stored != sha256
-                and (ranges or any(r.reviewed for r in store.event_ranges(stored)))
-            ):
-                raise ReviewedRangeError(
-                    f"Converted video changed for Match {summary.id}. "
-                    "Check the reviewed video before evaluating."
-                )
-            if ranges:
-                reviewed[sha256] = ranges
-    return reviewed
-
-
-def _validate_reviewed_segments(item: _EvalMatchInputs) -> list[PlaySegment]:
-    segments: list[PlaySegment] = []
-    for r in item.ranges:
-        segment = next(
-            (
-                s
-                for s in item.segments
-                if s.camera_view is r.camera_view
-                and s.start_frame <= r.start_frame
-                and r.end_frame <= s.end_frame
-            ),
-            None,
-        )
-        if segment is None:
-            raise ValueError(
-                f"Reviewed range {r.start_frame}-{r.end_frame} no longer fits a "
-                f"Play Segment of the same view in Match {item.summary.id}"
-            )
-        if segment.camera_view is CameraView.MAIN and segment not in segments:
-            segments.append(segment)
-    return segments
 
 
 def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentParser) -> int:
@@ -1301,17 +1232,13 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
     if db_path is None:
         return 1
 
-    import sqlite3
-
     from pb_tokei.ball_events import (
         BallEvent,
         BallEventsEvaluation,
         evaluate_match_ball_events,
-        evaluate_reviewed_ranges,
         format_evaluation,
         merge_evaluations,
     )
-    from pb_tokei.ball_labels import NewerBallLabelsError
     from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
     from pb_tokei.camera_motion import CameraMotionCache, default_cache_dir
     from pb_tokei.player_tracking import (
@@ -1351,7 +1278,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                     if g_path is not None:
                         gold_set_videos.add(video_sha256(g_path))
 
-            eligible_matches: list[tuple[MatchSummary, Path | None, str | None]] = []
+            candidates: list[tuple[MatchSummary, Path | None, str | None]] = []
             explicit_refusals: list[tuple[MatchId, str]] = []
             for summary in summaries:
                 reason: str | None = None
@@ -1383,7 +1310,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                     continue
 
                 sha256 = live_sha256 if live_sha256 is not None else summary.source_video_sha256
-                eligible_matches.append((summary, video_path, sha256))
+                candidates.append((summary, video_path, sha256))
 
             if explicit_refusals:
                 for mid, reason in explicit_refusals:
@@ -1394,7 +1321,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                     )
                 return 1
 
-            if not eligible_matches:
+            if not candidates:
                 if refused_count > 0:
                     noun = "Match" if refused_count == 1 else "Matches"
                     print(
@@ -1406,13 +1333,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                     print(f"error: No Matches found in {db_path}", file=sys.stderr)
                 return 1
 
-            reviewed = (
-                _load_reviewed_ranges(db_path, eligible_matches) if args.source == "ranges" else {}
-            )
-            for summary, video_path, sha256 in eligible_matches:
-                ranges = reviewed.get(sha256, ()) if sha256 else ()
-                if args.source == "ranges" and not ranges:
-                    continue
+            for summary, video_path, sha256 in candidates:
                 eligible.append(
                     _EvalMatchInputs(
                         summary=summary,
@@ -1423,11 +1344,10 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                         calibrations=log.get_calibrations(summary.id),
                         anchors=log.get_player_anchors(summary.id),
                         team_ends=log.get_team_ends(summary.id),
-                        games=log.get_games(summary.id) if args.source == "shots" else (),
-                        ranges=ranges,
+                        games=log.get_games(summary.id),
                     )
                 )
-    except (duckdb.Error, OSError, sqlite3.Error, NewerBallLabelsError, ReviewedRangeError) as exc:
+    except (duckdb.Error, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -1442,29 +1362,24 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
     evaluations: dict[int, list[BallEventsEvaluation]] = {t: [] for t in tolerances}
     try:
         for item in eligible:
-            if args.source == "ranges":
-                segments = _validate_reviewed_segments(item)
-            else:
-                spans = [
-                    (rally.start_frame, rally.end_frame)
-                    for game in item.games
-                    for rally in game.rallies
-                    if rally.shots and rally.start_frame is not None and rally.end_frame is not None
-                ]
-                segments = [
-                    seg
-                    for seg in item.segments
-                    if seg.camera_view is CameraView.MAIN
-                    and any(
-                        start <= seg.end_frame and end >= seg.start_frame for start, end in spans
-                    )
-                ]
+            spans = [
+                (rally.start_frame, rally.end_frame)
+                for game in item.games
+                for rally in game.rallies
+                if rally.shots and rally.start_frame is not None and rally.end_frame is not None
+            ]
+            segments = [
+                seg
+                for seg in item.segments
+                if seg.camera_view is CameraView.MAIN
+                and any(start <= seg.end_frame and end >= seg.start_frame for start, end in spans)
+            ]
             if not segments:
                 continue
             if item.sha256 is None or any(not ball_cache.has(item.sha256, seg) for seg in segments):
                 raise ValueError(
                     f"Missing ball tracking for {model} on Match {item.summary.id}. "
-                    "Track all evaluated Main View segments before comparing models."
+                    "Track all Main View segments with annotated Rallies before comparing models."
                 )
 
             inputs, reg_map, motion = player_cache.resolve_layer2_inputs(
@@ -1525,16 +1440,8 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 match_events.extend(solved_events.events)
 
             for tolerance, results in evaluations.items():
-                if args.source == "ranges":
-                    result = evaluate_reviewed_ranges(
-                        item.ranges,
-                        match_events,
-                        tracked_frames=tracked_frames,
-                        match_id=item.summary.id,
-                        tolerance_frames=tolerance,
-                    )
-                else:
-                    result = evaluate_match_ball_events(
+                results.append(
+                    evaluate_match_ball_events(
                         item.games,
                         segments,
                         match_events,
@@ -1542,24 +1449,13 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                         match_id=item.summary.id,
                         tolerance_frames=tolerance,
                     )
-                results.append(result)
+                )
     except (PlayerTrackingError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    if args.source == "ranges":
-        sideline = [
-            r for item in eligible for r in item.ranges if r.camera_view is CameraView.SIDELINE
-        ]
-        frames = sum(r.end_frame - r.start_frame + 1 for r in sideline)
-        print(f"Sideline View: {len(sideline)} reviewed ranges ({frames} frames, not scored)")
-    if not any(result.samples for results in evaluations.values() for result in results):
-        reason = (
-            "No reviewed Main View ranges in Label ball"
-            if args.source == "ranges"
-            else "No scorable Main View Shots in bounded Rallies"
-        )
-        print(f"error: {reason}", file=sys.stderr)
+    if not any(result.rallies for results in evaluations.values() for result in results):
+        print("error: No scorable Main View Shots in bounded Rallies", file=sys.stderr)
         return 1
 
     print(f"Ball model: {model}")

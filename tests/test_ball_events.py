@@ -44,12 +44,10 @@ from pb_tokei.ball_events import (
     detect_ball_events,
     encode_ball_events,
     evaluate_match_ball_events,
-    evaluate_reviewed_ranges,
     events_max_bytes,
     format_evaluation,
     merge_evaluations,
 )
-from pb_tokei.ball_labels import BallMark, EventLabel, EventRange
 from pb_tokei.ball_tracking import (
     BallTrackingCache,
     SolvedBallSegment,
@@ -72,7 +70,6 @@ from pb_tokei.rally_log import (
     AnchorKind,
     Calibration,
     CameraView,
-    Certainty,
     ContactKind,
     CourtPoint,
     Error,
@@ -1643,55 +1640,3 @@ def test_http_ball_events_switch_models_live_without_restart(
         assert len(bounces_a_again) == 1
         assert bounces_a_again[0]["court_y"] == pytest.approx(10.0, abs=0.8)
         assert backends[DEFAULT_BALL_MODEL_ID].calls == calls_a_before
-
-
-def test_range_matching_cannot_cross_boundaries_even_within_tolerance() -> None:
-    first = EventRange(
-        10,
-        20,
-        CameraView.MAIN,
-        True,
-        (
-            EventLabel(BallMark.CONTACT, 10, Certainty.OBSERVED),
-            EventLabel(BallMark.CONTACT, 20, Certainty.INFERRED),
-        ),
-    )
-    ranges = (
-        first,
-        EventRange(21, 30, CameraView.MAIN, True),
-        EventRange(
-            31, 40, CameraView.MAIN, False, (EventLabel(BallMark.CONTACT, 32, Certainty.OBSERVED),)
-        ),
-        EventRange(41, 50, CameraView.SIDELINE, True),
-    )
-    predictions = tuple(
-        ContactEvent(f, 0.9, ImagePoint(0.5, 0.5), None, 0.0) for f in (9, 21, 32, 44)
-    )
-    result = evaluate_reviewed_ranges(ranges, predictions, tracked_frames={10}, tolerance_frames=5)
-    report = format_evaluation(result)
-    assert "Reviewed Main View ranges: 2" in report
-    assert "Contacts: recall 0.0% (0/2)" in report
-    assert "precision 0.0% (0/1)" in report
-    assert "Range 10-20: Missed contact (Observed) at frame 10: rule missed" in report
-    assert "Range 10-20: Missed contact (Inferred) at frame 20: untracked" in report
-    with pytest.raises(ValueError, match="must not overlap"):
-        evaluate_reviewed_ranges((first, first), predictions, tracked_frames=set())
-
-
-def test_reviewed_range_bootstrap_keeps_multiple_contacts_together() -> None:
-    ranges = tuple(
-        EventRange(
-            start,
-            start + 19,
-            CameraView.MAIN,
-            True,
-            tuple(
-                EventLabel(BallMark.CONTACT, start + offset, Certainty.OBSERVED)
-                for offset in range(10)
-            ),
-        )
-        for start in (0, 20)
-    )
-    predictions = tuple(ContactEvent(f, 0.9, ImagePoint(0.5, 0.5), None, 0.0) for f in range(10))
-    result = evaluate_reviewed_ranges(ranges, predictions, tracked_frames=set())
-    assert "recall 50.0% (10/20) [95% CI 0.0% to 100.0%]" in format_evaluation(result)
