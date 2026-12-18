@@ -146,14 +146,12 @@ class BallTrackingService:
 
     def __init__(
         self,
-        ball_cache: BallTrackingCache | Callable[[], BallTrackingCache],
+        ball_cache: Callable[[], BallTrackingCache],
         motion_cache: CameraMotionCache,
         *,
         max_cached_segments: int = 16,
     ) -> None:
-        self._get_ball_cache: Callable[[], BallTrackingCache] = (
-            (lambda: ball_cache) if isinstance(ball_cache, BallTrackingCache) else ball_cache
-        )
+        self._ball_cache = ball_cache
         self._motion_cache = motion_cache
         self._max_cached_segments = max(0, max_cached_segments)
         self._lock = threading.Lock()
@@ -196,7 +194,7 @@ class BallTrackingService:
         self, video_sha256: str | None, segments: Sequence[PlaySegment]
     ) -> bool:
         """Whether any Main View Play Segment has Layer 1 ball tracking cached."""
-        cache = self._get_ball_cache()
+        cache = self._ball_cache()
         return bool(cache.tracked_main_segments(video_sha256, segments))
 
     def frames(
@@ -215,7 +213,7 @@ class BallTrackingService:
         if end_frame - start_frame + 1 > MAX_BALL_FRAME_WINDOW:
             raise ValueError(f"Frame window exceeds limit of {MAX_BALL_FRAME_WINDOW} frames")
 
-        cache = self._get_ball_cache()
+        cache = self._ball_cache()
         tracked = [
             seg
             for seg in cache.tracked_segments(video_sha256, segments)
@@ -291,7 +289,7 @@ class BallTrackingService:
         `IDLE`; while a Player Layer 2 solve is running or failed, runs as a non-caching
         pass-through so stale player data is never cached under a current key.
         """
-        cache = self._get_ball_cache()
+        cache = self._ball_cache()
         tracked = cache.tracked_main_segments(video_sha256, segments)
         if not tracked or video_sha256 is None:
             return BallTrackingEventsOut(events=[], player_solve=player_solve, model=None)

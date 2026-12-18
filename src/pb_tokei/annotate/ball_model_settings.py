@@ -1,25 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Coroutine
-from typing import Any
-
-from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from pb_tokei.annotate.http import NoStoreRoute
 from pb_tokei.vision_tasks import ball
-
-
-class _NoStoreRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handle_request = super().get_route_handler()
-
-        async def handle_no_store(request: Request) -> Response:
-            response = await handle_request(request)
-            response.headers["Cache-Control"] = "no-store"
-            return response
-
-        return handle_no_store
 
 
 class BallModelOptionOut(BaseModel):
@@ -47,7 +32,7 @@ class BallModelErrorOut(BaseModel):
 
 router = APIRouter(
     prefix="/api/ball-model",
-    route_class=_NoStoreRoute,
+    route_class=NoStoreRoute,
     responses={500: {"model": BallModelErrorOut}},
 )
 

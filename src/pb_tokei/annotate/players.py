@@ -6,7 +6,7 @@ from __future__ import annotations
 import itertools
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -441,23 +441,18 @@ class PlayerTrackingService:
             detector_model=DEFAULT_DETECTOR_MODEL_ID if detector_model is None else detector_model,
             pose_model=DEFAULT_POSE_MODEL_ID if pose_model is None else pose_model,
         )
-        self._caches: Mapping[TaskKind, TaskCache] = {
-            TaskKind.PLAYER_LAYER1: self._cache,
-            TaskKind.BALL: self.ball_cache_for(ball.DEFAULT_BALL_MODEL_ID),
-        }
         self._layer2 = Layer2Solver(self._cache)
         self._motion_cache = motion_cache
         self._backend_factory = backend_factory
         self._lock = threading.Lock()
         self._cloud = CloudDispatcher(
-            self._caches,
+            self._cache_for,
             self._lock,
             # The job log and clips folder stay in the player cache dir on purpose, so jobs
             # saved before the ball Task Kind existed still resume.
             jobs_dir=self._cache.cache_dir,
             factory=cloud_factory,
             poll_seconds=poll_seconds,
-            cache_for=self._cache_for,
         )
         self._items: dict[
             MatchId, dict[tuple[TaskKind, PlaySegment, str | None], _TrackingItem]
@@ -486,7 +481,9 @@ class PlayerTrackingService:
             print(resolved.warning, file=sys.stderr)
         return resolved
 
-    def ball_cache_for(self, model: str) -> BallTrackingCache:
+    def ball_cache_for(self, model: str | None = None) -> BallTrackingCache:
+        if model is None:
+            model = self.resolve_ball_model().model
         with self._ball_lock:
             cache = self._ball_caches.get(model)
             if cache is None:
@@ -496,12 +493,12 @@ class PlayerTrackingService:
 
     @property
     def ball_cache(self) -> BallTrackingCache:
-        return self.ball_cache_for(self.resolve_ball_model().model)
+        return self.ball_cache_for()
 
     def _cache_for(self, task_kind: TaskKind, model: str | None = None) -> TaskCache:
         if task_kind is TaskKind.PLAYER_LAYER1:
             return self._cache
-        return self.ball_cache_for(model or self.resolve_ball_model().model)
+        return self.ball_cache_for(model)
 
     def _backend_for(
         self, task_kind: TaskKind, preference: DevicePreference, model: str | None

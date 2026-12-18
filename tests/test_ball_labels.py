@@ -995,13 +995,14 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
         before = client.get(url).json()["clips"]
 
     target = BallLabelTarget(sha256, (MAIN_SEGMENT,))
+    bumped_cache = BallTrackingCache(
+        default_ball_cache_dir(db),
+        model=DEFAULT_BALL_MODEL_ID,
+        method_version=METHOD_VERSION + 1,
+    )
     bumped = BallLabelService(
         default_ball_labels_path(db),
-        BallTrackingCache(
-            default_ball_cache_dir(db),
-            model=DEFAULT_BALL_MODEL_ID,
-            method_version=METHOD_VERSION + 1,
-        ),
+        lambda _model=None: bumped_cache,
     )
     after = bumped.overview(target)
 
@@ -1584,4 +1585,95 @@ def test_http_ball_labels_switch_models_live_and_record_new_model(tmp_path: Path
     assert (by_frame[4]["source"], by_frame[4]["proposal_model"]) == (
         "confirmed",
         DEFAULT_BALL_MODEL_ID,
+    )
+
+
+def test_http_put_frames_uses_explicit_proposal_model_after_active_model_switches(
+    tmp_path: Path,
+) -> None:
+    db, match_id, sha256 = _labelling_match(tmp_path, FLYING_FROM_FRAME_3)
+    url = f"/api/matches/{match_id}/ball-labels"
+    model_a, model_b = DEFAULT_BALL_MODEL_ID, TENNIS_MODEL_ID
+
+    cache_b = BallTrackingCache(default_ball_cache_dir(db), model=model_b)
+    pts_b = tuple(
+        None if f < 3 else BallPoint(0.20 + 0.01 * (f - 6), 0.80, 0.85) for f in range(17)
+    )
+    raw_b = SegmentBall(0, 16, model_b, pts_b, DeviceKind.CPU)
+    cache_b.put(sha256, MAIN_SEGMENT, encode_payload(cache_b.request(sha256, MAIN_SEGMENT), raw_b))
+
+    with _client(db, tmp_path) as client:
+        props_a = client.get(f"{url}/proposals", params={"start_frame": 6, "end_frame": 7}).json()
+        assert props_a["model"] == model_a
+        assert props_a["suspects"] == [[], []]
+        point_a6 = props_a["proposals"][0]["point"]
+        point_a7 = props_a["proposals"][1]["point"]
+
+        assert client.put("/api/ball-model", json={"model": model_b}).status_code == 200
+        props_b = client.get(f"{url}/proposals", params={"start_frame": 6, "end_frame": 7}).json()
+        assert props_b["model"] == model_b
+        assert props_b["proposals"][0]["point"] != point_a6
+
+        assert client.post(f"{url}/clips", json={"start_frame": 6, "end_frame": 8}).is_success
+        saved = client.put(
+            f"{url}/frames",
+            json=[
+                {
+                    "frame": 6,
+                    "label": {
+                        "state": "visible",
+                        "point": point_a6,
+                        "proposal_model": model_a,
+                    },
+                },
+                {
+                    "frame": 7,
+                    "label": {
+                        "state": "visible",
+                        "point": point_a7,
+                        "kind": "bulk_accepted",
+                        "proposal_model": model_a,
+                    },
+                },
+                {
+                    "frame": 8,
+                    "label": {
+                        "state": "absent",
+                        "consulted": False,
+                        "proposal_model": "wasb-sbdt/unknown",
+                    },
+                },
+            ],
+        )
+        assert saved.status_code == 204
+
+        unknown = client.put(
+            f"{url}/frames",
+            json=[
+                {
+                    "frame": 6,
+                    "label": {
+                        "state": "visible",
+                        "point": point_a6,
+                        "proposal_model": "wasb-sbdt/unknown",
+                    },
+                }
+            ],
+        )
+        assert unknown.status_code == 409
+        assert "not known to this version of pb-tokei" in unknown.json()["detail"]
+
+        [clip] = client.get(url).json()["clips"]
+
+    by_frame = {label["frame"]: label for label in clip["labels"]}
+    assert by_frame[6]["source"] == "confirmed"
+    assert by_frame[6]["proposal"] == props_a["proposals"][0]
+    assert by_frame[6]["proposal_model"] == model_a
+    assert by_frame[7]["source"] == "bulk_accepted"
+    assert by_frame[7]["proposal"] == props_a["proposals"][1]
+    assert by_frame[7]["proposal_model"] == model_a
+    assert (by_frame[8]["source"], by_frame[8]["proposal"], by_frame[8]["proposal_model"]) == (
+        "changed",
+        None,
+        None,
     )

@@ -1551,7 +1551,7 @@ def test_ball_tracking_service_clips_orders_evicts_lru_and_handles_offline_video
         ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw))
 
     cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
-    service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=2)
+    service = BallTrackingService(lambda: ball_cache, motion_cache, max_cached_segments=2)
 
     assert service.frames(None, None, (seg_a, seg_c), (cal,), 0, 56).frames == []
 
@@ -2181,3 +2181,52 @@ def test_http_inflight_local_ball_job_writes_under_its_started_model_after_switc
 
     assert BallTrackingCache(default_ball_cache_dir(db), model=model_a).has(sha, MAIN_SEGMENT)
     assert not BallTrackingCache(default_ball_cache_dir(db), model=model_b).has(sha, MAIN_SEGMENT)
+
+
+def test_http_ball_model_settings_edge_cases_no_store_validation_and_io_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, _match_id, _conv = _ball_match(tmp_path)
+    static = tmp_path / "static"
+    static.mkdir()
+    app = create_app(
+        db,
+        static_dir=static,
+        player_backend_factory=lambda _pref: _NoVisionBackend(),
+        ball_backend_factory=lambda _pref: _FrameNumberBall(),
+    )
+
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        got = client.get("/api/ball-model")
+        assert got.status_code == 200
+        assert got.headers["Cache-Control"] == "no-store"
+
+        saved = client.put("/api/ball-model", json={"model": ball.TENNIS_MODEL_ID})
+        assert saved.status_code == 200
+        assert saved.headers["Cache-Control"] == "no-store"
+
+        for bad_body in (
+            {"model": ""},
+            {},
+            {"model": ball.TENNIS_MODEL_ID, "extra": 1},
+        ):
+            invalid = client.put("/api/ball-model", json=bad_body)
+            assert invalid.status_code == 422
+
+        def fail_read() -> ball.ResolvedBallModel:
+            raise OSError("disk read error")
+
+        def fail_write(_model: str) -> None:
+            raise OSError("disk write error")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ball, "resolve_ball_model", fail_read)
+            get_err = client.get("/api/ball-model")
+        assert get_err.status_code == 500
+        assert "disk read error" in get_err.json()["detail"]
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ball, "use_ball_model", fail_write)
+            put_err = client.put("/api/ball-model", json={"model": ball.DEFAULT_BALL_MODEL_ID})
+        assert put_err.status_code == 500
+        assert "disk write error" in put_err.json()["detail"]

@@ -1326,6 +1326,11 @@ export interface components {
       kind: components["schemas"]["LabelKind"];
       mark?: components["schemas"]["BallMark"] | null;
       point?: components["schemas"]["LabelPointIO"] | null;
+      /**
+       * Proposal Model
+       * @description The ball model ID whose proposals the operator saw. When set on a consulted or bulk-accepted label, the server checks suspects and records proposals against that model's cache rather than whichever model is active when the request arrives.
+       */
+      proposal_model?: string | null;
       state: components["schemas"]["LabelState"];
     };
     /** BallLabelOut */

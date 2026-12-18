@@ -749,7 +749,7 @@ def test_ball_events_cache_invalidation_isolates_player_and_calibration_edits(
     assert l1_path.read_bytes() == l1_bytes_before
     assert l1_path.stat().st_mtime_ns == l1_mtime_before
 
-    service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=4)
+    service = BallTrackingService(lambda: ball_cache, motion_cache, max_cached_segments=4)
     events_before = set(ball_cache.cache_dir.glob("ball_events_*.json"))
     out_solving = service.events(
         None,
@@ -1221,7 +1221,7 @@ def test_ball_tracking_service_events_lru_caches_when_idle_and_skips_when_error(
         raw = SegmentBall(seg.start_frame, seg.end_frame, "fake-ball", pts, DeviceKind.CPU)
         ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw))
 
-    service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=2)
+    service = BallTrackingService(lambda: ball_cache, motion_cache, max_cached_segments=2)
     loads: list[PlaySegment] = []
     real_load = ball_cache.load_or_detect_events
 
@@ -1273,7 +1273,7 @@ def test_ball_tracking_service_events_lru_caches_when_idle_and_skips_when_error(
     assert out_err.player_solve is Layer2SolveState.ERROR
     assert len(loads) == loads_before
 
-    uncached_service = BallTrackingService(ball_cache, motion_cache, max_cached_segments=0)
+    uncached_service = BallTrackingService(lambda: ball_cache, motion_cache, max_cached_segments=0)
     loads_uncached_before = len(loads)
     uncached_service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
     uncached_service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)

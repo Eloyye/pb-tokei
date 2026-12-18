@@ -1656,3 +1656,118 @@ def test_cloud_ball_job_keeps_its_started_model_across_live_switch_and_restart(
         assert after_a.ball_spans[0].status == "done"
     finally:
         h.service.close()
+
+
+def test_resume_saved_ball_jobs_fallback_handles_legacy_unregistered_and_resolves_once(
+    tmp_path: Path,
+    isolate_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    active = ball.DEFAULT_BALL_MODEL_ID
+    h = Harness(tmp_path, deployed=CURRENT)
+    seg_no_models, seg_bad_models, seg_unregistered = h.segments[:3]
+    active_cache = h.service.ball_cache_for(active)
+    try:
+        req0 = active_cache.request(h.sha, seg_no_models)
+        req1 = active_cache.request(h.sha, seg_bad_models)
+        req2_old = replace(
+            active_cache.request(h.sha, seg_unregistered),
+            models={ball.BALL: "wasb-sbdt/retired-v0"},
+        )
+        for seg in (seg_no_models, seg_bad_models):
+            h.store.put(clip_key(h.sha, seg.start_frame, seg.end_frame), h.video.read_bytes())
+        job0_id = h.platform.submit(
+            req0, clip_key(h.sha, seg_no_models.start_frame, seg_no_models.end_frame)
+        )
+        job1_id = h.platform.submit(
+            req1, clip_key(h.sha, seg_bad_models.start_frame, seg_bad_models.end_frame)
+        )
+
+        job_log = CloudJobLog(h.cache_dir)
+        job_log.add(
+            SavedCloudJob(
+                job_id=job0_id,
+                result_key=result_key(req0),
+                match_id=h.match,
+                video_path=h.video,
+                video_sha256=h.sha,
+                start_frame=seg_no_models.start_frame,
+                end_frame=seg_no_models.end_frame,
+                camera_view=seg_no_models.camera_view,
+                request={k: v for k, v in req0.to_json().items() if k != "models"},
+                task_kind=BALL,
+            )
+        )
+        job_log.add(
+            SavedCloudJob(
+                job_id=job1_id,
+                result_key=result_key(req1),
+                match_id=h.match,
+                video_path=h.video,
+                video_sha256=h.sha,
+                start_frame=seg_bad_models.start_frame,
+                end_frame=seg_bad_models.end_frame,
+                camera_view=seg_bad_models.camera_view,
+                request={**req1.to_json(), "models": ["not-a-dict"]},
+                task_kind=BALL,
+            )
+        )
+        job_log.add(
+            SavedCloudJob(
+                job_id="unregistered-job",
+                result_key=result_key(req2_old),
+                match_id=h.match,
+                video_path=h.video,
+                video_sha256=h.sha,
+                start_frame=seg_unregistered.start_frame,
+                end_frame=seg_unregistered.end_frame,
+                camera_view=seg_unregistered.camera_view,
+                request=req2_old.to_json(),
+                task_kind=BALL,
+            )
+        )
+
+        isolate_state_dir.mkdir(parents=True, exist_ok=True)
+        (isolate_state_dir / ball.BALL_MODEL_FILE).write_text('{"model": "wasb-sbdt/gone"}\n')
+        h.service.close()
+
+        real_resolve = ball.resolve_ball_model
+        resolve_calls = 0
+
+        def spy_resolve() -> ball.ResolvedBallModel:
+            nonlocal resolve_calls
+            resolve_calls += 1
+            return real_resolve()
+
+        monkeypatch.setattr(ball, "resolve_ball_model", spy_resolve)
+        capsys.readouterr()
+
+        h.service = h.new_service()
+        # One call from __init__ startup resolution and one shared fallback call in
+        # _resume_saved_jobs across all three fallback BALL jobs.
+        assert resolve_calls == 2
+        assert capsys.readouterr().err.count(f"Using {active}.") == 1
+
+        deadline = time.monotonic() + 15
+        while h.saved_jobs():
+            assert time.monotonic() < deadline
+            h.platform.advance()
+            time.sleep(0.01)
+
+        assert resolve_calls == 2
+        assert h.service.ball_cache_for(active).has(h.sha, seg_no_models)
+        assert h.service.ball_cache_for(active).has(h.sha, seg_bad_models)
+        assert not h.service.ball_cache_for(active).has(h.sha, seg_unregistered)
+        assert h.platform.submitted == 2
+
+        status = h.status()
+        assert status.ball_spans[0].status == "done"
+        assert status.ball_spans[0].tracked is True
+        assert status.ball_spans[1].status == "done"
+        assert status.ball_spans[1].tracked is True
+        assert status.ball_spans[2].status == "error"
+        assert "older version of pb-tokei" in (status.ball_spans[2].error or "")
+        assert h.saved_jobs() == []
+    finally:
+        h.service.close()

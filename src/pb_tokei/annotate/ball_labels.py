@@ -42,7 +42,7 @@ from pb_tokei.ball_labels import (
 from pb_tokei.ball_suspects import FrameSuspects, SuspectReason, tracker_suspects
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
-from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall
+from pb_tokei.vision_tasks.ball import BALL_WEIGHTS, BallPoint, SegmentBall
 
 MAX_LABEL_CLIP_FRAMES = 3_600
 """The longest Label Clip, and the most proposals one request returns: a minute of video."""
@@ -100,6 +100,13 @@ class BallLabelIn(BaseModel):
         description="Whether the operator labelled against the ball model's proposals. False "
         "records no proposal or model even where the ball is tracked, so a label made blind never "
         "counts as `confirmed`. Ignored on the test video.",
+    )
+    proposal_model: str | None = Field(
+        default=None,
+        description="The ball model ID whose proposals the operator saw. When set on a "
+        "consulted or bulk-accepted label, the server checks suspects and records proposals "
+        "against that model's cache rather than whichever model is active when the request "
+        "arrives.",
     )
 
 
@@ -269,18 +276,16 @@ class BallLabelService:
     def __init__(
         self,
         labels_path: Path,
-        cache: BallTrackingCache | Callable[[], BallTrackingCache],
+        ball_cache: Callable[[str | None], BallTrackingCache],
         match_name_of: Callable[[str], str | None] = lambda _video_sha256: None,
     ) -> None:
         """`match_name_of` names a Match using a video, to say which Match the test video is."""
         self._path = labels_path
-        self._current_cache: Callable[[], BallTrackingCache] = (
-            (lambda: cache) if isinstance(cache, BallTrackingCache) else cache
-        )
+        self._ball_cache = ball_cache
         self._match_name_of = match_name_of
 
     def overview(self, target: BallLabelTarget) -> BallLabelsOut:
-        cache = self._current_cache()
+        cache = self._ball_cache(None)
         with BallLabelStore.open(self._path) as store:
             clips = store.clips(target.video_sha256)
             test_video = store.test_video()
@@ -353,7 +358,7 @@ class BallLabelService:
                 detail=f"Ask for at most {MAX_LABEL_CLIP_FRAMES} frames of proposals at once",
             )
         segment = self._segment(target, start_frame, end_frame)
-        cache = self._current_cache()
+        cache = self._ball_cache(None)
         with BallLabelStore.open(self._path) as store:
             hidden = store.is_test_video(target.video_sha256)
         count = end_frame - start_frame + 1
@@ -439,11 +444,10 @@ class BallLabelService:
             raise HTTPException(
                 status_code=422, detail=f"Send at most {MAX_LABEL_CLIP_FRAMES} frames at once"
             )
-        cache = self._current_cache()
-        cached: dict[PlaySegment, _Tracked | None] = {}
+        active_cache = self._ball_cache(None)
+        cached: dict[tuple[PlaySegment, str], _Tracked | None] = {}
 
-        def tracked_at(frame: int) -> tuple[PlaySegment, _Tracked | None]:
-            """The frame's Play Segment and its proposals, None where the ball isn't tracked."""
+        def segment_at(frame: int) -> PlaySegment:
             segment = target.segment_of(frame, frame)
             if segment is None:
                 raise HTTPException(
@@ -451,34 +455,57 @@ class BallLabelService:
                     detail=f"Frame {frame} is no longer in a Main View or Sideline View Play "
                     "Segment, so it can't be labelled",
                 )
-            if segment not in cached:
-                cached[segment] = self._proposals(cache, target.video_sha256, segment)
-            return segment, cached[segment]
+            return segment
+
+        def tracked_for(segment: PlaySegment, model_id: str | None) -> _Tracked | None:
+            if model_id is not None:
+                if model_id not in BALL_WEIGHTS:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Ball model {model_id!r} is not known to this version of pb-tokei",
+                    )
+                cache = self._ball_cache(model_id)
+            else:
+                cache = active_cache
+            key = (segment, cache.model)
+            if key not in cached:
+                cached[key] = self._proposals(cache, target.video_sha256, segment)
+            return cached[key]
 
         with BallLabelStore.open(self._path) as store:
             hidden = store.is_test_video(target.video_sha256)
 
             def label_of(frame: int, body: BallLabelIn) -> BallLabel:
                 point = None if body.point is None else body.point.to_domain()
-                segment, tracked = (None, None) if hidden else tracked_at(frame)
                 bulk = body.kind is LabelKind.BULK_ACCEPTED
-                if segment is not None and (body.consulted or bulk) and tracked is None:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Track the ball on Play Segment {segment.start_frame}-"
-                        f"{segment.end_frame} first: frame {frame} was labelled against its "
-                        "proposals",
-                    )
-                if not body.consulted and not bulk:
-                    tracked = None
-                index = 0 if segment is None else frame - segment.start_frame
-                proposal = None if tracked is None else tracked.proposals[index]
-                model = None if tracked is None else tracked.ball.model
-                if bulk:
-                    if hidden:
+                if hidden:
+                    if bulk:
                         raise HTTPException(
                             status_code=409, detail="Bulk accept is unavailable on the test video"
                         )
+                    tracked = None
+                    proposal = None
+                    model = None
+                    index = 0
+                else:
+                    segment = segment_at(frame)
+                    index = frame - segment.start_frame
+                    if body.consulted or bulk:
+                        tracked = tracked_for(segment, body.proposal_model)
+                        if tracked is None:
+                            raise HTTPException(
+                                status_code=409,
+                                detail=f"Track the ball on Play Segment {segment.start_frame}-"
+                                f"{segment.end_frame} first: frame {frame} was labelled against "
+                                "its proposals",
+                            )
+                        proposal = tracked.proposals[index]
+                        model = tracked.ball.model
+                    else:
+                        tracked = None
+                        proposal = None
+                        model = None
+                if bulk:
                     assert tracked is not None  # A bulk label without cached points is refused.
                     if suspects := tracked.suspects[index]:
                         raise HTTPException(

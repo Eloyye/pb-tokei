@@ -66,6 +66,7 @@ import {
   placePoint,
   type ProposalReview,
   resizeClip,
+  sameClip,
   syncPlan,
   toggleMark,
   toggleTag,
@@ -331,21 +332,29 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
 
 /**
  * Saves each Labelling by sending the server what changed since the last one it took, with
- * `consultedAt` as it stood at the edit: whether each frame was labelled against proposals. The
- * baseline moves on with each request that lands, so a save cut short resumes where it stopped.
- * Frames go in requests of at most `MAX_CLIP_FRAMES`. Each clip the server returns updates
- * `setClipMeta`.
+ * `consultedAt` and `proposalModelAt` as they stood at the edit: whether each frame was labelled
+ * against proposals and which model produced them. The baseline moves on with each request that
+ * lands, so a save cut short resumes where it stopped. Frames go in requests of at most
+ * `MAX_CLIP_FRAMES`. Each clip the server returns updates `setClipMeta`.
  */
 interface PendingSave {
   labelling: Labelling;
   consultedAt: (frame: number) => boolean;
+  proposalModelAt: (frame: number) => string | null;
 }
 
 function useLabelSync(
   matchId: string,
   initial: Labelling,
   setClipMeta: (update: (current: ClipMetaMap) => ClipMetaMap) => void,
-): [SaveStatus, (next: Labelling, consultedAt: (frame: number) => boolean) => void] {
+): [
+  SaveStatus,
+  (
+    next: Labelling,
+    consultedAt: (frame: number) => boolean,
+    proposalModelAt: (frame: number) => string | null,
+  ) => void,
+] {
   const [status, setStatus] = useState<SaveStatus>({ state: "saved" });
   const initialRef = useRef(initial);
   const queueRef = useRef<SaveQueue<PendingSave> | null>(null);
@@ -358,8 +367,8 @@ function useLabelSync(
         new Map(current).set(clipKey(out), { split: out.split, camera_view: out.camera_view }),
       );
     const queue = createSaveQueue<PendingSave>(
-      async ({ labelling: next, consultedAt }) => {
-        const plan = syncPlan(saved, next, consultedAt);
+      async ({ labelling: next, consultedAt, proposalModelAt }) => {
+        const plan = syncPlan(saved, next, consultedAt, proposalModelAt);
         for (const start of plan.deleteClips) {
           await deleteLabelClip(matchId, start);
           saved = deleteClip(saved, start);
@@ -410,7 +419,11 @@ function useLabelSync(
       void queue.settled().then(() => reportSaveStatus(owner, null));
     };
   }, [matchId, setClipMeta]);
-  return [status, (labelling, consultedAt) => queueRef.current?.push({ labelling, consultedAt })];
+  return [
+    status,
+    (labelling, consultedAt, proposalModelAt) =>
+      queueRef.current?.push({ labelling, consultedAt, proposalModelAt }),
+  ];
 }
 
 function BallLabeller({
@@ -590,7 +603,24 @@ function BallLabeller({
   };
   const record = (next: History<Labelling>) => {
     setHistory(next);
-    save(next.present, consultedAt);
+    const clipModels = new Map<string, string | null>();
+    if (!isTest) {
+      for (const targetClip of next.present.clips) {
+        const model =
+          clip && sameClip(targetClip, clip)
+            ? proposalModel
+            : (queryClient.getQueryData<BallProposals>(
+                proposalsKey(match.id, targetClip, true, ballTracking.model),
+              )?.model ?? null);
+        clipModels.set(clipKey(targetClip), model);
+      }
+    }
+    const proposalModelAt = (f: number): string | null => {
+      if (isTest) return null;
+      const targetClip = clipAt(next.present, f);
+      return targetClip ? (clipModels.get(clipKey(targetClip)) ?? null) : null;
+    };
+    save(next.present, consultedAt, proposalModelAt);
   };
   const edit = (change: (current: Labelling) => Labelling): Labelling => {
     const next = change(labelling);
@@ -606,7 +636,7 @@ function BallLabeller({
     if (isTest) return setMessage("Bulk accept is unavailable on the test video");
     if (testBusy) return setMessage("Wait for the test video setting to save");
     if (!clip) return setMessage(START_HINT);
-    if (!review) return setMessage(awaitingReview);
+    if (!review || !proposalModel) return setMessage(awaitingReview);
     if (!watchComplete) return setMessage(WATCH_HINT);
     const next = edit((current) => bulkAccept(current, clip, review));
     const added = next.labels.size - labelling.labels.size;
@@ -1092,7 +1122,7 @@ function BallLabeller({
                 <button
                   type="button"
                   className="button"
-                  disabled={!review || !watchComplete || testBusy}
+                  disabled={!review || !proposalModel || !watchComplete || testBusy}
                   onClick={acceptReviewed}
                 >
                   Accept reviewed frames (⇧A)
