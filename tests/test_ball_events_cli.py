@@ -265,6 +265,61 @@ def test_ball_events_eval_uses_only_selected_models_tracks(
         assert "95%" in loose
 
 
+def test_ball_events_eval_requires_full_tracking_only_for_annotated_main_view(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    match_id, *_ = _add_eval_match(db, "partial")
+    args = ["ball-events", "eval", "--db", str(db)]
+    with RallyLog.open(db) as log:
+        (first,) = log.get_play_segments(match_id)
+        (game,) = log.get_games(match_id)
+        second = Rally(
+            number=2, start_frame=100, end_frame=150, entries=(Shot(contact_frame=observed(110)),)
+        )
+        log.replace_games(match_id, (Game(1, (*game.rallies, second)),))
+        log.replace_play_segments(match_id, (first, PlaySegment(100, 150, CameraView.MAIN)))
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert "Missing ball tracking" in captured.err
+    assert captured.out == ""
+
+    with RallyLog.open(db) as log:
+        log.replace_play_segments(
+            match_id,
+            (
+                first,
+                PlaySegment(100, 150, CameraView.SIDELINE),
+                PlaySegment(151, 200, CameraView.MAIN),
+            ),
+        )
+    assert main(args) == 0
+    assert "Matches evaluated: 1, Rallies: 1" in capsys.readouterr().out
+
+
+def test_ball_events_eval_refuses_unreadable_tracks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    match_id, _, sha, _ = _add_eval_match(db, "corrupt")
+    with RallyLog.open(db) as log:
+        (segment,) = log.get_play_segments(match_id)
+    cache = BallTrackingCache(default_ball_cache_dir(db), model=DEFAULT_BALL_MODEL_ID)
+    cache.put(sha, segment, b"invalid")
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    assert "Cannot read" in capsys.readouterr().err
+
+
+def test_ball_events_eval_refuses_missing_events_after_solving(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _add_eval_match(db, "missing-events")
+    monkeypatch.setattr(BallTrackingCache, "load_or_detect_events", lambda *a, **kw: None)
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    assert "Cannot load events" in capsys.readouterr().err
+
+
 def test_ball_events_eval_refuses_a_baseline_without_shots(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -299,8 +354,9 @@ def test_ball_events_eval_happy_path_scores_contacts_hitters_bounces_and_writes_
     assert "precision 100.0% (3/3)" in captured.out
     assert "mean error 0.00 frames" in captured.out
     assert "Hitter agreement: 100.0% (3/3)" in captured.out
-    assert "Bounce landing error: matched 1/1, mean 1.00 ft, median 1.00 ft, max 1.00 ft" in (
-        captured.out
+    assert (
+        "Bounce landing error: matched 1/1, mean 1.00 ft [95% CI 1.00 to 1.00], "
+        "median 1.00 ft, max 1.00 ft" in captured.out
     )
 
     cache_dir = default_ball_cache_dir(db)

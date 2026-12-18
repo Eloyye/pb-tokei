@@ -106,6 +106,15 @@ NET_CROSSING_MIN_SEPARATION_FRAMES = 6
 CONTACT_EVAL_TOLERANCE_FRAMES = 5
 """Default `±` frame tolerance for matching detected contacts and bounces."""
 
+MISS_TRACK_WINDOW_FRAMES = 2
+"""Diagnose misses at the target resolution even when scoring a wider tolerance."""
+
+BOOTSTRAP_SEED = 294
+BOOTSTRAP_RESAMPLES = 2_000
+"""Use the same resampling settings as the ball model rounds in cloud.ball_scores."""
+
+CONFIDENCE_LEVEL = 0.95
+
 _BOUNCE_Y_LOCAL_MAX_EPS = 1e-4
 _PEAK_TIE_EPS = 1e-12
 _INTERPOLATED_CONFIDENCE_DISCOUNT = 0.8
@@ -1093,7 +1102,8 @@ def _timing[E: ContactEvent | BounceEvent](
             matched[idx] = prediction
             errors.append((certainty, abs(frame - prediction.frame)))
         else:
-            tracked = any(f in tracked_frames for f in range(frame - 2, frame + 3))
+            window = range(frame - MISS_TRACK_WINDOW_FRAMES, frame + MISS_TRACK_WINDOW_FRAMES + 1)
+            tracked = not tracked_frames.isdisjoint(window)
             misses.append(_Miss(frame, certainty, "rule missed" if tracked else "untracked"))
     false_positives = len(predictions) - len(matched)
     return _Timing(tuple(errors), tuple(misses), false_positives), matched
@@ -1269,13 +1279,14 @@ def _interval(values: Sequence[tuple[float, int]], fmt: str) -> str:
     import numpy as np
 
     samples = (
-        np.random.default_rng(294)
-        .choice(np.asarray(values), size=(2000, len(values)), axis=0)
+        np.random.default_rng(BOOTSTRAP_SEED)
+        .choice(np.asarray(values), size=(BOOTSTRAP_RESAMPLES, len(values)), axis=0)
         .sum(axis=1)
     )
     totals, counts = samples[samples[:, 1] > 0].T
-    lo, hi = np.quantile(totals / counts, [0.025, 0.975])
-    return f" [95% CI {lo:{fmt}} to {hi:{fmt}}]"
+    tail = (1 - CONFIDENCE_LEVEL) / 2
+    lo, hi = np.quantile(totals / counts, [tail, 1 - tail])
+    return f" [{CONFIDENCE_LEVEL:.0%} CI {lo:{fmt}} to {hi:{fmt}}]"
 
 
 def _rate(hits: int, total: int) -> str:
@@ -1317,9 +1328,9 @@ def _landing_row(rallies: Sequence[_RallyScore], certainty: Certainty | None) ->
     if not errors:
         return f"matched 0/{eligible}, mean n/a, median n/a, max n/a"
     return (
-        f"matched {len(errors)}/{eligible}, mean {statistics.mean(errors):.2f} ft, "
-        f"median {statistics.median(errors):.2f} ft, max {max(errors):.2f} ft, "
-        f"mean{_interval(means, '.2f')} ft"
+        f"matched {len(errors)}/{eligible}, mean {statistics.mean(errors):.2f} ft"
+        f"{_interval(means, '.2f')}, median {statistics.median(errors):.2f} ft, "
+        f"max {max(errors):.2f} ft"
     )
 
 
@@ -1345,6 +1356,10 @@ def format_evaluation(
         lines.append(f"  Bounce landing error{suffix}: {_landing_row(rallies, certainty)}")
     hitters = [hit for r in rallies for hit in r.hitter_agreements]
     lines.append(f"  Hitter agreement: {_rate(sum(hitters), len(hitters))}")
+    lines.append(
+        "  Precision by Certainty counts all unmatched predictions of that kind "
+        "in Rallies with a timed label of that Certainty. The pooled row counts each once."
+    )
     for r in rallies:
         where = f"Game {r.game} Rally {r.rally}"
         if r.match_id is not None:

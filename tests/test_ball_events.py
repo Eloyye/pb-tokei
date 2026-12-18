@@ -837,8 +837,8 @@ def test_evaluate_match_ball_events_contacts_hitters_and_bounces() -> None:
     assert "Hitter agreement: 33.3% (1/3)" in report
     assert "Bounces: recall n/a (0/0), precision n/a (0/0)" in report
     assert (
-        "Bounce landing error Observed: matched 2/2, mean 1.50 ft, median 1.50 ft, max 2.00 ft"
-        in report
+        "Bounce landing error Observed: matched 2/2, mean 1.50 ft "
+        "[95% CI 1.50 to 1.50], median 1.50 ft, max 2.00 ft" in report
     )
     assert "Bounce landing error Inferred: matched 0/1" in report
 
@@ -1052,6 +1052,7 @@ def test_event_timing_matches_once_across_certainties_and_labels_each_miss() -> 
     assert "Bounces Observed: recall 50.0% (1/2)" in tight
     assert "Bounce landing error Observed: matched 1/1, mean 3.00 ft" in tight
     assert "Bounce landing error Inferred: matched 1/2, mean 1.00 ft" in tight
+    assert "unmatched predictions" in tight
     assert tight.count("Missed") == 3
     assert (
         f"Match {match_id} Game 1 Rally 2: Missed contact (Observed) at frame 10: rule missed"
