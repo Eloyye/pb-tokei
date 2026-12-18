@@ -265,6 +265,7 @@ export function Timeline({
   onPreviewEdge,
   rallyLog,
   ballEvents,
+  ballEventsModel,
 }: {
   view: FrameRange;
   onViewChange: (view: FrameRange) => void;
@@ -291,6 +292,7 @@ export function Timeline({
   rallyLog?: TimelineRallies;
   /** Detected ball contacts, bounces, and net crossings across tracked Main View segments. */
   ballEvents?: readonly BallEventOut[];
+  ballEventsModel?: string | null;
 }) {
   const whole = fullView(totalFrames);
   const ticks = rulerTicks(view);
@@ -1007,9 +1009,18 @@ export function Timeline({
                     {...selectOnly(() => onSeek(range.start_frame))}
                   />
                 ))}
+              {track.id === "ball" && ballEventsModel && (
+                <span
+                  className="ball-events-model mono"
+                  title={`Ball events from ${ballEventsModel}`}
+                >
+                  {ballEventsModel}
+                </span>
+              )}
               {track.id === "ball" && ballEvents && ballEvents.length > 0 && (
                 <BallEventMarks
                   events={ballEvents}
+                  model={ballEventsModel}
                   view={view}
                   roster={rallyLog?.roster}
                   onSeek={onSeek}
@@ -1463,32 +1474,41 @@ export function useWidthRem(element: HTMLElement | null): number {
   return rem;
 }
 
-function ballEventLabel(event: BallEventOut, roster: Roster | undefined): string {
+function ballEventLabel(
+  event: BallEventOut,
+  roster: Roster | undefined,
+  model?: string | null,
+): string {
   const pct = Math.round(event.confidence * 100);
+  const suffix = model ? ` · ${model}` : "";
   if (event.kind === "contact") {
     const hitterName =
       event.hitter_id !== null
         ? (roster?.players.find((player) => player.id === event.hitter_id)?.name ?? null)
         : null;
-    return hitterName !== null
-      ? `Contact at frame ${event.frame}, ${hitterName} (${pct}%)`
-      : `Contact at frame ${event.frame} (${pct}%)`;
+    const base =
+      hitterName !== null
+        ? `Contact at frame ${event.frame}, ${hitterName} (${pct}%)`
+        : `Contact at frame ${event.frame} (${pct}%)`;
+    return `${base}${suffix}`;
   }
   if (event.kind === "bounce") {
-    return `Bounce at frame ${event.frame} (${event.court_x.toFixed(1)}, ${event.court_y.toFixed(1)} ft, ${pct}%)`;
+    return `Bounce at frame ${event.frame} (${event.court_x.toFixed(1)}, ${event.court_y.toFixed(1)} ft, ${pct}%)${suffix}`;
   }
   const direction = event.direction === "near_to_far" ? "near to far" : "far to near";
-  return `Net crossing (${direction}) at frame ${event.frame} (${pct}%)`;
+  return `Net crossing (${direction}) at frame ${event.frame} (${pct}%)${suffix}`;
 }
 
 function BallEventMarks({
   events,
+  model,
   view,
   roster,
   onSeek,
   selectOnly,
 }: {
   events: readonly BallEventOut[];
+  model?: string | null;
   view: FrameRange;
   roster: Roster | undefined;
   onSeek: (frame: number) => void;
@@ -1499,7 +1519,7 @@ function BallEventMarks({
       {events.map((event, index) => {
         if (event.frame < view.start || event.frame > view.end) return null;
         const kindClass = event.kind === "net_crossing" ? "net-crossing" : event.kind;
-        const label = ballEventLabel(event, roster);
+        const label = ballEventLabel(event, roster, model);
         return (
           <button
             key={`ball-${event.kind}-${event.frame}-${index}`}

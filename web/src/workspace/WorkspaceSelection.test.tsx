@@ -2,27 +2,28 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  BallTrackingEventsOut,
-  BallTrackingFramesOut,
-  CalibrationOut,
-  CameraMotionFramesOut,
-  CameraMotionOut,
-  CloudBatchEstimate,
-  CloudTrackEstimateIn,
-  Game,
-  MatchDetail,
-  OperatorTime,
-  PlayerAnchor,
-  PlayerTrackingFramesOut,
-  PlayerTrackingOut,
-  PlaySegment,
-  ReorderTrackingIn,
-  Shot,
-  ShotPosition,
-  TeamEnd,
-  TrackCameraMotionIn,
-  TrackPlayersIn,
+import {
+  type BallTrackingEventsOut,
+  type BallTrackingFramesOut,
+  type CalibrationOut,
+  type CameraMotionFramesOut,
+  type CameraMotionOut,
+  type CloudBatchEstimate,
+  type CloudTrackEstimateIn,
+  type Game,
+  type MatchDetail,
+  notifyBallModelChanged,
+  type OperatorTime,
+  type PlayerAnchor,
+  type PlayerTrackingFramesOut,
+  type PlayerTrackingOut,
+  type PlaySegment,
+  type ReorderTrackingIn,
+  type Shot,
+  type ShotPosition,
+  type TeamEnd,
+  type TrackCameraMotionIn,
+  type TrackPlayersIn,
 } from "../api/client";
 import { unproject } from "../lib/calibrations";
 import { timeToFrame } from "../lib/frames";
@@ -362,16 +363,20 @@ beforeEach(() => {
     error: null,
     opposite_end_flip_y_ft: 2.0,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
     ball_spans: [],
   });
   apiMocks.getPlayerTrackingFrames.mockResolvedValue(liveTrackingFrames());
   apiMocks.getBallTrackingFrames.mockResolvedValue({
     start_frame: 0,
     end_frame: 0,
+    model: null,
     frames: [],
   });
   apiMocks.getBallTrackingEvents.mockResolvedValue({
     events: [],
+    model: null,
     player_solve: "idle",
   });
 });
@@ -579,6 +584,8 @@ describe("Court Player Tracking banner", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
     ball_spans: [],
   };
   const span = pending.spans[0]!;
@@ -3244,6 +3251,8 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
     ball_spans: [],
   };
   const queuedCloud: PlayerTrackingOut = {
@@ -3406,6 +3415,8 @@ describe("Monitor Ball overlay", () => {
       error: null,
       opposite_end_flip_y_ft: 2,
       solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+      ball_model: "wasb-sbdt/pickleball-v1",
+      ball_model_warning: null,
       ball_spans: [
         {
           ...mainSegment,
@@ -3434,6 +3445,7 @@ describe("Monitor Ball overlay", () => {
         ? {
             start_frame: start,
             end_frame: end,
+            model: "wasb-sbdt/pickleball-v1",
             frames: [
               {
                 frame: 0,
@@ -3470,6 +3482,7 @@ describe("Monitor Ball overlay", () => {
         : {
             start_frame: start,
             end_frame: end,
+            model: "wasb-sbdt/pickleball-v1",
             frames: [
               {
                 frame: 249,
@@ -3597,6 +3610,7 @@ describe("Monitor Ball overlay", () => {
           direction: "near_to_far",
         },
       ],
+      model: "wasb-sbdt/pickleball-v1",
       player_solve: "idle",
     });
 
@@ -3611,14 +3625,17 @@ describe("Monitor Ball overlay", () => {
     expect(apiMocks.getBallTrackingEvents).toHaveBeenCalledExactlyOnceWith(MATCH.id);
 
     const contactTick = within(timeline).getByRole("button", {
-      name: "Contact at frame 0, Anna Bright (92%)",
+      name: "Contact at frame 0, Anna Bright (92%) · wasb-sbdt/pickleball-v1",
     });
     const bounceTick = within(timeline).getByRole("button", {
-      name: "Bounce at frame 2 (-2.4, 8.5 ft, 85%)",
+      name: "Bounce at frame 2 (-2.4, 8.5 ft, 85%) · wasb-sbdt/pickleball-v1",
     });
     const netTick = within(timeline).getByRole("button", {
-      name: "Net crossing (near to far) at frame 10 (78%)",
+      name: "Net crossing (near to far) at frame 10 (78%) · wasb-sbdt/pickleball-v1",
     });
+    expect(timeline.querySelector(".ball-events-model")?.textContent).toBe(
+      "wasb-sbdt/pickleball-v1",
+    );
     expect(contactTick.dataset.kind).toBe("contact");
     expect(bounceTick.dataset.kind).toBe("bounce");
     expect(netTick.dataset.kind).toBe("net_crossing");
@@ -3640,6 +3657,210 @@ describe("Monitor Ball overlay", () => {
 
     fireEvent.click(toggle);
     await waitFor(() => expect(monitor.querySelector(".ball-bounce-marker")).not.toBeNull());
+  });
+
+  const trackedStatus = (
+    ballModel: string,
+    tracked: boolean,
+    extraSpan: Partial<PlayerTrackingOut["ball_spans"][number]> = {},
+    warning: string | null = null,
+  ): PlayerTrackingOut => ({
+    status: extraSpan.status === "running" || extraSpan.status === "queued" ? "tracking" : "ready",
+    device: "cpu",
+    total_segments: 2,
+    tracked_segments: 2,
+    progress: 100,
+    spans: [],
+    queue: [],
+    error: null,
+    opposite_end_flip_y_ft: 2,
+    solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: ballModel,
+    ball_model_warning: warning,
+    ball_spans: [
+      {
+        ...mainSegment,
+        tracked,
+        status: tracked ? "done" : "pending",
+        item_id: null,
+        backend: null,
+        phase: null,
+        cancelling: false,
+        error: null,
+        ...extraSpan,
+      },
+      {
+        ...sidelineSegment,
+        tracked,
+        status: tracked ? "done" : "pending",
+        item_id: null,
+        backend: null,
+        phase: null,
+        cancelling: false,
+        error: null,
+      },
+    ],
+  });
+
+  it("switches live between tracked models and shows Track ball with zero stale points when switching to an untracked model", async () => {
+    apiMocks.getBallTrackingEvents.mockResolvedValue({
+      events: [
+        {
+          kind: "contact",
+          frame: 0,
+          x: 0.25,
+          y: 0.5,
+          confidence: 0.9,
+          hitter_id: "a1",
+          hitter_confidence: 0.88,
+        },
+      ],
+      model: "wasb-sbdt/pickleball-v1",
+      player_solve: "idle",
+    });
+
+    const { container, video } = renderWorkspace("annotate", []);
+    const monitor = container.querySelector<HTMLElement>('[data-panel="monitor"]')!;
+    const timeline = container.querySelector<HTMLElement>('[data-panel="timeline"]')!;
+    const playSpy = vi.spyOn(video, "play").mockResolvedValue();
+
+    await waitFor(() =>
+      expect(monitor.querySelector(".ball-model-id")?.textContent).toBe("wasb-sbdt/pickleball-v1"),
+    );
+    expect(monitor.querySelector(".ball-track-dot")?.getAttribute("cx")).toBe("250");
+    expect(timeline.querySelector(".ball-events-model")?.textContent).toBe(
+      "wasb-sbdt/pickleball-v1",
+    );
+
+    apiMocks.getPlayerTracking.mockResolvedValue(trackedStatus("tracknetv3/pickleball-v1", true));
+    apiMocks.getBallTrackingFrames.mockResolvedValue({
+      start_frame: 0,
+      end_frame: 200,
+      model: "tracknetv3/pickleball-v1",
+      frames: [
+        {
+          frame: 0,
+          x: 0.7,
+          y: 0.4,
+          confidence: 0.95,
+          interpolated: false,
+          court_x: null,
+          court_y: null,
+          track_id: 9,
+        },
+      ],
+    });
+    apiMocks.getBallTrackingEvents.mockResolvedValue({
+      events: [
+        {
+          kind: "bounce",
+          frame: 5,
+          x: 0.7,
+          y: 0.4,
+          confidence: 0.8,
+          court_x: 1.0,
+          court_y: 4.0,
+        },
+      ],
+      model: "tracknetv3/pickleball-v1",
+      player_solve: "idle",
+    });
+    act(() => notifyBallModelChanged());
+
+    await waitFor(() =>
+      expect(monitor.querySelector(".ball-model-id")?.textContent).toBe("tracknetv3/pickleball-v1"),
+    );
+    expect(monitor.querySelector(".ball-track-dot")?.getAttribute("cx")).toBe("700");
+    expect(timeline.querySelector(".ball-events-model")?.textContent).toBe(
+      "tracknetv3/pickleball-v1",
+    );
+    expect(
+      within(timeline).getByRole("button", {
+        name: "Bounce at frame 5 (1.0, 4.0 ft, 80%) · tracknetv3/pickleball-v1",
+      }),
+    ).toBeTruthy();
+
+    apiMocks.getPlayerTracking.mockResolvedValue(trackedStatus("wasb-sbdt/tennis", false));
+    apiMocks.trackPlayers.mockResolvedValue(
+      trackedStatus("wasb-sbdt/tennis", false, {
+        status: "queued",
+        item_id: "ball-item-1",
+        backend: "local",
+      }),
+    );
+    apiMocks.cancelPlayerTracking.mockResolvedValue(
+      trackedStatus("wasb-sbdt/tennis", false, {
+        status: "running",
+        item_id: "ball-item-1",
+        backend: "local",
+        cancelling: true,
+      }),
+    );
+    act(() => notifyBallModelChanged());
+
+    const trackButton = await within(monitor).findByRole("button", { name: "Track ball" });
+    expect(monitor.querySelector(".ball-track-layer")).toBeNull();
+    expect(monitor.querySelector(".ball-track-dot")).toBeNull();
+    expect(monitor.querySelector(".ball-untracked-overlay .ball-model-id")?.textContent).toBe(
+      "wasb-sbdt/tennis",
+    );
+    expect(timeline.querySelector(".lane.ball")).toBeNull();
+
+    fireEvent.click(trackButton);
+    expect(playSpy).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
+        task_kind: "ball",
+        segments: [mainSegment],
+        priority_frame: 0,
+        backend: "local",
+      }),
+    );
+
+    const cancelButton = await within(monitor).findByRole("button", { name: /Cancel/ });
+    expect(within(monitor).getByText("Queued")).toBeTruthy();
+    fireEvent.click(cancelButton);
+    await waitFor(() =>
+      expect(apiMocks.cancelPlayerTracking).toHaveBeenCalledWith(MATCH.id, "ball-item-1"),
+    );
+    expect(await within(monitor).findByText("Cancelling…")).toBeTruthy();
+  });
+
+  it("shows an unknown saved ball model warning on the Monitor ball overlay", async () => {
+    const warning =
+      "The saved ball model 'retired-v0' is not known. Using wasb-sbdt/pickleball-v1.";
+    apiMocks.getPlayerTracking.mockResolvedValue({
+      status: "ready",
+      device: "cpu",
+      total_segments: 2,
+      tracked_segments: 2,
+      progress: 100,
+      spans: [],
+      queue: [],
+      error: null,
+      opposite_end_flip_y_ft: 2,
+      solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+      ball_model: "wasb-sbdt/pickleball-v1",
+      ball_model_warning: warning,
+      ball_spans: [
+        {
+          ...mainSegment,
+          tracked: true,
+          status: "done",
+          item_id: null,
+          backend: null,
+          phase: null,
+          cancelling: false,
+          error: null,
+        },
+      ],
+    });
+
+    const { container } = renderWorkspace("annotate", []);
+    const monitor = container.querySelector<HTMLElement>('[data-panel="monitor"]')!;
+    const alert = await within(monitor).findByRole("alert");
+    expect(alert.textContent).toBe(warning);
+    expect(monitor.querySelector(".ball-track-layer")?.querySelectorAll("button")).toHaveLength(0);
   });
 });
 
@@ -3686,6 +3907,8 @@ describe("Calibrate Ball tab", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
   };
 
   const ballEstimate: CloudBatchEstimate = {
@@ -3905,6 +4128,8 @@ describe("Calibrate Players tab selection", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
   };
   const estimate: CloudBatchEstimate = {
     task_kind: "player_layer1",

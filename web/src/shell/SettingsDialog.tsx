@@ -10,6 +10,7 @@ import { resetLayout } from "../lib/settings";
 import { AccessibilitySettings } from "./AccessibilitySettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { useBackdropClick } from "./backdropClick";
+import { BallModelSettings } from "./BallModelSettings";
 import { CloudGpuSettings } from "./CloudGpuSettings";
 import { CloudStorageSettings } from "./CloudStorageSettings";
 import {
@@ -38,6 +39,7 @@ const SECTION_CONTENT: Record<SettingsSectionId, ComponentType> = {
   accessibility: AccessibilitySettings,
   "cloud-storage": CloudStorageSettings,
   "cloud-gpu": CloudGpuSettings,
+  "ball-model": BallModelSettings,
   data: DataSettings,
 };
 

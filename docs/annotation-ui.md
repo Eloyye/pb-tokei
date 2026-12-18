@@ -32,6 +32,16 @@ In **Settings → Accessibility → UI scale**, choose 90%, 100%, 110%, 125%, or
 
 The setting updates the root font size live and applies on load before the app mounts. Resizable panel sizes and their minimum and maximum limits scale with the UI, and resetting the layout keeps the chosen scale.
 
+## Ball model
+
+In **Settings → Ball model**, choose any registered ball model. The menu lists each model ID, its detection threshold, and which model is the default. The app reads and writes `ball_model.json`, so it stays in sync with `pb-tokei ball-model use`.
+
+Changes apply live, so you do not need to restart `pb-tokei annotate`. When the active model has cached points for the playhead's Play Segment, the Monitor shows those points and the Timeline updates its ball event ticks. When the active model has no cached points for that Play Segment, the Monitor hides points from other models and shows **Track ball**.
+
+The app labels the producing model ID on the Monitor ball overlay, Timeline event ticks, **Calibrate → Ball**, and **Label ball** proposals. When you change the model in **Label ball**, proposals reload for the new model and any watch pass from the previous model resets.
+
+If `ball_model.json` names an unknown model, the app falls back to the default model. A warning appears in **Settings → Ball model**, on the Monitor ball overlay, in **Calibrate → Ball**, and in **Label ball**. Select **Use default** in **Settings → Ball model** to save the default model and clear the warning.
+
 ## Frame
 
 ```
@@ -49,7 +59,7 @@ The setting updates the root font size live and applies on load before the app m
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Top bar.** Holds the brand, a breadcrumb (`Home › Tournament › Teams`), the workspace tabs in the center, and on the right the open Rally Log's filename (full path on hover; click it to switch Rally Log, see below) and the **Settings** gear next to the `?` button. Settings opens a dialog over the current page and applies changes live. A menu on its left picks one section at a time: Appearance, Accessibility, Cloud storage, Cloud GPU, or Data. Press `Esc`, click **Close**, or click outside the dialog to close it. A click outside leaves the dialog open while a form holds unsaved values, and instead shows that form. Sections with unsaved values carry a dot in the menu. There is no menu bar. The active workspace uses the accent color and an underline.
+- **Top bar.** Holds the brand, a breadcrumb (`Home › Tournament › Teams`), the workspace tabs in the center, and on the right the open Rally Log's filename (full path on hover; click it to switch Rally Log, see below) and the **Settings** gear next to the `?` button. Settings opens a dialog over the current page and applies changes live. A menu on its left picks one section at a time: Appearance, Accessibility, Cloud storage, Cloud GPU, Ball model, or Data. Press `Esc`, click **Close**, or click outside the dialog to close it. A click outside leaves the dialog open while a form holds unsaved values, and instead shows that form. Sections with unsaved values carry a dot in the menu. There is no menu bar. The active workspace uses the accent color and an underline.
 - **Panels** have a 28 px header with tab labels, and are separated by 4 px gutters. The panel last clicked gets a 1 px accent outline (Premiere's focused panel).
 - **Resizing.** Three splitters set the right column width, bottom row height, and Rallies panel width. Sizes are stored per browser in Settings.
 - **Panel swap.** In Annotate and Review, click **⇄** in either the Court or Monitor header or press backtick (`` ` ``) to put the Court in the wide left slot and the Monitor above the Inspector. Settings stores the swap per browser. Calibrate always shows the Monitor in the wide slot.

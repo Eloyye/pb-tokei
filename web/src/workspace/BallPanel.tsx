@@ -7,6 +7,7 @@ import type {
   TrackingSpanOut,
 } from "../api/client";
 import { useSettings } from "../lib/settings";
+import { useOpenSettings } from "../shell/settings";
 import {
   ON_BACKEND,
   RunOnSelect,
@@ -41,6 +42,7 @@ export function BallPanel({
   onSeek: (frame: number) => void;
 }) {
   const { computeBackend } = useSettings();
+  const openSettings = useOpenSettings();
   const spans = tracking?.ball_spans ?? [];
   const videoReady = tracking !== null && tracking.status !== "no_video";
   const selectable = (span: TrackingSpanOut) => videoReady && untracked(span);
@@ -61,6 +63,21 @@ export function BallPanel({
       }
       className="players-status"
     >
+      {tracking && (
+        <div className="ball-panel-model">
+          <span>
+            Model <span className="mono">{tracking.ball_model}</span>
+          </span>
+          <button type="button" className="button" onClick={() => openSettings("ball-model")}>
+            Change model
+          </button>
+        </div>
+      )}
+      {tracking?.ball_model_warning && (
+        <p className="fit-summary flagged" role="alert">
+          {tracking.ball_model_warning}
+        </p>
+      )}
       {runningHere && tracking && (
         <progress
           aria-label="Running Play Segment progress"

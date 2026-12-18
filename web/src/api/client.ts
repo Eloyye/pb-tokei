@@ -36,6 +36,19 @@ function setTabRallyLog(path: string | null) {
   for (const listener of tabRallyLogListeners) listener();
 }
 
+const ballModelListeners = new Set<() => void>();
+
+export function subscribeBallModelChange(listener: () => void): () => void {
+  ballModelListeners.add(listener);
+  return () => {
+    ballModelListeners.delete(listener);
+  };
+}
+
+export function notifyBallModelChanged(): void {
+  for (const listener of ballModelListeners) listener();
+}
+
 export type RallyLogInfo = Schemas["RallyLogOut"];
 export type RecentRallyLog = Schemas["RecentRallyLogOut"];
 export type Match = Awaited<ReturnType<typeof listMatches>>[number];
@@ -62,6 +75,8 @@ export type OperatorTime = Schemas["OperatorTimeOut"];
 export type OperatorSessionIn = Schemas["OperatorSessionIn"];
 export type CloudStorageSettings = Schemas["CloudStorageOut"];
 export type CloudStorageCredentials = Schemas["R2Config"];
+export type BallModelOption = Schemas["BallModelOptionOut"];
+export type BallModelSettings = Schemas["BallModelOut"];
 export type CloudGpu = Schemas["CloudGpuOut"];
 export type CloudGuardrails = Schemas["CloudGuardrails"];
 export type CloudBatchEstimate = Schemas["CloudBatchEstimate"];
@@ -136,6 +151,19 @@ export async function saveCloudStorage(
 export async function removeCloudStorage(): Promise<CloudStorageSettings> {
   const { data, error, response } = await api.DELETE("/api/cloud-storage");
   if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function getBallModel(signal?: AbortSignal): Promise<BallModelSettings> {
+  const { data, error, response } = await api.GET("/api/ball-model", { signal });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+export async function saveBallModel(model: string): Promise<BallModelSettings> {
+  const { data, error, response } = await api.PUT("/api/ball-model", { body: { model } });
+  if (data === undefined) throw apiError(response, error);
+  notifyBallModelChanged();
   return data;
 }
 

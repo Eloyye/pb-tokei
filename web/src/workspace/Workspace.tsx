@@ -122,6 +122,7 @@ import {
   screenPxToBaseSize,
 } from "../lib/layout";
 import {
+  CLOUD_PHASE_LABELS,
   courtPointToImage,
   deletePlayerAnchor,
   hideDetection,
@@ -188,6 +189,7 @@ import { CourtPanel } from "./SidePanels";
 import { Splitter } from "./Splitter";
 import { StatusBar } from "./StatusBar";
 import { Timeline } from "./Timeline";
+import { ON_BACKEND } from "./TrackingSpanList";
 import { BALL_TRAIL_FRAMES, useBallEvents, useBallTracking } from "./useBallTracking";
 import { type CameraMotionState, useCameraMotion } from "./useCameraMotion";
 import { usePlayerTracking } from "./usePlayerTracking";
@@ -315,7 +317,13 @@ export function Workspace({
   const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
   const [panningTimeline, setPanningTimeline] = useState(false);
   const [previousPosition, setPreviousPosition] = useState({ frame, totalFrames });
-  const { panelSizes: sizes, courtLayout, uiScale, showBallOverlay } = useSettings();
+  const {
+    panelSizes: sizes,
+    courtLayout,
+    uiScale,
+    showBallOverlay,
+    computeBackend,
+  } = useSettings();
   const scale = uiScale / 100;
   const [focused, setFocused] = useState<PanelId>("monitor");
   const gridRef = useRef<HTMLDivElement>(null);
@@ -491,6 +499,7 @@ export function Workspace({
     cameraMotion.motion?.tracked_spans ?? 0,
     playerTracking.status?.ball_spans,
     frame,
+    playerTracking.status?.ball_model,
   );
   const ballEvents = useBallEvents(
     match.id,
@@ -504,6 +513,7 @@ export function Workspace({
     playerTracking.status?.spans,
     playerTracking.windowSolve ?? playerTracking.status?.solve.state ?? null,
     playerTracking.status?.ball_spans,
+    playerTracking.status?.ball_model,
   );
   const {
     status: playheadTracking,
@@ -1369,7 +1379,7 @@ export function Workspace({
       (event.key === " " || event.key === "Enter") &&
       event.target instanceof Element &&
       event.target.closest(
-        "button[data-court-control], .players-status button, [data-calibrate-section-toggle], .badge button",
+        "button[data-court-control], .players-status button, .ball-untracked-overlay button, [data-calibrate-section-toggle], .badge button",
       )
     ) {
       if (!event.repeat && keyAction(event, speed)?.type === "togglePlay") {
@@ -1582,21 +1592,81 @@ export function Workspace({
   const activeBounces: BounceBallEventOut[] = [];
   if (showBallOverlay && segment?.camera_view === "main") {
     const minBounceFrame = Math.max(segment.start_frame, frame - BALL_TRAIL_FRAMES);
-    for (const ev of ballEvents) {
+    for (const ev of ballEvents.events) {
       if (ev.kind === "bounce" && ev.frame >= minBounceFrame && ev.frame <= frame) {
         activeBounces.push(ev);
       }
     }
   }
+  const untrackedBallStatus = playheadBallSpan?.cancelling
+    ? "Cancelling…"
+    : playheadBallSpan?.status === "running"
+      ? playheadBallSpan.backend === "cloud"
+        ? `Tracking on cloud: ${playheadBallSpan.phase ? CLOUD_PHASE_LABELS[playheadBallSpan.phase] : "Running"}`
+        : `Tracking ${Math.round(playheadTracking?.progress ?? 0)}%`
+      : playheadBallSpan?.status === "queued"
+        ? "Queued"
+        : null;
   const ballOverlay =
     showBallOverlay && segment ? (
-      <BallOverlay
-        videoRef={videoRef}
-        frame={frame}
-        currentPoint={ballTracking.currentPoint}
-        trail={ballTracking.trail}
-        bounces={activeBounces}
-      />
+      videoReady && playheadTracking && playheadBallSpan && !playheadBallSpan.tracked ? (
+        <div
+          className="ball-untracked-overlay"
+          role="presentation"
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <span className="ball-model-id mono">{playheadTracking.ball_model}</span>
+          {playheadTracking.ball_model_warning && (
+            <span className="ball-model-warning" role="alert">
+              {playheadTracking.ball_model_warning}
+            </span>
+          )}
+          <div className="ball-untracked-actions">
+            {playheadBallSpan.cancelling ? (
+              <span>Cancelling…</span>
+            ) : playheadBallSpan.status === "running" || playheadBallSpan.status === "queued" ? (
+              <>
+                <span>{untrackedBallStatus}</span>
+                {playheadBallSpan.item_id !== null && (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={playerTracking.status === null || playerTracking.queueBusy}
+                    onClick={() => playerTracking.cancelTracking(playheadBallSpan.item_id!)}
+                  >
+                    <span aria-hidden="true">× </span>Cancel
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                className="button primary"
+                disabled={playerTracking.status === null || playerTracking.queueBusy}
+                onClick={() =>
+                  requestTrack(
+                    { taskKind: "ball", segments: [segment], priorityFrame: frame },
+                    computeBackend,
+                  )
+                }
+              >
+                Track ball{ON_BACKEND[computeBackend]}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <BallOverlay
+          videoRef={videoRef}
+          frame={frame}
+          currentPoint={ballTracking.currentPoint}
+          trail={ballTracking.trail}
+          bounces={activeBounces}
+          model={ballTracking.model}
+          warning={playheadTracking?.ball_model_warning ?? null}
+        />
+      )
     ) : null;
 
   const content = (
@@ -1940,7 +2010,8 @@ export function Workspace({
             controls.preview(target);
             setEdgeDragHint(reason);
           }}
-          ballEvents={ballEvents}
+          ballEvents={ballEvents.events}
+          ballEventsModel={ballEvents.model}
           rallyLog={{
             games,
             selection: current,

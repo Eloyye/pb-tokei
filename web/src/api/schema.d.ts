@@ -4,6 +4,24 @@
  */
 
 export interface paths {
+  "/api/ball-model": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Ball Model */
+    get: operations["getBallModel"];
+    /** Save Ball Model */
+    put: operations["saveBallModel"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/cloud-gpu": {
     parameters: {
       query?: never;
@@ -1362,6 +1380,36 @@ export interface components {
      * @enum {string}
      */
     BallMark: "contact" | "bounce";
+    /** BallModelErrorOut */
+    BallModelErrorOut: {
+      /** Detail */
+      detail: string;
+    };
+    /** BallModelIn */
+    BallModelIn: {
+      /** Model */
+      model: string;
+    };
+    /** BallModelOptionOut */
+    BallModelOptionOut: {
+      /** Default */
+      default: boolean;
+      /** Id */
+      id: string;
+      /** Threshold */
+      threshold: number;
+    };
+    /** BallModelOut */
+    BallModelOut: {
+      /** Active */
+      active: string;
+      /** Default */
+      default: string;
+      /** Models */
+      models: components["schemas"]["BallModelOptionOut"][];
+      /** Warning */
+      warning: string | null;
+    };
     /**
      * BallProposalOut
      * @description The ball model's detection on a frame.
@@ -1375,6 +1423,11 @@ export interface components {
     BallProposalsOut: {
       /** End Frame */
       end_frame: number;
+      /**
+       * Model
+       * @description The ball model ID that produced these proposals, or null on the test video or when the Play Segment has no cached ball points.
+       */
+      model: string | null;
       /**
        * Proposals
        * @description One per frame from `start_frame`; null where the model found no ball or the Play Segment has no cached ball points.
@@ -1399,6 +1452,11 @@ export interface components {
         | components["schemas"]["BounceBallEventOut"]
         | components["schemas"]["NetCrossingBallEventOut"]
       )[];
+      /**
+       * Model
+       * @description The ball model ID whose detections produced these events, or null when no Main View segment is tracked.
+       */
+      model: string | null;
       player_solve: components["schemas"]["Layer2SolveState"];
     };
     /**
@@ -1432,6 +1490,11 @@ export interface components {
       end_frame: number;
       /** Frames */
       frames: components["schemas"]["BallTrackingFrameOut"][];
+      /**
+       * Model
+       * @description The ball model ID whose detections produced these frames, or null when no segment in the window is tracked.
+       */
+      model: string | null;
       /** Start Frame */
       start_frame: number;
     };
@@ -3067,6 +3130,16 @@ export interface components {
      */
     PlayerTrackingOut: {
       /**
+       * Ball Model
+       * @description The active ball model ID that `ball_spans` reflect.
+       */
+      ball_model: string;
+      /**
+       * Ball Model Warning
+       * @description Warning when `ball_model.json` names an unknown model and the default is running.
+       */
+      ball_model_warning: string | null;
+      /**
        * Ball Spans
        * @description Ball tracking status for each Main View and Sideline View Play Segment, in timeline order.
        */
@@ -3963,6 +4036,77 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+  getBallModel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallModelOut"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallModelErrorOut"];
+        };
+      };
+    };
+  };
+  saveBallModel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["BallModelIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallModelOut"];
+        };
+      };
+      /** @description Unprocessable Content */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallModelErrorOut"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallModelErrorOut"];
+        };
+      };
+    };
+  };
   getCloudGpu: {
     parameters: {
       query?: never;

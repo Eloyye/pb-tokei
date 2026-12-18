@@ -18,6 +18,8 @@ function renderBanner(span: PlayerTrackingSpanOut, queue: PlayerTrackingOut["que
     tracked_segments: 0,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_model: "wasb-sbdt/pickleball-v1",
+    ball_model_warning: null,
     ball_spans: [],
     spans: [span],
     queue,

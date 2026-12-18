@@ -27,6 +27,17 @@ vi.mock("../api/client", async (importOriginal) => {
     removeCloudStorage: vi.fn<typeof actual.removeCloudStorage>(),
     saveCloudGuardrails: vi.fn<typeof actual.saveCloudGuardrails>(),
     saveModalToken: vi.fn<typeof actual.saveModalToken>(),
+    getBallModel: vi.fn<typeof actual.getBallModel>().mockResolvedValue({
+      active: "wasb-sbdt/pickleball-v1",
+      default: "wasb-sbdt/pickleball-v1",
+      warning: null,
+      models: [
+        { id: "tracknetv3/pickleball-v1", threshold: 0.5, default: false },
+        { id: "wasb-sbdt/pickleball-v1", threshold: 0.5, default: true },
+        { id: "wasb-sbdt/tennis", threshold: 0.5, default: false },
+      ],
+    }),
+    saveBallModel: vi.fn<typeof actual.saveBallModel>(),
     getCloudWorker: vi.fn<typeof actual.getCloudWorker>().mockResolvedValue({
       worker_storage_saved: false,
       deployment: "missing",
@@ -186,6 +197,7 @@ describe("AppShell", () => {
           "Accessibility",
           "Cloud storage",
           "Cloud GPU",
+          "Ball model",
           "Data",
         ]);
         expect(screen.getByRole("tabpanel", { name: "Appearance" })).toBeTruthy();
@@ -672,7 +684,9 @@ describe("AppShell", () => {
       fireEvent.keyDown(appearance, { key: "ArrowDown" });
       const accessibility = screen.getByRole("tab", { name: "Accessibility" });
       expect(document.activeElement).toBe(accessibility);
-      expect(screen.getAllByRole("tab").map((tab) => tab.tabIndex)).toEqual([-1, 0, -1, -1, -1]);
+      expect(screen.getAllByRole("tab").map((tab) => tab.tabIndex)).toEqual([
+        -1, 0, -1, -1, -1, -1,
+      ]);
       expect(
         within(screen.getByRole("tabpanel")).getByRole("heading", { name: "Accessibility" }),
       ).toBeTruthy();

@@ -269,4 +269,41 @@ describe("BallOverlay", () => {
     expect(Number(current?.style.opacity)).toBeGreaterThan(Number(older?.style.opacity));
     expect(Number(older?.style.opacity)).toBeGreaterThan(Number(oldest?.style.opacity));
   });
+
+  it("displays the producing model ID and any unknown-model warning while remaining read-only", () => {
+    const warning = "Saved ball model 'retired' is unknown. Using wasb-sbdt/pickleball-v1.";
+    const { container } = render(
+      <BallOverlay
+        videoRef={makeVideoRef()}
+        frame={10}
+        currentPoint={point(10, 0.5, 0.5)}
+        trail={[point(10, 0.5, 0.5)]}
+        model="wasb-sbdt/pickleball-v1"
+        warning={warning}
+      />,
+    );
+
+    const layer = container.querySelector<HTMLElement>(".ball-track-layer");
+    expect(layer).not.toBeNull();
+    expect(layer?.querySelectorAll("button")).toHaveLength(0);
+    expect(layer?.querySelector(".ball-model-id")?.textContent).toBe("wasb-sbdt/pickleball-v1");
+    const alert = layer?.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe(warning);
+
+    cleanup();
+    const badgeOnly = render(
+      <BallOverlay
+        videoRef={makeVideoRef()}
+        frame={10}
+        currentPoint={null}
+        trail={[]}
+        model="tracknetv3/pickleball-v1"
+      />,
+    );
+    expect(badgeOnly.container.querySelector(".ball-track-layer")).not.toBeNull();
+    expect(badgeOnly.container.querySelector("svg.ball-track-svg")).toBeNull();
+    expect(badgeOnly.container.querySelector(".ball-model-id")?.textContent).toBe(
+      "tracknetv3/pickleball-v1",
+    );
+  });
 });
