@@ -337,14 +337,14 @@ Careful manual annotation of a Match with no time limit, producing the Gold Set 
 The fixed group of Gold-Annotated Matches used only to measure the system, never to train it. A Match is in it when its Gold Set flag is set in Match set-up. Ball labelling refuses those Matches and their videos.
 
 **Label Clip**:
-A run of consecutive Main View or Sideline View frames on which the operator labels the ball as visible, occluded or absent, to train and test the ball model. It counts once every frame in it is labelled.
+A run of consecutive Main View or Sideline View frames on which the operator labels the ball as visible, occluded or absent, to train and test the ball model. It counts once every frame in it is labelled. Its events are checked once the operator has marked every contact and first bounce in it; only then does it score ball events.
 _Avoid_: clip on its own (a Play Segment is not a clip)
 
 **Training Round**:
 One cloud job that fine-tunes the ball detector on finished Label Clips, picks its epoch and threshold on validation clips, scores it against the starting checkpoint on held-out footage once and saves the weights and report privately.
 
 **Keyframe**:
-A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark as a clip note. Only the Shot's Contact Frame and Bounce Frame supply timing for event scores.
+A ball label the operator placed by hand in a Label Clip. Label ball fills the frames between Keyframes; filled and bulk-accepted labels are not Keyframes. A Keyframe can carry a contact or bounce mark, where fill-in stops. In a Label Clip whose events are checked, these marks are the ground truth for ball event scores: Observed on a visible Keyframe, Inferred on an occluded one.
 
 **Suspect Frame**:
 A frame in a Label Clip flagged for manual review because the ball proposal has low confidence, departs from the fitted path, is near a detection gap, or is close to a sharp turn, or because ball tracking doubts it: Layer 2 drops it or fills the frame in, it lies on a short track or at either end of one, or it stays still. Bulk acceptance leaves these frames for the operator to label.

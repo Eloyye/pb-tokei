@@ -307,7 +307,7 @@ _V1_SCHEMA = (
 )
 
 
-def test_a_v1_file_migrates_to_v3_keeping_sources_model_and_main_view(
+def test_a_v1_file_migrates_keeping_sources_model_and_main_view(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / BALL_LABELS_FILE_NAME
@@ -347,7 +347,7 @@ def test_a_v1_file_migrates_to_v3_keeping_sources_model_and_main_view(
     ]
     assert {label.proposal_model for label in migrated.labels} == {"wasb-sbdt/tennis"}
     assert reopened == LabelledClip(migrated.clip, migrated.labels, frozenset({HardCase.SERVE}))
-    assert version == SCHEMA_VERSION == 3
+    assert version == SCHEMA_VERSION == 4
 
 
 _V2_SCHEMA = (
@@ -396,7 +396,7 @@ _V2_SCHEMA = (
 )
 
 
-def test_a_v2_file_migrates_to_v3_assigning_main_view_to_existing_clips(tmp_path: Path) -> None:
+def test_a_v2_file_migrates_assigning_main_view_to_existing_clips(tmp_path: Path) -> None:
     path = tmp_path / BALL_LABELS_FILE_NAME
     with sqlite3.connect(path) as db:
         for statement in _V2_SCHEMA:
@@ -427,7 +427,130 @@ def test_a_v2_file_migrates_to_v3_assigning_main_view_to_existing_clips(tmp_path
         LabelClip(10, 11, CameraView.MAIN),
         LabelClip(20, 22, CameraView.SIDELINE),
     ]
-    assert version == SCHEMA_VERSION == 3
+    assert version == SCHEMA_VERSION == 4
+
+
+_V3_CLIPS = """
+    CREATE TABLE clips (
+        video_sha256 TEXT NOT NULL,
+        start_frame INTEGER NOT NULL CHECK (start_frame >= 0),
+        end_frame INTEGER NOT NULL,
+        camera_view TEXT NOT NULL CHECK (camera_view IN ('main', 'sideline')),
+        PRIMARY KEY (video_sha256, start_frame),
+        CHECK (end_frame >= start_frame)
+    ) STRICT
+    """
+
+
+def test_a_v3_file_migrates_with_no_clip_events_checked_and_keeps_its_marks(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / BALL_LABELS_FILE_NAME
+    with sqlite3.connect(path) as db:
+        for statement in _V2_SCHEMA[:-1]:
+            if "CREATE TABLE clips" not in statement:
+                db.execute(statement)
+        db.execute(_V3_CLIPS)
+        db.execute("INSERT INTO meta VALUES ('schema_version', 3)")
+        db.execute("INSERT INTO clips VALUES (?, 10, 11, 'sideline')", [SHA])
+        db.execute("INSERT INTO clip_tags VALUES (?, 10, 'serve')", [SHA])
+        db.execute(
+            "INSERT INTO labels VALUES "
+            "(?, 10, 'visible', 0.5, 0.25, 'changed', NULL, NULL, NULL, NULL, 'bounce')",
+            [SHA],
+        )
+        db.execute("INSERT INTO test_video VALUES (0, ?)", [SHA])
+    db.close()
+
+    with BallLabelStore.open(path) as store:
+        [migrated] = store.clips(SHA)
+        assert store.test_video() == SHA
+    with sqlite3.connect(path) as db:
+        [(version,)] = db.execute("SELECT value FROM meta WHERE key = 'schema_version'")
+    db.close()
+
+    assert migrated.clip == LabelClip(10, 11, CameraView.SIDELINE)
+    assert migrated.tags == frozenset({HardCase.SERVE})
+    assert [label.mark for label in migrated.labels] == [BallMark.BOUNCE]
+    assert not migrated.events_checked
+    assert version == SCHEMA_VERSION == 4
+
+
+def test_events_checked_round_trips_and_survives_position_edits(tmp_path: Path) -> None:
+    path = tmp_path / BALL_LABELS_FILE_NAME
+    with BallLabelStore.open(path) as store:
+        store.add_clip(SHA, LabelClip(10, 13))
+        store.add_clip(SHA, LabelClip(20, 23))
+        store.put_labels(SHA, _labels())
+        store.set_events_checked(SHA, 10, True)
+        store.set_events_checked(SHA, 10, True)
+        # Moving the ball or relabelling a frame with the same mark keeps the check.
+        store.put_labels(
+            SHA,
+            {
+                10: _keyframe(10, LabelState.OCCLUDED, POINT, None, mark=BallMark.CONTACT),
+                11: None,
+                12: _keyframe(12, LabelState.VISIBLE, POINT, None),
+            },
+        )
+    with BallLabelStore.open(path) as store:
+        checked, unchecked = store.clips(SHA)
+        assert store.clip(SHA, 10) == checked
+        with pytest.raises(ClipNotFoundError):
+            store.set_events_checked(SHA, 11, True)
+
+    assert checked.events_checked
+    assert not unchecked.events_checked
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({10: None}, id="removing a marked label"),
+        pytest.param(
+            {10: _keyframe(10, LabelState.VISIBLE, POINT, PROPOSAL)}, id="clearing a mark"
+        ),
+        pytest.param(
+            {10: _keyframe(10, LabelState.VISIBLE, POINT, PROPOSAL, mark=BallMark.BOUNCE)},
+            id="changing a mark",
+        ),
+        pytest.param(
+            {11: _keyframe(11, LabelState.VISIBLE, POINT, PROPOSAL, mark=BallMark.BOUNCE)},
+            id="adding a mark",
+        ),
+    ],
+)
+def test_changing_a_mark_clears_only_its_clips_check(
+    tmp_path: Path, change: dict[int, BallLabel | None]
+) -> None:
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        store.add_clip(SHA, LabelClip(10, 13))
+        store.add_clip(SHA, LabelClip(20, 23))
+        store.put_labels(SHA, _labels())
+        store.set_events_checked(SHA, 10, True)
+        store.set_events_checked(SHA, 20, True)
+        store.put_labels(SHA, change)
+        changed, other = store.clips(SHA)
+
+    assert not changed.events_checked
+    assert other.events_checked
+
+
+def test_resizing_a_clip_clears_its_check_unless_nothing_changes(tmp_path: Path) -> None:
+    with BallLabelStore.open(tmp_path / BALL_LABELS_FILE_NAME) as store:
+        store.add_clip(SHA, LabelClip(10, 13))
+        store.set_events_checked(SHA, 10, True)
+        store.resize_clip(SHA, 10, LabelClip(10, 13))
+        [same] = store.clips(SHA)
+        store.resize_clip(SHA, 10, LabelClip(10, 14))
+        [grown] = store.clips(SHA)
+        store.set_events_checked(SHA, 10, True)
+        store.resize_clip(SHA, 10, LabelClip(10, 14, CameraView.SIDELINE))
+        [moved] = store.clips(SHA)
+
+    assert same.events_checked
+    assert not grown.events_checked
+    assert not moved.events_checked
 
 
 def test_camera_view_round_trips_resizes_and_is_enforced_by_sqlite(tmp_path: Path) -> None:
@@ -629,6 +752,7 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
             "labels": [],
             "tags": [],
             "split": split,
+            "events_checked": False,
         }
         overlap = client.post(f"{url}/clips", json={"start_frame": 4, "end_frame": 6})
         assert overlap.status_code == 409
@@ -712,6 +836,7 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
         ],
         "tags": [],
         "split": split,
+        "events_checked": False,
     }
     assert (db.parent / BALL_LABELS_FILE_NAME).is_file()
     assert not (db.parent / DEFAULT_CACHE_DIR_NAME / BALL_LABELS_FILE_NAME).exists()
@@ -1022,6 +1147,7 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
         ("PUT", "/frames", []),
         ("PUT", "/test-video", {"test": True}),
         ("PUT", "/clips/0/tags", {"tags": []}),
+        ("PUT", "/clips/0/events-checked", {"events_checked": True}),
     ],
 )
 def test_every_ball_label_endpoint_refuses_a_gold_set_match(
@@ -1054,6 +1180,27 @@ def test_http_tags_a_clip(tmp_path: Path) -> None:
     assert missing.status_code == 404
     assert unknown.status_code == 422
     assert clip["tags"] == ["fast", "serve"]
+
+
+def test_http_checks_a_clips_events_until_a_mark_changes(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels"
+    contact = {"state": "visible", "point": {"x": 0.5, "y": 0.5}, "mark": "contact"}
+    with _client(db, tmp_path) as client:
+        client.post(f"{url}/clips", json={"start_frame": 2, "end_frame": 4})
+        client.put(f"{url}/frames", json=[{"frame": 3, "label": contact}])
+        checked = client.put(f"{url}/clips/2/events-checked", json={"events_checked": True})
+        missing = client.put(f"{url}/clips/3/events-checked", json={"events_checked": True})
+        [before] = client.get(url).json()["clips"]
+        client.put(f"{url}/frames", json=[{"frame": 3, "label": {**contact, "mark": "bounce"}}])
+        [after] = client.get(url).json()["clips"]
+
+    assert checked.status_code == 200
+    assert checked.json()["events_checked"] is True
+    assert [label["mark"] for label in checked.json()["labels"]] == ["contact"]
+    assert missing.status_code == 404
+    assert before["events_checked"] is True
+    assert after["events_checked"] is False
 
 
 def test_http_resizes_a_clip_inside_its_main_view_segment(tmp_path: Path) -> None:

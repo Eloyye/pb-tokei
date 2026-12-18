@@ -42,6 +42,7 @@ from pb_tokei.annotate.ball_labels import (
     BallLabelTarget,
     BallProposalsOut,
     FrameLabelIn,
+    LabelClipEventsCheckedIn,
     LabelClipIn,
     LabelClipOut,
     LabelClipTagsIn,
@@ -2543,6 +2544,18 @@ def create_app(
         """Replaces a Label Clip's hard-case tags. 404 if no Label Clip starts at `start_frame`."""
         target = rally_log.ball_label_target(match_id)
         return rally_log.ball_labels.set_clip_tags(target, start_frame, body)
+
+    @app.put(
+        "/api/matches/{match_id}/ball-labels/clips/{start_frame}/events-checked",
+        operation_id="setLabelClipEventsChecked",
+    )
+    def set_label_clip_events_checked(
+        match_id: UUID, start_frame: int, body: LabelClipEventsCheckedIn, rally_log: OpenLog
+    ) -> LabelClipOut:
+        """Says whether every contact and first bounce in a Label Clip is marked. 404 if no
+        Label Clip starts at `start_frame`."""
+        target = rally_log.ball_label_target(match_id)
+        return rally_log.ball_labels.set_events_checked(target, start_frame, body)
 
     @app.put(
         "/api/matches/{match_id}/ball-labels/frames",

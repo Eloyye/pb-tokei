@@ -164,6 +164,12 @@ class LabelClipOut(BaseModel):
     labels: list[BallLabelOut]
     tags: list[HardCase] = Field(description="The clip's hard-case tags, sorted.")
     split: Split = Field(description="`test` on the test video, else `val` or `train` by hash.")
+    events_checked: bool = Field(
+        description=(
+            "Whether every contact and first bounce in the clip is marked, so it is scored. "
+            "Changing a mark or the clip's frames clears it."
+        )
+    )
 
     @classmethod
     def from_domain(cls, labelled: LabelledClip, split: Split) -> LabelClipOut:
@@ -175,6 +181,7 @@ class LabelClipOut(BaseModel):
             labels=[BallLabelOut.from_domain(label) for label in labelled.labels],
             tags=sorted(labelled.tags),
             split=split,
+            events_checked=labelled.events_checked,
         )
 
 
@@ -182,6 +189,12 @@ class LabelClipTagsIn(BaseModel):
     """A Label Clip's hard-case tags, replacing the ones it has."""
 
     tags: list[HardCase]
+
+
+class LabelClipEventsCheckedIn(BaseModel):
+    """Whether every contact and first bounce in a Label Clip is marked."""
+
+    events_checked: bool
 
 
 class TestVideoIn(BaseModel):
@@ -334,9 +347,34 @@ class BallLabelService:
         self, target: BallLabelTarget, start_frame: int, body: LabelClipTagsIn
     ) -> LabelClipOut:
         """Replaces the hard-case tags of the Label Clip starting at `start_frame` (404 if none)."""
+        return self._update_clip(
+            target,
+            start_frame,
+            lambda store: store.set_clip_tags(target.video_sha256, start_frame, body.tags),
+        )
+
+    def set_events_checked(
+        self, target: BallLabelTarget, start_frame: int, body: LabelClipEventsCheckedIn
+    ) -> LabelClipOut:
+        """Says whether the Label Clip starting at `start_frame` has every event marked (404 if
+        none)."""
+        return self._update_clip(
+            target,
+            start_frame,
+            lambda store: store.set_events_checked(
+                target.video_sha256, start_frame, body.events_checked
+            ),
+        )
+
+    def _update_clip(
+        self,
+        target: BallLabelTarget,
+        start_frame: int,
+        update: Callable[[BallLabelStore], None],
+    ) -> LabelClipOut:
         with BallLabelStore.open(self._path) as store:
             try:
-                store.set_clip_tags(target.video_sha256, start_frame, body.tags)
+                update(store)
             except ClipNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from None
             labelled = store.clip(target.video_sha256, start_frame)

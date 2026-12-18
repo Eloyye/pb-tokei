@@ -4701,10 +4701,21 @@ button.panel-tab {
 }
 
 .ball-test-video,
-.ball-preview-toggle {
+.ball-preview-toggle,
+.ball-events-checked {
   display: flex;
   align-items: center;
   gap: 0.375rem;
+}
+
+.ball-events-checked {
+  padding: 0 0.375rem;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.ball-events-checked:has(input:checked) {
+  color: var(--ok);
 }
 
 .ball-hint {

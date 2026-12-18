@@ -13,11 +13,12 @@ import json
 import math
 import statistics
 from collections.abc import Callable, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
 
+from pb_tokei.ball_labels import BallMark, LabelledClip, LabelState
 from pb_tokei.rally_log import (
     CameraView,
     Certainty,
@@ -108,6 +109,9 @@ CONTACT_EVAL_TOLERANCE_FRAMES = 5
 
 MISS_TRACK_WINDOW_FRAMES = 2
 """Diagnose misses at the target resolution even when scoring a wider tolerance."""
+
+MIN_INTERVAL_UNITS = 10
+"""Fewer scored Rallies or Label Clips than this make the bootstrap intervals unreliable."""
 
 BOOTSTRAP_SEED = 294
 BOOTSTRAP_RESAMPLES = 2_000
@@ -1035,26 +1039,39 @@ class _Timing:
     errors: tuple[tuple[Certainty, int], ...]
     misses: tuple[_Miss, ...]
     false_positives: int
+    exhaustive: bool = False
+    """Every event in the footage is labelled, so an unmatched prediction is a false positive
+    even where nothing is labelled."""
 
 
 @dataclass(frozen=True)
-class _RallyScore:
-    match_id: MatchId | None
-    game: int
-    rally: int
+class _UnitScore:
+    """One Rally or checked Label Clip: the unit the bootstrap resamples."""
+
+    where: str
     contacts: _Timing
     bounces: _Timing
-    hitter_agreements: tuple[bool, ...]
-    landings: tuple[tuple[Certainty, float | None], ...]
+    hitter_agreements: tuple[bool, ...] = ()
+    landings: tuple[tuple[Certainty, float | None], ...] = ()
+
+
+class EvaluationUnit(StrEnum):
+    """What the ground truth comes from, and so what the bootstrap resamples."""
+
+    RALLIES = "Rallies"
+    """Rally Log Shots."""
+    LABEL_CLIPS = "Label Clips"
+    """Keyframe marks in Label Clips whose events are checked (ADR 0030)."""
 
 
 @dataclass(frozen=True)
 class BallEventsEvaluation:
-    """Keep whole Rallies together for resampling, including when merging Matches."""
+    """Keep whole units together for resampling, including when merging Matches."""
 
     tolerance_frames: int
     matches_evaluated: int
-    rallies: tuple[_RallyScore, ...]
+    units: tuple[_UnitScore, ...]
+    unit: EvaluationUnit = EvaluationUnit.RALLIES
 
 
 def _in_spans(frame: int, spans: Sequence[tuple[int, int]]) -> bool:
@@ -1203,7 +1220,7 @@ def evaluate_match_ball_events(
     all_bounces = sorted(
         (ev for ev in events if isinstance(ev, BounceEvent)), key=lambda ev: ev.frame
     )
-    scores: list[_RallyScore] = []
+    scores: list[_UnitScore] = []
     for game in games:
         for rally in game.rallies:
             if (
@@ -1243,19 +1260,105 @@ def evaluate_match_ball_events(
             )
             landings = _landing_errors(rally, spans, predictions, matched_bounces)
             if contacts.errors or contacts.misses or bounces.errors or bounces.misses or landings:
-                scores.append(
-                    _RallyScore(
-                        match_id, game.number, rally.number, contacts, bounces, hitters, landings
-                    )
-                )
+                where = f"Game {game.number} Rally {rally.number}"
+                if match_id is not None:
+                    where = f"Match {match_id} {where}"
+                scores.append(_UnitScore(where, contacts, bounces, hitters, landings))
 
     return BallEventsEvaluation(tolerance_frames, int(bool(scores)), tuple(scores))
+
+
+def _mark_certainty(state: LabelState) -> Certainty:
+    """A mark on a visible ball was seen; one on an occluded ball was placed from the swing,
+    sound or the paths either side (ADR 0030)."""
+    return Certainty.OBSERVED if state is LabelState.VISIBLE else Certainty.INFERRED
+
+
+def evaluate_label_clips(
+    clips: Sequence[LabelledClip],
+    tracked_segments: Sequence[PlaySegment],
+    events: Sequence[BallEvent],
+    *,
+    tracked_frames: Set[int],
+    match_id: MatchId | None = None,
+    tolerance_frames: int = CONTACT_EVAL_TOLERANCE_FRAMES,
+) -> BallEventsEvaluation:
+    """Score detections against the contact and bounce marks of checked Main View Label Clips.
+
+    A checked clip holds every event in it, so each unmatched prediction inside it is a false
+    positive, including in a clip with no marks. Unchecked clips and footage outside every clip
+    are ignored. tracked_frames contains non-null Layer 2 points."""
+    if tolerance_frames < 0:
+        raise ValueError(f"tolerance_frames must be non-negative, got {tolerance_frames}")
+
+    main_segments = [s for s in tracked_segments if s.camera_view is CameraView.MAIN]
+    scores: list[_UnitScore] = []
+    for labelled in clips:
+        clip = labelled.clip
+        if not labelled.events_checked or clip.camera_view is not CameraView.MAIN:
+            continue
+        spans = [
+            (max(clip.start_frame, seg.start_frame), min(clip.end_frame, seg.end_frame))
+            for seg in main_segments
+            if seg.end_frame >= clip.start_frame and seg.start_frame <= clip.end_frame
+        ]
+        if not spans:
+            continue
+
+        truth: dict[BallMark, dict[int, Fact[int]]] = {mark: {} for mark in BallMark}
+        for label in labelled.labels:
+            if label.mark is not None and clip.contains(label.frame):
+                truth[label.mark][label.frame] = Fact(label.frame, _mark_certainty(label.state))
+        contacts, _ = _timing(
+            truth[BallMark.CONTACT],
+            [ev for ev in events if isinstance(ev, ContactEvent) and _in_spans(ev.frame, spans)],
+            spans,
+            tracked_frames,
+            tolerance_frames,
+        )
+        bounces, _ = _timing(
+            truth[BallMark.BOUNCE],
+            [ev for ev in events if isinstance(ev, BounceEvent) and _in_spans(ev.frame, spans)],
+            spans,
+            tracked_frames,
+            tolerance_frames,
+        )
+        where = f"Label Clip {clip.start_frame}–{clip.end_frame}"
+        if match_id is not None:
+            where = f"Match {match_id} {where}"
+        scores.append(
+            _UnitScore(where, replace(contacts, exhaustive=True), replace(bounces, exhaustive=True))
+        )
+
+    return BallEventsEvaluation(
+        tolerance_frames, int(bool(scores)), tuple(scores), EvaluationUnit.LABEL_CLIPS
+    )
+
+
+_VIEW_NAMES = {CameraView.MAIN: "Main View", CameraView.SIDELINE: "Sideline View"}
+
+
+def format_clip_coverage(clips: Sequence[LabelledClip]) -> str:
+    """What the checked Label Clips cover, by Camera View. Sideline View is reported but not
+    scored until Sideline View event detection (#306)."""
+    lines = ["Checked Label Clips:"]
+    for view, name in _VIEW_NAMES.items():
+        group = [c for c in clips if c.events_checked and c.clip.camera_view is view]
+        marks = [label.mark for c in group for label in c.labels if label.mark is not None]
+        note = "" if view is CameraView.MAIN else " (not scored yet)"
+        lines.append(
+            f"  {name}: {len(group)} clips, {sum(c.clip.frame_count for c in group)} frames, "
+            f"{marks.count(BallMark.CONTACT)} contacts, {marks.count(BallMark.BOUNCE)} "
+            f"bounces{note}"
+        )
+    return "\n".join(lines)
 
 
 def merge_evaluations(
     evaluations: Sequence[BallEventsEvaluation],
     *,
     tolerance_frames: int = CONTACT_EVAL_TOLERANCE_FRAMES,
+    unit: EvaluationUnit = EvaluationUnit.RALLIES,
 ) -> BallEventsEvaluation:
     """Combines per-Match evaluations into one aggregate report."""
     for ev in evaluations:
@@ -1264,15 +1367,18 @@ def merge_evaluations(
                 f"Cannot merge evaluation with tolerance {ev.tolerance_frames} "
                 f"into tolerance {tolerance_frames}"
             )
+        if ev.unit is not unit:
+            raise ValueError(f"Cannot merge an evaluation of {ev.unit} into one of {unit}")
     return BallEventsEvaluation(
         tolerance_frames=tolerance_frames,
         matches_evaluated=sum(e.matches_evaluated for e in evaluations),
-        rallies=tuple(r for e in evaluations for r in e.rallies),
+        units=tuple(r for e in evaluations for r in e.units),
+        unit=unit,
     )
 
 
 def _interval(values: Sequence[tuple[float, int]], fmt: str) -> str:
-    """Bootstrap a ratio of sums by Rally, omitting samples with no denominator."""
+    """Bootstrap a ratio of sums by unit, omitting samples with no denominator."""
     if not any(denominator for _, denominator in values):
         return ""
 
@@ -1304,7 +1410,8 @@ def _timing_row(timings: Sequence[_Timing], certainty: Certainty | None) -> str:
         errors.extend(group)
         labels = len(group) + misses
         recall.append((len(group), labels))
-        false_positives = timing.false_positives if labels else 0
+        counted = labels or (certainty is None and timing.exhaustive)
+        false_positives = timing.false_positives if counted else 0
         precision.append((len(group), len(group) + false_positives))
     hits = len(errors)
     mean_error = f"{statistics.mean(errors):.2f} frames" if hits else "n/a"
@@ -1315,7 +1422,7 @@ def _timing_row(timings: Sequence[_Timing], certainty: Certainty | None) -> str:
     )
 
 
-def _landing_row(rallies: Sequence[_RallyScore], certainty: Certainty | None) -> str:
+def _landing_row(rallies: Sequence[_UnitScore], certainty: Certainty | None) -> str:
     means: list[tuple[float, int]] = []
     errors: list[float] = []
     eligible = 0
@@ -1341,33 +1448,45 @@ def format_evaluation(
 ) -> str:
     """Formats a BallEventsEvaluation as a human-readable summary report."""
     refused_note = f" (refused Gold Set: {refused_gold_set})" if refused_gold_set > 0 else ""
-    rallies = evaluation.rallies
+    units = evaluation.units
+    clips = evaluation.unit is EvaluationUnit.LABEL_CLIPS
     lines = [
         f"Ball events evaluation (±{evaluation.tolerance_frames} frames)",
         f"  Matches evaluated: {evaluation.matches_evaluated}{refused_note}, "
-        f"Rallies: {len(rallies)}",
+        f"{evaluation.unit}: {len(units)}",
     ]
-    contacts = [r.contacts for r in rallies]
-    bounces = [r.bounces for r in rallies]
+    if clips and len(units) < MIN_INTERVAL_UNITS:
+        lines.append(
+            f"  Warning: fewer than {MIN_INTERVAL_UNITS} checked Label Clips, "
+            "so the intervals are unreliable"
+        )
+    contacts = [r.contacts for r in units]
+    bounces = [r.bounces for r in units]
     for certainty in (None, Certainty.OBSERVED, Certainty.INFERRED):
         suffix = f" {certainty.value.title()}" if certainty else ""
         lines.append(f"  Contacts{suffix}: {_timing_row(contacts, certainty)}")
         lines.append(f"  Bounces{suffix}: {_timing_row(bounces, certainty)}")
-        lines.append(f"  Bounce landing error{suffix}: {_landing_row(rallies, certainty)}")
-    hitters = [hit for r in rallies for hit in r.hitter_agreements]
-    lines.append(f"  Hitter agreement: {_rate(sum(hitters), len(hitters))}")
-    lines.append(
-        "  Precision by Certainty counts all unmatched predictions of that kind "
-        "in Rallies with a timed label of that Certainty. The pooled row counts each once."
-    )
-    for r in rallies:
-        where = f"Game {r.game} Rally {r.rally}"
-        if r.match_id is not None:
-            where = f"Match {r.match_id} {where}"
+        if not clips:
+            lines.append(f"  Bounce landing error{suffix}: {_landing_row(units, certainty)}")
+    if clips:
+        lines.append(
+            "  Precision by Certainty counts all unmatched predictions of that kind in Label "
+            "Clips with a mark of that Certainty. The pooled row counts each once, in every "
+            "checked clip, including clips with no marks. Hitter and landing come from Shots: "
+            "run with --source shots."
+        )
+    else:
+        hitters = [hit for r in units for hit in r.hitter_agreements]
+        lines.append(f"  Hitter agreement: {_rate(sum(hitters), len(hitters))}")
+        lines.append(
+            "  Precision by Certainty counts all unmatched predictions of that kind "
+            "in Rallies with a timed label of that Certainty. The pooled row counts each once."
+        )
+    for r in units:
         for kind, timing in (("contact", r.contacts), ("bounce", r.bounces)):
             for m in timing.misses:
                 lines.append(
-                    f"  {where}: Missed {kind} ({m.certainty.value.title()}) "
+                    f"  {r.where}: Missed {kind} ({m.certainty.value.title()}) "
                     f"at frame {m.frame}: {m.reason}"
                 )
     return "\n".join(lines)
