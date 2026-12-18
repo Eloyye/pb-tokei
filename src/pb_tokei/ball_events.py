@@ -1455,9 +1455,9 @@ def format_evaluation(
         f"  Matches evaluated: {evaluation.matches_evaluated}{refused_note}, "
         f"{evaluation.unit}: {len(units)}",
     ]
-    if clips and len(units) < MIN_INTERVAL_UNITS:
+    if len(units) < MIN_INTERVAL_UNITS:
         lines.append(
-            f"  Warning: fewer than {MIN_INTERVAL_UNITS} checked Label Clips, "
+            f"  Warning: fewer than {MIN_INTERVAL_UNITS} scored {evaluation.unit}, "
             "so the intervals are unreliable"
         )
     contacts = [r.contacts for r in units]

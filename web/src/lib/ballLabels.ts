@@ -160,6 +160,10 @@ function withLabel(labelling: Labelling, frame: number, label: FrameLabel | null
   return refill({ clips, labels }, clip);
 }
 
+/**
+ * The un-check rule (ADR 0030): a clip's check clears when a mark in it changes. It mirrors
+ * `BallLabelStore.put_labels` and `resize_clip` on the server: keep them in step.
+ */
 function markChanged(before: FrameLabel | undefined, after: FrameLabel | undefined): boolean {
   return (before?.mark ?? null) !== (after?.mark ?? null);
 }

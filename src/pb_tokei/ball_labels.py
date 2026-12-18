@@ -722,6 +722,8 @@ class BallLabelStore:
                 ).fetchone()
                 old_mark = None if old is None else old[0]
                 new_mark = None if label is None or label.mark is None else label.mark.value
+                # The un-check rule (ADR 0030). web/src/lib/ballLabels.ts mirrors it: keep both in
+                # step.
                 if old_mark != new_mark:
                     self._db.execute(
                         "UPDATE clips SET events_checked = 0 WHERE video_sha256 = ? "

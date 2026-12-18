@@ -1711,7 +1711,7 @@ def test_label_clips_score_only_checked_main_view_clips_inside_main_view_segment
     assert ev.unit is EvaluationUnit.LABEL_CLIPS
     assert [unit.where for unit in ev.units] == ["Label Clip 10–60", "Label Clip 100–120"]
     assert "Matches evaluated: 1, Label Clips: 2" in report
-    assert "fewer than 10 checked Label Clips" in report
+    assert "fewer than 10 scored Label Clips" in report
     # One matched contact and a false positive in each checked clip, the empty one included.
     assert (
         "Contacts: recall 100.0% (1/1) [95% CI 100.0% to 100.0%], precision 33.3% (1/3)" in report

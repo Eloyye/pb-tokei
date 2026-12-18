@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 from pathlib import Path
 from uuid import uuid4
 
@@ -361,6 +362,7 @@ def test_ball_events_eval_happy_path_scores_contacts_hitters_bounces_and_writes_
     assert code == 0
     assert "Ball events evaluation (±5 frames)" in captured.out
     assert "Matches evaluated: 1, Rallies: 1" in captured.out
+    assert "fewer than 10 scored Rallies" in captured.out
     assert "recall 100.0% (3/3)" in captured.out
     assert "precision 100.0% (3/3)" in captured.out
     assert "mean error 0.00 frames" in captured.out
@@ -695,7 +697,7 @@ def test_ball_events_eval_scores_keyframe_marks_in_checked_label_clips_by_defaul
         "Sideline View: 1 clips, 11 frames, 0 contacts, 1 bounces (not scored yet)" in captured.out
     )
     assert "Matches evaluated: 1, Label Clips: 1" in captured.out
-    assert "fewer than 10 checked Label Clips" in captured.out
+    assert "fewer than 10 scored Label Clips" in captured.out
     assert "Contacts: recall 100.0% (2/2)" in captured.out
     assert "Bounces: recall 100.0% (1/1)" in captured.out
     assert "Hitter agreement" not in captured.out
@@ -725,3 +727,37 @@ def test_ball_events_eval_requires_tracking_for_every_checked_clip(
     err = capsys.readouterr().err
     assert "Missing ball tracking" in err
     assert "checked Main View Label Clips" in err
+
+
+def test_ball_events_eval_scores_a_video_shared_by_two_matches_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _first, _roster, sha, _conv = _add_eval_match(db, "first", video_bytes=b"shared")
+    _second, _roster, shared, _conv = _add_eval_match(db, "second", video_bytes=b"shared")
+    assert shared == sha
+    _label_ball(db, sha, [(LabelClip(0, 60), {10: BallMark.CONTACT}, True)])
+
+    code = main(["ball-events", "eval", "--db", str(db), "--tolerance", "5"])
+    captured = capsys.readouterr()
+
+    assert code == 0, captured.err
+    assert "Main View: 1 clips" in captured.out
+    assert "Matches evaluated: 1, Label Clips: 1" in captured.out
+    assert "Contacts: recall 100.0% (1/1)" in captured.out
+
+
+def test_ball_events_eval_refuses_a_labels_file_from_a_newer_pb_tokei(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _match_id, _roster, sha, _conv = _add_eval_match(db, "newer")
+    _label_ball(db, sha, [(LabelClip(0, 60), {10: BallMark.CONTACT}, True)])
+    with sqlite3.connect(default_ball_labels_path(db)) as labels:
+        labels.execute("UPDATE meta SET value = 99 WHERE key = 'schema_version'")
+    labels.close()
+
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    err = capsys.readouterr().err
+    assert "error: Cannot read" in err
+    assert "newer pb-tokei" in err
