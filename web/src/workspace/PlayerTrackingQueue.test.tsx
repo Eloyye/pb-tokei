@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   CameraView,
@@ -495,6 +495,160 @@ describe("selection", () => {
     );
     expect(checkbox(0)!.checked).toBe(false);
     expect(checkbox(10)!.checked).toBe(true);
+  });
+  it("selects every trackable row of a Camera View, or every row on screen", () => {
+    render(
+      <PlayerTrackingQueue
+        {...queueProps(
+          idle([
+            span(0, "pending", null),
+            span(10, "pending", null),
+            span(20, "done", null),
+            span(100, "pending", null, "sideline"),
+          ]),
+        )}
+      />,
+    );
+    const main = screen.getByRole<HTMLInputElement>("checkbox", {
+      name: "Select every trackable Main View Play Segment",
+    });
+    fireEvent.click(checkbox(0)!);
+    expect([main.checked, main.indeterminate]).toEqual([false, true]);
+    expect(
+      within(screen.getByRole("region", { name: "Main View" })).getByText(/· 1 selected$/),
+    ).toBeTruthy();
+
+    fireEvent.click(main);
+    expect([checkbox(0)!.checked, checkbox(10)!.checked]).toEqual([true, true]);
+    expect([main.checked, main.indeterminate]).toEqual([true, false]);
+    expect(checkbox(100, "Sideline View")!.checked).toBe(false);
+    fireEvent.click(main);
+    expect(trackSelected(0).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    expect(trackSelected(3)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "None" }));
+    expect(trackSelected(0).disabled).toBe(true);
+  });
+
+  it("selects or clears a range with Shift-click, across Camera Views in on-screen order", () => {
+    const props = queueProps(
+      idle([
+        span(0, "pending", null),
+        span(10, "pending", null),
+        span(20, "pending", null),
+        span(100, "pending", null, "sideline"),
+        span(110, "pending", null, "sideline"),
+      ]),
+    );
+    render(<PlayerTrackingQueue {...props} />);
+
+    fireEvent.click(checkbox(10)!);
+    fireEvent.click(checkbox(100, "Sideline View")!, { shiftKey: true });
+    fireEvent.click(checkbox(0)!, { shiftKey: true });
+    fireEvent.click(checkbox(20)!, { shiftKey: true });
+    fireEvent.click(trackSelected(1));
+
+    expect(props.onTrack.mock.calls[0]?.[0]).toEqual([
+      { start_frame: 100, end_frame: 109, camera_view: "sideline" },
+    ]);
+  });
+
+  it("offers a failed row again with its error", () => {
+    const failed = { ...span(10, "error", null), error: "Cloud worker ran out of memory" };
+    const props = queueProps(idle([span(0, "done", null), failed]));
+    render(<PlayerTrackingQueue {...props} />);
+
+    const card = screen.getByRole("region", { name: "Main View" });
+    expect(card.textContent).toContain("1 failed");
+    expect(within(card).getByText("Cloud worker ran out of memory")).toBeTruthy();
+    expect(within(card).getByText("Failed")).toBeTruthy();
+    fireEvent.click(checkbox(10)!);
+    fireEvent.click(trackSelected(1));
+    expect(props.onTrack.mock.calls[0]?.[0]).toEqual([
+      { start_frame: 10, end_frame: 19, camera_view: "main" },
+    ]);
+  });
+});
+
+/** The Play Segments a seek button is offered for, so hidden rows drop out. */
+const seekTargets = (container: HTMLElement) =>
+  within(container)
+    .getAllByRole("button")
+    .map((button) => button.title)
+    .filter((title) => title.startsWith("Seek to "))
+    .map((title) => title.slice("Seek to ".length));
+
+describe("locked and tracked rows", () => {
+  it("says why a row is locked and opens Landmarks at it", () => {
+    const props = queueProps(idle([span(0, "pending", null), span(40, "pending", null)]));
+    render(<PlayerTrackingQueue {...props} />);
+
+    const card = screen.getByRole("region", { name: "Main View" });
+    expect(within(card).getByText("· 1 needs Calibration", { exact: false })).toBeTruthy();
+    expect(checkbox(40)).toBeNull();
+    expect(within(card).getByText("Needs a working Calibration")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Calibrate" }));
+    expect(props.onCalibrate).toHaveBeenCalledExactlyOnceWith(40);
+  });
+
+  it("folds a Camera View with no working Calibration behind a banner", () => {
+    const unmapped = (start: number) => ({
+      ...span(start, "pending", null, "sideline"),
+      mapped: false,
+    });
+    const props = queueProps(idle([span(0, "pending", null), unmapped(110), unmapped(100)]));
+    render(<PlayerTrackingQueue {...props} />);
+
+    const card = screen.getByRole("region", { name: "Sideline View" });
+    expect(
+      within(card).getByText(
+        "No working Sideline View Calibration yet, so Player Tracking can’t map any of its 2 Play Segments.",
+      ),
+    ).toBeTruthy();
+    expect(card.textContent).not.toContain("need");
+    const toggle = within(card).getByRole("button", { name: "Sideline View Play Segments" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(seekTargets(card)).toEqual([]);
+    expect(seekTargets(screen.getByRole("region", { name: "Main View" }))).toEqual([
+      "Main View · 0–9",
+    ]);
+
+    fireEvent.click(within(card).getByRole("button", { name: "Calibrate" }));
+    expect(props.onCalibrate).toHaveBeenCalledExactlyOnceWith(100);
+
+    fireEvent.click(toggle);
+    expect(seekTargets(card)).toEqual(["Sideline View · 100–109", "Sideline View · 110–119"]);
+    expect(within(card).getAllByRole("button", { name: "Calibrate" })).toHaveLength(3);
+  });
+
+  it("folds tracked rows behind Show", () => {
+    const props = queueProps(
+      idle([span(0, "done", null), span(10, "done", null), span(20, "pending", null)]),
+    );
+    render(<PlayerTrackingQueue {...props} />);
+
+    const card = screen.getByRole("region", { name: "Main View" });
+    expect(within(card).getByText(/^3 Play Segments · 2 tracked/)).toBeTruthy();
+    expect(seekTargets(card)).toEqual(["Main View · 20–29"]);
+    const fold = within(card).getByRole("button", { name: /2 Play Segments tracked/ });
+    expect([fold.getAttribute("aria-expanded"), fold.textContent]).toEqual([
+      "false",
+      "2 Play Segments trackedShow",
+    ]);
+
+    fireEvent.click(fold);
+    expect(seekTargets(card)).toEqual([
+      "Main View · 20–29",
+      "Main View · 0–9",
+      "Main View · 10–19",
+    ]);
+    expect(fold.textContent).toBe("2 Play Segments trackedHide");
+    fireEvent.click(within(card).getByTitle("Seek to Main View · 10–19"));
+    expect(props.onSeek).toHaveBeenCalledExactlyOnceWith(10);
+
+    fireEvent.click(fold);
+    expect(seekTargets(card)).toEqual(["Main View · 20–29"]);
   });
 });
 

@@ -4293,6 +4293,22 @@ describe("Calibrate Players tab selection", () => {
     expect(playerCheckbox("Main View · 0–300").checked).toBe(false);
   });
 
+  it("opens Landmarks at a Play Segment that needs a Calibration", async () => {
+    const { panel, video } = await openPlayersTab();
+    expect(
+      panel.getByText(
+        "No working Sideline View Calibration yet, so Player Tracking can’t map any of its 1 Play Segment.",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(panel.getByRole("button", { name: "Calibrate" }));
+
+    expect(screen.getByRole("tab", { name: "Landmarks" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(unmapped.start_frame));
+  });
+
   it("keeps the selection when tracking it fails", async () => {
     apiMocks.trackPlayers.mockRejectedValue(new Error("Tracking queue is full"));
     const { panel } = await openPlayersTab();
