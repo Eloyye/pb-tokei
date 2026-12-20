@@ -2418,6 +2418,18 @@ export interface components {
       y: number;
     };
     JsonValue: unknown;
+    /** LabelClipCreateIn */
+    LabelClipCreateIn: {
+      /** End Frame */
+      end_frame: number;
+      /**
+       * Events Only
+       * @default false
+       */
+      events_only: boolean;
+      /** Start Frame */
+      start_frame: number;
+    };
     /**
      * LabelClipEventsCheckedIn
      * @description Whether every contact and first bounce in a Label Clip is marked.
@@ -2446,9 +2458,11 @@ export interface components {
        * @description Whether every contact and first bounce in the clip is marked, so it is scored. Changing a mark or the clip's frames clears it.
        */
       events_checked: boolean;
+      /** Events Only */
+      events_only: boolean;
       /**
        * Finished
-       * @description Whether every frame in the clip has a label.
+       * @description Whether this is a fully labelled position clip.
        */
       finished: boolean;
       /** Labels */
@@ -4940,7 +4954,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["LabelClipIn"];
+        "application/json": components["schemas"]["LabelClipCreateIn"];
       };
     };
     responses: {

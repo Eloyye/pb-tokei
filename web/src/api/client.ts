@@ -971,10 +971,13 @@ export async function getBallProposals(
   return data;
 }
 
-export async function addLabelClip(matchId: string, clip: LabelClipIn): Promise<LabelClipOut> {
+export async function addLabelClip(
+  matchId: string,
+  { start_frame, end_frame, eventsOnly = false }: LabelClipIn & { eventsOnly?: boolean },
+): Promise<LabelClipOut> {
   const { data, error, response } = await api.POST("/api/matches/{match_id}/ball-labels/clips", {
     params: { path: { match_id: matchId } },
-    body: clip,
+    body: { start_frame, end_frame, events_only: eventsOnly },
   });
   if (data === undefined) throw apiError(response, error);
   return data;

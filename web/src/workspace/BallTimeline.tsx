@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { CameraView, LabelSplit } from "../api/client";
+import type { BallMark, CameraView, LabelSplit } from "../api/client";
 import { type ClipRange, sameClip } from "../lib/ballLabels";
 import {
   binStates,
@@ -78,6 +78,7 @@ export interface TimelineSegment extends ClipRange {
 
 /** A Label Clip as the timeline shows it. */
 export interface TimelineClip extends ClipRange {
+  eventsOnly?: boolean;
   done: number;
   total: number;
   split: LabelSplit | undefined;
@@ -139,6 +140,7 @@ export function BallTimeline({
   segments,
   clips,
   pendingStart,
+  marks,
   frameStates,
   onSeek,
   onFit,
@@ -160,6 +162,7 @@ export function BallTimeline({
   /** A clip start set with ⇧I: drawn from there to the playhead. */
   pendingStart: number | null;
   /** Each frame of a clip as an index into `FRAME_STATES`. */
+  marks?: readonly { frame: number; mark: BallMark }[];
   frameStates: (clip: ClipRange) => Uint8Array;
   onSeek: (frame: number) => void;
   /** Fits the view to the Label Clip under the playhead, or its Play Segment. */
@@ -499,7 +502,7 @@ export function BallTimeline({
     >
       <div
         ref={bodyRef}
-        className="timeline-body ball-timeline"
+        className={`timeline-body ball-timeline${marks ? " with-events" : ""}`}
         onMouseDownCapture={preventMiddleDefault}
         onAuxClickCapture={preventMiddleDefault}
       >
@@ -629,9 +632,9 @@ export function BallTimeline({
           )}
           {clips.map((clip) => {
             const shown = shownRange(clip);
-            const finished = clip.done === clip.total;
+            const finished = !clip.eventsOnly && clip.done === clip.total;
             const on = clip.start_frame <= frame && frame <= clip.end_frame;
-            const progress = `${clip.done}/${clip.total}`;
+            const progress = clip.eventsOnly ? "Events only" : `${clip.done}/${clip.total}`;
             const done = finished ? " ✓" : "";
             const name = `Label Clip ${clip.start_frame}–${clip.end_frame}: ${progress}${clip.split ? `, ${clip.split}` : ""}${finished ? ", finished" : ""}`;
             return (
@@ -699,6 +702,32 @@ export function BallTimeline({
           })}
         </div>
 
+        {marks && (
+          <>
+            <div className="track-head" style={{ gridRow: 6 }}>
+              Events
+            </div>
+            <div className="lane event-lane" style={{ gridRow: 6 }} {...scrubSurface}>
+              {marks.map(
+                ({ frame: at, mark }) =>
+                  at >= view.start &&
+                  at < view.end && (
+                    <button
+                      key={at}
+                      type="button"
+                      className={mark}
+                      title={`${mark === "contact" ? "Contact" : "Bounce"} at frame ${at}`}
+                      style={{ left: `clamp(0.6rem, ${toPercent(view, at)}%, 100% - 0.6rem)` }}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => onSeek(at)}
+                    >
+                      {mark === "contact" ? "C" : "B"}
+                    </button>
+                  ),
+              )}
+            </div>
+          </>
+        )}
         <div className="track-head" style={{ gridRow: -2 }} />
         <div
           className="timeline-fill"

@@ -86,7 +86,7 @@ function label(state: FrameLabel["state"], source: FrameLabel["source"]): FrameL
 
 describe("frame states", () => {
   const labelling: Labelling = {
-    clips: [{ start_frame: 10, end_frame: 16, tags: [], eventsChecked: false }],
+    clips: [{ start_frame: 10, end_frame: 16, tags: [], eventsOnly: false, eventsChecked: false }],
     labels: new Map([
       [10, label("visible", "changed")],
       [11, label("visible", "interpolated")],
