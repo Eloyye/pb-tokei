@@ -67,9 +67,7 @@ function tracking(
 
 function renderPanel(ballSpans: TrackingSpanOut[], overrides: Partial<PlayerTrackingOut> = {}) {
   const onTrack =
-    vi.fn<
-      (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void
-    >();
+    vi.fn<(segments: PlaySegment[], backend: ComputeBackend, onQueued: () => void) => void>();
   const openSettings = vi.fn<OpenSettings>();
   const panel = (status: PlayerTrackingOut | null) => (
     <OpenSettingsContext.Provider value={openSettings}>
@@ -99,7 +97,9 @@ const checkbox = (start: number, view: "Main View" | "Sideline View" = "Main Vie
   });
 
 const trackSelected = (count: number) =>
-  screen.getByRole<HTMLButtonElement>("button", { name: `Track selected (${count})` });
+  screen.getByRole<HTMLButtonElement>("button", {
+    name: count === 0 ? "Track selected" : `Track ${count} selected`,
+  });
 
 it("offers a checkbox only on rows that can be tracked", () => {
   renderPanel([
@@ -116,7 +116,7 @@ it("offers a checkbox only on rows that can be tracked", () => {
     true,
     true,
     true,
-    true,
+    false,
     false,
     false,
     false,
@@ -150,10 +150,18 @@ it("tracks the ticked rows in timeline order and clears the selection once queue
   expect(checkbox(0)!.checked).toBe(false);
 });
 
-it("tracks every untracked row with Track all untracked", () => {
-  const { onTrack } = renderPanel([ballSpan(0, "pending"), ballSpan(10, "done")]);
-  fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
-  expect(onTrack.mock.calls[0]?.slice(0, 2)).toEqual([null, "local"]);
+it("tracks only what is selected, with no Track all untracked or Run on label", () => {
+  renderPanel([ballSpan(0, "pending"), ballSpan(10, "done")]);
+  expect(screen.queryByRole("button", { name: /Track all/ })).toBeNull();
+  expect(screen.queryByText(/Run on/)).toBeNull();
+  expect(screen.getByRole("combobox", { name: "Compute Backend" })).toBeTruthy();
+});
+
+it("locks every row until the footage is ready", () => {
+  renderPanel([ballSpan(0, "pending")], { status: "no_video" });
+  expect(checkbox(0)).toBeNull();
+  expect(screen.getByText("Download and convert footage first")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Calibrate" })).toBeNull();
 });
 
 it("drops a ticked row from the selection once it leaves the selectable rows", () => {

@@ -3410,12 +3410,13 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Players" }));
     await screen.findByText("0/1 tracked");
 
-    fireEvent.click(screen.getByRole("button", { name: "Track all untracked" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Main View · 0–600" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track 1 selected" }));
     expect(apiMocks.estimateCloudPlayerTracking).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull();
     expect(apiMocks.trackPlayers).toHaveBeenCalledWith(MATCH.id, {
       task_kind: "player_layer1",
-      segments: null,
+      segments: [segment],
       priority_frame: 0,
       backend: "local",
     });
@@ -3435,7 +3436,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     });
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Select Main View · 0–600" }));
-    fireEvent.click(screen.getByRole("button", { name: "Track selected (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track 1 selected" }));
     const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
     expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
       MATCH.id,
@@ -3444,7 +3445,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     );
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
     // The selection waits on the confirmation.
-    expect(screen.getByRole("button", { name: "Track selected (1)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Track 1 selected" })).toBeTruthy();
 
     fireEvent.click(await within(dialog).findByRole("button", { name: "Track on cloud" }));
     await waitFor(() =>
@@ -3458,7 +3459,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull(),
     );
-    expect(screen.getByRole("button", { name: "Track selected (0)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Track selected" })).toBeTruthy();
   });
 
   it("refuses over-limit cloud batches without calling trackPlayers and opens Settings", async () => {
@@ -3480,11 +3481,12 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
       target: { value: "cloud" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Track all untracked on cloud" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Main View · 0–600" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track 1 selected" }));
     const dialog = await screen.findByRole("dialog", { name: "Track Players on cloud" });
     expect(apiMocks.estimateCloudPlayerTracking).toHaveBeenCalledWith(
       MATCH.id,
-      { task_kind: "player_layer1", segments: null, priority_frame: 0 },
+      { task_kind: "player_layer1", segments: [segment], priority_frame: 0 },
       expect.any(AbortSignal),
     );
     expect(await within(dialog).findByRole("alert")).toBeTruthy();
@@ -4051,15 +4053,18 @@ describe("Calibrate Ball tab", () => {
   it("lists Main View and Sideline View Play Segments and shows nothing about Players", async () => {
     const { panel } = await openBallTab();
 
-    const rows = within(panel.getByRole("list", { name: "Play Segments" }))
-      .getAllByRole("listitem")
-      .map((row) => row.querySelector("button")?.firstElementChild?.textContent);
-    expect(rows).toEqual([
-      "Main View · 0–300",
-      "Sideline View · 301–600",
-      "Main View · 601–900",
-      "Main View · 901–1100",
+    const seekTargets = (view: string) =>
+      within(panel.getByRole("region", { name: view }))
+        .getAllByRole("button")
+        .map((button) => button.title)
+        .filter((title) => title.startsWith("Seek to"));
+    expect(seekTargets("Main View")).toEqual([
+      "Seek to Main View · 0–300",
+      "Seek to Main View · 601–900",
     ]);
+    expect(seekTargets("Sideline View")).toEqual(["Seek to Sideline View · 301–600"]);
+    fireEvent.click(panel.getByRole("button", { name: /1 Play Segment tracked/ }));
+    expect(seekTargets("Main View")).toContain("Seek to Main View · 901–1100");
     expect(panel.queryByText(/Sideline View Play Segments are not ball-tracked/i)).toBeNull();
     expect(screen.queryByRole("region", { name: "Player Tracking" })).toBeNull();
     expect(screen.queryByText("Players not tracked for this Play Segment")).toBeNull();
@@ -4068,7 +4073,9 @@ describe("Calibrate Ball tab", () => {
   it("tracks the ticked Play Segments in one request from the playhead and clears the selection", async () => {
     const { panel, video } = await openBallTab();
     const trackSelected = (count: number) =>
-      panel.getByRole<HTMLButtonElement>("button", { name: `Track selected (${count})` });
+      panel.getByRole<HTMLButtonElement>("button", {
+        name: count === 0 ? "Track selected" : `Track ${count} selected`,
+      });
     expect(trackSelected(0).disabled).toBe(true);
     expect(panel.queryByRole("checkbox", { name: "Select Main View · 901–1100" })).toBeNull();
 
@@ -4097,12 +4104,12 @@ describe("Calibrate Ball tab", () => {
 
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 601–900" }));
-    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track 2 selected" }));
 
     expect((await panel.findByRole("alert")).textContent).toBe("Tracking queue is full");
     expect(apiMocks.trackPlayers).toHaveBeenCalledOnce();
     expect(
-      panel.getByRole<HTMLButtonElement>("button", { name: "Track selected (2)" }).disabled,
+      panel.getByRole<HTMLButtonElement>("button", { name: "Track 2 selected" }).disabled,
     ).toBe(false);
     for (const name of ["Select Main View · 0–300", "Select Main View · 601–900"]) {
       expect(panel.getByRole<HTMLInputElement>("checkbox", { name }).checked).toBe(true);
@@ -4119,7 +4126,7 @@ describe("Calibrate Ball tab", () => {
 
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 601–900" }));
-    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track 2 selected" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Track ball on cloud" }));
     fireEvent.click(await dialog.findByRole("button", { name: "Track on cloud" }));
 
@@ -4130,7 +4137,7 @@ describe("Calibrate Ball tab", () => {
       expect(screen.queryByRole("dialog", { name: "Track ball on cloud" })).toBeNull(),
     );
     expect(
-      panel.getByRole<HTMLButtonElement>("button", { name: "Track selected (2)" }).disabled,
+      panel.getByRole<HTMLButtonElement>("button", { name: "Track 2 selected" }).disabled,
     ).toBe(false);
     for (const name of ["Select Main View · 0–300", "Select Main View · 601–900"]) {
       expect(panel.getByRole<HTMLInputElement>("checkbox", { name }).checked).toBe(true);
@@ -4143,11 +4150,10 @@ describe("Calibrate Ball tab", () => {
     fireEvent.change(panel.getByRole("combobox", { name: "Compute Backend" }), {
       target: { value: "cloud" },
     });
-    expect(panel.getByRole("button", { name: "Track all untracked on cloud" })).toBeTruthy();
 
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Main View · 0–300" }));
     fireEvent.click(panel.getByRole("checkbox", { name: "Select Sideline View · 301–600" }));
-    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track 2 selected" }));
 
     const dialog = within(await screen.findByRole("dialog", { name: "Track ball on cloud" }));
     expect(dialog.getByText("Ball on 2 selected Play Segments")).toBeTruthy();
@@ -4168,7 +4174,7 @@ describe("Calibrate Ball tab", () => {
       priority_frame: 0,
       backend: "cloud",
     });
-    expect(panel.getByRole("button", { name: "Track selected (0)" })).toBeTruthy();
+    expect(panel.getByRole("button", { name: "Track selected" })).toBeTruthy();
   });
 
   it("offers Track now for the playhead's untracked Main View and Sideline View Play Segments", async () => {
@@ -4275,11 +4281,9 @@ describe("Calibrate Players tab selection", () => {
     fireEvent.click(playerCheckbox("Main View · 601–900"));
     fireEvent.click(panel.getByTitle("Seek to Main View · 601–900"));
     await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(third.start_frame));
-    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track 2 selected" }));
 
-    await waitFor(() =>
-      expect(panel.getByRole("button", { name: "Track selected (0)" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(panel.getByRole("button", { name: "Track selected" })).toBeTruthy());
     expect(apiMocks.trackPlayers).toHaveBeenCalledExactlyOnceWith(MATCH.id, {
       task_kind: "player_layer1",
       segments: [first, third],
@@ -4294,11 +4298,11 @@ describe("Calibrate Players tab selection", () => {
     const { panel } = await openPlayersTab();
 
     fireEvent.click(playerCheckbox("Main View · 0–300"));
-    fireEvent.click(panel.getByRole("button", { name: "Track selected (1)" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track 1 selected" }));
 
     expect((await panel.findByRole("alert")).textContent).toBe("Tracking queue is full");
     expect(
-      panel.getByRole<HTMLButtonElement>("button", { name: "Track selected (1)" }).disabled,
+      panel.getByRole<HTMLButtonElement>("button", { name: "Track 1 selected" }).disabled,
     ).toBe(false);
     expect(playerCheckbox("Main View · 0–300").checked).toBe(true);
   });
@@ -4312,7 +4316,7 @@ describe("Calibrate Players tab selection", () => {
 
     fireEvent.click(playerCheckbox("Main View · 0–300"));
     fireEvent.click(playerCheckbox("Main View · 601–900"));
-    fireEvent.click(panel.getByRole("button", { name: "Track selected (2)" }));
+    fireEvent.click(panel.getByRole("button", { name: "Track 2 selected" }));
 
     const dialog = within(await screen.findByRole("dialog", { name: "Track Players on cloud" }));
     expect(dialog.getByText("2 selected Play Segments")).toBeTruthy();
@@ -4327,7 +4331,7 @@ describe("Calibrate Players tab selection", () => {
       expect(screen.queryByRole("dialog", { name: "Track Players on cloud" })).toBeNull(),
     );
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
-    expect(panel.getByRole("button", { name: "Track selected (2)" })).toBeTruthy();
+    expect(panel.getByRole("button", { name: "Track 2 selected" })).toBeTruthy();
     expect(playerCheckbox("Main View · 601–900").checked).toBe(true);
   });
 });

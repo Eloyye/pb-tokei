@@ -7,8 +7,8 @@ import type {
   TrackingSpanOut,
 } from "../api/client";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
-import { segmentKey, VIEW_LABELS } from "../lib/segments";
-import { COMPUTE_BACKEND_OPTIONS, setComputeBackend, useSettings } from "../lib/settings";
+import { VIEW_LABELS } from "../lib/segments";
+import { COMPUTE_BACKEND_OPTIONS } from "../lib/settings";
 
 /** Minimal span shape shared by Player Tracking, Ball Tracking, and Camera Motion rows. */
 export interface QueueSpan extends Omit<TrackingSpanOut, "backend" | "phase"> {
@@ -22,7 +22,7 @@ export interface QueueItem extends Omit<TrackingItemOut, "backend" | "phase" | "
   phase?: CloudPhase | null;
 }
 
-const STATUS_LABELS = {
+export const STATUS_LABELS = {
   pending: "Untracked",
   queued: "Queued",
   running: "Running",
@@ -46,38 +46,6 @@ export function untracked(span: QueueSpan): boolean {
   );
 }
 
-/**
- * The rows the operator ticked, kept only in the calling panel. Each newly loaded status object
- * (compared by identity) drops the rows `selectable` no longer allows, so a row that is queued and
- * comes back untracked returns unticked. A null status is a reload in flight and leaves the
- * selection alone.
- */
-export function useSpanSelection<S extends QueueSpan>(
-  loaded: object | null,
-  spans: S[],
-  selectable: (span: S) => boolean,
-) {
-  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
-  const [prunedFor, setPrunedFor] = useState(loaded);
-  if (loaded !== null && loaded !== prunedFor) {
-    setPrunedFor(loaded);
-    const keep = new Set(spans.filter(selectable).map(segmentKey));
-    setPicked((current) => new Set([...current].filter((key) => keep.has(key))));
-  }
-  return {
-    selected: spans.filter((span) => picked.has(segmentKey(span))),
-    isPicked: (span: S) => picked.has(segmentKey(span)),
-    toggle: (span: S) =>
-      setPicked((current) => {
-        const next = new Set(current);
-        const key = segmentKey(span);
-        if (!next.delete(key)) next.add(key);
-        return next;
-      }),
-    clear: () => setPicked(new Set()),
-  };
-}
-
 export function spanSegment(span: QueueSpan) {
   return {
     start_frame: span.start_frame,
@@ -90,25 +58,24 @@ export function spanLabel(span: QueueSpan): string {
   return `${VIEW_LABELS[span.camera_view]} · ${span.start_frame}–${span.end_frame}`;
 }
 
-/** The Compute Backend setting that Players and Ball tracking share. */
-export function RunOnSelect() {
-  const { computeBackend } = useSettings();
-  return (
-    <label className="compute-backend-select">
-      Run on
-      <select
-        aria-label="Compute Backend"
-        value={computeBackend}
-        onChange={(event) => setComputeBackend(event.currentTarget.value)}
-      >
-        {Object.entries(COMPUTE_BACKEND_OPTIONS).map(([value, name]) => (
-          <option key={value} value={value}>
-            {name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
+/**
+ * `spans` in the shared queue's order, and each Compute Backend's waiting item ids in their own
+ * order.
+ */
+export function queueOrder<S extends QueueSpan>(spans: S[], queue: QueueItem[]) {
+  const queueIndex = new Map(queue.map((item, index) => [item.id, index]));
+  const waitingOn = (backend: ComputeBackend) =>
+    queue
+      .filter((item) => item.status === "queued" && (item.backend ?? "local") === backend)
+      .map((item) => item.id);
+  return {
+    ordered: spans.toSorted(
+      (a, b) =>
+        (queueIndex.get(a.item_id ?? "") ?? queue.length) -
+        (queueIndex.get(b.item_id ?? "") ?? queue.length),
+    ),
+    waitingBy: { local: waitingOn("local"), cloud: waitingOn("cloud") },
+  };
 }
 
 /** Items from other Matches ahead of this Match's first item on each Compute Backend. */
@@ -121,6 +88,19 @@ function otherMatchesAhead(queue: QueueItem[], matchId: string, backend: Compute
 function aheadNote(count: number, backend: ComputeBackend) {
   const items = count === 1 ? "1 item" : `${count} items`;
   return `${items} from other Matches ahead${ON_BACKEND[backend]}`;
+}
+
+/** How many items from other Matches wait ahead of this Match's first one, per Compute Backend. */
+export function QueueAheadNote({ queue, matchId }: { queue: QueueItem[]; matchId: string }) {
+  const ahead = (["local", "cloud"] as const)
+    .map((backend) => ({ backend, count: otherMatchesAhead(queue, matchId, backend) }))
+    .filter(({ count }) => count > 0);
+  if (ahead.length === 0) return null;
+  return (
+    <output className="fit-summary tracking-queue-note">
+      {ahead.map(({ backend, count }) => aheadNote(count, backend)).join(" · ")}
+    </output>
+  );
 }
 
 /**
@@ -136,7 +116,6 @@ export function TrackingSpanList<S extends QueueSpan>({
   onCancel,
   onReorder,
   onSeek,
-  renderLeading,
   renderActions,
   statusLabel,
   note,
@@ -149,8 +128,6 @@ export function TrackingSpanList<S extends QueueSpan>({
   onCancel: (id: string) => void;
   onReorder: (id: string, order: ReorderTrackingIn) => void;
   onSeek: (frame: number) => void;
-  /** Before the row's seek button. */
-  renderLeading?: (span: S, label: string) => ReactNode;
   /** Rendered inside the row's actions bar alongside Cancel and reorder controls. */
   renderActions?: (span: S, label: string) => ReactNode;
   /** Overrides the non-cancelling status text and appends an optional extra className. */
@@ -159,21 +136,7 @@ export function TrackingSpanList<S extends QueueSpan>({
 }) {
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const queueIndex = new Map(queue.map((item, index) => [item.id, index]));
-  // Each Compute Backend keeps its own waiting order.
-  const waitingOn = (backend: ComputeBackend) =>
-    queue
-      .filter((item) => item.status === "queued" && (item.backend ?? "local") === backend)
-      .map((item) => item.id);
-  const waitingBy = { local: waitingOn("local"), cloud: waitingOn("cloud") };
-  const ordered = spans.toSorted(
-    (a, b) =>
-      (queueIndex.get(a.item_id ?? "") ?? queue.length) -
-      (queueIndex.get(b.item_id ?? "") ?? queue.length),
-  );
-  const ahead = (["local", "cloud"] as const)
-    .map((backend) => ({ backend, count: otherMatchesAhead(queue, matchId, backend) }))
-    .filter(({ count }) => count > 0);
+  const { ordered, waitingBy } = queueOrder(spans, queue);
 
   const stopDrag = () => {
     setDragging(null);
@@ -182,11 +145,7 @@ export function TrackingSpanList<S extends QueueSpan>({
 
   return (
     <>
-      {ahead.length > 0 && (
-        <output className="fit-summary tracking-queue-note">
-          {ahead.map(({ backend, count }) => aheadNote(count, backend)).join(" · ")}
-        </output>
-      )}
+      <QueueAheadNote queue={queue} matchId={matchId} />
       {ordered.length > 0 && (
         <ul className="players-spans" aria-label={label}>
           {ordered.map((span) => {
@@ -218,7 +177,6 @@ export function TrackingSpanList<S extends QueueSpan>({
                 className={`tracking-segment ${dropTarget === id && canDrop ? "drop-target" : ""}`}
               >
                 <div className="tracking-segment-head">
-                  {renderLeading?.(span, rowLabel)}
                   <button
                     type="button"
                     draggable={movable}

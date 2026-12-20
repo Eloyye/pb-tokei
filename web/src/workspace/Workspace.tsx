@@ -1880,6 +1880,10 @@ export function Workspace({
                   onPlacePlayerOnCourt={placeSelectedOnCourt}
                   courtNavigation={courtNavigation}
                   onSeek={controls.seek}
+                  onCalibrate={(start) => {
+                    setCalibrateTab("landmarks");
+                    controls.seek(start);
+                  }}
                   onDeleteAnchor={removePlayerAnchor}
                   onDeleteTeamEnd={(effectiveFrom) =>
                     recording.editPlayers((curAnchors, curEnds) =>
