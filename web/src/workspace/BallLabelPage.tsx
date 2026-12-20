@@ -60,6 +60,7 @@ import {
   labelledCount,
   labelsOutside,
   markCounts,
+  markEvent,
   MAX_CLIP_FRAMES,
   markAbsent,
   markOccluded,
@@ -70,7 +71,6 @@ import {
   resizeClip,
   sameClip,
   syncPlan,
-  toggleMark,
   toggleTag,
   withEventsChecked,
   withFramesFrom,
@@ -84,6 +84,7 @@ import {
   type SuspectReason,
 } from "../lib/ballSuspects";
 import { frameStates } from "../lib/ballTimeline";
+import { nextFootage, nextUnchecked, resumeFrame } from "../lib/eventReview";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
 import { baseSizeToRem } from "../lib/layout";
@@ -106,7 +107,8 @@ import { ContextMenu } from "./ContextMenu";
 import { Loupe } from "./Loupe";
 import { CONTEXT_MENU_LABELS, type MenuItem, type OpenContextMenu } from "./contextMenuItems";
 import { Monitor } from "./Monitor";
-import { Panel, PanelTitle } from "./Panel";
+import { EventReview } from "./EventReview";
+import { Panel } from "./Panel";
 import { ON_BACKEND, untracked } from "./TrackingSpanList";
 import { useHeldKey } from "./useHeldKey";
 import { type PictureRect, usePictureRect } from "./usePictureRect";
@@ -159,7 +161,8 @@ const KEYS: [string, string][] = [
   ["P", "Accept preview: show what ⇧A will write"],
   ["O", "Occluded (estimate: its own Keyframe or filled point, else a seen ball next door), next"],
   ["X", "Absent, next"],
-  ["C / B", "Contact / bounce mark on this Keyframe"],
+  ["C / B", "Mark a contact / bounce, or hold while clicking the ball"],
+  ["⇧C / ⇧B", "Mark a hidden contact / bounce"],
   ...TAG_KEYS.map(([key, tag]): [string, string] => [key, `${TAG_LABELS[tag]} tag on this clip`]),
   ["E", "Events checked: every contact and first bounce in this clip is marked"],
   ["Backspace", "Clear this frame's label"],
@@ -525,11 +528,39 @@ function BallLabeller({
     });
   };
 
+  const [reviewing, setReviewing] = useState(false);
+  const [held, setHeld] = useState<BallMark | null>(null);
+  const storageKey = `pb-tokei:event-review:${match.id}:${match.source_video_path ?? ""}`;
   const clip = clipAt(labelling, frame);
+  const playbackEnd = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!reviewing || !playing) {
+      playbackEnd.current = undefined;
+      return;
+    }
+    playbackEnd.current ??= clip?.end_frame;
+    const end = playbackEnd.current;
+    if (end !== undefined && frame >= end) {
+      controls.pause();
+      controls.seek(end);
+    }
+  }, [reviewing, playing, frame, clip, controls]);
+  const uncovered = reviewing ? nextFootage(segments, labelling.clips) : undefined;
+  const viewOf = (c: LabelClip) =>
+    clipMeta.get(clipKey(c))?.camera_view ??
+    segments.find((s) => s.start_frame <= c.start_frame && c.end_frame <= s.end_frame)?.camera_view;
+  const marks = useMemo(() => {
+    if (!reviewing) return;
+    const events: { frame: number; mark: BallMark }[] = [];
+    for (const [eventFrame, { mark }] of labelling.labels) {
+      if (mark) events.push({ frame: eventFrame, mark });
+    }
+    return events;
+  }, [reviewing, labelling.labels]);
   const segment = segments.find((s) => s.start_frame <= frame && frame <= s.end_frame);
   const hasTracking = segment !== undefined && ballTracked(segment);
   /** Labels here are made against the ball model's proposals; elsewhere they record no model. */
-  const consulted = !isTest && hasTracking;
+  const consulted = !isTest && !clip?.eventsOnly && hasTracking;
   const proposals = useQuery({
     queryKey: proposalsKey(match.id, clip, hasTracking, ballTracking.model),
     queryFn:
@@ -548,6 +579,7 @@ function BallLabeller({
       isTest ||
       !hasTracking ||
       !clip ||
+      clip.eventsOnly ||
       points?.length !== clipFrames(clip) ||
       !sourceWidth ||
       !sourceHeight
@@ -561,14 +593,16 @@ function BallLabeller({
   }, [clip, hasTracking, isTest, points, trackerSuspects, sourceWidth, sourceHeight]);
   const review = reviewed?.review ?? null;
   /** Why Accept preview can't show here, or null when it can. */
-  const previewBlocker = isTest
-    ? "Accept preview is unavailable on the test video"
-    : !clip
-      ? "The playhead is not in a Label Clip"
-      : hasTracking
-        ? null
-        : UNTRACKED_HINT;
-  const previewOn = showAcceptPreview && previewBlocker === null;
+  const previewBlocker = clip?.eventsOnly
+    ? "Events-only clips do not accept proposals"
+    : isTest
+      ? "Accept preview is unavailable on the test video"
+      : !clip
+        ? "The playhead is not in a Label Clip"
+        : hasTracking
+          ? null
+          : UNTRACKED_HINT;
+  const previewOn = !reviewing && showAcceptPreview && previewBlocker === null;
   /** With Accept preview on, what ⇧A would do to the playhead clip. */
   const preview = useMemo(
     () => (previewOn && clip && review ? acceptPreview(labelling, clip, review) : null),
@@ -585,7 +619,7 @@ function BallLabeller({
   function watchFrame(played: number, rate: number) {
     if (isTest || !rect || rate > MAX_WATCH_RATE || rate <= 0) return;
     const watchedClip = clipAt(labelling, played);
-    if (!watchedClip) return;
+    if (!watchedClip || watchedClip.eventsOnly) return;
     const data = queryClient.getQueryData<BallProposals>(
       proposalsKey(match.id, watchedClip, true, ballTracking.model),
     );
@@ -610,9 +644,9 @@ function BallLabeller({
   const settled = isSettled(labelling, frame);
 
   /** Whether a frame is labelled against proposals now: tracked, and not on the test video. */
-  const consultedAt = (f: number) => {
+  const consultedAt = (next: Labelling, f: number) => {
     const s = segments.find((seg) => seg.start_frame <= f && f <= seg.end_frame);
-    return !isTest && s !== undefined && ballTracked(s);
+    return !isTest && !clipAt(next, f)?.eventsOnly && s !== undefined && ballTracked(s);
   };
   const record = (next: History<Labelling>) => {
     setHistory(next);
@@ -633,7 +667,7 @@ function BallLabeller({
       const targetClip = clipAt(next.present, f);
       return targetClip ? (clipModels.get(clipKey(targetClip)) ?? null) : null;
     };
-    save(next.present, consultedAt, proposalModelAt);
+    save(next.present, (f) => consultedAt(next.present, f), proposalModelAt);
   };
   const edit = (change: (current: Labelling) => Labelling): Labelling => {
     const next = change(labelling);
@@ -647,8 +681,10 @@ function BallLabeller({
 
   const acceptReviewed = () => {
     if (isTest) return setMessage("Bulk accept is unavailable on the test video");
+    if (reviewing) return setMessage("Switch to Ball labels to accept proposals");
     if (testBusy) return setMessage("Wait for the test video setting to save");
     if (!clip) return setMessage(START_HINT);
+    if (clip.eventsOnly) return setMessage("Events-only clips do not accept proposals");
     if (!review || !proposalModel) return setMessage(awaitingReview);
     if (!watchComplete) return setMessage(WATCH_HINT);
     const next = edit((current) => bulkAccept(current, clip, review));
@@ -673,9 +709,11 @@ function BallLabeller({
     if (moveOn) goTo(advance(clip, frame));
   };
 
-  const markFrame = (mark: BallMark) => {
+  const markFrame = (mark: BallMark, placement?: LabelPoint | "occluded") => {
+    controls.pause();
     if (!clip) return setMessage(START_HINT);
-    const result = toggleMark(labelling, frame, mark);
+    if (proposal === undefined) return setMessage(awaitingProposals);
+    const result = markEvent(labelling, frame, mark, { consulted, proposal }, placement);
     if (typeof result === "string") return setMessage(result);
     record(commit(history, result));
     const on = result.labels.get(frame)?.mark === mark;
@@ -722,6 +760,45 @@ function BallLabeller({
     );
   };
 
+  const openClip = (target: ClipRange, start = target.start_frame, play = false) => {
+    playbackEnd.current = target.end_frame;
+    goTo(start);
+    setView(fitRange(target.start_frame, target.end_frame, totalFrames));
+    if (play) controls.play();
+  };
+  const enterReview = () => {
+    setReviewing(true);
+    controls.pause();
+    controls.setSpeed(0.5);
+    const saved = resumeFrame(storageKey);
+    const resume =
+      saved !== null && Number.isSafeInteger(saved) ? clipAt(labelling, saved) : undefined;
+    if (resume && !resume.eventsChecked && saved !== null) {
+      openClip(resume, saved);
+      setMessage(`Resumed event review at frame ${saved}`);
+      return;
+    }
+    const target = nextUnchecked(labelling.clips) ?? clip ?? labelling.clips[0];
+    if (target) openClip(target);
+    setMessage("Mark every contact and first bounce, then press E to check the clip");
+  };
+  const finishClip = () => {
+    if (!clip) return setMessage("Choose or add a Label Clip first");
+    controls.pause();
+    const next = nextUnchecked(labelling.clips, clip);
+    if (!next && !clip.eventsChecked && clip.eventsOnly && uncovered) {
+      const checked = withEventsChecked(labelling, clip.start_frame, true);
+      const added = addClip(checked, { ...uncovered, eventsOnly: true });
+      if (typeof added === "string") return setMessage(added);
+      record(commit(history, added));
+      openClip(uncovered, uncovered.start_frame, true);
+      setMessage(`Checked ${rangeText(clip)}. Review events in ${rangeText(uncovered)}`);
+      return;
+    }
+    if (!clip.eventsChecked) checkEvents(clip);
+    if (next) openClip(next, next.start_frame, true);
+    else setMessage("All Label Clips checked");
+  };
   const markStart = () => {
     if (!segment) return setMessage("The playhead is not on a Play Segment");
     setPendingStart(frame);
@@ -739,14 +816,18 @@ function BallLabeller({
   /** Adds a Label Clip on `range` and seeks to its start, or says why it can't. */
   const addClipAt = (range: ClipRange): boolean => {
     const inside = segmentFor(range);
-    const added = typeof inside === "string" ? inside : addClip(labelling, range);
+    const added =
+      typeof inside === "string"
+        ? inside
+        : addClip(labelling, reviewing ? { ...range, eventsOnly: true } : range);
     if (typeof added === "string") {
       setMessage(added);
       return false;
     }
     record(commit(history, added));
     setMessage(`Added Label Clip ${rangeText(range)}`);
-    goTo(range.start_frame);
+    if (reviewing) openClip(range);
+    else goTo(range.start_frame);
     return true;
   };
   const markEnd = () => {
@@ -817,6 +898,7 @@ function BallLabeller({
   };
 
   const togglePreview = () => {
+    if (reviewing) return setMessage("Switch to Ball labels to preview proposals");
     if (previewBlocker !== null) return setMessage(previewBlocker);
     setShowAcceptPreview(!showAcceptPreview);
     setMessage(
@@ -862,7 +944,11 @@ function BallLabeller({
     done: labelledCount(labelling, c),
     total: clipFrames(c),
     split: clipMeta.get(clipKey(c))?.split,
-    entry: nextUnlabelled(labelling, c, c.start_frame - 1) ?? c.start_frame,
+    eventsOnly: c.eventsOnly,
+    entry:
+      reviewing || c.eventsOnly
+        ? c.start_frame
+        : (nextUnlabelled(labelling, c, c.start_frame - 1) ?? c.start_frame),
   }));
   // Suspect Frames come from the playhead clip's review, and from other clips whose proposals are
   // already cached. Accept preview follows the panel's checkbox, so every clip shows it or none.
@@ -871,7 +957,7 @@ function BallLabeller({
       sourceWidth && sourceHeight ? { width: sourceWidth, height: sourceHeight } : null;
     const reviewOf = (c: LabelClip): ProposalReview | undefined => {
       if (c === clip) return review ?? undefined;
-      if (isTest || !picture) return undefined;
+      if (isTest || c.eventsOnly || !picture) return undefined;
       const cached = queryClient.getQueryData<BallProposals>(
         proposalsKey(match.id, c, true, ballTracking.model),
       );
@@ -940,6 +1026,16 @@ function BallLabeller({
     if (next === history)
       return setMessage(direction === "undo" ? "Nothing to undo" : "Nothing to redo");
     record(next);
+    setMessage(direction === "undo" ? "Undid the last edit" : "Redid the last edit");
+    if (reviewing && direction === "undo") {
+      const reopened = next.present.clips.find(
+        (c) => !c.eventsChecked && clipAt(labelling, c.start_frame)?.eventsChecked,
+      );
+      if (reopened) {
+        openClip(reopened);
+        setMessage(`Reopened Label Clip ${rangeText(reopened)}`);
+      }
+    }
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -959,6 +1055,15 @@ function BallLabeller({
     }
     if (!event.ctrlKey && !event.metaKey && !event.altKey) {
       const key = event.key.toLowerCase();
+      if (key === "c" || key === "b") {
+        event.preventDefault();
+        if (event.repeat) return;
+        const mark = key === "c" ? "contact" : "bounce";
+        if (event.shiftKey) return markFrame(mark, "occluded");
+        controls.pause();
+        setHeld(mark);
+        return;
+      }
       if (event.shiftKey && key === "a") {
         event.preventDefault();
         if (!event.repeat) acceptReviewed();
@@ -991,7 +1096,7 @@ function BallLabeller({
           case "n": {
             event.preventDefault();
             if (!clip) return setMessage(START_HINT);
-            if (!isTest && hasTracking && !review) return setMessage(awaitingProposals);
+            if (consulted && !review) return setMessage(awaitingProposals);
             const next = nextUnlabelled(labelling, clip, frame, review?.suspectIndices);
             if (next === null) return setMessage("Every frame in this Label Clip is labelled");
             return goTo(next);
@@ -1003,15 +1108,10 @@ function BallLabeller({
             event.preventDefault();
             if (!event.repeat) togglePreview();
             return;
-          case "c":
-          case "b":
-            event.preventDefault();
-            if (!event.repeat) markFrame(key === "c" ? "contact" : "bounce");
-            return;
           case "e":
             event.preventDefault();
             if (event.repeat) return;
-            return clip ? checkEvents(clip) : setMessage(START_HINT);
+            return reviewing ? finishClip() : clip ? checkEvents(clip) : setMessage(START_HINT);
         }
         const tag = TAG_KEYS.find(([tagKey]) => tagKey === key)?.[1];
         if (tag) {
@@ -1036,10 +1136,31 @@ function BallLabeller({
         return setGotoOpen(true);
     }
   });
+  const releaseMark = useEffectEvent((event: KeyboardEvent) => {
+    if (!held || event.key.toLowerCase() !== held[0]) return;
+    setHeld(null);
+    if (
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !isTextEntry(event.target) &&
+      !menu &&
+      !cloudTarget &&
+      !gotoOpen
+    )
+      markFrame(held);
+  });
   useEffect(() => {
+    const up = (event: KeyboardEvent) => releaseMark(event);
+    const cancel = () => setHeld(null);
     const down = (event: KeyboardEvent) => onKeyDown(event);
     window.addEventListener("keydown", down);
-    return () => window.removeEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", cancel);
+    };
   }, []);
 
   // Fixed per Match, so equal renders don't reload the video.
@@ -1088,7 +1209,13 @@ function BallLabeller({
                       : "Suspect Frame"
                     : null
                 }
-                onPlace={(point) => labelFrame((l, m) => placePoint(l, frame, point, m), false)}
+                held={held}
+                onPlace={(point) => {
+                  if (held) {
+                    setHeld(null);
+                    markFrame(held, point);
+                  } else labelFrame((l, m) => placePoint(l, frame, point, m), false);
+                }}
               />
             )
           }
@@ -1097,183 +1224,228 @@ function BallLabeller({
           id="labels"
           focused={false}
           className="area-side"
-          tabs={<PanelTitle>Ball labels</PanelTitle>}
+          tabs={
+            <>
+              <button
+                type="button"
+                className={`panel-tab ${!reviewing ? "active" : ""}`}
+                aria-pressed={!reviewing}
+                onClick={() => {
+                  controls.pause();
+                  setReviewing(false);
+                }}
+              >
+                Ball labels
+              </button>
+              <button
+                type="button"
+                disabled={!totalFrames}
+                className={`panel-tab ${reviewing ? "active" : ""}`}
+                aria-pressed={reviewing}
+                onClick={() => {
+                  if (!reviewing) enterReview();
+                }}
+              >
+                Review events
+              </button>
+            </>
+          }
         >
-          <div className="panel-body ball-label-panel">
-            {ballTracking.warning && (
-              <p className="fit-summary flagged" role="alert">
-                {ballTracking.warning}
-              </p>
-            )}
-            <section aria-labelledby="ball-frame-heading">
-              <h3 id="ball-frame-heading">Frame {frame.toLocaleString("en-US")}</h3>
-              <dl className="ball-frame-facts">
-                <dt>Proposal</dt>
-                <dd>
-                  {isTest && clip
-                    ? "Hidden on the test video"
-                    : clip && !hasTracking
-                      ? "Ball not tracked"
-                      : proposalText(clip !== undefined, proposal)}
-                </dd>
-                {proposalModel && (
-                  <>
-                    <dt>Model</dt>
-                    <dd className="mono">{proposalModel}</dd>
-                  </>
-                )}
-                <dt>Label</dt>
-                <dd>{label ? labelText(label) : clip ? "Unlabelled" : "Not in a Label Clip"}</dd>
-                <dt>Source</dt>
-                <dd>{label ? SOURCE_LABELS[label.source] : "—"}</dd>
-                <dt>Mark</dt>
-                <dd>{label?.mark ? MARK_LABELS[label.mark] : "—"}</dd>
-                <dt>Suspect</dt>
-                <SuspectFact
-                  reasons={clip && reviewed?.reasons.get(frame - clip.start_frame)}
-                  settled={settled}
-                />
-              </dl>
-              {pendingStart !== null && (
-                <p className="ball-pending">Clip start at {pendingStart}: ⇧O at its end</p>
-              )}
-            </section>
-            {clip && !isTest && (
-              <section className="ball-review" aria-labelledby="ball-review-heading">
-                <h3 id="ball-review-heading">Review proposals</h3>
-                <p className="ball-hint">
-                  {review
-                    ? `Watched ${watched}/${clipFrames(clip)} frames at ${MAX_WATCH_RATE}× or slower`
-                    : awaitingReview}
+          {reviewing ? (
+            <EventReview
+              labelling={labelling}
+              clip={clip}
+              viewOf={viewOf}
+              match={match}
+              isTest={isTest}
+              frame={frame}
+              storageKey={storageKey}
+              onChoose={(c) => openClip(c)}
+              onMark={markFrame}
+              onCheck={finishClip}
+              onAdd={uncovered ? () => addClipAt(uncovered) : undefined}
+              held={held}
+            />
+          ) : (
+            <div className="panel-body ball-label-panel">
+              {ballTracking.warning && (
+                <p className="fit-summary flagged" role="alert">
+                  {ballTracking.warning}
                 </p>
-                <button
-                  type="button"
-                  className="button"
-                  disabled={!review || !proposalModel || !watchComplete || testBusy}
-                  onClick={acceptReviewed}
-                >
-                  Accept reviewed frames (⇧A)
-                </button>
-              </section>
-            )}
-            <section aria-labelledby="ball-preview-heading">
-              <h3 id="ball-preview-heading">Accept preview</h3>
-              <label className="ball-preview-toggle" title={previewBlocker ?? undefined}>
-                <input
-                  type="checkbox"
-                  checked={previewOn}
-                  disabled={previewBlocker !== null}
-                  onChange={(event) => setShowAcceptPreview(event.currentTarget.checked)}
-                />
-                Show what ⇧A will write (P)
-              </label>
-              <p className="ball-hint">
-                {previewBlocker !== null
-                  ? "Unavailable here"
-                  : !previewOn
-                    ? "Off: the Monitor shows the model's proposals"
-                    : preview
-                      ? onAcceptText(preview)
-                      : awaitingReview}
-              </p>
-            </section>
-            <section aria-labelledby="ball-clips-heading">
-              <h3 id="ball-clips-heading">Label Clips</h3>
-              {labelling.clips.length === 0 ? (
-                <p className="ball-empty">None yet.</p>
-              ) : (
-                <ul className="ball-list">
-                  {labelling.clips.map((c) => {
-                    const done = labelledCount(labelling, c);
-                    const total = clipFrames(c);
-                    const meta = clipMeta.get(clipKey(c));
-                    const split = meta?.split;
-                    const cameraView =
-                      meta?.camera_view ??
-                      segments.find(
-                        (s) => s.start_frame <= c.start_frame && c.end_frame <= s.end_frame,
-                      )?.camera_view;
-                    return (
-                      <li key={c.start_frame} className={c === clip ? "current" : undefined}>
-                        <button
-                          type="button"
-                          className="ball-seek"
-                          onClick={() => goTo(c.start_frame)}
-                        >
-                          <span className="mono">
-                            {c.start_frame}–{c.end_frame}
-                          </span>
-                          <span className="mono">
-                            {done}/{total}
-                          </span>
-                          {cameraView && <span className="ball-view">{VIEW_TAGS[cameraView]}</span>}
-                          {done === total && <span className="ball-finished">✓ finished</span>}
-                          {split && <span className="ball-split">{split}</span>}
-                          {c.tags.length > 0 && (
-                            <span className="ball-tags">
-                              {c.tags.map((t) => TAG_LABELS[t]).join(", ")}
-                            </span>
-                          )}
-                        </button>
-                        <label
-                          className="ball-events-checked"
-                          title="Every contact and first bounce in this clip is marked, so the clip is scored. Changing a mark or the clip's frames clears it."
-                        >
-                          <input
-                            type="checkbox"
-                            checked={c.eventsChecked}
-                            onChange={() => checkEvents(c)}
-                          />
-                          Events checked <span className="mono">{eventCounts(labelling, c)}</span>
-                        </label>
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={`Delete Label Clip ${c.start_frame}–${c.end_frame}`}
-                          title="Delete this Label Clip and its labels"
-                          onClick={() => removeClip(c)}
-                        >
-                          ×
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
               )}
-            </section>
-            <section aria-labelledby="ball-test-heading">
-              <h3 id="ball-test-heading">Test set</h3>
-              <label className="ball-test-video">
-                <input
-                  type="checkbox"
-                  checked={isTest}
-                  disabled={testBusy || testVideo.state === "other"}
-                  onChange={(event) => changeTestVideo(event.currentTarget.checked)}
-                />
-                Test video
-              </label>
-              <p className="ball-hint">
-                {testVideo.state === "other"
-                  ? `Test video is ${testVideo.match ?? "another video"}`
-                  : "Proposals are hidden here, and this video's Label Clips are the test set."}
-              </p>
-            </section>
-            <section aria-labelledby="ball-keys-heading">
-              <h3 id="ball-keys-heading">Keys</h3>
-              <dl className="ball-keys">
-                {KEYS.map(([keys, action]) => (
-                  <div key={keys}>
-                    <dt>
-                      <kbd>{keys}</kbd>
-                    </dt>
-                    <dd>{action}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          </div>
+              <section aria-labelledby="ball-frame-heading">
+                <h3 id="ball-frame-heading">Frame {frame.toLocaleString("en-US")}</h3>
+                <dl className="ball-frame-facts">
+                  <dt>Proposal</dt>
+                  <dd>
+                    {clip?.eventsOnly
+                      ? "Hidden on events-only clips"
+                      : isTest && clip
+                        ? "Hidden on the test video"
+                        : clip && !hasTracking
+                          ? "Ball not tracked"
+                          : proposalText(clip !== undefined, proposal)}
+                  </dd>
+                  {proposalModel && (
+                    <>
+                      <dt>Model</dt>
+                      <dd className="mono">{proposalModel}</dd>
+                    </>
+                  )}
+                  <dt>Label</dt>
+                  <dd>{label ? labelText(label) : clip ? "Unlabelled" : "Not in a Label Clip"}</dd>
+                  <dt>Source</dt>
+                  <dd>{label ? SOURCE_LABELS[label.source] : "—"}</dd>
+                  <dt>Mark</dt>
+                  <dd>{label?.mark ? MARK_LABELS[label.mark] : "—"}</dd>
+                  <dt>Suspect</dt>
+                  <SuspectFact
+                    reasons={clip && reviewed?.reasons.get(frame - clip.start_frame)}
+                    settled={settled}
+                  />
+                </dl>
+                {pendingStart !== null && (
+                  <p className="ball-pending">Clip start at {pendingStart}: ⇧O at its end</p>
+                )}
+              </section>
+              {clip && !clip.eventsOnly && !isTest && (
+                <section className="ball-review" aria-labelledby="ball-review-heading">
+                  <h3 id="ball-review-heading">Review proposals</h3>
+                  <p className="ball-hint">
+                    {review
+                      ? `Watched ${watched}/${clipFrames(clip)} frames at ${MAX_WATCH_RATE}× or slower`
+                      : awaitingReview}
+                  </p>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={!review || !proposalModel || !watchComplete || testBusy}
+                    onClick={acceptReviewed}
+                  >
+                    Accept reviewed frames (⇧A)
+                  </button>
+                </section>
+              )}
+              <section aria-labelledby="ball-preview-heading">
+                <h3 id="ball-preview-heading">Accept preview</h3>
+                <label className="ball-preview-toggle" title={previewBlocker ?? undefined}>
+                  <input
+                    type="checkbox"
+                    checked={previewOn}
+                    disabled={previewBlocker !== null}
+                    onChange={(event) => setShowAcceptPreview(event.currentTarget.checked)}
+                  />
+                  Show what ⇧A will write (P)
+                </label>
+                <p className="ball-hint">
+                  {previewBlocker !== null
+                    ? "Unavailable here"
+                    : !previewOn
+                      ? "Off: the Monitor shows the model's proposals"
+                      : preview
+                        ? onAcceptText(preview)
+                        : awaitingReview}
+                </p>
+              </section>
+              <section aria-labelledby="ball-clips-heading">
+                <h3 id="ball-clips-heading">Label Clips</h3>
+                {labelling.clips.length === 0 ? (
+                  <p className="ball-empty">None yet.</p>
+                ) : (
+                  <ul className="ball-list">
+                    {labelling.clips.map((c) => {
+                      const done = labelledCount(labelling, c);
+                      const total = clipFrames(c);
+                      const meta = clipMeta.get(clipKey(c));
+                      const split = meta?.split;
+                      const cameraView = viewOf(c);
+                      return (
+                        <li key={c.start_frame} className={c === clip ? "current" : undefined}>
+                          <button
+                            type="button"
+                            className="ball-seek"
+                            onClick={() => goTo(c.start_frame)}
+                          >
+                            <span className="mono">
+                              {c.start_frame}–{c.end_frame}
+                            </span>
+                            <span className="mono">
+                              {c.eventsOnly ? "Events only" : `${done}/${total}`}
+                            </span>
+                            {cameraView && (
+                              <span className="ball-view">{VIEW_TAGS[cameraView]}</span>
+                            )}
+                            {!c.eventsOnly && done === total && (
+                              <span className="ball-finished">✓ finished</span>
+                            )}
+                            {split && <span className="ball-split">{split}</span>}
+                            {c.tags.length > 0 && (
+                              <span className="ball-tags">
+                                {c.tags.map((t) => TAG_LABELS[t]).join(", ")}
+                              </span>
+                            )}
+                          </button>
+                          <label
+                            className="ball-events-checked"
+                            title="Every contact and first bounce in this clip is marked, so the clip is scored. Changing a mark or the clip's frames clears it."
+                          >
+                            <input
+                              type="checkbox"
+                              checked={c.eventsChecked}
+                              onChange={() => checkEvents(c)}
+                            />
+                            Events checked <span className="mono">{eventCounts(labelling, c)}</span>
+                          </label>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={`Delete Label Clip ${c.start_frame}–${c.end_frame}`}
+                            title="Delete this Label Clip and its labels"
+                            onClick={() => removeClip(c)}
+                          >
+                            ×
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+              <section aria-labelledby="ball-test-heading">
+                <h3 id="ball-test-heading">Test set</h3>
+                <label className="ball-test-video">
+                  <input
+                    type="checkbox"
+                    checked={isTest}
+                    disabled={testBusy || testVideo.state === "other"}
+                    onChange={(event) => changeTestVideo(event.currentTarget.checked)}
+                  />
+                  Test video
+                </label>
+                <p className="ball-hint">
+                  {testVideo.state === "other"
+                    ? `Test video is ${testVideo.match ?? "another video"}`
+                    : "Proposals are hidden here, and this video's Label Clips are the test set."}
+                </p>
+              </section>
+              <section aria-labelledby="ball-keys-heading">
+                <h3 id="ball-keys-heading">Keys</h3>
+                <dl className="ball-keys">
+                  {KEYS.map(([keys, action]) => (
+                    <div key={keys}>
+                      <dt>
+                        <kbd>{keys}</kbd>
+                      </dt>
+                      <dd>{action}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            </div>
+          )}
         </Panel>
         <BallTimeline
+          marks={marks}
           view={view}
           onViewChange={setView}
           onPanningChange={setPanning}
@@ -1284,7 +1456,7 @@ function BallLabeller({
           clips={timelineClips}
           pendingStart={pendingStart}
           frameStates={(c) => strips.get(c.start_frame) ?? frameStates(labelling, c)}
-          onSeek={controls.seek}
+          onSeek={reviewing ? goTo : controls.seek}
           onFit={fitView}
           onDrawClip={addClipAt}
           onResizeClip={resizeClipTo}
@@ -1487,6 +1659,7 @@ function pointText(point: LabelPoint): string {
  * `markersHidden` is on every marker is left off so nothing covers the ball.
  */
 function BallOverlay({
+  held,
   videoRef,
   rect,
   magnify,
@@ -1505,6 +1678,7 @@ function BallOverlay({
   videoRef: RefObject<HTMLVideoElement | null>;
   rect: PictureRect;
   magnify: boolean;
+  held: BallMark | null;
   markersHidden: boolean;
   proposal: BallProposal | null;
   proposalModel: string | null;
@@ -1539,6 +1713,7 @@ function BallOverlay({
       onPointerLeave={() => setPointer(null)}
       onPointerDown={(event: PointerEvent<HTMLDivElement>) => onPlace(imagePoint(event))}
     >
+      {held && <span className="ball-held-mark">{MARK_LABELS[held]} · Click the ball</span>}
       {show && (path.length > 0 || trail) && (
         <svg
           className="ball-path"

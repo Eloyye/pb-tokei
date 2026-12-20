@@ -150,6 +150,7 @@ function clipOut(start: number, end: number, more: Partial<LabelClipOut> = {}): 
     labels: [],
     tags: [],
     split: "train",
+    events_only: false,
     events_checked: false,
     ...more,
   };
@@ -216,6 +217,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setShowAcceptPreview(false);
+  localStorage.removeItem("pb-tokei:event-review:match-ball:");
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
@@ -935,16 +937,17 @@ it("marks a contact or bounce on the playhead Keyframe with C and B", async () =
   await screen.findByText("0.500, 0.250 · 90%");
 
   fireEvent.keyDown(window, { key: "c" });
-  expect(
-    await screen.findByText("Marks go on Keyframes: label this frame by hand first"),
-  ).toBeTruthy();
+  fireEvent.keyUp(window, { key: "c" });
+  expect(await screen.findByText("Hold C or B and click the ball to mark this frame")).toBeTruthy();
   fireEvent.keyDown(window, { key: "a" });
   await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(11));
   fireEvent.keyDown(window, { key: "ArrowLeft" });
   await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(10));
   fireEvent.keyDown(window, { key: "c" });
+  fireEvent.keyUp(window, { key: "c" });
   expect(await screen.findByText("Frame 10: contact mark on")).toBeTruthy();
   fireEvent.keyDown(window, { key: "b" });
+  fireEvent.keyUp(window, { key: "b" });
 
   await waitFor(() =>
     expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
@@ -1000,6 +1003,7 @@ it("checks a Label Clip's events from its checkbox or E, and a mark change unche
   fireEvent.keyDown(window, { key: "ArrowLeft" });
   await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(10));
   fireEvent.keyDown(window, { key: "c" });
+  fireEvent.keyUp(window, { key: "c" });
   await screen.findByText("Frame 10: contact mark on");
   expect(eventsCheckedBox().checked).toBe(false);
   expect(eventsCheckedBox().parentElement?.textContent).toContain("1 contact, 0 bounces");
@@ -1616,3 +1620,133 @@ it("sends BallProposalsOut.model as proposal_model on consulted Keyframes and bu
   });
   expect("proposal_model" in (testSent ?? {})).toBe(false);
 });
+
+it("reviews unchecked clips in order, counts checked marks and resumes on the same frame", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      test_video: "this",
+      clips: [
+        clipOut(10, 12),
+        clipOut(13, 15, { events_checked: true }),
+        clipOut(20, 22, { camera_view: "sideline" }),
+      ],
+    }),
+  );
+  api.setLabelClipEventsChecked.mockResolvedValue(clipOut(10, 12, { events_checked: true }));
+  const page = renderPage();
+  const video = await openVideo();
+  const play = vi.spyOn(video, "play").mockResolvedValue();
+  fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+  expect(timeToFrame(video.currentTime)).toBe(10);
+  expect(video.playbackRate).toBe(0.5);
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+  expect(screen.getByText("Contact · Inferred")).toBeTruthy();
+  expect(screen.getByTitle("Contact at frame 10")).toBeTruthy();
+  const progress = screen.getByRole("progressbar", { name: "Contacts" }) as HTMLProgressElement;
+  expect(progress.value).toBe(0);
+  fireEvent.keyDown(window, { key: "e" });
+  expect(timeToFrame(video.currentTime)).toBe(20);
+  expect(play).toHaveBeenCalled();
+  expect(progress.value).toBe(1);
+  await waitFor(() =>
+    expect(api.setLabelClipEventsChecked).toHaveBeenCalledWith("match-ball", 10, true),
+  );
+  expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
+    {
+      frame: 10,
+      label: expect.objectContaining({ state: "occluded", mark: "contact", consulted: false }),
+    },
+  ]);
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  page.unmount();
+  renderPage();
+  const reopened = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+  expect(timeToFrame(reopened.currentTime)).toBe(21);
+  expect(api.getBallProposals).not.toHaveBeenCalled();
+});
+
+it("adds only uncovered footage, places a bounce in one gesture and undoes it in one step", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ clips: [clipOut(0, 4), clipOut(10, 12)] }));
+  api.addLabelClip.mockResolvedValue(clipOut(5, 9, { events_only: true }));
+  const { container } = renderPage();
+  const video = await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add events-only clip" }));
+  expect(timeToFrame(video.currentTime)).toBe(5);
+  await waitFor(() =>
+    expect(api.addLabelClip).toHaveBeenCalledWith("match-ball", {
+      start_frame: 5,
+      end_frame: 9,
+      eventsOnly: true,
+    }),
+  );
+  const layer = container.querySelector<HTMLElement>(".ball-label-layer")!;
+  layer.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 500);
+  fireEvent.keyDown(window, { key: "b" });
+  fireEvent.pointerDown(layer, { clientX: 300, clientY: 250 });
+  fireEvent.keyUp(window, { key: "b" });
+  expect(screen.getByText("Bounce · Observed")).toBeTruthy();
+  await waitFor(() =>
+    expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
+      {
+        frame: 5,
+        label: expect.objectContaining({
+          mark: "bounce",
+          point: { x: 0.3, y: 0.5 },
+          consulted: false,
+        }),
+      },
+    ]),
+  );
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
+  expect(screen.getByText("No ball position")).toBeTruthy();
+  expect(screen.queryByTitle("Bounce at frame 5")).toBeNull();
+});
+
+it("continues the last events-only clip into uncovered footage without checking it", async () => {
+  api.getBallLabels.mockResolvedValue(overview({ clips: [clipOut(0, 5, { events_only: true })] }));
+  api.setLabelClipEventsChecked.mockResolvedValue(
+    clipOut(0, 5, { events_only: true, events_checked: true }),
+  );
+  api.addLabelClip.mockResolvedValue(clipOut(6, 600, { events_only: true }));
+  renderPage();
+  const video = await openVideo();
+  vi.spyOn(video, "play").mockResolvedValue();
+  fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+  fireEvent.keyDown(window, { key: "e" });
+  expect(timeToFrame(video.currentTime)).toBe(6);
+  await waitFor(() =>
+    expect(api.setLabelClipEventsChecked).toHaveBeenCalledWith("match-ball", 0, true),
+  );
+  expect(api.addLabelClip).toHaveBeenCalledWith("match-ball", {
+    start_frame: 6,
+    end_frame: 600,
+    eventsOnly: true,
+  });
+  expect(screen.getByText("Unchecked")).toBeTruthy();
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
+  expect(timeToFrame(video.currentTime)).toBe(0);
+  expect(screen.getByText("Reopened Label Clip 0–5")).toBeTruthy();
+});
+
+it.each([5, 99])(
+  "skips stale resume frame %i and stops after the last position clip",
+  async (saved) => {
+    localStorage.setItem("pb-tokei:event-review:match-ball:", String(saved));
+    api.getBallLabels.mockResolvedValue(
+      overview({ clips: [clipOut(0, 5, { events_checked: true }), clipOut(10, 12)] }),
+    );
+    api.setLabelClipEventsChecked.mockResolvedValue(clipOut(10, 12, { events_checked: true }));
+    renderPage();
+    const video = await openVideo();
+    fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+    expect(timeToFrame(video.currentTime)).toBe(10);
+    fireEvent.keyDown(window, { key: "e" });
+    await waitFor(() =>
+      expect(api.setLabelClipEventsChecked).toHaveBeenCalledWith("match-ball", 10, true),
+    );
+    expect(api.addLabelClip).not.toHaveBeenCalled();
+    expect(screen.getByText("All Label Clips checked")).toBeTruthy();
+  },
+);

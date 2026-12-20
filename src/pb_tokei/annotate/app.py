@@ -42,6 +42,7 @@ from pb_tokei.annotate.ball_labels import (
     BallLabelTarget,
     BallProposalsOut,
     FrameLabelIn,
+    LabelClipCreateIn,
     LabelClipEventsCheckedIn,
     LabelClipIn,
     LabelClipOut,
@@ -2501,7 +2502,7 @@ def create_app(
         return rally_log.ball_labels.proposals(target, start_frame, end_frame)
 
     @app.post("/api/matches/{match_id}/ball-labels/clips", operation_id="addLabelClip")
-    def add_label_clip(match_id: UUID, body: LabelClipIn, rally_log: OpenLog) -> LabelClipOut:
+    def add_label_clip(match_id: UUID, body: LabelClipCreateIn, rally_log: OpenLog) -> LabelClipOut:
         """Adds a Label Clip inside one Main View or Sideline View Play Segment. 409 if it overlaps
         another."""
         return rally_log.ball_labels.add_clip(rally_log.ball_label_target(match_id), body)

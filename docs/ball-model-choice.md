@@ -106,7 +106,7 @@ BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic 
 
 **Greater Zion is awaiting human labels.** On 17 December 2026 its evaluation Rally Log had 13 Play Segments, no Rallies and no Shots. Neither `wasb-sbdt/pickleball-v1` nor `tracknetv3/pickleball-v1` has an event baseline yet. The frame scores above cannot confirm an event target.
 
-[Label the test video](annotation-ui.md#label-contacts-and-bounces) in Label ball, which shows no proposals there. Mark about 300 contacts and 200 first bounces on Keyframes across Main View and Sideline View, and check each clip's events. Keep event thresholds fixed. The current detector scores Main View only. [#306](https://github.com/Eloyye/pb-tokei/issues/306) covers Sideline View rules.
+[Label the test video](annotation-ui.md#label-contacts-and-bounces) in Label ball, which shows no proposals there. Use **Review events** to check existing positions, then add events-only clips for more footage. Mark about 300 contacts and 200 first bounces on Keyframes across Main View and Sideline View, and check each clip's events. Keep event thresholds fixed. The current detector scores Main View only. [#306](https://github.com/Eloyye/pb-tokei/issues/306) covers Sideline View rules.
 
 After labelling, check Calibration and Player Tracking, then use **Calibrate > Ball** on **Cloud** to cache each model's tracks on Modal. Score the same checked clips with both caches.
 
