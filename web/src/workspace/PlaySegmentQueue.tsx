@@ -1,4 +1,4 @@
-import { type DragEvent, type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import type { CameraView, ComputeBackend, PlaySegment, ReorderTrackingIn } from "../api/client";
 import { formatLength } from "../lib/frames";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
@@ -12,6 +12,7 @@ import {
   STATUS_LABELS,
   spanLabel,
   spanSegment,
+  useQueueReorder,
 } from "./TrackingSpanList";
 
 /** Why an untracked Play Segment can't be tracked yet. */
@@ -123,10 +124,9 @@ export function PlaySegmentQueue<S extends QueueSpan>({
   const [openViews, setOpenViews] = useState<Partial<Record<CameraView, boolean>>>({});
   const [doneOpen, setDoneOpen] = useState<Partial<Record<CameraView, boolean>>>({});
   const [anchor, setAnchor] = useState<string | null>(null);
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
 
   const { ordered, waitingBy } = queueOrder(spans, queue);
+  const rowDrag = useQueueReorder(waitingBy, busy, onReorder);
   const rows = ordered.map((span) => toRow(span, lockReason));
   const trackable = new Set(rows.filter((row) => row.kind === "trackable").map((row) => row.span));
   const selection = useSpanSelection(loaded, spans, (span) => trackable.has(span));
@@ -174,11 +174,6 @@ export function PlaySegmentQueue<S extends QueueSpan>({
     setAnchor(segmentKey(span));
   };
 
-  const stopDrag = () => {
-    setDragging(null);
-    setDropTarget(null);
-  };
-
   const seekButton = (span: S) => (
     <button
       type="button"
@@ -200,54 +195,18 @@ export function PlaySegmentQueue<S extends QueueSpan>({
     const id = span.item_id;
     const label = spanLabel(span);
     const backend = span.backend ?? "local";
-    const waiting = waitingBy[backend];
-    const position = id === null ? -1 : waiting.indexOf(id);
-    const movable = id !== null && position >= 0 && !busy;
-    const canDrop = movable && dragging !== null && dragging !== id && waiting.includes(dragging);
+    const { waiting, position, movable, isDropTarget, dragProps } = rowDrag(span);
     const status = span.cancelling
       ? "Cancelling"
       : span.phase
         ? CLOUD_PHASE_LABELS[span.phase]
         : STATUS_LABELS[span.status];
-    const dropProps = {
-      onDragOver: (event: DragEvent) => {
-        if (!canDrop) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        setDropTarget(id);
-      },
-      onDragLeave: (event: DragEvent) => {
-        if (
-          !(event.relatedTarget instanceof Node) ||
-          !event.currentTarget.contains(event.relatedTarget)
-        ) {
-          setDropTarget(null);
-        }
-      },
-      onDrop: (event: DragEvent) => {
-        if (!canDrop) return;
-        event.preventDefault();
-        onReorder(dragging, {
-          relative_to: id,
-          placement: waiting.indexOf(dragging) < position ? "after" : "before",
-        });
-        stopDrag();
-      },
-    };
     return (
       <div
         key={segmentKey(span)}
-        className={`pq-row active${dropTarget === id && canDrop ? " drop-target" : ""}`}
-        draggable={movable}
+        className={`pq-row active${isDropTarget ? " drop-target" : ""}`}
         title={movable ? `Drag to reorder ${label}` : undefined}
-        onDragStart={(event) => {
-          if (!movable) return;
-          event.dataTransfer.setData("text/plain", id);
-          event.dataTransfer.effectAllowed = "move";
-          setDragging(id);
-        }}
-        onDragEnd={stopDrag}
-        {...dropProps}
+        {...dragProps}
       >
         <span />
         {seekButton(span)}
@@ -417,7 +376,6 @@ export function PlaySegmentQueue<S extends QueueSpan>({
         <span className="pq-split">
           <button
             type="button"
-            className="pq-track"
             disabled={busy || selected.length === 0}
             onClick={() => onTrack(selected.map(spanSegment), computeBackend, selection.clear)}
           >

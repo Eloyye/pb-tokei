@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type DragEvent, type ReactNode, useState } from "react";
 import type {
   CloudPhase,
   ComputeBackend,
@@ -78,6 +78,71 @@ export function queueOrder<S extends QueueSpan>(spans: S[], queue: QueueItem[]) 
   };
 }
 
+/**
+ * Drag-to-reorder among each Compute Backend's waiting items. Called per row, it gives the row its
+ * waiting position, whether it can move, whether a drag hovers over it, and its drag props.
+ */
+export function useQueueReorder(
+  waitingBy: Record<ComputeBackend, string[]>,
+  busy: boolean,
+  onReorder: (id: string, order: ReorderTrackingIn) => void,
+) {
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+
+  const stopDrag = () => {
+    setDragging(null);
+    setDropTarget(null);
+  };
+
+  return (span: QueueSpan) => {
+    const id = span.item_id;
+    const waiting = waitingBy[span.backend ?? "local"];
+    const position = id === null ? -1 : waiting.indexOf(id);
+    const movable = id !== null && position >= 0 && !busy;
+    const canDrop = movable && dragging !== null && dragging !== id && waiting.includes(dragging);
+    return {
+      waiting,
+      position,
+      movable,
+      isDropTarget: canDrop && dropTarget === id,
+      dragProps: {
+        draggable: movable,
+        onDragStart: (event: DragEvent) => {
+          if (!movable) return;
+          event.dataTransfer.setData("text/plain", id);
+          event.dataTransfer.effectAllowed = "move";
+          setDragging(id);
+        },
+        onDragEnd: stopDrag,
+        onDragOver: (event: DragEvent) => {
+          if (!canDrop) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          setDropTarget(id);
+        },
+        onDragLeave: (event: DragEvent) => {
+          if (
+            !(event.relatedTarget instanceof Node) ||
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
+            setDropTarget(null);
+          }
+        },
+        onDrop: (event: DragEvent) => {
+          if (!canDrop) return;
+          event.preventDefault();
+          onReorder(dragging, {
+            relative_to: id,
+            placement: waiting.indexOf(dragging) < position ? "after" : "before",
+          });
+          stopDrag();
+        },
+      },
+    };
+  };
+}
+
 /** Items from other Matches ahead of this Match's first item on each Compute Backend. */
 function otherMatchesAhead(queue: QueueItem[], matchId: string, backend: ComputeBackend) {
   const items = queue.filter((item) => (item.backend ?? "local") === backend);
@@ -134,14 +199,8 @@ export function TrackingSpanList<S extends QueueSpan>({
   statusLabel?: (span: S) => { text: string; className?: string } | undefined;
   note?: (span: S) => string | undefined;
 }) {
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const { ordered, waitingBy } = queueOrder(spans, queue);
-
-  const stopDrag = () => {
-    setDragging(null);
-    setDropTarget(null);
-  };
+  const rowDrag = useQueueReorder(waitingBy, busy, onReorder);
 
   return (
     <>
@@ -150,13 +209,8 @@ export function TrackingSpanList<S extends QueueSpan>({
         <ul className="players-spans" aria-label={label}>
           {ordered.map((span) => {
             const id = span.item_id;
-            const backend = span.backend ?? "local";
-            const waiting = waitingBy[backend];
-            const position = id === null ? -1 : waiting.indexOf(id);
+            const { waiting, position, movable, isDropTarget, dragProps } = rowDrag(span);
             const active = span.status === "queued" || span.status === "running";
-            const movable = id !== null && position >= 0 && !busy;
-            const canDrop =
-              movable && dragging !== null && dragging !== id && waiting.includes(dragging);
             const rowLabel = spanLabel(span);
             const rowNote = note?.(span);
             const customStatus = span.cancelling ? undefined : statusLabel?.(span);
@@ -174,44 +228,14 @@ export function TrackingSpanList<S extends QueueSpan>({
             return (
               <li
                 key={span.start_frame}
-                className={`tracking-segment ${dropTarget === id && canDrop ? "drop-target" : ""}`}
+                className={`tracking-segment ${isDropTarget ? "drop-target" : ""}`}
               >
                 <div className="tracking-segment-head">
                   <button
                     type="button"
-                    draggable={movable}
                     title={movable ? `Seek or drag to reorder ${rowLabel}` : `Seek to ${rowLabel}`}
                     onClick={() => onSeek(span.start_frame)}
-                    onDragOver={(event) => {
-                      if (!canDrop) return;
-                      event.preventDefault();
-                      event.dataTransfer.dropEffect = "move";
-                      setDropTarget(id);
-                    }}
-                    onDragLeave={(event) => {
-                      if (
-                        !(event.relatedTarget instanceof Node) ||
-                        !event.currentTarget.contains(event.relatedTarget)
-                      ) {
-                        setDropTarget(null);
-                      }
-                    }}
-                    onDrop={(event) => {
-                      if (!canDrop) return;
-                      event.preventDefault();
-                      onReorder(dragging, {
-                        relative_to: id,
-                        placement: waiting.indexOf(dragging) < position ? "after" : "before",
-                      });
-                      stopDrag();
-                    }}
-                    onDragStart={(event) => {
-                      if (!movable) return;
-                      event.dataTransfer.setData("text/plain", id);
-                      event.dataTransfer.effectAllowed = "move";
-                      setDragging(id);
-                    }}
-                    onDragEnd={stopDrag}
+                    {...dragProps}
                   >
                     <span>{rowLabel}</span>
                     <span className="span-state">
