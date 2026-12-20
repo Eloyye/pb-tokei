@@ -46,6 +46,7 @@ export function PlayersPanel({
   onMovePlayerOnCourt,
   onPlacePlayerOnCourt,
   onSeek,
+  onCalibrate,
   onDeleteAnchor,
   onDeleteTeamEnd,
   courtNavigation,
@@ -60,7 +61,7 @@ export function PlayersPanel({
   onSelectPlayer: (playerId: string) => void;
   queueBusy: boolean;
   queueError: string | null;
-  onTrack: (segments: PlaySegment[] | null, backend: ComputeBackend, onQueued: () => void) => void;
+  onTrack: (segments: PlaySegment[], backend: ComputeBackend, onQueued: () => void) => void;
   onCancelTrack: (itemId: string) => void;
   onReorderTrack: (itemId: string, order: ReorderTrackingIn) => void;
   onSwapTeam: (team: "a" | "b") => void;
@@ -68,6 +69,7 @@ export function PlayersPanel({
   onMovePlayerOnCourt: (playerId: string, courtPoint: Point) => void;
   onPlacePlayerOnCourt: (courtPoint: Point) => void;
   onSeek: (frame: number) => void;
+  onCalibrate: (frame: number) => void;
   onDeleteAnchor: (anchor: PlayerAnchor) => void;
   onDeleteTeamEnd: (effectiveFromFrame: number) => void;
   courtNavigation?: CourtNavigation;
@@ -111,6 +113,7 @@ export function PlayersPanel({
         onCancel={onCancelTrack}
         onReorder={onReorderTrack}
         onSeek={onSeek}
+        onCalibrate={onCalibrate}
       />
 
       <CalibrateSection

@@ -3098,12 +3098,6 @@ button.panel-tab {
   font-size: 0.75rem;
 }
 
-.players-actions {
-  display: flex;
-  gap: 0.375rem;
-  margin-top: 0.375rem;
-}
-
 .ball-panel-model {
   display: flex;
   flex-wrap: wrap;
@@ -3126,14 +3120,6 @@ button.panel-tab {
 
 .tracking-queue-note {
   display: block;
-}
-
-.compute-backend-select {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  color: var(--dim);
-  font-size: 0.6875rem;
 }
 
 .players-spans .span-state {
@@ -3170,10 +3156,6 @@ button.panel-tab {
   gap: 0.25rem;
 }
 
-.tracking-segment-head > input[type="checkbox"] {
-  margin: 0 0 0 0.375rem;
-}
-
 .tracking-segment-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3205,6 +3187,424 @@ button.panel-tab {
 .players-spans .span-status.flagged,
 .players-spans .span-status.error {
   color: var(--warn);
+}
+
+.pq-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0.375rem 0;
+}
+
+.pq-quick {
+  display: inline-flex;
+  align-items: center;
+  margin-left: -0.375rem;
+  color: var(--faint);
+}
+
+.pq-link {
+  padding: 0.25rem 0.375rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: var(--dim);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.pq-link:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.pq-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pq-split {
+  display: inline-flex;
+  border-radius: 0.375rem;
+  overflow: hidden;
+  background: var(--accent-fill);
+  color: var(--on-accent-fill);
+}
+
+.pq-split button,
+.pq-split select {
+  height: 2rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.pq-split button {
+  padding: 0 0.75rem;
+  font-weight: 600;
+}
+
+.pq-split button:disabled {
+  background: var(--raised);
+  color: var(--dim);
+  cursor: default;
+}
+
+.pq-split select {
+  padding: 0 0.5rem;
+  border-left: 1px solid color-mix(in srgb, var(--on-accent-fill) 25%, transparent);
+}
+
+.pq-split option {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.pq-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pq-card {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.pq-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+}
+
+.pq-card-title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.pq-card-meta {
+  color: var(--dim);
+  font-size: 0.6875rem;
+  font-weight: 400;
+}
+
+.pq-warn,
+.pq-reason,
+.pq-calibrate {
+  color: var(--warn);
+}
+
+.pq-fail,
+.pq-error {
+  color: var(--fail);
+}
+
+.pq-fail svg {
+  margin-right: 0.1875rem;
+}
+
+.pq-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0.625rem 0.625rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--warn-soft);
+  border-radius: 0.375rem;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.pq-banner > span {
+  flex: 1;
+}
+
+.pq-card-head > input,
+.pq-row > input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent-fill);
+  cursor: pointer;
+}
+
+.pq-card-head > input:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.pq-icon {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.pq-icon:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.pq-icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.pq-row {
+  display: grid;
+  grid-template-columns: 1rem 3rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.5rem;
+  padding: 0.375rem 0.625rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.75rem;
+}
+
+.pq-row.pickable:hover {
+  background: var(--hover);
+}
+
+.pq-row.on {
+  background: var(--accent-soft);
+}
+
+.pq-row.pickable {
+  position: relative;
+  user-select: none;
+}
+
+.pq-hit {
+  display: flex;
+  grid-column: 3 / 5;
+  align-items: center;
+  gap: 0.625rem;
+  cursor: pointer;
+}
+
+.pq-hit .pq-detail {
+  flex: 1;
+}
+
+/* Clicks anywhere on the row reach the label, except the checkbox and seek button above it. */
+.pq-hit::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.pq-row.pickable > input,
+.pq-row.pickable > .pq-time {
+  position: relative;
+  z-index: 1;
+}
+
+.pq-row[draggable="true"] {
+  cursor: grab;
+}
+
+.pq-row.drop-target {
+  border-top-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.pq-row.done {
+  background: var(--app);
+}
+
+.pq-time {
+  justify-self: start;
+  padding: 0.125rem 0.25rem;
+  margin-left: -0.25rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: var(--text);
+  font: 0.75rem var(--mono);
+  cursor: pointer;
+}
+
+.pq-time:hover {
+  background: var(--raised);
+  text-decoration: underline;
+}
+
+.pq-row.locked .pq-time,
+.pq-lock {
+  color: var(--dim);
+}
+
+.pq-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.pq-range,
+.pq-length {
+  color: var(--dim);
+  font-size: 0.6875rem;
+}
+
+.pq-reason,
+.pq-error {
+  font-size: 0.6875rem;
+  line-height: 1.35;
+}
+
+.pq-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.pq-status {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pq-status.queued {
+  color: var(--dim);
+}
+
+.pq-status.running {
+  color: var(--accent);
+}
+
+.pq-status.done,
+.pq-tick {
+  color: var(--ok);
+}
+
+.pq-failed {
+  display: grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  background: var(--fail-soft);
+  color: var(--fail);
+}
+
+.pq-calibrate {
+  padding: 0.25rem 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.1875rem;
+  cursor: pointer;
+}
+
+.pq-done-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: var(--app);
+  color: var(--dim);
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pq-done-bar:hover {
+  background: var(--hover);
+}
+
+.pq-done-text {
+  flex: 1;
+}
+
+.pq-done-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* Folds open by growing its single row track from 0fr to 1fr. */
+.pq-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 280ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    visibility 0s 280ms;
+}
+
+.pq-fold.open {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition:
+    grid-template-rows 280ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    visibility 0s;
+}
+
+.pq-fold > div {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-0.375rem);
+  transition:
+    opacity 160ms,
+    transform 280ms;
+}
+
+.pq-fold.open > div {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 220ms 70ms,
+    transform 280ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.pq-chevron {
+  transition: transform 280ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.pq-chevron.open {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pq-fold,
+  .pq-fold.open,
+  .pq-fold > div,
+  .pq-fold.open > div,
+  .pq-chevron {
+    transition: none;
+  }
 }
 
 .players-swap-bar {
