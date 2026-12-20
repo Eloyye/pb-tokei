@@ -356,6 +356,64 @@ it("shows each item's backend and cloud phase, numbering each backend's waiting 
   ).toBe(true);
 });
 
+const dragOnto = (source: HTMLElement, target: HTMLElement) => {
+  const transfer = {
+    setData: vi.fn<(type: string, value: string) => void>(),
+    effectAllowed: "",
+    dropEffect: "",
+  };
+  fireEvent.dragStart(source, { dataTransfer: transfer });
+  fireEvent.dragOver(target, { dataTransfer: transfer });
+  fireEvent.drop(target, { dataTransfer: transfer });
+  fireEvent.dragEnd(source, { dataTransfer: transfer });
+};
+
+const queued = (spans: PlayerTrackingSpanOut[]): PlayerTrackingOut => ({
+  ...idle(spans),
+  status: "tracking",
+  queue: spans.map((s) => item(s)),
+});
+
+const moveButtons = () =>
+  screen.getAllByRole<HTMLButtonElement>("button", { name: /^Move Main View · 10–19/ });
+
+describe("reordering", () => {
+  const waiting = [
+    span(0, "queued", "first"),
+    span(10, "queued", "second"),
+    span(20, "queued", "third"),
+  ];
+
+  it("disables moving and dragging while busy", () => {
+    const props = queueProps(queued(waiting));
+    const { rerender } = render(<PlayerTrackingQueue {...props} />);
+    expect(moveButtons().map((button) => button.disabled)).toEqual([false, false, false]);
+
+    rerender(<PlayerTrackingQueue {...props} busy />);
+    expect(moveButtons().map((button) => button.disabled)).toEqual([true, true, true]);
+    expect(screen.queryByTitle(/^Drag to reorder/)).toBeNull();
+    const rows = screen.getAllByTitle(/^Seek to Main View/).map((seek) => seek.parentElement!);
+    dragOnto(rows[1]!, rows[0]!);
+    expect(props.onReorder).not.toHaveBeenCalled();
+  });
+
+  it("keeps a cloud item out of the local queue's order", () => {
+    const cloud = { ...span(30, "queued", "cloud"), backend: "cloud" as const };
+    const props = queueProps(queued([...waiting, cloud]));
+    render(<PlayerTrackingQueue {...props} />);
+
+    dragOnto(
+      screen.getByTitle("Drag to reorder Main View · 30–39"),
+      screen.getByTitle("Drag to reorder Main View · 0–9"),
+    );
+    dragOnto(
+      screen.getByTitle("Drag to reorder Main View · 0–9"),
+      screen.getByTitle("Drag to reorder Main View · 30–39"),
+    );
+    expect(props.onReorder).not.toHaveBeenCalled();
+  });
+});
+
 it("shows nothing about the ball", () => {
   const ballItem: TrackingItemOut = {
     start_frame: 10,

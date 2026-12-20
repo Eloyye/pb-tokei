@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   ComputeBackend,
@@ -8,6 +8,7 @@ import type {
   ReorderTrackingIn,
   TrackingSpanOut,
 } from "../api/client";
+import { setComputeBackend } from "../lib/settings";
 import { OpenSettingsContext, type OpenSettings } from "../shell/settings";
 import { BallPanel } from "./BallPanel";
 
@@ -223,4 +224,52 @@ it("shows the active ball model, opens Settings > Ball model, and displays any w
 
   fireEvent.click(screen.getByRole("button", { name: "Change model" }));
   expect(openSettings).toHaveBeenCalledExactlyOnceWith("ball-model");
+});
+
+it("offers a failed row again with its error", () => {
+  const { onTrack } = renderPanel([ballSpan(0, "done"), ballSpan(10, "error")]);
+
+  const card = screen.getByRole("region", { name: "Main View" });
+  expect(card.textContent).toContain("1 failed");
+  expect(within(card).getByText("Ball weights sha256 mismatch")).toBeTruthy();
+  expect(within(card).getByText("Failed")).toBeTruthy();
+  fireEvent.click(checkbox(10)!);
+  fireEvent.click(trackSelected(1));
+  expect(onTrack.mock.calls[0]?.[0]).toEqual([
+    { start_frame: 10, end_frame: 19, camera_view: "main" },
+  ]);
+});
+
+it("folds tracked rows behind Show", () => {
+  renderPanel([ballSpan(0, "done"), ballSpan(10, "pending")]);
+
+  const card = screen.getByRole("region", { name: "Main View" });
+  const seekTargets = () =>
+    within(card)
+      .getAllByRole("button")
+      .map((button) => button.title)
+      .filter((title) => title.startsWith("Seek to "));
+  expect(seekTargets()).toEqual(["Seek to Main View · 10–19"]);
+  const fold = within(card).getByRole("button", { name: /1 Play Segment tracked/ });
+  expect(fold.textContent).toBe("1 Play Segment trackedShow");
+
+  fireEvent.click(fold);
+  expect(seekTargets()).toEqual(["Seek to Main View · 10–19", "Seek to Main View · 0–9"]);
+  expect(fold.textContent).toBe("1 Play Segment trackedHide");
+});
+
+it("tracks the selection on the chosen Compute Backend", () => {
+  const { onTrack } = renderPanel([ballSpan(0, "pending")]);
+  fireEvent.click(checkbox(0)!);
+  fireEvent.change(screen.getByRole("combobox", { name: "Compute Backend" }), {
+    target: { value: "cloud" },
+  });
+  fireEvent.click(trackSelected(1));
+  act(() => setComputeBackend("local"));
+  localStorage.clear();
+
+  expect(onTrack.mock.calls[0]?.slice(0, 2)).toEqual([
+    [{ start_frame: 0, end_frame: 9, camera_view: "main" }],
+    "cloud",
+  ]);
 });
