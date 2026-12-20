@@ -484,7 +484,10 @@ export function PlaySegmentQueue<S extends QueueSpan>({
                   className="pq-icon"
                   aria-label={`${card.label} Play Segments`}
                   aria-expanded={card.open}
-                  onClick={() => setOpenViews((views) => ({ ...views, [card.view]: !card.open }))}
+                  onClick={() => {
+                    if (card.open) selection.setMany(picks, false);
+                    setOpenViews((views) => ({ ...views, [card.view]: !card.open }));
+                  }}
                 >
                   <Chevron open={card.open} />
                 </button>

@@ -554,6 +554,42 @@ describe("selection", () => {
     ]);
   });
 
+  it("unticks a Camera View's rows when its card collapses", () => {
+    const props = queueProps(idle([span(0, "pending", null), span(10, "pending", null)]));
+    render(<PlayerTrackingQueue {...props} />);
+    fireEvent.click(checkbox(0)!);
+    fireEvent.click(checkbox(10)!);
+    expect(trackSelected(2)).toBeTruthy();
+
+    const toggle = screen.getByRole("button", { name: "Main View Play Segments" });
+    fireEvent.click(toggle);
+    expect(trackSelected(0).disabled).toBe(true);
+
+    fireEvent.click(toggle);
+    expect([checkbox(0)!.checked, checkbox(10)!.checked]).toEqual([false, false]);
+  });
+
+  it("tracks only the open Camera View after another collapses", () => {
+    const props = queueProps(
+      idle([
+        span(0, "pending", null),
+        span(10, "pending", null),
+        span(100, "pending", null, "sideline"),
+        span(110, "pending", null, "sideline"),
+      ]),
+    );
+    render(<PlayerTrackingQueue {...props} />);
+    fireEvent.click(checkbox(0)!);
+    fireEvent.click(screen.getByRole("button", { name: "Main View Play Segments" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    fireEvent.click(trackSelected(2));
+
+    expect(props.onTrack.mock.calls[0]?.[0]).toEqual([
+      { start_frame: 100, end_frame: 109, camera_view: "sideline" },
+      { start_frame: 110, end_frame: 119, camera_view: "sideline" },
+    ]);
+  });
+
   it("offers a failed row again with its error", () => {
     const failed = { ...span(10, "error", null), error: "Cloud worker ran out of memory" };
     const props = queueProps(idle([span(0, "done", null), failed]));
