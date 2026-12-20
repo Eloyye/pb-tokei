@@ -337,7 +337,7 @@ Careful manual annotation of a Match with no time limit, producing the Gold Set 
 The fixed group of Gold-Annotated Matches used only to measure the system, never to train it. A Match is in it when its Gold Set flag is set in Match set-up. Ball labelling refuses those Matches and their videos.
 
 **Label Clip**:
-A run of consecutive Main View or Sideline View frames on which the operator labels the ball as visible, occluded or absent, to train and test the ball model. It counts once every frame in it is labelled. Its events are checked once the operator has marked every contact and first bounce in it; only then does it score ball events.
+A run of consecutive frames within a Main View or Sideline View Play Segment. A position clip counts for training or testing the ball model once every frame has a label. An events-only clip records timing without filling in the flight. Either kind counts for event scores once the operator checks that every contact and first bounce is marked.
 _Avoid_: clip on its own (a Play Segment is not a clip)
 
 **Training Round**:

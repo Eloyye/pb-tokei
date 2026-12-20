@@ -156,11 +156,16 @@ class LabelClipIn(BaseModel):
     end_frame: int = Field(ge=0)
 
 
+class LabelClipCreateIn(LabelClipIn):
+    events_only: bool = False
+
+
 class LabelClipOut(BaseModel):
     start_frame: int
     end_frame: int
     camera_view: CameraView
-    finished: bool = Field(description="Whether every frame in the clip has a label.")
+    finished: bool = Field(description="Whether this is a fully labelled position clip.")
+    events_only: bool
     labels: list[BallLabelOut]
     tags: list[HardCase] = Field(description="The clip's hard-case tags, sorted.")
     split: Split = Field(description="`test` on the test video, else `val` or `train` by hash.")
@@ -178,6 +183,7 @@ class LabelClipOut(BaseModel):
             end_frame=labelled.clip.end_frame,
             camera_view=labelled.clip.camera_view,
             finished=labelled.finished,
+            events_only=labelled.events_only,
             labels=[BallLabelOut.from_domain(label) for label in labelled.labels],
             tags=sorted(labelled.tags),
             split=split,
@@ -421,8 +427,11 @@ class BallLabelService:
             model=tracked.ball.model,
         )
 
-    def add_clip(self, target: BallLabelTarget, body: LabelClipIn) -> LabelClipOut:
-        return self._write_clip(target, body, BallLabelStore.add_clip)
+    def add_clip(self, target: BallLabelTarget, body: LabelClipCreateIn) -> LabelClipOut:
+        def add(store: BallLabelStore, video_sha256: str, clip: LabelClip) -> None:
+            store.add_clip(video_sha256, clip, events_only=body.events_only)
+
+        return self._write_clip(target, body, add)
 
     def resize_clip(
         self, target: BallLabelTarget, start_frame: int, body: LabelClipIn

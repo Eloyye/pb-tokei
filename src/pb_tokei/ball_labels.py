@@ -6,10 +6,9 @@ Log (`ball_labels.sqlite`), not in the Rally Log and not in the rebuildable cach
 by the converted video's sha256 and the absolute video frame, so a ball `METHOD_VERSION` bump
 never touches them.
 
-A Label Clip is a range of consecutive frames the operator labels. It is finished once every
-frame in it has a label, and only finished clips are exported: the ball model trains on runs of
-consecutive frames. The operator places Keyframes by hand; Label ball fills the frames between
-them (`interpolated`). At most one video is the test video, whose clips are the test set and are
+A Label Clip is a range of consecutive frames the operator labels. Only fully labelled position
+clips are finished and exported. Events-only clips hold manual Keyframes for event scoring
+and never contribute position data. At most one video is the test video, whose clips are
 labelled without model proposals. Every other clip's split is computed from its id.
 """
 
@@ -35,7 +34,7 @@ from pb_tokei.rally_log import CameraView
 
 BALL_LABELS_FILE_NAME = "ball_labels.sqlite"
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 """Bump when the tables change, and add a step to `_MIGRATIONS` for the previous version."""
 
 V1_PROPOSAL_MODEL = "wasb-sbdt/tennis"
@@ -237,10 +236,11 @@ class LabelledClip:
     labels: tuple[BallLabel, ...]
     tags: frozenset[HardCase] = frozenset()
     events_checked: bool = False
+    events_only: bool = False
 
     @property
     def finished(self) -> bool:
-        return len(self.labels) == self.clip.frame_count
+        return not self.events_only and len(self.labels) == self.clip.frame_count
 
 
 class ClipOverlapError(ValueError):
@@ -379,8 +379,14 @@ _TEST_VIDEO = f"""
     ) STRICT
     """
 
+_ADD_EVENTS_ONLY = """
+    ALTER TABLE clips ADD COLUMN events_only INTEGER NOT NULL DEFAULT 0
+        CHECK (events_only IN (0, 1))
+    """
+
 _SCHEMA = (
     _clips_table("clips"),
+    _ADD_EVENTS_ONLY,
     _labels_table("labels"),
     _CLIP_TAGS,
     _TEST_VIDEO,
@@ -440,10 +446,15 @@ def _migrate_v3_to_v4(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE clips_v4 RENAME TO clips")
 
 
+def _migrate_v4_to_v5(db: sqlite3.Connection) -> None:
+    db.execute(_ADD_EVENTS_ONLY)
+
+
 _MIGRATIONS: Mapping[int, Callable[[sqlite3.Connection], None]] = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
     3: _migrate_v3_to_v4,
+    4: _migrate_v4_to_v5,
 }
 """The step that takes a file from each older schema version to the next."""
 
@@ -501,10 +512,10 @@ class BallLabelStore:
     def clips(self, video_sha256: str) -> tuple[LabelledClip, ...]:
         """A video's Label Clips in frame order, each with its labels and tags."""
         clips = [
-            (LabelClip(start, end, CameraView(view)), bool(checked))
-            for start, end, view, checked in self._db.execute(
-                "SELECT start_frame, end_frame, camera_view, events_checked FROM clips "
-                "WHERE video_sha256 = ? ORDER BY start_frame",
+            (LabelClip(start, end, CameraView(view)), bool(checked), bool(events_only))
+            for start, end, view, checked, events_only in self._db.execute(
+                "SELECT start_frame, end_frame, camera_view, events_checked, events_only "
+                "FROM clips WHERE video_sha256 = ? ORDER BY start_frame",
                 [video_sha256],
             )
         ]
@@ -526,20 +537,21 @@ class BallLabelStore:
                 tuple(label for label in labels if clip.contains(label.frame)),
                 frozenset(tags.get(clip.start_frame, ())),
                 checked,
+                events_only,
             )
-            for clip, checked in clips
+            for clip, checked, events_only in clips
         )
 
     def clip(self, video_sha256: str, start_frame: int) -> LabelledClip | None:
         """The Label Clip starting at `start_frame` with its labels and tags, if there is one."""
         row = self._db.execute(
-            "SELECT end_frame, camera_view, events_checked FROM clips "
+            "SELECT end_frame, camera_view, events_checked, events_only FROM clips "
             "WHERE video_sha256 = ? AND start_frame = ?",
             [video_sha256, start_frame],
         ).fetchone()
         if row is None:
             return None
-        end_frame, view, checked = row
+        end_frame, view, checked, events_only = row
         labels = self._db.execute(
             f"SELECT {_LABEL_COLUMNS} FROM labels "
             "WHERE video_sha256 = ? AND frame BETWEEN ? AND ? ORDER BY frame",
@@ -554,6 +566,7 @@ class BallLabelStore:
             tuple(_label_from_row(label) for label in labels),
             frozenset(HardCase(tag) for (tag,) in tags),
             bool(checked),
+            bool(events_only),
         )
 
     def test_video(self) -> str | None:
@@ -621,22 +634,29 @@ class BallLabelStore:
             if row is None:
                 raise ClipNotFoundError(start_frame)
 
-    def add_clip(self, video_sha256: str, clip: LabelClip) -> None:
+    def add_clip(self, video_sha256: str, clip: LabelClip, *, events_only: bool = False) -> None:
         """Adds a Label Clip. Raises `ClipOverlapError` if it overlaps another one."""
         with _transaction(self._db):
-            for start, end, view in self._db.execute(
-                "SELECT start_frame, end_frame, camera_view FROM clips "
+            for start, end, view, mode in self._db.execute(
+                "SELECT start_frame, end_frame, camera_view, events_only FROM clips "
                 "WHERE video_sha256 = ? AND start_frame <= ? AND end_frame >= ?",
                 [video_sha256, clip.end_frame, clip.start_frame],
             ).fetchall():
                 existing = LabelClip(start, end, CameraView(view))
-                if existing == clip:
+                if existing == clip and mode == events_only:
                     return
                 raise ClipOverlapError(clip, existing)
             self._db.execute(
-                "INSERT INTO clips (video_sha256, start_frame, end_frame, camera_view) "
-                "VALUES (?, ?, ?, ?)",
-                [video_sha256, clip.start_frame, clip.end_frame, clip.camera_view.value],
+                "INSERT INTO clips "
+                "(video_sha256, start_frame, end_frame, camera_view, events_only) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [
+                    video_sha256,
+                    clip.start_frame,
+                    clip.end_frame,
+                    clip.camera_view.value,
+                    events_only,
+                ],
             )
 
     def resize_clip(self, video_sha256: str, start_frame: int, clip: LabelClip) -> None:
@@ -738,13 +758,17 @@ class BallLabelStore:
                     continue
                 if label.frame != frame:
                     raise ValueError(f"The label for frame {frame} is for frame {label.frame}")
-                in_clip = self._db.execute(
-                    "SELECT 1 FROM clips WHERE video_sha256 = ? AND ? BETWEEN start_frame "
-                    "AND end_frame",
+                clip = self._db.execute(
+                    "SELECT events_only FROM clips WHERE video_sha256 = ? "
+                    "AND ? BETWEEN start_frame AND end_frame",
                     [video_sha256, frame],
                 ).fetchone()
-                if in_clip is None:
+                if clip is None:
                     raise LabelOutsideClipError(frame)
+                if clip[0] and not label.is_keyframe:
+                    raise ValueError(
+                        f"Frame {frame} is in an events-only clip. Place a Keyframe by hand."
+                    )
                 if test_video and label.proposal_model is not None:
                     raise ValueError(f"Frame {frame} is on the test video: it records no proposal")
                 point, proposal = label.point, label.proposal

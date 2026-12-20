@@ -1680,6 +1680,7 @@ def test_label_clips_score_only_checked_main_view_clips_inside_main_view_segment
                 _mark(30, BallMark.BOUNCE, LabelState.OCCLUDED),
             ),
             events_checked=True,
+            events_only=True,
         ),
         # Checked with no marks: both predictions in it are false positives.
         LabelledClip(LabelClip(100, 120), (), events_checked=True),

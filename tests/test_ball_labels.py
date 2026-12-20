@@ -347,7 +347,7 @@ def test_a_v1_file_migrates_keeping_sources_model_and_main_view(
     ]
     assert {label.proposal_model for label in migrated.labels} == {"wasb-sbdt/tennis"}
     assert reopened == LabelledClip(migrated.clip, migrated.labels, frozenset({HardCase.SERVE}))
-    assert version == SCHEMA_VERSION == 4
+    assert version == SCHEMA_VERSION == 5
 
 
 _V2_SCHEMA = (
@@ -427,7 +427,7 @@ def test_a_v2_file_migrates_assigning_main_view_to_existing_clips(tmp_path: Path
         LabelClip(10, 11, CameraView.MAIN),
         LabelClip(20, 22, CameraView.SIDELINE),
     ]
-    assert version == SCHEMA_VERSION == 4
+    assert version == SCHEMA_VERSION == 5
 
 
 _V3_CLIPS = """
@@ -442,8 +442,10 @@ _V3_CLIPS = """
     """
 
 
-def test_a_v3_file_migrates_with_no_clip_events_checked_and_keeps_its_marks(
+@pytest.mark.parametrize("old_version", [3, 4])
+def test_existing_clips_migrate_as_position_clips_preserving_checked_state_and_marks(
     tmp_path: Path,
+    old_version: int,
 ) -> None:
     path = tmp_path / BALL_LABELS_FILE_NAME
     with sqlite3.connect(path) as db:
@@ -451,8 +453,11 @@ def test_a_v3_file_migrates_with_no_clip_events_checked_and_keeps_its_marks(
             if "CREATE TABLE clips" not in statement:
                 db.execute(statement)
         db.execute(_V3_CLIPS)
-        db.execute("INSERT INTO meta VALUES ('schema_version', 3)")
+        db.execute("INSERT INTO meta VALUES ('schema_version', ?)", [old_version])
         db.execute("INSERT INTO clips VALUES (?, 10, 11, 'sideline')", [SHA])
+        if old_version == 4:
+            db.execute("ALTER TABLE clips ADD COLUMN events_checked INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE clips SET events_checked = 1")
         db.execute("INSERT INTO clip_tags VALUES (?, 10, 'serve')", [SHA])
         db.execute(
             "INSERT INTO labels VALUES "
@@ -472,8 +477,9 @@ def test_a_v3_file_migrates_with_no_clip_events_checked_and_keeps_its_marks(
     assert migrated.clip == LabelClip(10, 11, CameraView.SIDELINE)
     assert migrated.tags == frozenset({HardCase.SERVE})
     assert [label.mark for label in migrated.labels] == [BallMark.BOUNCE]
-    assert not migrated.events_checked
-    assert version == SCHEMA_VERSION == 4
+    assert not migrated.events_only
+    assert migrated.events_checked == (old_version == 4)
+    assert version == SCHEMA_VERSION == 5
 
 
 def test_events_checked_round_trips_and_survives_position_edits(tmp_path: Path) -> None:
@@ -753,6 +759,7 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
             "tags": [],
             "split": split,
             "events_checked": False,
+            "events_only": False,
         }
         overlap = client.post(f"{url}/clips", json={"start_frame": 4, "end_frame": 6})
         assert overlap.status_code == 409
@@ -837,6 +844,7 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
         "tags": [],
         "split": split,
         "events_checked": False,
+        "events_only": False,
     }
     assert (db.parent / BALL_LABELS_FILE_NAME).is_file()
     assert not (db.parent / DEFAULT_CACHE_DIR_NAME / BALL_LABELS_FILE_NAME).exists()
@@ -1180,6 +1188,35 @@ def test_http_tags_a_clip(tmp_path: Path) -> None:
     assert missing.status_code == 404
     assert unknown.status_code == 422
     assert clip["tags"] == ["fast", "serve"]
+
+
+def test_events_only_clips_keep_manual_marks_and_never_export_positions(tmp_path: Path) -> None:
+    db, match_id, sha = _labelling_match(tmp_path, FLYING_FROM_FRAME_3)
+    url = f"/api/matches/{match_id}/ball-labels"
+    bounds = {"start_frame": 5, "end_frame": 6}
+    with _client(db, tmp_path) as client:
+        for _ in range(2):
+            added = client.post(f"{url}/clips", json={**bounds, "events_only": True})
+            assert added.json()["events_only"]
+        assert client.post(f"{url}/clips", json=bounds).status_code == 409
+        resized = client.put(f"{url}/clips/5", json={"start_frame": 6, "end_frame": 6})
+        assert resized.json()["events_only"]
+        for kind in ("interpolated", "bulk_accepted"):
+            label = {"state": "visible", "point": PROPOSED["point"], "kind": kind}
+            refused = client.put(f"{url}/frames", json=[{"frame": 6, "label": label}])
+            assert refused.status_code == 422
+            assert "Keyframe" in refused.json()["detail"]
+        contact = {"state": "visible", "point": PROPOSED["point"], "mark": "contact"}
+        assert client.put(f"{url}/frames", json=[{"frame": 6, "label": contact}]).is_success
+        assert client.put(f"{url}/clips/6/events-checked", json={"events_checked": True}).is_success
+        [clip] = client.get(url).json()["clips"]
+    assert clip["events_only"] and clip["events_checked"]
+    assert not clip["finished"]
+    assert [label["mark"] for label in clip["labels"]] == ["contact"]
+    with BallLabelStore.open(db.parent / BALL_LABELS_FILE_NAME) as store:
+        video = ExportVideo(tmp_path / "v.mp4", 100, 50)
+        plan = plan_export({sha: store.clips(sha)}, frozenset(), lambda _: video, None)
+    assert not plan.clips
 
 
 def test_http_checks_a_clips_events_until_a_mark_changes(tmp_path: Path) -> None:
