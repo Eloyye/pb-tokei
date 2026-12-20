@@ -84,6 +84,7 @@ import {
   type SuspectReason,
 } from "../lib/ballSuspects";
 import { frameStates } from "../lib/ballTimeline";
+import { nextFootage, nextUnchecked, resumeFrame } from "../lib/eventReview";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import { historyKeyAction, isTextEntry, keyAction } from "../lib/keymap";
 import { baseSizeToRem } from "../lib/layout";
@@ -106,7 +107,7 @@ import { ContextMenu } from "./ContextMenu";
 import { Loupe } from "./Loupe";
 import { CONTEXT_MENU_LABELS, type MenuItem, type OpenContextMenu } from "./contextMenuItems";
 import { Monitor } from "./Monitor";
-import { EventReview, nextFootage, nextUnchecked, resumeFrame } from "./EventReview";
+import { EventReview } from "./EventReview";
 import { Panel } from "./Panel";
 import { ON_BACKEND, untracked } from "./TrackingSpanList";
 import { useHeldKey } from "./useHeldKey";
@@ -1025,6 +1026,16 @@ function BallLabeller({
     if (next === history)
       return setMessage(direction === "undo" ? "Nothing to undo" : "Nothing to redo");
     record(next);
+    setMessage(direction === "undo" ? "Undid the last edit" : "Redid the last edit");
+    if (reviewing && direction === "undo") {
+      const reopened = next.present.clips.find(
+        (c) => !c.eventsChecked && clipAt(labelling, c.start_frame)?.eventsChecked,
+      );
+      if (reopened) {
+        openClip(reopened);
+        setMessage(`Reopened Label Clip ${rangeText(reopened)}`);
+      }
+    }
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {

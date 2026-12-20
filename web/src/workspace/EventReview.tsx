@@ -1,51 +1,24 @@
 import { useEffect } from "react";
 import type { BallMark, CameraView, MatchDetail } from "../api/client";
-import { type ClipRange, type LabelClip, type Labelling, markCounts } from "../lib/ballLabels";
-import { FPS, formatTimecode } from "../lib/frames";
+import { type LabelClip, type Labelling, markCounts } from "../lib/ballLabels";
+import { nextUnchecked } from "../lib/eventReview";
+import { formatTimecode } from "../lib/frames";
 import { VIEW_LABELS } from "../lib/segments";
 
-export function nextFootage(
-  segments: readonly ClipRange[],
-  clips: readonly ClipRange[],
-): ClipRange | undefined {
-  for (const segment of segments) {
-    let start = segment.start_frame;
-    let end = segment.end_frame;
-    for (const clip of clips) {
-      if (clip.start_frame > start) {
-        end = Math.min(end, clip.start_frame - 1);
-        break;
-      }
-      start = Math.max(start, clip.end_frame + 1);
-    }
-    if (start <= end) return { start_frame: start, end_frame: Math.min(end, start + 10 * FPS - 1) };
-  }
-}
-
-export function nextUnchecked(clips: readonly LabelClip[], current?: LabelClip) {
-  return (
-    clips.find((c) => !c.eventsChecked && (!current || c.start_frame > current.start_frame)) ??
-    clips.find((c) => !c.eventsChecked && c !== current)
-  );
-}
-
-export function resumeFrame(key: string) {
-  try {
-    const saved = localStorage.getItem(key);
-    return saved === null ? null : Number(saved);
-  } catch {
-    return null;
-  }
-}
+// Greater Zion event baseline, #347.
+const EVENT_TARGETS = {
+  contact: { title: "Contacts", goal: 300 },
+  bounce: { title: "First bounces", goal: 200 },
+} as const;
 
 function Coverage({
   labelling,
   viewOf,
-  targets,
+  showTargets,
 }: {
   labelling: Labelling;
   viewOf: (clip: LabelClip) => CameraView | undefined;
-  targets: boolean;
+  showTargets: boolean;
 }) {
   const totals = { main: { contact: 0, bounce: 0 }, sideline: { contact: 0, bounce: 0 } };
   for (const c of labelling.clips) {
@@ -60,18 +33,17 @@ function Coverage({
     <>
       {(["contact", "bounce"] as const).map((mark) => {
         const total = totals.main[mark] + totals.sideline[mark];
-        const goal = mark === "contact" ? 300 : 200;
-        const title = mark === "contact" ? "Contacts" : "First bounces";
+        const { goal, title } = EVENT_TARGETS[mark];
         return (
           <div key={mark} className={mark}>
             <div className="event-row">
               {title}
               <span className="mono">
                 {total}
-                {targets && <span> / {goal}</span>}
+                {showTargets && <span> / {goal}</span>}
               </span>
             </div>
-            {targets && <progress aria-label={title} value={total} max={goal} />}
+            {showTargets && <progress aria-label={title} value={total} max={goal} />}
           </div>
         );
       })}
@@ -235,7 +207,7 @@ export function EventReview({
           <h3>{match.tournament}</h3>
           <span>Checked clips</span>
         </div>
-        <Coverage labelling={labelling} viewOf={viewOf} targets={isTest} />
+        <Coverage labelling={labelling} viewOf={viewOf} showTargets={isTest} />
       </section>
       <section>
         <div className="event-row">

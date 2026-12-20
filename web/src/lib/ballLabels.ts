@@ -270,6 +270,11 @@ export function clearLabel(labelling: Labelling, frame: number): Labelling {
   return withLabel(labelling, frame, null);
 }
 
+/**
+ * Without placement, toggle the mark at the saved position and promote it to a Keyframe.
+ * A point places a visible Keyframe and sets the mark in one edit. "occluded" does the
+ * same for a hidden event using the operator’s estimated position, if available.
+ */
 export function markEvent(
   labelling: Labelling,
   frame: number,

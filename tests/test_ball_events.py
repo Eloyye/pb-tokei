@@ -1666,7 +1666,10 @@ def _bounce(frame: int) -> BounceEvent:
     return BounceEvent(frame, 0.9, ImagePoint(0.5, 0.5), CourtPoint(0.0, 0.0))
 
 
-def test_label_clips_score_only_checked_main_view_clips_inside_main_view_segments() -> None:
+@pytest.mark.parametrize("events_only", [False, True])
+def test_label_clips_score_only_checked_main_view_clips_inside_main_view_segments(
+    events_only: bool,
+) -> None:
     main = PlaySegment(0, 200, CameraView.MAIN)
     sideline = PlaySegment(300, 400, CameraView.SIDELINE)
     clips = (
@@ -1680,7 +1683,7 @@ def test_label_clips_score_only_checked_main_view_clips_inside_main_view_segment
                 _mark(30, BallMark.BOUNCE, LabelState.OCCLUDED),
             ),
             events_checked=True,
-            events_only=True,
+            events_only=events_only,
         ),
         # Checked with no marks: both predictions in it are false positives.
         LabelledClip(LabelClip(100, 120), (), events_checked=True),

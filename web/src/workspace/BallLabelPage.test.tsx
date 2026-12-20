@@ -217,6 +217,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setShowAcceptPreview(false);
+  localStorage.removeItem("pb-tokei:event-review:match-ball:");
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
@@ -1724,4 +1725,28 @@ it("continues the last events-only clip into uncovered footage without checking 
     eventsOnly: true,
   });
   expect(screen.getByText("Unchecked")).toBeTruthy();
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
+  expect(timeToFrame(video.currentTime)).toBe(0);
+  expect(screen.getByText("Reopened Label Clip 0–5")).toBeTruthy();
 });
+
+it.each([5, 99])(
+  "skips stale resume frame %i and stops after the last position clip",
+  async (saved) => {
+    localStorage.setItem("pb-tokei:event-review:match-ball:", String(saved));
+    api.getBallLabels.mockResolvedValue(
+      overview({ clips: [clipOut(0, 5, { events_checked: true }), clipOut(10, 12)] }),
+    );
+    api.setLabelClipEventsChecked.mockResolvedValue(clipOut(10, 12, { events_checked: true }));
+    renderPage();
+    const video = await openVideo();
+    fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+    expect(timeToFrame(video.currentTime)).toBe(10);
+    fireEvent.keyDown(window, { key: "e" });
+    await waitFor(() =>
+      expect(api.setLabelClipEventsChecked).toHaveBeenCalledWith("match-ball", 10, true),
+    );
+    expect(api.addLabelClip).not.toHaveBeenCalled();
+    expect(screen.getByText("All Label Clips checked")).toBeTruthy();
+  },
+);
