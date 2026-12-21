@@ -665,6 +665,29 @@ export async function replaceCalibrations(
   return data;
 }
 
+export type DetectLandmarksOut = Schemas["DetectLandmarksOut"];
+
+/**
+ * Finds the court's painted lines on one frame and says where each Landmark is. `hints` are the
+ * Landmarks already clicked on that frame. Saves nothing.
+ */
+export async function detectLandmarks(
+  matchId: string,
+  cameraView: CameraView,
+  frame: number,
+  hints: Partial<Record<Landmark, { x: number; y: number }>>,
+): Promise<DetectLandmarksOut> {
+  const { data, error, response } = await api.POST(
+    "/api/matches/{match_id}/calibrations/{camera_view}/detect-landmarks",
+    {
+      params: { path: { match_id: matchId, camera_view: cameraView } },
+      body: { frame, hints },
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
 /** The video's URL, naming this tab's Rally Log as a `<video>` element can't send headers. */
 export function matchVideoUrl(matchId: string): string {
   const url = `/api/matches/${encodeURIComponent(matchId)}/video`;

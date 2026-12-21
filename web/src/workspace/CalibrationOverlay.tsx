@@ -26,6 +26,7 @@ export function CalibrationOverlay({
   frameLens,
   unmapped,
   selected,
+  expected,
   editable,
   onPlace,
   onSelect,
@@ -57,6 +58,8 @@ export function CalibrationOverlay({
   /** Whether Camera Motion failed to register this frame (positions are Unknown). */
   unmapped?: boolean;
   selected: Landmark | null;
+  /** Where Auto-detect expects the selected Landmark on this frame, when it left it to click. */
+  expected?: Point | null;
   /** Whether the playhead is on a Play Segment, so clicks calibrate its Camera View. */
   editable: boolean;
   onPlace: (landmark: Landmark, point: Point, how: "click" | "drag") => void;
@@ -142,6 +145,13 @@ export function CalibrationOverlay({
           className={`landmark-highlight ${highlight.kind === "ghost" && templateStale ? "stale" : ""}`}
           data-highlight={highlight.kind}
           style={{ left: `${highlight.at.x * 100}%`, top: `${highlight.at.y * 100}%` }}
+          aria-hidden
+        />
+      )}
+      {expected && (
+        <div
+          className="landmark-expected"
+          style={{ left: `${expected.x * 100}%`, top: `${expected.y * 100}%` }}
           aria-hidden
         />
       )}

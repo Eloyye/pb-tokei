@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type BallTrackingEventsOut,
   type BallTrackingFramesOut,
+  type Calibration,
   type CalibrationOut,
   type CameraMotionFramesOut,
   type CameraMotionOut,
   type CloudBatchEstimate,
   type CloudTrackEstimateIn,
+  type DetectLandmarksOut,
   type Game,
   type MatchDetail,
   notifyBallModelChanged,
@@ -47,6 +49,17 @@ const apiMocks = vi.hoisted(() => ({
   getPlaySegments: vi.fn<() => Promise<PlaySegment[]>>(),
   replacePlaySegments: vi.fn<(id: string, segments: PlaySegment[]) => Promise<PlaySegment[]>>(),
   getCalibrations: vi.fn<() => Promise<CalibrationOut[]>>(),
+  replaceCalibrations:
+    vi.fn<(id: string, view: string, calibrations: Calibration[]) => Promise<CalibrationOut[]>>(),
+  detectLandmarks:
+    vi.fn<
+      (
+        id: string,
+        view: string,
+        frame: number,
+        hints: Record<string, { x: number; y: number }>,
+      ) => Promise<DetectLandmarksOut>
+    >(),
   getPlayerAnchors: vi.fn<() => Promise<PlayerAnchor[]>>(),
   replacePlayerAnchors: vi.fn<(id: string, anchors: PlayerAnchor[]) => Promise<PlayerAnchor[]>>(),
   getTeamEnds: vi.fn<() => Promise<TeamEnd[]>>(),
@@ -86,6 +99,8 @@ vi.mock("../api/client", async (importOriginal) => {
     getPlaySegments: apiMocks.getPlaySegments,
     replacePlaySegments: apiMocks.replacePlaySegments,
     getCalibrations: apiMocks.getCalibrations,
+    replaceCalibrations: apiMocks.replaceCalibrations,
+    detectLandmarks: apiMocks.detectLandmarks,
     getPlayerAnchors: apiMocks.getPlayerAnchors,
     replacePlayerAnchors: apiMocks.replacePlayerAnchors,
     getTeamEnds: apiMocks.getTeamEnds,
@@ -317,6 +332,21 @@ function renderWorkspace(
   return { ...view, video };
 }
 
+/** A Calibration as the server returns it before it can be fitted. */
+function unfitted(calibration: Calibration): CalibrationOut {
+  return {
+    ...calibration,
+    complete: false,
+    image_to_court: null,
+    court_to_image: null,
+    errors: {},
+    resolved_landmarks: {},
+    unmapped_landmarks: [],
+    worst_error_ft: null,
+    needs_attention: false,
+  };
+}
+
 function renderAnnotateWorkspace(games = sampleGames()) {
   return renderWorkspace("annotate", games);
 }
@@ -329,6 +359,9 @@ beforeEach(() => {
   ]);
   apiMocks.replacePlaySegments.mockImplementation(async (_id, segments) => segments);
   apiMocks.getCalibrations.mockResolvedValue([]);
+  apiMocks.replaceCalibrations.mockImplementation(async (_id, _view, calibrations) =>
+    calibrations.map(unfitted),
+  );
   apiMocks.getPlayerAnchors.mockResolvedValue([]);
   apiMocks.getTeamEnds.mockResolvedValue([]);
   const motion: CameraMotionOut = {
@@ -4349,5 +4382,95 @@ describe("Calibrate Players tab selection", () => {
     expect(apiMocks.trackPlayers).not.toHaveBeenCalled();
     expect(panel.getByRole("button", { name: "Track 2 selected" })).toBeTruthy();
     expect(playerCheckbox("Main View · 601–900").checked).toBe(true);
+  });
+});
+
+const savedCalibration = () => apiMocks.replaceCalibrations.mock.lastCall?.[2][0];
+const calibrationPanel = (container: HTMLElement) =>
+  within(container.querySelector<HTMLElement>('[data-panel="calibration"]')!);
+
+describe("Calibrate Auto-detect", () => {
+  const clicked: Calibration = {
+    camera_view: "main",
+    effective_from_frame: 0,
+    reference_frame: 0,
+    landmarks: { near_baseline_left: { x: 0.11, y: 0.88, frame: 0 } },
+    not_visible: ["far_baseline_right"],
+  };
+
+  it("A fills only the remaining Landmarks on this frame, and the undo icon puts them back", async () => {
+    apiMocks.getCalibrations.mockResolvedValue([unfitted(clicked)]);
+    apiMocks.detectLandmarks.mockResolvedValue({
+      found: true,
+      landmarks: {
+        near_baseline_left: { x: 0.1, y: 0.9 },
+        near_baseline_centre: { x: 0.5, y: 0.9 },
+        far_kitchen_left: { x: 0.3, y: 0.4 },
+      },
+      not_visible: ["near_baseline_right", "far_baseline_right"],
+      expected: { far_kitchen_centre: { x: 0.5, y: 0.4 } },
+    });
+    const { container } = renderWorkspace("calibrate");
+    const panel = calibrationPanel(container);
+    expect(await panel.findByText("1 placed")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "a" });
+
+    // The click on this frame is a hint.
+    expect(apiMocks.detectLandmarks).toHaveBeenCalledWith(MATCH.id, "main", 0, {
+      near_baseline_left: { x: 0.11, y: 0.88 },
+    });
+    expect(
+      await panel.findByText("Placed 2 · 1 out of shot, marked not visible · 7 left for you"),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(savedCalibration()).toEqual({
+        ...clicked,
+        landmarks: {
+          ...clicked.landmarks,
+          near_baseline_centre: { x: 0.5, y: 0.9, frame: 0 },
+          far_kitchen_left: { x: 0.3, y: 0.4, frame: 0 },
+        },
+        not_visible: ["near_baseline_right", "far_baseline_right"],
+      }),
+    );
+    // The first remaining Landmark is selected; the ones left say to click on the video.
+    expect(panel.getByRole("button", { pressed: true }).textContent).toContain(
+      "Near kitchen line, left",
+    );
+    expect(panel.getAllByText("click on video")).toHaveLength(7);
+
+    // A Landmark the court fit expects but couldn't see is ringed where it should be.
+    expect(container.querySelector(".landmark-expected")).toBeNull();
+    fireEvent.click(panel.getByRole("button", { name: /Far kitchen line, centreline/ }));
+    const ring = container.querySelector<HTMLElement>(".landmark-expected");
+    expect(ring?.style.left).toBe("50%");
+    expect(ring?.style.top).toBe("40%");
+
+    fireEvent.click(panel.getByRole("button", { name: "Undo auto-detect" }));
+    await waitFor(() => expect(savedCalibration()).toEqual(clicked));
+    expect(panel.getByRole("button", { name: /^Auto-detect 10 remaining/ })).toBeTruthy();
+    expect(panel.queryByText("click on video")).toBeNull();
+  });
+
+  it("saves nothing when it finds no court", async () => {
+    apiMocks.detectLandmarks.mockResolvedValue({
+      found: false,
+      landmarks: {},
+      not_visible: [],
+      expected: {},
+    });
+    const { container } = renderWorkspace("calibrate");
+    const panel = calibrationPanel(container);
+
+    fireEvent.click(await panel.findByRole("button", { name: /^Auto-detect Landmarks/ }));
+
+    expect(
+      await panel.findByText(
+        "No court found on frame 0. Try a frame with a clearer view of the lines, or click the Landmarks by hand.",
+      ),
+    ).toBeTruthy();
+    expect(apiMocks.detectLandmarks).toHaveBeenCalledWith(MATCH.id, "main", 0, {});
+    expect(apiMocks.replaceCalibrations).not.toHaveBeenCalled();
   });
 });

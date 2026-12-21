@@ -20,6 +20,10 @@ const SEGMENT: PlaySegment = { start_frame: 1000, end_frame: 1999, camera_view: 
 
 type PanelProps = Parameters<typeof CalibrationPanel>[0];
 
+/** Auto-detect's button, whatever it reads. */
+const button = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: /^(Auto-detect|All Landmarks|Detecting)/ });
+
 function motionSpan(
   start: number,
   status: CameraMotionSpanOut["status"],
@@ -71,6 +75,8 @@ function renderPanel(props: Partial<PanelProps> = {}) {
   const onCancelMotion = vi.fn<PanelProps["onCancelMotion"]>();
   const onReorderMotion = vi.fn<PanelProps["onReorderMotion"]>();
   const onRetryMotion = vi.fn<PanelProps["onRetryMotion"]>();
+  const onAutoDetect = vi.fn<PanelProps["onAutoDetect"]>();
+  const onUndoAutoDetect = vi.fn<PanelProps["onUndoAutoDetect"]>();
 
   const calibration: Calibration = {
     camera_view: "sideline",
@@ -123,6 +129,8 @@ function renderPanel(props: Partial<PanelProps> = {}) {
       onCancelMotion={onCancelMotion}
       onReorderMotion={onReorderMotion}
       onRetryMotion={onRetryMotion}
+      onAutoDetect={onAutoDetect}
+      onUndoAutoDetect={onUndoAutoDetect}
       {...props}
       {...overrideProps}
     />
@@ -142,6 +150,8 @@ function renderPanel(props: Partial<PanelProps> = {}) {
     onCancelMotion,
     onReorderMotion,
     onRetryMotion,
+    onAutoDetect,
+    onUndoAutoDetect,
   };
 }
 
@@ -189,6 +199,118 @@ describe("CalibrationPanel", () => {
     expect(screen.queryByRole("button", { name: /Confirm all on f/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Go to ref 1500/i }));
     expect(offRef.onSeek).toHaveBeenCalledWith(1500);
+  });
+
+  describe("Auto-detect", () => {
+    const empty: Calibration = {
+      camera_view: "sideline",
+      effective_from_frame: 1000,
+      reference_frame: 1500,
+      landmarks: {},
+      not_visible: [],
+    };
+
+    it("names what it will fill, and is disabled once every Landmark is placed or marked", () => {
+      const { rerenderPanel, onAutoDetect } = renderPanel();
+      expect(button().textContent).toBe("Auto-detect 7 remainingA");
+      expect(
+        screen.getByText("Fills the 7 remaining Landmarks. Your clicks stay where they are."),
+      ).toBeTruthy();
+      fireEvent.click(button());
+      expect(onAutoDetect).toHaveBeenCalledOnce();
+
+      rerenderPanel({ calibration: empty });
+      expect(button().textContent).toBe("Auto-detect LandmarksA");
+      expect(
+        screen.getByText(
+          "Finds the court lines on this frame and places every Landmark it can see.",
+        ),
+      ).toBeTruthy();
+
+      const all = Object.fromEntries(
+        ["far_kitchen_left", "far_kitchen_centre", "far_baseline_left", "far_baseline_centre"].map(
+          (lm) => [lm, { x: 0.5, y: 0.5, frame: 1500 }],
+        ),
+      );
+      rerenderPanel({
+        calibration: {
+          ...empty,
+          landmarks: all,
+          not_visible: [
+            "near_baseline_left",
+            "near_baseline_centre",
+            "near_baseline_right",
+            "near_kitchen_left",
+            "near_kitchen_centre",
+            "near_kitchen_right",
+            "far_kitchen_right",
+            "far_baseline_right",
+          ],
+        },
+      });
+      expect(button().textContent).toBe("All Landmarks placedA");
+      expect(button().disabled).toBe(true);
+    });
+
+    it("can't run without the converted video", () => {
+      renderPanel({ autoDetectUnavailable: "Auto-detect needs the converted video" });
+      expect(button().disabled).toBe(true);
+      expect(button().title).toBe("Auto-detect needs the converted video");
+    });
+
+    it("shows it running, then what it placed, with an icon to undo it", () => {
+      const { rerenderPanel, onUndoAutoDetect } = renderPanel({
+        autoDetect: { state: "running", frame: 1500 },
+      });
+      expect(button().textContent).toBe("Detecting…A");
+      expect(button().disabled).toBe(true);
+      expect(screen.getByRole("status").textContent).toBe("Looking for court lines on frame 1500…");
+
+      rerenderPanel({
+        selected: "far_kitchen_left",
+        autoDetect: {
+          state: "done",
+          frame: 1500,
+          placed: 7,
+          notVisible: 3,
+          left: ["far_kitchen_left", "far_kitchen_centre"],
+          expected: {},
+          undoable: true,
+        },
+      });
+      expect(screen.getByRole("status").textContent).toBe(
+        "✓Placed 7 · 3 out of shot, marked not visible · 2 left for you",
+      );
+      // The Landmarks left to click say so in the list.
+      expect(screen.getAllByText("click on video")).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: "Undo auto-detect" }));
+      expect(onUndoAutoDetect).toHaveBeenCalledOnce();
+
+      rerenderPanel({
+        autoDetect: {
+          state: "done",
+          frame: 1500,
+          placed: 0,
+          notVisible: 0,
+          left: ["far_kitchen_left"],
+          expected: {},
+          undoable: false,
+        },
+      });
+      expect(screen.getByRole("status").textContent).toBe("✓1 left for you");
+      expect(screen.queryByRole("button", { name: "Undo auto-detect" })).toBeNull();
+    });
+
+    it("says when it found no court, or the request failed", () => {
+      const { rerenderPanel } = renderPanel({ autoDetect: { state: "failed", frame: 1500 } });
+      expect(screen.getByRole("alert").textContent).toBe(
+        "✕No court found on frame 1500. Try a frame with a clearer view of the lines, or click the Landmarks by hand.",
+      );
+      expect(button().textContent).toBe("Auto-detect 7 remainingA");
+
+      rerenderPanel({ autoDetect: { state: "error", frame: 1500, message: "Server error" } });
+      expect(screen.getByRole("alert").textContent).toBe("✕Server error");
+    });
   });
 
   describe("Camera Motion queue", () => {

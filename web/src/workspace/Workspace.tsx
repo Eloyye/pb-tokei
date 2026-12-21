@@ -6,6 +6,7 @@ import {
   type CalibrationOut,
   type ComputeBackend,
   deleteRuleCheckFlag,
+  detectLandmarks,
   type FrameDetectionOut,
   type Game,
   getRuleCheckFlags,
@@ -26,7 +27,9 @@ import {
   confirmLandmark,
   currentFit,
   deleteCalibration,
+  fillDetectedLandmarks,
   fitKey,
+  landmarkCounts,
   landmarkLabel,
   markNotVisible,
   newCalibration,
@@ -34,6 +37,7 @@ import {
   placeLandmark,
   type Point,
   reanchorCalibration,
+  restoreCalibration,
   reuseCalibration,
   skipLandmark,
   unmappedRangeAt,
@@ -170,7 +174,7 @@ import type { PanelId } from "./Panel";
 import { BallOverlay } from "./BallOverlay";
 import { BallPanel } from "./BallPanel";
 import { CalibrationOverlay } from "./CalibrationOverlay";
-import { type CalibrateTab, CalibrationPanel } from "./CalibrationPanel";
+import { type AutoDetectStatus, type CalibrateTab, CalibrationPanel } from "./CalibrationPanel";
 import { CloudTrackConfirmDialog, type CloudTrackTarget } from "./CloudTrackConfirmDialog";
 import { ContextMenu } from "./ContextMenu";
 import {
@@ -1293,6 +1297,101 @@ export function Workspace({
     );
   };
 
+  // Auto-detect's session state, for the Calibration `key` it ran on (or created). For Undo,
+  // `edited` is the Calibration it changed and `before` how it was, null if Auto-detect made it.
+  const [autoDetectRun, setAutoDetectRun] = useState<{
+    key: string;
+    status: AutoDetectStatus;
+    undo?: { edited: Calibration; before: Calibration | null };
+  } | null>(null);
+  const autoDetectRequest = useRef(0);
+  if (
+    autoDetectRun &&
+    autoDetectRun.key !== calibrationKey &&
+    autoDetectRun.status.state !== "running"
+  ) {
+    setAutoDetectRun(null);
+  }
+  const autoDetect = autoDetectRun?.key === calibrationKey ? autoDetectRun : null;
+
+  const runAutoDetect = async () => {
+    if (!segment || !calibrationKey) {
+      return recording.notify("Go to a Play Segment to calibrate its Camera View");
+    }
+    if (autoDetect?.status.state === "running") return;
+    if (!videoReady) return recording.notify("Auto-detect needs the converted video");
+    if (landmarkCounts(calibration).remaining === 0) {
+      return recording.notify("All Landmarks placed: clear one to detect it again");
+    }
+    const at = frame;
+    const onSegment = segment;
+    const key = calibrationKey;
+    // Landmarks clicked on this frame seed the search and say which way round the court is.
+    const hints = Object.fromEntries(
+      Object.entries(calibration?.landmarks ?? {})
+        .filter(([, placed]) => placed.frame === at)
+        .map(([landmark, placed]) => [landmark, { x: placed.x, y: placed.y }]),
+    );
+    const request = ++autoDetectRequest.current;
+    setAutoDetectRun({ key, status: { state: "running", frame: at } });
+    let detected;
+    try {
+      detected = await detectLandmarks(match.id, onSegment.camera_view, at, hints);
+    } catch (error) {
+      if (request !== autoDetectRequest.current) return;
+      const message = error instanceof Error ? error.message : String(error);
+      return setAutoDetectRun({ key, status: { state: "error", frame: at, message } });
+    }
+    if (request !== autoDetectRequest.current) return;
+    if (!detected.found) return setAutoDetectRun({ key, status: { state: "failed", frame: at } });
+    recording.editCalibrations((list) => {
+      const before = calibrationAt(list, onSegment.camera_view, at) ?? null;
+      const edit = fillDetectedLandmarks(list, onSegment, at, detected);
+      const editedKey = edit.edited ? fitKey(edit.edited) : key;
+      const expected = Object.fromEntries(
+        edit.left.flatMap((landmark) => {
+          const point = detected.expected[landmark];
+          return point ? [[landmark, point]] : [];
+        }),
+      );
+      setAutoDetectRun({
+        key: editedKey,
+        undo: edit.edited && { edited: edit.edited, before },
+        status: {
+          state: "done",
+          frame: at,
+          placed: edit.placed.length,
+          notVisible: edit.notVisible.length,
+          left: edit.left,
+          expected,
+          undoable: Boolean(edit.edited),
+        },
+      });
+      if (edit.edited) {
+        const first = nextLandmark(edit.edited.landmarks, null, edit.edited.not_visible);
+        setSelection({ key: editedKey, landmark: first });
+      }
+      return edit;
+    });
+  };
+
+  const undoAutoDetect = () => {
+    const undo = autoDetect?.undo;
+    if (!undo) return;
+    recording.editCalibrations((list) => restoreCalibration(list, undo.edited, undo.before));
+    setAutoDetectRun(null);
+  };
+
+  // Where Auto-detect expects the selected Landmark on this frame, while it is still to click.
+  const expectedAt =
+    autoDetect?.status.state === "done" &&
+    autoDetect.status.frame === frame &&
+    selected &&
+    !calibration?.landmarks[selected] &&
+    !calibration?.not_visible.includes(selected)
+      ? (autoDetect.status.expected[selected] ?? null)
+      : null;
+
   const calibrate = (action: CalibrationAction) => {
     if (!segment) return recording.notify("Go to a Play Segment to calibrate its Camera View");
     switch (action) {
@@ -1314,6 +1413,8 @@ export function Workspace({
       case "confirm":
         if (!selected) return recording.notify("Pick a Landmark in the list first");
         return confirmOne(selected);
+      case "autoDetect":
+        return void runAutoDetect();
     }
   };
 
@@ -1563,6 +1664,7 @@ export function Workspace({
         frameLens={cameraMotion.frameLens}
         unmapped={cameraMotion.frameUnmapped}
         selected={selected}
+        expected={expectedAt}
         editable={Boolean(segment)}
         onPlace={place}
         onSelect={select}
@@ -1829,6 +1931,12 @@ export function Workspace({
               }}
               onConfirmLandmark={confirmOne}
               onConfirmAll={confirmAllHere}
+              autoDetect={autoDetect?.status ?? null}
+              autoDetectUnavailable={
+                videoReady ? undefined : "Auto-detect needs the converted video"
+              }
+              onAutoDetect={() => void runAutoDetect()}
+              onUndoAutoDetect={undoAutoDetect}
               onCancelMotion={cameraMotion.cancelMotion}
               onReorderMotion={cameraMotion.reorderMotion}
               onRetryMotion={cameraMotion.retryMotion}

@@ -149,12 +149,14 @@ export function historyKeyAction(event: KeyInput): "undo" | "redo" | null {
   return null;
 }
 
-export type CalibrationAction = "new" | "skip" | "clear" | "notVisible" | "confirm";
+export type CalibrationAction = "new" | "skip" | "clear" | "notVisible" | "confirm" | "autoDetect";
 
 /**
  * Calibrate's Landmark keys: `N` starts a new Calibration from the Play Segment under the
  * playhead, `Tab` skips to the next Landmark, `V` marks the selected Landmark not visible,
- * `C` confirms a carried-over Landmark on the current frame, and `X` clears the selected one.
+ * `C` confirms a carried-over Landmark on the current frame, `X` clears the selected one, and
+ * `A` auto-detects the remaining Landmarks on the current frame. (Annotate's `A` is another
+ * context.)
  */
 export function calibrationKeyAction(event: KeyInput): CalibrationAction | null {
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
@@ -173,6 +175,9 @@ export function calibrationKeyAction(event: KeyInput): CalibrationAction | null 
     case "c":
     case "C":
       return "confirm";
+    case "a":
+    case "A":
+      return "autoDetect";
     default:
       return null;
   }

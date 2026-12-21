@@ -12,6 +12,7 @@ import type {
   UnmappedRangeOut,
 } from "../api/client";
 import {
+  autoDetectSummary,
   courtPoint,
   currentFit,
   isCarriedOver,
@@ -19,6 +20,7 @@ import {
   landmarkCounts,
   LANDMARKS,
   landmarkLabel,
+  type Point,
   reuseBlocker,
 } from "../lib/calibrations";
 import { VIEW_LABELS } from "../lib/segments";
@@ -26,6 +28,28 @@ import { Panel, PanelTitle } from "./Panel";
 import { spanSegment, TrackingSpanList } from "./TrackingSpanList";
 
 const CALIBRATE_TABS = ["landmarks", "players", "ball"] as const;
+
+/**
+ * Auto-detect on the Calibration in effect, for this session: running, what the last run did, or
+ * why it failed. Workspace drops it when the Calibration changes or a new run starts.
+ */
+export type AutoDetectStatus =
+  | { state: "running"; frame: number }
+  | {
+      state: "done";
+      frame: number;
+      /** How many remaining Landmarks were placed, and marked not visible as out of shot. */
+      placed: number;
+      notVisible: number;
+      /** The remaining Landmarks left for the operator to click. */
+      left: Landmark[];
+      /** Where the court fit expects each left Landmark on `frame`, if inside it. */
+      expected: Partial<Record<Landmark, Point>>;
+      /** Whether Undo can put the Calibration back as it was before. */
+      undoable: boolean;
+    }
+  | { state: "failed"; frame: number }
+  | { state: "error"; frame: number; message: string };
 export type CalibrateTab = (typeof CALIBRATE_TABS)[number];
 
 const TAB_LABELS = {
@@ -64,6 +88,10 @@ export function CalibrationPanel({
   onCancelMotion,
   onReorderMotion,
   onRetryMotion,
+  autoDetect = null,
+  autoDetectUnavailable,
+  onAutoDetect,
+  onUndoAutoDetect,
   activeTab = "landmarks",
   onTabChange,
   playersPanel,
@@ -106,6 +134,14 @@ export function CalibrationPanel({
   onReorderMotion: (itemId: string, order: ReorderTrackingIn) => void;
   /** Retries or tracks Camera Motion for one Play Segment. */
   onRetryMotion: (segment: PlaySegment) => void;
+  /** Auto-detect's state on the Calibration in effect, if it ran or is running. */
+  autoDetect?: AutoDetectStatus | null;
+  /** Why Auto-detect can't run here (no converted video, say), if it can't. */
+  autoDetectUnavailable?: string;
+  /** Detects the remaining Landmarks on the current frame (A). */
+  onAutoDetect: () => void;
+  /** Puts the Calibration back as it was before Auto-detect. */
+  onUndoAutoDetect: () => void;
   /** Active tab in the Calibrate right panel. */
   activeTab?: CalibrateTab;
   onTabChange?: (tab: CalibrateTab) => void;
@@ -128,6 +164,7 @@ export function CalibrationPanel({
       : 0;
   const selectedPlaced = selected ? calibration?.landmarks[selected] : undefined;
   const selectedNotVisible = selected ? notVisibleSet.has(selected) : false;
+  const leftForYou = new Set(autoDetect?.state === "done" ? autoDetect.left : []);
   const confirmableCount =
     calibration && onRef
       ? LANDMARKS.filter((lm) => {
@@ -197,6 +234,13 @@ export function CalibrationPanel({
               <span aria-hidden>·</span>
               <span>{counts.remaining} remaining</span>
             </p>
+            <AutoDetect
+              remaining={counts.remaining}
+              status={autoDetect}
+              unavailable={autoDetectUnavailable}
+              onRun={onAutoDetect}
+              onUndo={onUndoAutoDetect}
+            />
             {calibration && (counts.otherFrame > 0 || !onRef) && (
               <div className="cal-frame-bar">
                 <span>
@@ -278,6 +322,7 @@ export function CalibrationPanel({
                           placed={Boolean(placed)}
                           notVisible={isNotVisible}
                           unmapped={isUnmapped}
+                          clickVideo={!placed && !isNotVisible && leftForYou.has(landmark)}
                           clickedFrame={placed?.frame}
                           referenceFrame={calibration?.reference_frame}
                           error={fit?.errors[landmark]}
@@ -292,21 +337,21 @@ export function CalibrationPanel({
               <div className="cal-selected-actions">
                 <button
                   type="button"
-                  className="button"
+                  className="button cal-not-visible"
                   disabled={selectedNotVisible}
                   title="Mark the selected Landmark as not visible (V)"
                   onClick={() => onMarkNotVisible(selected)}
                 >
-                  Not visible <kbd>V</kbd>
+                  <EyeOffIcon /> Not visible <kbd>V</kbd>
                 </button>
                 <button
                   type="button"
-                  className="button"
+                  className="button cal-clear"
                   disabled={!selectedPlaced && !selectedNotVisible}
                   title="Clear the selected Landmark back to remaining (X)"
                   onClick={() => onClearLandmark(selected)}
                 >
-                  Clear <kbd>X</kbd>
+                  <CrossIcon /> Clear <kbd>X</kbd>
                 </button>
                 {canConfirmSelected && (
                   <button
@@ -365,11 +410,166 @@ export function CalibrationPanel({
           />
         ))}
         <p className="cal-keys">
-          <kbd>Click</kbd> place · <kbd>V</kbd> not visible · <kbd>C</kbd> confirm · <kbd>Tab</kbd>{" "}
-          skip · <kbd>X</kbd> clear · <kbd>N</kbd> new Calibration
+          <kbd>A</kbd> auto-detect · <kbd>Click</kbd> place · <kbd>V</kbd> not visible ·{" "}
+          <kbd>C</kbd> confirm · <kbd>Tab</kbd> skip · <kbd>X</kbd> clear · <kbd>N</kbd> new
+          Calibration
         </p>
       </div>
     </Panel>
+  );
+}
+
+/**
+ * Auto-detect's button and the line under it saying what it will do, is doing, or did. It fills
+ * only the remaining Landmarks, so the operator's clicks stay where they are.
+ */
+function AutoDetect({
+  remaining,
+  status,
+  unavailable,
+  onRun,
+  onUndo,
+}: {
+  remaining: number;
+  status: AutoDetectStatus | null;
+  unavailable: string | undefined;
+  onRun: () => void;
+  onUndo: () => void;
+}) {
+  const running = status?.state === "running";
+  const label = running
+    ? "Detecting…"
+    : remaining === LANDMARKS.length
+      ? "Auto-detect Landmarks"
+      : remaining > 0
+        ? `Auto-detect ${remaining} remaining`
+        : "All Landmarks placed";
+  return (
+    <div className="auto-detect">
+      <button
+        type="button"
+        className="button primary auto-detect-button"
+        disabled={running || remaining === 0 || unavailable !== undefined}
+        aria-busy={running}
+        title={
+          unavailable ?? "Find the court lines on this frame and place the remaining Landmarks (A)"
+        }
+        onClick={onRun}
+      >
+        {running ? <span className="auto-detect-spinner" aria-hidden /> : <ViewfinderIcon />}
+        <span className="auto-detect-label">{label}</span>
+        <kbd>A</kbd>
+      </button>
+      <AutoDetectLine remaining={remaining} status={status} onUndo={onUndo} />
+    </div>
+  );
+}
+
+function AutoDetectLine({
+  remaining,
+  status,
+  onUndo,
+}: {
+  remaining: number;
+  status: AutoDetectStatus | null;
+  onUndo: () => void;
+}) {
+  switch (status?.state) {
+    case "running":
+      return (
+        <output className="auto-detect-status">
+          Looking for court lines on frame {status.frame}…
+        </output>
+      );
+    case "done":
+      return (
+        <output className="auto-detect-status done">
+          <span className="auto-detect-mark" aria-hidden>
+            ✓
+          </span>
+          <span>{autoDetectSummary(status.placed, status.notVisible, status.left.length)}</span>
+          {status.undoable && (
+            <button
+              type="button"
+              className="icon-button auto-detect-undo"
+              aria-label="Undo auto-detect"
+              title="Undo auto-detect"
+              onClick={onUndo}
+            >
+              <UndoIcon />
+            </button>
+          )}
+        </output>
+      );
+    case "failed":
+      return (
+        <p className="auto-detect-status failed" role="alert">
+          <span className="auto-detect-mark" aria-hidden>
+            ✕
+          </span>
+          <span>
+            No court found on frame {status.frame}. Try a frame with a clearer view of the lines, or
+            click the Landmarks by hand.
+          </span>
+        </p>
+      );
+    case "error":
+      return (
+        <p className="auto-detect-status failed" role="alert">
+          <span className="auto-detect-mark" aria-hidden>
+            ✕
+          </span>
+          <span>{status.message}</span>
+        </p>
+      );
+    default:
+      if (remaining === 0) return null;
+      return (
+        <p className="auto-detect-status hint">
+          {remaining === LANDMARKS.length
+            ? "Finds the court lines on this frame and places every Landmark it can see."
+            : `Fills the ${remaining} remaining ${remaining === 1 ? "Landmark" : "Landmarks"}. Your clicks stay where they are.`}
+        </p>
+      );
+  }
+}
+
+/** A viewfinder: four corner brackets round a dot. */
+function ViewfinderIcon() {
+  return (
+    <svg className="stroke-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2 5.5V2h3.5M10.5 2H14v3.5M14 10.5V14h-3.5M5.5 14H2v-3.5" />
+      <circle cx="8" cy="8" r="1.5" />
+    </svg>
+  );
+}
+
+/** An eye struck through. */
+function EyeOffIcon() {
+  return (
+    <svg className="stroke-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z" />
+      <circle cx="8" cy="8" r="2" />
+      <path d="M2.5 13.5l11-11" />
+    </svg>
+  );
+}
+
+function CrossIcon() {
+  return (
+    <svg className="stroke-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" />
+    </svg>
+  );
+}
+
+/** A curved arrow turning back. */
+function UndoIcon() {
+  return (
+    <svg className="stroke-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M5.5 3 2.5 6l3 3" />
+      <path d="M2.5 6h7a3.5 3.5 0 0 1 0 7H6" />
+    </svg>
   );
 }
 
@@ -396,6 +596,7 @@ function ErrorCell({
   placed,
   notVisible,
   unmapped,
+  clickVideo,
   clickedFrame,
   referenceFrame,
   error,
@@ -403,11 +604,14 @@ function ErrorCell({
   placed: boolean;
   notVisible: boolean;
   unmapped: boolean;
+  /** Auto-detect left it for the operator to click. */
+  clickVideo: boolean;
   clickedFrame: number | undefined;
   referenceFrame: number | undefined;
   error: LandmarkErrorOut | undefined;
 }) {
   if (notVisible) return <span className="error-cell not-visible">not visible</span>;
+  if (!placed && clickVideo) return <span className="error-cell click-video">click on video</span>;
   if (!placed) return <span className="error-cell unplaced">—</span>;
   if (unmapped) {
     return (
