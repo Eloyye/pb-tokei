@@ -3868,6 +3868,13 @@ button.panel-tab {
   flex: 1;
 }
 
+.button.primary.auto-detect-button:disabled {
+  border-color: var(--line-2);
+  background: var(--raised);
+  color: var(--dim);
+  opacity: 1;
+}
+
 .auto-detect-button kbd {
   border-color: currentColor;
   background: none;
@@ -3875,7 +3882,7 @@ button.panel-tab {
   opacity: 0.8;
 }
 
-.stroke-icon {
+svg.stroke-icon {
   flex: none;
   width: 0.875rem;
   height: 0.875rem;
