@@ -1053,6 +1053,66 @@ def test_calibrations_api_registers_off_reference_landmarks_on_panning_video(
     assert bad_lm.status_code == 422
 
 
+def test_detect_landmarks_places_the_courts_landmarks_and_saves_nothing(
+    client: TestClient, db: Path, tmp_path: Path
+) -> None:
+    from court_render import panning_camera, write_synthetic_video
+
+    match_id = add_match(db)
+    original = footage(tmp_path, converted=False)
+    camera = panning_camera(0.0)
+    # Frames 0-2 show the court; frame 3 is a replay with no court in it.
+    write_synthetic_video(tmp_path / "footage" / "abc123.60fps.mp4", [camera] * 3 + [None])
+    set_video(db, match_id, Path("footage") / original.name)
+    earlier = {lm.value: {"x": p.x, "y": p.y, "frame": 0} for lm, p in camera.clicks().items()}
+    client.put(
+        f"/api/matches/{match_id}/calibrations/sideline",
+        json=[
+            {"effective_from_frame": 0, "reference_frame": 0, "landmarks": earlier},
+            {"effective_from_frame": 2, "reference_frame": 2, "landmarks": {}},
+        ],
+    )
+    saved = client.get(f"/api/matches/{match_id}/calibrations").json()
+    url = f"/api/matches/{match_id}/calibrations/sideline/detect-landmarks"
+
+    found = client.post(url, json={"frame": 2, "hints": {}})
+
+    assert found.status_code == 200
+    body = found.json()
+    assert body["found"] is True
+    groups = [set(body["landmarks"]), set(body["not_visible"]), set(body["expected"])]
+    assert sorted(lm for group in groups for lm in group) == sorted(lm.value for lm in Landmark)
+    assert len(body["landmarks"]) >= 6
+    truth = camera.clicks()
+    for name, point in body["landmarks"].items():
+        want = truth[Landmark(name)]
+        # Within 2 px of the 640 by 360 frame.
+        assert abs(point["x"] - want.x) * 640 < 2 and abs(point["y"] - want.y) * 360 < 2, name
+    for name in body["not_visible"]:
+        court = Landmark(name).court_point
+        assert not camera.in_frame(court.x, court.y), name
+
+    no_court = client.post(url, json={"frame": 3, "hints": {}}).json()
+    assert no_court == {"found": False, "landmarks": {}, "not_visible": [], "expected": {}}
+    assert client.post(url, json={"frame": 4, "hints": {}}).status_code == 422
+    assert client.post(url, json={"frame": -1, "hints": {}}).status_code == 422
+    assert client.get(f"/api/matches/{match_id}/calibrations").json() == saved
+
+
+def test_detect_landmarks_needs_the_converted_video(
+    client: TestClient, db: Path, tmp_path: Path
+) -> None:
+    match_id = add_match(db)
+    set_video(db, match_id, Path("footage") / footage(tmp_path, converted=False).name)
+
+    response = client.post(
+        f"/api/matches/{match_id}/calibrations/main/detect-landmarks",
+        json={"frame": 0, "hints": {}},
+    )
+
+    assert response.status_code == 409
+
+
 def test_camera_motion_rejects_invalid_frame_windows_and_missing_matches(
     client: TestClient, db: Path
 ) -> None:

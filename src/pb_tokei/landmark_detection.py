@@ -11,7 +11,8 @@ places each Landmark it can see, for the operator to adjust (ADR 0031):
    along on two such pairs is scored by the white ridge it explains on all eight court lines, less
    the court line it puts on bare court, so a logo edge can pass for one line but not the court.
 2. **Refine.** The best candidates go through Camera Motion's joint line registration, and the
-   winner's lens is estimated (`_anchor_to_court_lines`, ADR 0010 and 0011).
+   winner's lens is estimated (`_anchor_to_court_lines`, ADR 0010 and 0011). A broadcast shows the
+   court large, so a fit covering under a tenth of the frame (a scorebug's border) is no court.
 3. **Orient.** The court looks the same turned 180°, and a camera never mirrors it, so the fit and
    its turn are the only candidates. Clicks on the frame decide, then an earlier Calibration of
    the view; else the Main View has the near baseline lower in the image and the Sideline View
@@ -104,6 +105,9 @@ _PLACE_SEARCH_PX = 3.0
 _PLACE_SAMPLES = 24
 _PLACE_MIN_SAMPLES = 6
 _PLACE_INLIER_PX = 1.0
+# A broadcast shows the court large: a fit covering less of the frame than this found a small
+# rectangle such as the scorebug's border.
+_MIN_COURT_COVER = 0.1
 # A Landmark the fit puts within this fraction of the frame of its edge is out of shot unless its
 # lines are seen there.
 _EDGE_MARGIN = 0.01
@@ -144,8 +148,21 @@ def detect_landmarks(
         return None
     court_to_px, lens = registered
     court_to_image = _normalise_h(grid.s_w_to_norm @ court_to_px)
+    if _court_cover(court_to_image) < _MIN_COURT_COVER:
+        return None
     court_to_image = _orient(court_to_image, lens, view=view, hints=hints, prior=prior)
     return _place(_white_score(bgr), court_to_image, lens)
+
+
+def _court_cover(court_to_image: Matrix) -> float:
+    """The share of the frame the court's outline covers, ignoring the lens."""
+    u, v = np.meshgrid((np.arange(32) + 0.5) / 32, (np.arange(18) + 0.5) / 18)
+    court = np.linalg.inv(court_to_image) @ np.stack([u.ravel(), v.ravel(), np.ones(u.size)])
+    w = court[2]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        on = (np.abs(court[0] / w) <= 10.0) & (np.abs(court[1] / w) <= 22.0)
+    # Points above the horizon map behind the camera (w <= 0).
+    return float(np.mean((w > 0) & on))
 
 
 def _register(
@@ -392,9 +409,9 @@ def _ridge_score(
     """Pixels of ridge each homography's court lines explain, less a share of the pixels of court
     line it puts in shot off any ridge (a share, since Players stand on lines).
 
-    Each sample along a court line stands for the pixels to its nearer neighbour. With `cell`, a ridge
-    under two court lines at once counts once: each `cell`-pixel square counts at most its own
-    size, or its longest sample's share where samples are sparser than that.
+    Each sample along a court line stands for the pixels to its nearer neighbour. With `cell`, a
+    ridge under two court lines at once counts once: each `cell`-pixel square counts at most its
+    own size, or its longest sample's share where samples are sparser than that.
     """
     sh, sw = support.shape
     hit, inside, (u, v) = _sample_lines(hs, support, points)

@@ -551,6 +551,29 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/calibrations/{camera_view}/detect-landmarks": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Detect Calibration Landmarks
+     * @description Finds the court's painted lines on a frame and says where each Landmark is.
+     *
+     *     Writes nothing: the operator's Calibration is saved by `replaceCalibrations`. An earlier
+     *     Calibration of the view decides which way round the court is when no hints do.
+     */
+    post: operations["detectLandmarks"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/camera-motion": {
     parameters: {
       query?: never;
@@ -2057,6 +2080,39 @@ export interface components {
      */
     DeployState: "idle" | "running" | "succeeded" | "failed";
     /**
+     * DetectLandmarksIn
+     * @description A frame to find the court on, with the Landmarks already clicked on that frame.
+     */
+    DetectLandmarksIn: {
+      /** Frame */
+      frame: number;
+      /** Hints */
+      hints?: {
+        [key: string]: components["schemas"]["FramePointIO"];
+      };
+    };
+    /**
+     * DetectLandmarksOut
+     * @description Where the Landmarks are on a frame. `found` is false when no court was found.
+     *
+     *     `landmarks` were found on their painted lines; `not_visible` lie outside the frame;
+     *     `expected` lie inside it, but their lines aren't seen there, so the operator clicks them.
+     */
+    DetectLandmarksOut: {
+      /** Expected */
+      expected: {
+        [key: string]: components["schemas"]["FramePointIO"];
+      };
+      /** Found */
+      found: boolean;
+      /** Landmarks */
+      landmarks: {
+        [key: string]: components["schemas"]["FramePointIO"];
+      };
+      /** Not Visible */
+      not_visible: components["schemas"]["Landmark"][];
+    };
+    /**
      * DeviceKind
      * @enum {string}
      */
@@ -2271,6 +2327,16 @@ export interface components {
       /** Frame */
       frame: number;
       label: components["schemas"]["BallLabelIn"] | null;
+    };
+    /**
+     * FramePointIO
+     * @description A point on a video frame, in normalised coordinates (0 to 1).
+     */
+    FramePointIO: {
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
     };
     /** Franchise */
     Franchise: {
@@ -5337,6 +5403,42 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["CalibrationOut"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  detectLandmarks: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        match_id: string;
+        camera_view: components["schemas"]["CameraView"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DetectLandmarksIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DetectLandmarksOut"];
         };
       };
       /** @description Validation Error */

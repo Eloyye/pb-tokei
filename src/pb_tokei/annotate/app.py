@@ -109,7 +109,7 @@ from pb_tokei.annotate.players import (
 )
 from pb_tokei.ball_labels import default_ball_labels_path
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, default_ball_cache_dir
-from pb_tokei.calibration import Matrix, assess
+from pb_tokei.calibration import Matrix, assess, calibration_at
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
 from pb_tokei.cloud.cost import CloudBatchEstimate, CloudBatchRefusedError, CloudGuardrailsError
 from pb_tokei.convert import (
@@ -158,7 +158,9 @@ from pb_tokei.footage import (
     validate_cookies_from_browser,
     validate_url,
 )
+from pb_tokei.frame_reader import FrameReader
 from pb_tokei.franchise_match import swept_by
+from pb_tokei.landmark_detection import detect_landmarks
 from pb_tokei.player_tracking import default_player_cache_dir, prioritise_segments
 from pb_tokei.player_vision import DevicePreference, VisionBackend
 from pb_tokei.rally_log import (
@@ -172,6 +174,7 @@ from pb_tokei.rally_log import (
     GameProgress,
     Gender,
     Handedness,
+    ImagePoint,
     Landmark,
     Match,
     MatchId,
@@ -594,6 +597,37 @@ class CalibrationIn(BaseModel):
             {lm: PlacedLandmark(p.x, p.y, p.frame) for lm, p in self.landmarks.items()},
             frozenset(self.not_visible),
         )
+
+
+class FramePointIO(BaseModel):
+    """A point on a video frame, in normalised coordinates (0 to 1)."""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+
+    @classmethod
+    def from_domain(cls, point: ImagePoint) -> FramePointIO:
+        return FramePointIO(x=point.x, y=point.y)
+
+
+class DetectLandmarksIn(BaseModel):
+    """A frame to find the court on, with the Landmarks already clicked on that frame."""
+
+    frame: int = Field(ge=0)
+    hints: dict[Landmark, FramePointIO] = Field(default_factory=dict)
+
+
+class DetectLandmarksOut(BaseModel):
+    """Where the Landmarks are on a frame. `found` is false when no court was found.
+
+    `landmarks` were found on their painted lines; `not_visible` lie outside the frame;
+    `expected` lie inside it, but their lines aren't seen there, so the operator clicks them.
+    """
+
+    found: bool
+    landmarks: dict[Landmark, FramePointIO]
+    not_visible: list[Landmark]
+    expected: dict[Landmark, FramePointIO]
 
 
 class LandmarkErrorOut(BaseModel):
@@ -1289,6 +1323,25 @@ def _publish_new_rally_log(staged: Path, target: Path) -> None:
             except OSError:
                 target.unlink(missing_ok=True)
                 raise
+
+
+def _prior_landmarks(
+    calibrations: Sequence[Calibration], camera_view: CameraView, frame: int
+) -> dict[Landmark, ImagePoint] | None:
+    """The placed Landmarks of the view's nearest Calibration besides the one in effect at `frame`.
+
+    The latest before `frame` comes first, then the earliest after it. None when there's none.
+    """
+    current = calibration_at(calibrations, camera_view, frame)
+    others = sorted(
+        (c for c in calibrations if c.camera_view is camera_view and c is not current),
+        key=lambda c: (c.effective_from_frame > frame, abs(c.effective_from_frame - frame)),
+    )
+    for other in others:
+        placed = {lm: ImagePoint(p.x, p.y) for lm, p in other.landmarks.items()}
+        if placed:
+            return placed
+    return None
 
 
 def _select_segments(
@@ -2080,6 +2133,49 @@ def create_app(
 
         saved_of_view, segments = rally_log.run_match_write(change)
         return rally_log.fit_calibrations(saved_of_view, segments, summary.source_video)
+
+    @app.post(
+        "/api/matches/{match_id}/calibrations/{camera_view}/detect-landmarks",
+        operation_id="detectLandmarks",
+    )
+    def detect_calibration_landmarks(
+        match_id: UUID, camera_view: CameraView, body: DetectLandmarksIn, rally_log: OpenLog
+    ) -> DetectLandmarksOut:
+        """Finds the court's painted lines on a frame and says where each Landmark is.
+
+        Writes nothing: the operator's Calibration is saved by `replaceCalibrations`. An earlier
+        Calibration of the view decides which way round the court is when no hints do.
+        """
+        mid = MatchId(match_id)
+        _summary, video = rally_log.lookup(match_id)
+        if video.status is not VideoStatus.READY or video.converted_path is None:
+            raise HTTPException(status_code=409, detail="The Match's video isn't converted yet")
+        frame_count = video_frame_count(video.converted_path)
+        if frame_count is not None and body.frame >= frame_count:
+            raise HTTPException(
+                status_code=422,
+                detail=f"frame {body.frame} is outside the video (length {frame_count} frames)",
+            )
+        with FrameReader(video.converted_path) as reader:
+            reader.seek(body.frame)
+            bgr = reader.read() if reader.is_open else None
+        if bgr is None:
+            raise HTTPException(status_code=422, detail=f"frame {body.frame} can't be read")
+        calibrations = rally_log.run(lambda log: log.get_calibrations(mid))
+        detection = detect_landmarks(
+            bgr,
+            view=camera_view,
+            hints={lm: ImagePoint(p.x, p.y) for lm, p in body.hints.items()},
+            prior=_prior_landmarks(calibrations, camera_view, body.frame),
+        )
+        if detection is None:
+            return DetectLandmarksOut(found=False, landmarks={}, not_visible=[], expected={})
+        return DetectLandmarksOut(
+            found=True,
+            landmarks={lm: FramePointIO.from_domain(p) for lm, p in detection.placed.items()},
+            not_visible=sorted(detection.out_of_shot, key=list(Landmark).index),
+            expected={lm: FramePointIO.from_domain(p) for lm, p in detection.expected.items()},
+        )
 
     # --- Games, Rallies and Shots ----------------------------------------------------------
 

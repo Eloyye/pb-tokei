@@ -151,7 +151,16 @@ def _crowd() -> np.ndarray:
     return frame
 
 
-@pytest.mark.parametrize("make_frame", [_noise, _crowd])
+def _replay_with_scorebug() -> np.ndarray:
+    """A close-up with no court, under the broadcast's white-bordered scorebug."""
+    frame = _crowd()
+    cv2.rectangle(frame, (8, 8), (150, 72), (20, 20, 20), -1)
+    cv2.rectangle(frame, (8, 8), (150, 72), (235, 235, 235), 2)
+    cv2.putText(frame, "PBTV 1-0", (18, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (250, 250, 250), 2)
+    return frame
+
+
+@pytest.mark.parametrize("make_frame", [_noise, _crowd, _replay_with_scorebug])
 def test_finds_no_court_where_there_is_none(make_frame: Callable[[], np.ndarray]) -> None:
     assert detect_landmarks(make_frame(), view=CameraView.MAIN, hints={}, prior=None) is None
 
