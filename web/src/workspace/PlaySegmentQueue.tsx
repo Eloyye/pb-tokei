@@ -1,9 +1,13 @@
-import { type ReactNode, useId, useState } from "react";
+import { useId, useState } from "react";
 import type { CameraView, ComputeBackend, PlaySegment, ReorderTrackingIn } from "../api/client";
 import { formatLength } from "../lib/frames";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { segmentKey, VIEW_LABELS } from "../lib/segments";
 import { COMPUTE_BACKEND_OPTIONS, setComputeBackend, useSettings } from "../lib/settings";
+import { Card } from "./Card";
+import { Fold } from "./Fold";
+import { SplitAction, type SplitActionOption } from "./SplitAction";
+import { StatusMark } from "./StatusMark";
 import {
   type QueueItem,
   type QueueSpan,
@@ -14,6 +18,16 @@ import {
   spanSegment,
   useQueueReorder,
 } from "./TrackingSpanList";
+
+const BACKEND_ENTRIES: Record<ComputeBackend, SplitActionOption<ComputeBackend>> = {
+  local: { value: "local", label: COMPUTE_BACKEND_OPTIONS.local },
+  cloud: { value: "cloud", label: COMPUTE_BACKEND_OPTIONS.cloud },
+};
+
+const BACKEND_OPTIONS: readonly [
+  SplitActionOption<ComputeBackend>,
+  ...SplitActionOption<ComputeBackend>[],
+] = [BACKEND_ENTRIES.local, BACKEND_ENTRIES.cloud];
 
 /** Why an untracked Play Segment can't be tracked yet. */
 export type LockReason = "footage" | "calibration";
@@ -122,7 +136,6 @@ export function PlaySegmentQueue<S extends QueueSpan>({
   const { computeBackend } = useSettings();
   const idPrefix = useId();
   const [openViews, setOpenViews] = useState<Partial<Record<CameraView, boolean>>>({});
-  const [doneOpen, setDoneOpen] = useState<Partial<Record<CameraView, boolean>>>({});
   const [anchor, setAnchor] = useState<string | null>(null);
 
   const { ordered, waitingBy } = queueOrder(spans, queue);
@@ -274,7 +287,7 @@ export function PlaySegmentQueue<S extends QueueSpan>({
               title="Cancel"
               onClick={() => onCancel(id)}
             >
-              <CrossIcon />
+              <CancelIcon />
             </button>
           )}
         </span>
@@ -289,6 +302,7 @@ export function PlaySegmentQueue<S extends QueueSpan>({
         <input
           id={`${idPrefix}${segmentKey(span)}`}
           type="checkbox"
+          className="pq-check"
           aria-label={`Select ${spanLabel(span)}`}
           checked={on}
           onChange={(event) =>
@@ -303,10 +317,7 @@ export function PlaySegmentQueue<S extends QueueSpan>({
           </span>
           <span className="pq-end">
             {span.status === "error" ? (
-              <span className="pq-failed" title="Failed">
-                <CrossIcon />
-                <span className="visually-hidden">Failed</span>
-              </span>
+              <StatusMark kind="failed" badge />
             ) : (
               <span className="pq-length mono">
                 {formatLength(span.end_frame - span.start_frame + 1)}
@@ -320,7 +331,7 @@ export function PlaySegmentQueue<S extends QueueSpan>({
 
   const lockedRow = (span: S, reason: LockReason) => (
     <div key={segmentKey(span)} className="pq-row locked">
-      <LockIcon />
+      <StatusMark kind="locked" />
       {seekButton(span)}
       <span className="pq-detail">
         {range(span)}
@@ -373,26 +384,15 @@ export function PlaySegmentQueue<S extends QueueSpan>({
             None
           </button>
         </span>
-        <span className="pq-split">
-          <button
-            type="button"
-            disabled={busy || selected.length === 0}
-            onClick={() => onTrack(selected.map(spanSegment), computeBackend, selection.clear)}
-          >
-            {selected.length > 0 ? `Track ${selected.length} selected` : "Track selected"}
-          </button>
-          <select
-            aria-label="Compute Backend"
-            value={computeBackend}
-            onChange={(event) => setComputeBackend(event.currentTarget.value)}
-          >
-            {Object.entries(COMPUTE_BACKEND_OPTIONS).map(([value, name]) => (
-              <option key={value} value={value}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </span>
+        <SplitAction
+          label={selected.length > 0 ? `Track ${selected.length} selected` : "Track selected"}
+          disabled={busy || selected.length === 0}
+          value={computeBackend}
+          onValueChange={setComputeBackend}
+          options={BACKEND_OPTIONS}
+          selectLabel="Compute Backend"
+          onAction={(backend) => onTrack(selected.map(spanSegment), backend, selection.clear)}
+        />
       </div>
       <QueueAheadNote queue={queue} matchId={matchId} />
       {loaded && spans.length === 0 && <p className="empty">No Play Segments</p>}
@@ -401,12 +401,35 @@ export function PlaySegmentQueue<S extends QueueSpan>({
           const picks = card.trackable.map((row) => row.span);
           const pickedHere = picks.filter(selection.isPicked).length;
           const allPicked = picks.length > 0 && pickedHere === picks.length;
-          const showDone = doneOpen[card.view] ?? false;
           return (
-            <section key={card.view} className="pq-card" aria-label={card.label}>
-              <div className="pq-card-head">
+            <Card
+              key={card.view}
+              header={card.label}
+              summary={
+                <>
+                  {plural(card.total, "Play Segment")} · {card.done.length} tracked
+                  {pickedHere > 0 && ` · ${pickedHere} selected`}
+                  {card.needCalibration > 0 && !card.allNeedCalibration && (
+                    <span className="pq-warn">
+                      {" "}
+                      · {card.needCalibration} need{card.needCalibration === 1 ? "s" : ""}{" "}
+                      Calibration
+                    </span>
+                  )}
+                  {card.failed > 0 && (
+                    <span className="pq-fail">
+                      {" · "}
+                      <StatusMark kind="failed" decorative />
+                      {card.failed}
+                      <span className="visually-hidden"> failed</span>
+                    </span>
+                  )}
+                </>
+              }
+              leading={
                 <input
                   type="checkbox"
+                  className="pq-check"
                   ref={(box) => {
                     if (box) box.indeterminate = pickedHere > 0 && !allPicked;
                   }}
@@ -415,84 +438,45 @@ export function PlaySegmentQueue<S extends QueueSpan>({
                   disabled={picks.length === 0}
                   onChange={() => selection.setMany(picks, !allPicked)}
                 />
-                <span className="pq-card-title">
-                  <span>{card.label}</span>
-                  <span className="pq-card-meta">
-                    {plural(card.total, "Play Segment")} · {card.done.length} tracked
-                    {pickedHere > 0 && ` · ${pickedHere} selected`}
-                    {card.needCalibration > 0 && !card.allNeedCalibration && (
-                      <span className="pq-warn">
-                        {" "}
-                        · {card.needCalibration} need{card.needCalibration === 1 ? "s" : ""}{" "}
-                        Calibration
-                      </span>
+              }
+              banner={
+                card.allNeedCalibration ? (
+                  <div className="pq-banner">
+                    <span>
+                      No working {card.label} Calibration yet, so {title} can’t map any of its{" "}
+                      {plural(card.total, "Play Segment")}.
+                    </span>
+                    {onCalibrate && (
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={() => onCalibrate(card.locked[0]!.span.start_frame)}
+                      >
+                        Calibrate
+                      </button>
                     )}
-                    {card.failed > 0 && (
-                      <span className="pq-fail">
-                        {" · "}
-                        <CrossIcon />
-                        {card.failed}
-                        <span className="visually-hidden"> failed</span>
-                      </span>
-                    )}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="pq-icon"
-                  aria-label={`${card.label} Play Segments`}
-                  aria-expanded={card.open}
-                  onClick={() => {
-                    if (card.open) selection.setMany(picks, false);
-                    setOpenViews((views) => ({ ...views, [card.view]: !card.open }));
-                  }}
+                  </div>
+                ) : undefined
+              }
+              open={card.open}
+              onOpenChange={(next) => {
+                if (!next) selection.setMany(picks, false);
+                setOpenViews((views) => ({ ...views, [card.view]: next }));
+              }}
+              toggleLabel={`${card.label} Play Segments`}
+            >
+              {card.active.map((row) => activeRow(row.span))}
+              {card.trackable.map((row) => trackableRow(row.span))}
+              {card.locked.map((row) => row.kind === "locked" && lockedRow(row.span, row.reason))}
+              {card.done.length > 0 && (
+                <Fold
+                  label={`${plural(card.done.length, "Play Segment")} tracked`}
+                  leading={<StatusMark kind="done" decorative />}
                 >
-                  <Chevron open={card.open} />
-                </button>
-              </div>
-              {card.allNeedCalibration && (
-                <div className="pq-banner">
-                  <span>
-                    No working {card.label} Calibration yet, so {title} can’t map any of its{" "}
-                    {plural(card.total, "Play Segment")}.
-                  </span>
-                  {onCalibrate && (
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={() => onCalibrate(card.locked[0]!.span.start_frame)}
-                    >
-                      Calibrate
-                    </button>
-                  )}
-                </div>
+                  {card.done.map((row) => doneRow(row.span))}
+                </Fold>
               )}
-              <Fold open={card.open}>
-                {card.active.map((row) => activeRow(row.span))}
-                {card.trackable.map((row) => trackableRow(row.span))}
-                {card.locked.map((row) => row.kind === "locked" && lockedRow(row.span, row.reason))}
-                {card.done.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      className="pq-done-bar"
-                      aria-expanded={showDone}
-                      onClick={() => setDoneOpen((views) => ({ ...views, [card.view]: !showDone }))}
-                    >
-                      <TickIcon />
-                      <span className="pq-done-text">
-                        {plural(card.done.length, "Play Segment")} tracked
-                      </span>
-                      <span className="pq-done-toggle">
-                        {showDone ? "Hide" : "Show"}
-                        <Chevron open={showDone} />
-                      </span>
-                    </button>
-                    <Fold open={showDone}>{card.done.map((row) => doneRow(row.span))}</Fold>
-                  </>
-                )}
-              </Fold>
-            </section>
+            </Card>
           );
         })}
       </div>
@@ -500,31 +484,7 @@ export function PlaySegmentQueue<S extends QueueSpan>({
   );
 }
 
-/** Animates open and shut; shut, its content leaves the tab order and the accessibility tree. */
-function Fold({ open, children }: { open: boolean; children: ReactNode }) {
-  return (
-    <div className={`pq-fold${open ? " open" : ""}`} aria-hidden={!open} inert={!open}>
-      <div>{children}</div>
-    </div>
-  );
-}
-
-function Chevron({ open }: { open: boolean }) {
-  return (
-    <svg
-      className={`pq-chevron${open ? " open" : ""}`}
-      width="12"
-      height="12"
-      viewBox="0 0 14 14"
-      fill="none"
-      aria-hidden="true"
-    >
-      <path d="M3.5 5.5l3.5 3.5 3.5-3.5" stroke="currentColor" strokeWidth="1.6" />
-    </svg>
-  );
-}
-
-function CrossIcon() {
+function CancelIcon() {
   return (
     <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
       <path
@@ -533,37 +493,6 @@ function CrossIcon() {
         strokeWidth="1.8"
         strokeLinecap="round"
       />
-    </svg>
-  );
-}
-
-function TickIcon() {
-  return (
-    <svg
-      className="pq-tick"
-      width="14"
-      height="14"
-      viewBox="0 0 12 12"
-      fill="none"
-      aria-hidden="true"
-    >
-      <path d="M2.5 6.2l2.3 2.3 4.7-4.8" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  );
-}
-
-function LockIcon() {
-  return (
-    <svg
-      className="pq-lock"
-      width="16"
-      height="16"
-      viewBox="0 0 18 18"
-      fill="none"
-      aria-hidden="true"
-    >
-      <rect x="4" y="8" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M6.5 8V6a2.5 2.5 0 015 0v2" stroke="currentColor" strokeWidth="1.5" />
     </svg>
   );
 }
