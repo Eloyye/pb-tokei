@@ -14,7 +14,7 @@ Modal is the first cloud platform. Its code sits behind a vendor-neutral worker 
 
 Only neural models go to the cloud. Camera Motion and the Layer 2 court solve stay local. The cloud never sees the Rally Log, Calibration, `player_anchors` or `team_ends`.
 
-Each Task Kind (`player_layer1`, later `landmarks` and `ball`) has its own versioned output schema and cache key. All Task Kinds share one upload, submit, poll and fetch path.
+Each Task Kind (`player_layer1`, later `ball`) has its own versioned output schema and cache key. Landmarks were planned as one, but are detected from the painted lines on the CPU instead ([ADR 0031](0031-landmarks-are-detected-from-painted-lines-on-the-cpu.md)). All Task Kinds share one upload, submit, poll and fetch path.
 
 ### 2. `pb_tokei.cloud` is the second module allowed to touch the network
 
