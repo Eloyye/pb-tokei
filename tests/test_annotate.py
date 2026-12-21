@@ -875,7 +875,7 @@ def _wait_until(predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
 def test_camera_motion_tracks_caches_and_serves_frames_with_unmapped_cuts(
     client: TestClient, db: Path, tmp_path: Path
 ) -> None:
-    from test_camera_motion import _panning_camera, write_synthetic_video
+    from court_render import panning_camera, write_synthetic_video
 
     match_id = add_match(db)
     (tmp_path / "footage").mkdir(exist_ok=True)
@@ -884,7 +884,7 @@ def test_camera_motion_tracks_caches_and_serves_frames_with_unmapped_cuts(
     converted = tmp_path / "footage" / "abc123.60fps.mp4"
 
     # 20 frames: live play 0..11, hard cut 12..15, live play 16..19.
-    cameras = [None if 12 <= f <= 15 else _panning_camera((f - 5) / 20.0) for f in range(20)]
+    cameras = [None if 12 <= f <= 15 else panning_camera((f - 5) / 20.0) for f in range(20)]
     write_synthetic_video(converted, cameras)
     set_video(db, match_id, Path("footage/abc123.webm"))
 
@@ -934,13 +934,13 @@ def test_camera_motion_tracks_caches_and_serves_frames_with_unmapped_cuts(
 def test_camera_motion_frames_carry_the_lens_estimated_on_a_distorting_camera(
     client: TestClient, db: Path, tmp_path: Path
 ) -> None:
-    from test_camera_motion import _lens_image, _panning_camera, write_synthetic_video
+    from court_render import lens_image, panning_camera, write_synthetic_video
 
     k1 = 0.08
     match_id = add_match(db)
     (tmp_path / "footage").mkdir(exist_ok=True)
     (tmp_path / "footage" / "lens.webm").write_bytes(b"original")
-    cameras = [_panning_camera((f - 5) / 20.0) for f in range(12)]
+    cameras = [panning_camera((f - 5) / 20.0) for f in range(12)]
     write_synthetic_video(tmp_path / "footage" / "lens.60fps.mp4", cameras, lens_k1=k1)
     set_video(db, match_id, Path("footage/lens.webm"))
 
@@ -949,7 +949,7 @@ def test_camera_motion_frames_carry_the_lens_estimated_on_a_distorting_camera(
     for lm in Landmark:
         p = lm.court_point
         if ref_cam.in_frame(p.x, p.y):
-            seen = _lens_image(ref_cam, p.x, p.y, k1)
+            seen = lens_image(ref_cam, p.x, p.y, k1)
             if 0 <= seen.x <= 1 and 0 <= seen.y <= 1:
                 landmarks[lm.value] = {"x": seen.x, "y": seen.y, "frame": 5}
     client.put(
@@ -982,14 +982,14 @@ def test_camera_motion_frames_carry_the_lens_estimated_on_a_distorting_camera(
 def test_calibrations_api_registers_off_reference_landmarks_on_panning_video(
     client: TestClient, db: Path, tmp_path: Path
 ) -> None:
-    from test_camera_motion import _panning_camera, write_synthetic_video
+    from court_render import panning_camera, write_synthetic_video
 
     match_id = add_match(db)
     (tmp_path / "footage").mkdir(exist_ok=True)
     (tmp_path / "footage" / "abc123.webm").write_bytes(b"original")
     converted = tmp_path / "footage" / "abc123.60fps.mp4"
 
-    cameras = [_panning_camera((f - 5) / 16.0) for f in range(15)]
+    cameras = [panning_camera((f - 5) / 16.0) for f in range(15)]
     write_synthetic_video(converted, cameras)
     set_video(db, match_id, Path("footage/abc123.webm"))
 
