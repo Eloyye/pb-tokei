@@ -78,6 +78,7 @@ const GROUPS: [string, [string[], string][]][] = [
   [
     "Calibrate: Landmarks",
     [
+      [["A"], "Auto-detect the remaining Landmarks on this frame"],
       [["Click"], "Place the highlighted Landmark on the video"],
       [["Drag"], "Move a placed Landmark"],
       [["V"], "Mark the selected Landmark as not visible"],

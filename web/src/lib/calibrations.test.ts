@@ -6,11 +6,13 @@ import {
   clearLandmark,
   confirmAllLandmarks,
   confirmLandmark,
+  autoDetectSummary,
   COURT_LINES,
   courtPoint,
   currentFit,
   deleteCalibration,
   distort,
+  fillDetectedLandmarks,
   fitKey,
   isCarriedOver,
   landmarkCounts,
@@ -24,6 +26,7 @@ import {
   project,
   projectLine,
   reanchorCalibration,
+  restoreCalibration,
   reuseBlocker,
   reuseCalibration,
   skipLandmark,
@@ -318,6 +321,88 @@ describe("confirmLandmark and confirmAllLandmarks", () => {
     });
     expect(second.calibrations).toBe(edit.calibrations);
     expect(second.message).toMatch(/re-click/i);
+  });
+});
+
+describe("fillDetectedLandmarks and restoreCalibration", () => {
+  const DETECTED = {
+    landmarks: {
+      near_baseline_left: { x: 0.1, y: 0.9 },
+      near_baseline_centre: { x: 0.5, y: 0.9 },
+      near_kitchen_left: { x: 0.2, y: 0.7 },
+      far_kitchen_left: { x: 0.3, y: 0.4 },
+    },
+    not_visible: ["near_baseline_right", "far_baseline_right"] as Calibration["not_visible"],
+    expected: { far_kitchen_centre: { x: 0.5, y: 0.4 } },
+  };
+
+  it("fills only the remaining Landmarks, on the frame it detected them", () => {
+    const clicked = { x: 0.11, y: 0.88, frame: 1200 };
+    const active = cal("main", 1000, { near_baseline_left: clicked }, ["near_kitchen_left"]);
+    const edit = fillDetectedLandmarks([active], SEGMENT, 1300, DETECTED);
+
+    const edited = edit.calibrations[0]!;
+    expect(edited.effective_from_frame).toBe(1000);
+    expect(edited.reference_frame).toBe(1005);
+    // The click and the not-visible mark stay as the operator left them.
+    expect(edited.landmarks.near_baseline_left).toEqual(clicked);
+    expect(edited.landmarks.near_kitchen_left).toBeUndefined();
+    expect(edited.landmarks.near_baseline_centre).toEqual({ x: 0.5, y: 0.9, frame: 1300 });
+    expect(edited.landmarks.far_kitchen_left).toEqual({ x: 0.3, y: 0.4, frame: 1300 });
+    expect(edited.not_visible).toEqual([
+      "near_baseline_right",
+      "near_kitchen_left",
+      "far_baseline_right",
+    ]);
+    expect(edit.placed).toEqual(["near_baseline_centre", "far_kitchen_left"]);
+    expect(edit.notVisible).toEqual(["near_baseline_right", "far_baseline_right"]);
+    expect(edit.left).toEqual([
+      "near_kitchen_centre",
+      "near_kitchen_right",
+      "far_kitchen_centre",
+      "far_kitchen_right",
+      "far_baseline_left",
+      "far_baseline_centre",
+    ]);
+    expect(edit.message).toBe(
+      "Auto-detect on frame 1300: Placed 2 · 2 out of shot, marked not visible · 6 left for you",
+    );
+
+    // Undo puts the Calibration back as it was.
+    const undone = restoreCalibration(edit.calibrations, edited, active);
+    expect(undone.calibrations).toEqual([active]);
+  });
+
+  it("starts a Calibration as N would when the view has none, and Undo removes it", () => {
+    const other = cal("sideline", 0);
+    const edit = fillDetectedLandmarks([other], SEGMENT, 1300, DETECTED);
+
+    const created = edit.calibrations[1]!;
+    expect(created.camera_view).toBe("main");
+    expect(created.effective_from_frame).toBe(1000);
+    expect(created.reference_frame).toBe(1300);
+    expect(Object.keys(created.landmarks)).toHaveLength(4);
+    expect(restoreCalibration(edit.calibrations, created, null).calibrations).toEqual([other]);
+  });
+
+  it("changes nothing when it fills nothing", () => {
+    const list = [cal("main", 1000)];
+    const edit = fillDetectedLandmarks(list, SEGMENT, 1300, {
+      landmarks: {},
+      not_visible: [],
+      expected: {},
+    });
+    expect(edit.calibrations).toBe(list);
+    expect(edit.edited).toBeUndefined();
+    expect(edit.left).toEqual(LANDMARKS);
+  });
+
+  it("summarises, leaving out zero parts", () => {
+    expect(autoDetectSummary(7, 3, 2)).toBe(
+      "Placed 7 · 3 out of shot, marked not visible · 2 left for you",
+    );
+    expect(autoDetectSummary(12, 0, 0)).toBe("Placed 12");
+    expect(autoDetectSummary(0, 3, 0)).toBe("3 out of shot, marked not visible");
   });
 });
 

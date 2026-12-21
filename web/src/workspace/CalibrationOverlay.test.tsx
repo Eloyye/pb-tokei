@@ -137,6 +137,33 @@ describe("CalibrationOverlay", () => {
     expect(notVisibleGhost?.style.top).toBe("36%");
   });
 
+  it("rings where Auto-detect expects a Landmark it left to click", () => {
+    const { container, rerender, onPlace, onSelect, onBlocked } = renderOverlay({
+      expected: { x: 0.25, y: 0.4 },
+    });
+    const ring = container.querySelector<HTMLElement>(".landmark-expected");
+    expect(ring?.style.left).toBe("25%");
+    expect(ring?.style.top).toBe("40%");
+
+    const calibration = makeCalibration();
+    rerender(
+      <CalibrationOverlay
+        videoRef={makeVideoRef()}
+        frame={1005}
+        calibration={calibration}
+        fit={makeFit(calibration)}
+        lastFit={undefined}
+        selected="far_kitchen_right"
+        expected={null}
+        editable
+        onPlace={onPlace}
+        onSelect={onSelect}
+        onBlocked={onBlocked}
+      />,
+    );
+    expect(container.querySelector(".landmark-expected")).toBeNull();
+  });
+
   it("renders a marker glow behind the selected marker (including flagged and other-frame markers) and follows drag", () => {
     const { container } = renderOverlay({ selected: "near_kitchen_left" });
 

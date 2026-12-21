@@ -11,6 +11,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
+from court_render import (
+    SYN_H,
+    SYN_W,
+    lens_image,
+    panning_camera,
+    write_synthetic_video,
+)
 from test_calibration import MAIN, SIDELINE, Camera, assert_near
 
 from pb_tokei.calibration import ERROR_WARNING_FT, CourtMapping, assess, fit_landmarks
@@ -29,196 +36,17 @@ from pb_tokei.rally_log import (
     Calibration,
     CameraView,
     CourtPoint,
-    ImagePoint,
     Landmark,
     PlacedLandmark,
     PlaySegment,
 )
 
-# --- Synthetic broadcast renderer ---------------------------------------------------------
-
-SYN_W, SYN_H = 640, 360
-
-_COURT_LINE_SEGMENTS = [
-    ((-10.0, -22.0), (10.0, -22.0)),
-    ((-10.0, -7.0), (10.0, -7.0)),
-    ((-10.0, 7.0), (10.0, 7.0)),
-    ((-10.0, 22.0), (10.0, 22.0)),
-    ((-10.0, -22.0), (-10.0, 22.0)),
-    ((10.0, -22.0), (10.0, 22.0)),
-    ((0.0, -22.0), (0.0, -7.0)),
-    ((0.0, 7.0), (0.0, 22.0)),
-]
-
-
-def _make_court_world_canvas(
-    *, kitchen_logo: bool = False, lookalikes: bool = False
-) -> tuple[np.ndarray, np.ndarray]:
-    """Renders a top-down pickleball court + textured surround canvas and court->canvas matrix.
-
-    With `kitchen_logo`, a white sponsor logo is painted in the far kitchen: lettering, and a
-    straight white edge running 1 ft short of the far kitchen line, parallel to it. With
-    `lookalikes`, white lines run across the court where the Main View sees the net tape (1.5 ft
-    short of the far kitchen line) and the foot of the back wall (3 ft behind the far baseline).
-    """
-    # Canvas covers x in [-26, 26], y in [-38, 38] at 18 px/ft.
-    ppm = 18.0
-    cw, ch = int(52 * ppm), int(76 * ppm)
-    rng = np.random.default_rng(42)
-
-    # Textured arena floor/crowd surround so ORB has abundant static features.
-    canvas = np.full((ch, cw, 3), (175, 95, 35), dtype=np.uint8)
-    for _ in range(900):
-        x = int(rng.integers(0, cw))
-        y = int(rng.integers(0, ch))
-        r = int(rng.integers(3, 14))
-        col = tuple(int(c) for c in rng.integers(40, 220, size=3))
-        cv2.circle(canvas, (x, y), r, col, -1)
-
-    court_to_canvas = np.array(
-        [[ppm, 0.0, cw / 2.0], [0.0, ppm, ch / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64
-    )
-
-    def to_px(x: float, y: float) -> tuple[int, int]:
-        return int(round(x * ppm + cw / 2.0)), int(round(y * ppm + ch / 2.0))
-
-    # Paint clean blue court surface & apron over the court area.
-    cv2.rectangle(canvas, to_px(-15, -27), to_px(15, 27), (180, 95, 30), -1)
-    cv2.rectangle(canvas, to_px(-10, -22), to_px(10, 22), (195, 105, 35), -1)
-
-    # Paint crisp white court lines (~3 px wide in world canvas).
-    for (x1, y1), (x2, y2) in _COURT_LINE_SEGMENTS:
-        cv2.line(canvas, to_px(x1, y1), to_px(x2, y2), (245, 245, 245), 4, cv2.LINE_AA)
-
-    if lookalikes:
-        for y in (5.5, 25.0):
-            cv2.line(canvas, to_px(-12, y), to_px(12, y), (245, 245, 245), 4, cv2.LINE_AA)
-
-    if kitchen_logo:
-        cv2.rectangle(canvas, to_px(-7.0, 5.6), to_px(7.0, 6.0), (245, 245, 245), -1)
-        for x in np.arange(-6.5, 6.6, 1.3):
-            cv2.rectangle(canvas, to_px(x, 3.2), to_px(x + 0.5, 5.6), (245, 245, 245), -1)
-
-    return canvas, court_to_canvas
-
-
-def _lens_distort_frame(frame: np.ndarray, k1: float) -> np.ndarray:
-    """Bends a frame through one-coefficient radial distortion about its centre.
-
-    An undistorted point lies at `c + (p - c) * (1 + k1 * r^2)` for frame point `p`, where `r`
-    is `|p - c|` over the half-diagonal: barrel distortion for positive `k1`.
-    """
-    h, w = frame.shape[:2]
-    cx, cy, rn = w / 2.0, h / 2.0, math.hypot(w, h) / 2.0
-    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
-    scale = 1.0 + k1 * ((xs - cx) ** 2 + (ys - cy) ** 2) / (rn * rn)
-    return cv2.remap(
-        frame,
-        (cx + (xs - cx) * scale).astype(np.float32),
-        (cy + (ys - cy) * scale).astype(np.float32),
-        cv2.INTER_LINEAR,
-        borderValue=(30, 30, 30),
-    )
-
-
-def _lens_image(camera: Camera, x: float, y: float, k1: float) -> ImagePoint:
-    """Where a court point appears in a `_lens_distort_frame` frame of `camera`'s view."""
-    undistorted = camera.image(x, y)
-    cx, cy, rn = SYN_W / 2.0, SYN_H / 2.0, math.hypot(SYN_W, SYN_H) / 2.0
-    dx, dy = undistorted.x * SYN_W - cx, undistorted.y * SYN_H - cy
-    ru2 = (dx * dx + dy * dy) / (rn * rn)
-    s = 1.0
-    for _ in range(50):
-        s = 1.0 / (1.0 + k1 * ru2 * s * s)
-    return ImagePoint((cx + dx * s) / SYN_W, (cy + dy * s) / SYN_H)
-
-
-def _render_camera_frame(
-    canvas: np.ndarray,
-    court_to_canvas: np.ndarray,
-    camera: Camera,
-    *,
-    with_scorebug: bool = True,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Warps the world canvas through a pinhole `Camera` and overlays a static scorebug."""
-    # Exact court -> pixel homography for this synthetic camera at SYN_W x SYN_H.
-    clicks = camera.clicks()
-    base = fit_landmarks(clicks)
-    assert base is not None
-    scale = np.array([[SYN_W, 0.0, 0.0], [0.0, SYN_H, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    h_court_to_px = scale @ base.court_to_image
-    h_canvas_to_px = h_court_to_px @ np.linalg.inv(court_to_canvas)
-    frame = cv2.warpPerspective(
-        canvas, h_canvas_to_px, (SYN_W, SYN_H), flags=cv2.INTER_LINEAR, borderValue=(30, 30, 30)
-    )
-    if with_scorebug:
-        # Static top-left broadcast scorebug that stays fixed even as the camera pans/zooms.
-        cv2.rectangle(frame, (8, 8), (150, 72), (20, 20, 20), -1)
-        cv2.rectangle(frame, (8, 8), (150, 72), (235, 235, 235), 2)
-        cv2.putText(frame, "PBTV 1-0", (18, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (250, 250, 250), 2)
-    return frame, h_court_to_px
-
-
-def write_synthetic_video(
-    path: Path,
-    cameras: Sequence[Camera | None],
-    *,
-    kitchen_logo: bool = False,
-    lookalikes: bool = False,
-    lens_k1: float = 0.0,
-) -> None:
-    """Writes an MP4 where each entry is a `Camera` frame or `None` (a hard-cut replay frame).
-
-    `kitchen_logo` and `lookalikes` paint distractors (`_make_court_world_canvas`);
-    `lens_k1` bends camera frames through radial lens distortion (`_lens_distort_frame`).
-    """
-    canvas, court_to_canvas = _make_court_world_canvas(
-        kitchen_logo=kitchen_logo, lookalikes=lookalikes
-    )
-    fourcc = cv2.VideoWriter.fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(path), fourcc, 60.0, (SYN_W, SYN_H))
-    assert writer.isOpened(), "Failed to open OpenCV VideoWriter"
-    rng = np.random.default_rng(7)
-    # Build a distinct close-up/replay image with the same static scorebug (no court lines!).
-    cut_frame = np.full((SYN_H, SYN_W, 3), (45, 55, 65), dtype=np.uint8)
-    for _ in range(200):
-        cv2.circle(
-            cut_frame,
-            (int(rng.integers(0, SYN_W)), int(rng.integers(0, SYN_H))),
-            int(rng.integers(10, 40)),
-            tuple(int(c) for c in rng.integers(60, 180, size=3)),
-            -1,
-        )
-    cv2.rectangle(cut_frame, (8, 8), (150, 72), (20, 20, 20), -1)
-    cv2.rectangle(cut_frame, (8, 8), (150, 72), (235, 235, 235), 2)
-    cv2.putText(cut_frame, "PBTV 1-0", (18, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (250, 250, 250), 2)
-
-    try:
-        for cam in cameras:
-            if cam is None:
-                writer.write(cut_frame)
-            else:
-                img, _ = _render_camera_frame(canvas, court_to_canvas, cam)
-                writer.write(_lens_distort_frame(img, lens_k1) if lens_k1 else img)
-    finally:
-        writer.release()
-
-
-def _panning_camera(t: float) -> Camera:
-    """A fixed-position broadcast camera panning and zooming over t in [-1, 1]."""
-    return Camera(
-        position=(-22.0, -4.0, 11.0),
-        target=(1.5 + 3.0 * t, 0.0 + 4.5 * t, 0.0),
-        fov=64.0 + 10.0 * t,
-    )
-
-
 # --- Homography composition and CourtMapping ----------------------------------------------
 
 
 def test_homography_compose_maps_panned_frame_back_to_court() -> None:
-    cam_ref = _panning_camera(0.0)
-    cam_t = _panning_camera(-0.8)
+    cam_ref = panning_camera(0.0)
+    cam_t = panning_camera(-0.8)
     base = fit_landmarks(cam_ref.clicks())
     target = fit_landmarks(cam_t.clicks())
     assert base is not None and target is not None
@@ -245,8 +73,8 @@ def test_homography_compose_rejects_singular_matrix() -> None:
 
 
 def test_court_mapping_returns_none_on_unmapped_frames_and_composes_mapped_ones() -> None:
-    cam_ref = _panning_camera(0.0)
-    cam_moved = _panning_camera(0.7)
+    cam_ref = panning_camera(0.0)
+    cam_moved = panning_camera(0.7)
     base = fit_landmarks(cam_ref.clicks())
     moved_h = fit_landmarks(cam_moved.clicks())
     assert base is not None and moved_h is not None
@@ -275,8 +103,8 @@ def test_court_mapping_returns_none_on_unmapped_frames_and_composes_mapped_ones(
 
 
 def test_court_mapping_camera_motion_fallback_resolves_off_ref_click_and_enforces_guards() -> None:
-    cam_ref = _panning_camera(0.0)
-    cam_moved = _panning_camera(0.7)
+    cam_ref = panning_camera(0.0)
+    cam_moved = panning_camera(0.7)
     base = fit_landmarks(cam_ref.clicks())
     moved_h = fit_landmarks(cam_moved.clicks())
     assert base is not None and moved_h is not None
@@ -347,7 +175,7 @@ def test_tracks_panning_and_zooming_camera_within_half_a_foot_and_flags_cuts(
             cameras.append(None)
         else:
             t = (f - ref_frame) / 20.0
-            cameras.append(_panning_camera(t))
+            cameras.append(panning_camera(t))
 
     video = tmp_path / "pan_zoom_cut.mp4"
     write_synthetic_video(video, cameras)
@@ -388,7 +216,7 @@ def test_track_span_reports_monotonic_progress_and_aborts_on_cancel(
 ) -> None:
     # 40 frames, so the Main View reports progress mid-span too (every 30 frames).
     cameras: list[Camera | None] = [
-        _panning_camera((f - 5) / 50.0) if view is CameraView.SIDELINE else _main_view_camera(0.0)
+        panning_camera((f - 5) / 50.0) if view is CameraView.SIDELINE else _main_view_camera(0.0)
         for f in range(40)
     ]
     video = tmp_path / "progress.mp4"
@@ -453,7 +281,7 @@ def test_track_span_progress_handles_cuts_boundary_intervals_and_pass2_cancel(
     tmp_path: Path,
 ) -> None:
     cameras: list[Camera | None] = [
-        None if 10 <= f <= 25 else _panning_camera((f - 2) / 40.0) for f in range(36)
+        None if 10 <= f <= 25 else panning_camera((f - 2) / 40.0) for f in range(36)
     ]
     video = tmp_path / "cut_progress.mp4"
     write_synthetic_video(video, cameras)
@@ -527,7 +355,7 @@ def test_span_motion_unmapped_ranges_edge_cases(
 
 
 def test_tracks_segment_whose_reference_frame_is_in_an_earlier_segment(tmp_path: Path) -> None:
-    cameras: list[Camera | None] = [_panning_camera((f - 2) / 30.0) for f in range(25)]
+    cameras: list[Camera | None] = [panning_camera((f - 2) / 30.0) for f in range(25)]
     video = tmp_path / "two_segments.mp4"
     write_synthetic_video(video, cameras)
 
@@ -620,7 +448,7 @@ def test_far_kitchen_line_stays_on_paint_beside_a_kitchen_logo_clicked_by_mistak
 ) -> None:
     # A sponsor logo in the far kitchen has a straight white edge 1 ft short of the far kitchen
     # line, and the far kitchen Landmarks were clicked on that edge instead of the line.
-    cameras: list[Camera | None] = [_panning_camera((f - 12) / 20.0) for f in range(25)]
+    cameras: list[Camera | None] = [panning_camera((f - 12) / 20.0) for f in range(25)]
     video = tmp_path / "kitchen_logo.mp4"
     write_synthetic_video(video, cameras, kitchen_logo=True)
 
@@ -659,7 +487,7 @@ def test_tracks_through_a_distorting_lens_within_a_quarter_foot(tmp_path: Path) 
     # middle of the frame is feet off at the baselines. Camera Motion estimates the lens and the
     # mapping carries it, so positions near the frame edges hold too.
     k1 = 0.08
-    cameras: list[Camera | None] = [_panning_camera((f - 12) / 20.0) for f in range(25)]
+    cameras: list[Camera | None] = [panning_camera((f - 12) / 20.0) for f in range(25)]
     video = tmp_path / "lens.mp4"
     write_synthetic_video(video, cameras, lens_k1=k1)
 
@@ -669,7 +497,7 @@ def test_tracks_through_a_distorting_lens_within_a_quarter_foot(tmp_path: Path) 
     for lm in Landmark:
         p = lm.court_point
         if ref_cam.in_frame(p.x, p.y):
-            seen = _lens_image(ref_cam, p.x, p.y, k1)
+            seen = lens_image(ref_cam, p.x, p.y, k1)
             if 0 <= seen.x <= 1 and 0 <= seen.y <= 1:
                 placed[lm] = PlacedLandmark.at(seen, 12)
     cal = Calibration(CameraView.SIDELINE, 0, 12, placed)
@@ -699,7 +527,7 @@ def test_tracks_through_a_distorting_lens_within_a_quarter_foot(tmp_path: Path) 
         for x in (-8.0, 0.0, 8.0):
             for y in (-20.0, -7.0, 0.0, 7.0, 20.0):
                 if cam.in_frame(x, y):
-                    seen = _lens_image(cam, x, y, k1)
+                    seen = lens_image(cam, x, y, k1)
                     pt = h.to_court(seen)
                     assert pt is not None
                     err = math.hypot(pt.x - x, pt.y - y)
@@ -720,7 +548,7 @@ def test_registers_multi_frame_landmarks_across_panning_video_and_rejects_cut_fr
     # 36 frames: smooth pan/zoom 0..30, hard cut 31..35.
     ref_frame = 10
     cameras: list[Camera | None] = [
-        None if f >= 31 else _panning_camera((f - ref_frame) / 24.0) for f in range(36)
+        None if f >= 31 else panning_camera((f - ref_frame) / 24.0) for f in range(36)
     ]
     video = tmp_path / "multi_frame.mp4"
     write_synthetic_video(video, cameras)
@@ -796,7 +624,7 @@ def test_registers_multi_frame_landmarks_across_panning_video_and_rejects_cut_fr
 def test_transient_open_failure_and_out_of_bounds_frames_are_not_cached_as_unmapped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cameras: list[Camera | None] = [_panning_camera((f - 5) / 20.0) for f in range(12)]
+    cameras: list[Camera | None] = [panning_camera((f - 5) / 20.0) for f in range(12)]
     video = tmp_path / "transient.mp4"
     write_synthetic_video(video, cameras)
 
@@ -852,7 +680,7 @@ def test_transient_open_failure_and_out_of_bounds_frames_are_not_cached_as_unmap
 def test_camera_motion_cache_hits_and_invalidates_on_edits_or_version_bump(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cameras: list[Camera | None] = [_panning_camera((f - 5) / 25.0) for f in range(12)]
+    cameras: list[Camera | None] = [panning_camera((f - 5) / 25.0) for f in range(12)]
     video = tmp_path / "cached.mp4"
     write_synthetic_video(video, cameras)
 

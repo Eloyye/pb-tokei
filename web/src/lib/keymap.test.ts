@@ -206,12 +206,13 @@ describe("historyKeyAction", () => {
 });
 
 describe("calibrationKeyAction", () => {
-  it("maps N, Tab, X, V and C", () => {
+  it("maps N, Tab, X, V, C and A", () => {
     expect(calibrationKeyAction(press("n"))).toBe("new");
     expect(calibrationKeyAction(press("Tab"))).toBe("skip");
     expect(calibrationKeyAction(press("x"))).toBe("clear");
     expect(calibrationKeyAction(press("v"))).toBe("notVisible");
     expect(calibrationKeyAction(press("c"))).toBe("confirm");
+    expect(calibrationKeyAction(press("a"))).toBe("autoDetect");
   });
 
   it("leaves Shift+Tab and modified keys alone", () => {
@@ -219,6 +220,7 @@ describe("calibrationKeyAction", () => {
     expect(calibrationKeyAction(press("n", { metaKey: true }))).toBeNull();
     expect(calibrationKeyAction(press("v", { ctrlKey: true }))).toBeNull();
     expect(calibrationKeyAction(press("c", { metaKey: true }))).toBeNull();
+    expect(calibrationKeyAction(press("A", { shiftKey: true }))).toBeNull();
   });
 });
 

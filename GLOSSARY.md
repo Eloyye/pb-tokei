@@ -303,7 +303,7 @@ A stretch of broadcast showing live play from the Main View or Sideline View, wi
 _Avoid_: clip
 
 **Landmark**:
-One of 12 court-line intersections clicked on the video to calibrate a Camera View: where the centreline and each sideline meet each baseline and each kitchen line, named near or far and left or right as seen from the Main View camera.
+One of 12 court-line intersections clicked on the video to calibrate a Camera View: where the centreline and each sideline meet each baseline and each kitchen line, named near or far and left or right as seen from the Main View camera. Auto-detect can place the remaining Landmarks on one frame from its painted lines, for the operator to adjust (ADR 0031).
 _Avoid_: keypoint, corner (only some Landmarks are corners)
 
 **Calibration**:
@@ -317,7 +317,7 @@ One run of a neural model over one Play Segment's frames, producing a cached out
 _Avoid_: job, inference run
 
 **Task Kind**:
-Which Vision Task it is (`player_layer1` or `ball`; `landmarks` is planned), each with its own versioned output schema and cache key.
+Which Vision Task it is (`player_layer1` or `ball`), each with its own versioned output schema and cache key. Landmarks are detected from the painted lines on the CPU, not by a Vision Task (ADR 0031).
 _Avoid_: model, task type
 
 **Compute Backend**:

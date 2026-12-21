@@ -395,7 +395,11 @@ class _WorkGrid(NamedTuple):
 
 def _work_scale(reader: FrameReader) -> _WorkGrid | None:
     """Computes work-resolution dimensions and scaling transforms for an open capture."""
-    orig_w, orig_h = reader.width, reader.height
+    return _work_grid(reader.width, reader.height)
+
+
+def _work_grid(orig_w: int, orig_h: int) -> _WorkGrid | None:
+    """Work-resolution dimensions and scaling transforms for frames `orig_w` by `orig_h`."""
     if orig_w <= 0 or orig_h <= 0:
         return None
     scale = min(1.0, _WORK_MAX_WIDTH / orig_w)
@@ -2025,21 +2029,39 @@ def _ridge_profiles(
         u0, v0, nx, ny, lids_v = u0[keep], v0[keep], nx[keep], ny[keep], lids_v[keep]
 
     vis_per_line = np.bincount(lids_v, minlength=len(_COURT_LINES))
-
-    s_vals = np.arange(-search_radius - flank, search_radius + flank + 1, dtype=np.float32)
-    if len(u0) == 0:
-        ridge = np.zeros((0, 2 * search_radius + 1), dtype=np.float32)
-    else:
-        su = (u0[:, None] + nx[:, None] * s_vals[None, :]).astype(np.float32)
-        sv = (v0[:, None] + ny[:, None] * s_vals[None, :]).astype(np.float32)
-        profs = cv2.remap(score_img, su, sv, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        center = profs[:, flank:-flank]
-        ridge = np.minimum(center - profs[:, : -2 * flank], center - profs[:, 2 * flank :])
-        # Offsets whose ridge test reaches off the frame carry no evidence.
-        inside = (su >= 0) & (su <= w_img - 1) & (sv >= 0) & (sv <= h_img - 1)
-        usable = inside[:, flank:-flank] & inside[:, : -2 * flank] & inside[:, 2 * flank :]
-        ridge = np.where(usable, ridge, np.float32(-1e3))
+    ridge = _normal_ridges(score_img, u0, v0, nx, ny, search_radius=search_radius, flank=flank)
     return _RidgeProfiles(u0, v0, nx, ny, lids_v, ridge, search_radius, vis_per_line, lens)
+
+
+def _normal_ridges(
+    score_img: np.ndarray,
+    u0: np.ndarray,
+    v0: np.ndarray,
+    nx: np.ndarray,
+    ny: np.ndarray,
+    *,
+    search_radius: int,
+    flank: int,
+) -> np.ndarray:
+    """White-ridge response at offsets `-search_radius..search_radius` along each point's normal.
+
+    A ridge is brighter than both flanks `flank` pixels either side, so the response is the
+    smaller of the two differences; offsets whose test reaches off the frame get a large
+    negative response.
+    """
+    h_img, w_img = score_img.shape
+    if len(u0) == 0:
+        return np.zeros((0, 2 * search_radius + 1), dtype=np.float32)
+    s_vals = np.arange(-search_radius - flank, search_radius + flank + 1, dtype=np.float32)
+    su = (u0[:, None] + nx[:, None] * s_vals[None, :]).astype(np.float32)
+    sv = (v0[:, None] + ny[:, None] * s_vals[None, :]).astype(np.float32)
+    profs = cv2.remap(score_img, su, sv, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    center = profs[:, flank:-flank]
+    ridge = np.minimum(center - profs[:, : -2 * flank], center - profs[:, 2 * flank :])
+    # Offsets whose ridge test reaches off the frame carry no evidence.
+    inside = (su >= 0) & (su <= w_img - 1) & (sv >= 0) & (sv <= h_img - 1)
+    usable = inside[:, flank:-flank] & inside[:, : -2 * flank] & inside[:, 2 * flank :]
+    return np.where(usable, ridge, np.float32(-1e3))
 
 
 def _visible_line_samples(

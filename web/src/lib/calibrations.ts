@@ -283,6 +283,105 @@ export function clearLandmark(
   };
 }
 
+/** What Auto-detect found on a frame (`detectLandmarks`), when it found the court. */
+export interface DetectedLandmarks {
+  /** Found on their painted lines. */
+  landmarks: Partial<Record<Landmark, Point>>;
+  /** Outside the frame. */
+  not_visible: Landmark[];
+  /** Inside the frame, but their lines aren't seen there: where the court fit puts them. */
+  expected: Partial<Record<Landmark, Point>>;
+}
+
+export interface AutoDetectEdit extends CalibrationEdit {
+  /** The remaining Landmarks placed, marked not visible, and left for the operator to click. */
+  placed: Landmark[];
+  notVisible: Landmark[];
+  left: Landmark[];
+}
+
+/**
+ * Auto-detect: fills only the remaining Landmarks of the Calibration in effect on the segment
+ * from what was detected on `frame`. Found ones are placed on `frame`, out-of-shot ones are
+ * marked not visible, and the rest are left. Landmarks already placed or marked keep what the
+ * operator gave them. With no Calibration of the view yet, one is made as `N` would.
+ */
+export function fillDetectedLandmarks(
+  calibrations: Calibration[],
+  segment: PlaySegment,
+  frame: number,
+  detected: DetectedLandmarks,
+): AutoDetectEdit {
+  const active = calibrationAt(calibrations, segment.camera_view, frame);
+  const base = active ?? startingWith(segment, frame);
+  const outOfShot = new Set(detected.not_visible);
+  const landmarks = { ...base.landmarks };
+  const placed: Landmark[] = [];
+  const notVisible: Landmark[] = [];
+  const left: Landmark[] = [];
+  for (const landmark of LANDMARKS) {
+    if (base.landmarks[landmark] || base.not_visible.includes(landmark)) continue;
+    const found = detected.landmarks[landmark];
+    if (found) {
+      landmarks[landmark] = { x: clamp01(found.x), y: clamp01(found.y), frame };
+      placed.push(landmark);
+    } else if (outOfShot.has(landmark)) {
+      notVisible.push(landmark);
+    } else {
+      left.push(landmark);
+    }
+  }
+  const summary = autoDetectSummary(placed.length, notVisible.length, left.length);
+  if (placed.length === 0 && notVisible.length === 0) {
+    return { calibrations, message: `Auto-detect: ${summary}`, placed, notVisible, left };
+  }
+  const edited: Calibration = {
+    ...base,
+    landmarks,
+    not_visible: sortedNotVisible([...base.not_visible, ...notVisible]),
+  };
+  return {
+    calibrations: active ? replace(calibrations, active, edited) : [...calibrations, edited],
+    edited,
+    message: `Auto-detect on frame ${frame}: ${summary}`,
+    placed,
+    notVisible,
+    left,
+  };
+}
+
+/** "Placed 7 · 3 out of shot, marked not visible · 2 left for you", leaving out zero parts. */
+export function autoDetectSummary(placed: number, notVisible: number, left: number): string {
+  const parts = [
+    placed > 0 ? `placed ${placed}` : null,
+    notVisible > 0 ? `${notVisible} out of shot, marked not visible` : null,
+    left > 0 ? `${left} left for you` : null,
+  ].filter((part) => part !== null);
+  const text = parts.join(" · ") || "nothing left to fill";
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * Undoes an Auto-detect: puts the Calibration it edited back as it was before, or removes it if
+ * Auto-detect created it. Later edits to that Calibration go with it.
+ */
+export function restoreCalibration(
+  calibrations: Calibration[],
+  edited: Pick<Calibration, "camera_view" | "effective_from_frame">,
+  before: Calibration | null,
+): CalibrationEdit {
+  const key = fitKey(edited);
+  const current = calibrations.find((c) => fitKey(c) === key);
+  if (!current) return { calibrations, message: "That Calibration is gone: nothing to undo" };
+  return {
+    calibrations: before
+      ? replace(calibrations, current, before)
+      : calibrations.filter((c) => c !== current),
+    edited: before ?? undefined,
+    message: "Auto-detect undone",
+  };
+}
+
 /** Whether a normalised image point lies inside `[0, 1]^2` (with finite coordinates). */
 export function isInFramePoint(point: Point | null | undefined): point is Point {
   return (

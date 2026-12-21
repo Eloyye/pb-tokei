@@ -3849,6 +3849,110 @@ button.panel-tab {
   font: 0.6875rem var(--mono);
 }
 
+/* Auto-detect: the Calibration card's one primary action, and what it did. */
+.auto-detect {
+  margin: 0 0 0.5rem;
+}
+
+.auto-detect-button {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  width: 100%;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+  text-align: left;
+}
+
+.auto-detect-label {
+  flex: 1;
+}
+
+.button.primary.auto-detect-button:disabled {
+  border-color: var(--line-2);
+  background: var(--raised);
+  color: var(--dim);
+  opacity: 1;
+}
+
+.auto-detect-button kbd {
+  border-color: currentColor;
+  background: none;
+  color: inherit;
+  opacity: 0.8;
+}
+
+svg.stroke-icon {
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.auto-detect-spinner {
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin: 0.0625rem;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: auto-detect-spin 0.8s linear infinite;
+}
+
+@keyframes auto-detect-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auto-detect-spinner {
+    animation: none;
+  }
+}
+
+.auto-detect-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  margin: 0.3125rem 0 0;
+  color: var(--text);
+  font-size: 0.6875rem;
+  line-height: 1.375;
+}
+
+.auto-detect-status.hint {
+  color: var(--dim);
+}
+
+.auto-detect-status > span:not(.auto-detect-mark) {
+  flex: 1;
+}
+
+.auto-detect-mark {
+  flex: none;
+  font-weight: 700;
+}
+
+.auto-detect-status.done .auto-detect-mark {
+  color: var(--ok);
+}
+
+.auto-detect-status.failed .auto-detect-mark {
+  color: var(--fail);
+}
+
+.auto-detect-undo {
+  flex: none;
+  margin: -0.125rem 0;
+  border: 1px solid var(--line-2);
+}
+
 .cal-frame-bar {
   display: flex;
   flex-wrap: wrap;
@@ -3890,6 +3994,23 @@ button.panel-tab {
   gap: 0.25rem;
   padding: 0.125rem 0.4375rem;
   font-size: 0.6875rem;
+}
+
+/* Not visible is amber, Clear is red; labels keep the text colour for contrast on the tint. */
+.cal-selected-actions .cal-not-visible {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.cal-selected-actions .cal-clear {
+  border-color: var(--fail);
+  background: var(--fail-soft);
+  color: var(--text);
+}
+
+.cal-selected-actions .cal-clear .stroke-icon {
+  stroke: var(--fail);
 }
 
 .cal-selected-actions .button:disabled {
@@ -4020,6 +4141,10 @@ button.panel-tab {
 .error-cell.unplaced,
 .error-cell.not-visible {
   color: var(--faint);
+}
+
+.error-cell.click-video {
+  color: var(--warn);
 }
 
 .error-cell.flagged,
@@ -4162,6 +4287,17 @@ button.panel-tab {
   --pulse-hi: 0.13;
   /* Static fallback under prefers-reduced-motion. */
   opacity: 0.1;
+}
+
+/* Where Auto-detect expects a Landmark it couldn't see: click there, or where it really is. */
+.landmark-expected {
+  position: absolute;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: -0.75rem 0 0 -0.75rem;
+  border: 2px dashed var(--media-warn);
+  border-radius: 50%;
+  pointer-events: none;
 }
 
 @keyframes landmark-highlight-pulse {
