@@ -2020,19 +2020,6 @@ button.panel-tab {
   padding: var(--card-pad-y) var(--card-pad-x);
 }
 
-.card-head > input {
-  width: 1rem;
-  height: 1rem;
-  margin: 0;
-  accent-color: var(--accent-fill);
-  cursor: pointer;
-}
-
-.card-head > input:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
 .card-title {
   display: flex;
   flex: 1;
@@ -3504,12 +3491,17 @@ button.panel-tab {
   flex: 1;
 }
 
-.pq-row > input {
+.pq-check {
   width: 1rem;
   height: 1rem;
   margin: 0;
   accent-color: var(--accent-fill);
   cursor: pointer;
+}
+
+.pq-check:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .pq-icon {

@@ -56,7 +56,8 @@ export function Chevron({ open }: { open: boolean }) {
 
 /**
  * Animates open and shut; shut, its content leaves the tab order and the accessibility tree.
- * Renders an optional full-width disclosure bar when `label` is provided.
+ * Renders a full-width disclosure bar when `label` is provided, starting closed unless
+ * `defaultOpen` is `true`.
  */
 export function Fold(props: FoldProps) {
   const generatedId = useId();

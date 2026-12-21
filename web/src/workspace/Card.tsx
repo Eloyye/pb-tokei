@@ -38,7 +38,10 @@ type CardUncontrolledProps = CardBaseProps & {
 
 export type CardProps = CardStaticProps | CardControlledProps | CardUncontrolledProps;
 
-/** Rounded card container with a header, optional summary and banner, and optional chevron collapse. */
+/**
+ * Rounded card container with a header, optional summary and banner, and optional chevron collapse.
+ * Uncontrolled collapsible cards start open unless `defaultOpen` is `false`.
+ */
 export function Card(props: CardProps) {
   const bodyId = useId();
   const [internalOpen, setInternalOpen] = useState(props.defaultOpen ?? true);

@@ -302,6 +302,7 @@ export function PlaySegmentQueue<S extends QueueSpan>({
         <input
           id={`${idPrefix}${segmentKey(span)}`}
           type="checkbox"
+          className="pq-check"
           aria-label={`Select ${spanLabel(span)}`}
           checked={on}
           onChange={(event) =>
@@ -428,6 +429,7 @@ export function PlaySegmentQueue<S extends QueueSpan>({
               leading={
                 <input
                   type="checkbox"
+                  className="pq-check"
                   ref={(box) => {
                     if (box) box.indeterminate = pickedHere > 0 && !allPicked;
                   }}
