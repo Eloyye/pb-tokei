@@ -4388,6 +4388,13 @@ describe("Calibrate Players tab selection", () => {
 const savedCalibration = () => apiMocks.replaceCalibrations.mock.lastCall?.[2][0];
 const calibrationPanel = (container: HTMLElement) =>
   within(container.querySelector<HTMLElement>('[data-panel="calibration"]')!);
+/** A detection that finds the court and places Near Baseline Centre at `x`. */
+const centreFoundAt = (x: number): DetectLandmarksOut => ({
+  found: true,
+  landmarks: { near_baseline_centre: { x, y: 0.9 } },
+  not_visible: [],
+  expected: {},
+});
 
 describe("Calibrate Auto-detect", () => {
   const clicked: Calibration = {
@@ -4471,6 +4478,51 @@ describe("Calibrate Auto-detect", () => {
       ),
     ).toBeTruthy();
     expect(apiMocks.detectLandmarks).toHaveBeenCalledWith(MATCH.id, "main", 0, {});
+    expect(apiMocks.replaceCalibrations).not.toHaveBeenCalled();
+  });
+
+  it("drops a detection that a newer one overtook", async () => {
+    const later: Calibration = {
+      camera_view: "main",
+      effective_from_frame: 1,
+      reference_frame: 1,
+      landmarks: {},
+      not_visible: [],
+    };
+    apiMocks.getCalibrations.mockResolvedValue([unfitted(clicked), unfitted(later)]);
+    const resolvers: ((out: DetectLandmarksOut) => void)[] = [];
+    apiMocks.detectLandmarks.mockImplementation(
+      () => new Promise<DetectLandmarksOut>((resolve) => resolvers.push(resolve)),
+    );
+    const { container } = renderWorkspace("calibrate");
+    expect(await calibrationPanel(container).findByText("1 placed")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "a" });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "a" });
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(apiMocks.detectLandmarks).toHaveBeenLastCalledWith(MATCH.id, "main", 1, {});
+
+    await act(async () => resolvers[0]!(centreFoundAt(0.4)));
+    await act(async () => resolvers[1]!(centreFoundAt(0.6)));
+
+    await waitFor(() => expect(apiMocks.replaceCalibrations).toHaveBeenCalled());
+    const saved = apiMocks.replaceCalibrations.mock.calls.flatMap(([, , list]) => list);
+    expect(saved.map((c) => c.landmarks.near_baseline_centre?.x)).not.toContain(0.4);
+    expect(saved.at(-1)).toEqual({
+      ...later,
+      landmarks: { near_baseline_centre: { x: 0.6, y: 0.9, frame: 1 } },
+    });
+  });
+
+  it("shows why a detection failed and saves nothing", async () => {
+    apiMocks.detectLandmarks.mockRejectedValue(new Error("boom"));
+    const { container } = renderWorkspace("calibrate");
+    const panel = calibrationPanel(container);
+
+    fireEvent.click(await panel.findByRole("button", { name: /^Auto-detect Landmarks/ }));
+
+    expect((await panel.findByRole("alert")).textContent).toContain("boom");
     expect(apiMocks.replaceCalibrations).not.toHaveBeenCalled();
   });
 });
