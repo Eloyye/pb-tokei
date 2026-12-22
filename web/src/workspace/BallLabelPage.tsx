@@ -244,8 +244,7 @@ function playSegment(segment: BallLabelSegment): PlaySegment {
   };
 }
 
-/** A span with no item waiting or running for it, so it can be tracked (again). */
-function untracked(span: TrackingSpanOut): boolean {
+function canQueueSpan(span: TrackingSpanOut): boolean {
   return (
     span.status === "pending" ||
     span.status === "error" ||
@@ -927,7 +926,8 @@ function BallLabeller({
     const span = ballSpan(s);
     if (isTest) return "The test video needs no ball tracking";
     if (ballTracked(s)) return "The ball is already tracked here";
-    if (span && !untracked(span)) return `Ball tracking is ${untrackedStatus(span).toLowerCase()}`;
+    if (span && !canQueueSpan(span))
+      return `Ball tracking is ${untrackedStatus(span).toLowerCase()}`;
     if (!span) return "Loading ball tracking…";
     return trackBusy ? "Starting ball tracking…" : null;
   };
@@ -935,7 +935,7 @@ function BallLabeller({
     const span = ballSpan(s);
     const tracked = ballTracked(s);
     const blocker = trackBlocker(s);
-    const offered = !tracked && !isTest && (!span || untracked(span));
+    const offered = !tracked && !isTest && (!span || canQueueSpan(span));
     return {
       start_frame: s.start_frame,
       end_frame: s.end_frame,

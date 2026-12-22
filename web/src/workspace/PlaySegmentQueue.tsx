@@ -22,14 +22,12 @@ import { Fold } from "./Fold";
 import { SplitAction, type SplitActionOption } from "./SplitAction";
 import { StatusMark } from "./StatusMark";
 
-/** Minimal span shape shared by Player Tracking, Ball Tracking, and Camera Motion rows. */
 export interface QueueSpan extends Omit<TrackingSpanOut, "backend" | "phase"> {
   backend?: ComputeBackend | null;
   phase?: CloudPhase | null;
   unmapped_frames?: number;
 }
 
-/** Minimal queue-item shape shared by local-only and cloud-capable tracking queues. */
 export interface QueueItem extends Omit<TrackingItemOut, "backend" | "phase" | "task_kind"> {
   backend?: ComputeBackend | null;
   phase?: CloudPhase | null;
@@ -56,10 +54,6 @@ function spanLabel(span: QueueSpan): string {
   return `${VIEW_LABELS[span.camera_view]} · ${span.start_frame}–${span.end_frame}`;
 }
 
-/**
- * `spans` in the shared queue's order, and each Compute Backend's waiting item ids in their own
- * order.
- */
 function queueOrder<S extends QueueSpan>(spans: S[], queue: QueueItem[]) {
   const queueIndex = new Map(queue.map((item, index) => [item.id, index]));
   const waitingOn = (backend: ComputeBackend) =>
@@ -76,10 +70,6 @@ function queueOrder<S extends QueueSpan>(spans: S[], queue: QueueItem[]) {
   };
 }
 
-/**
- * Drag-to-reorder among each Compute Backend's waiting items. Called per row, it gives the row its
- * waiting position, whether it can move, whether a drag hovers over it, and its drag props.
- */
 function useQueueReorder(
   waitingBy: Record<ComputeBackend, string[]>,
   busy: boolean,
@@ -141,7 +131,6 @@ function useQueueReorder(
   };
 }
 
-/** Items from other Matches ahead of this Match's first item on each Compute Backend. */
 function otherMatchesAhead(queue: QueueItem[], matchId: string, backend: ComputeBackend) {
   const items = queue.filter((item) => (item.backend ?? "local") === backend);
   const first = items.findIndex((item) => item.match_id === matchId);
@@ -153,7 +142,6 @@ function aheadNote(count: number, backend: ComputeBackend) {
   return `${items} from other Matches ahead${ON_BACKEND[backend]}`;
 }
 
-/** How many items from other Matches wait ahead of this Match's first one, per Compute Backend. */
 function QueueAheadNote({ queue, matchId }: { queue: QueueItem[]; matchId: string }) {
   const ahead = (["local", "cloud"] as const)
     .map((backend) => ({ backend, count: otherMatchesAhead(queue, matchId, backend) }))
