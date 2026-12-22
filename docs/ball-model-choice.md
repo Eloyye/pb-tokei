@@ -113,7 +113,7 @@ BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic 
 | Main | 63 | 11,414 | 200 | 111 |
 | Sideline | 35 | 7,193 | 126 | 91 |
 
-For this **provisional comparison** only, we treated all 98 clips as checked in a disposable copy with zero Games, Rallies and Shots. Both models ran on Modal with their registered thresholds. The evaluator scored the same 63 Main View clips for each model. Sideline View counts toward coverage only. The ranges include short stretches selected around visible events, so precision can change with the amount of event-free footage. The 95% intervals below resample clips and cannot account for errors in the draft labels.
+For this **provisional comparison** only, we treated all 98 clips as checked in a disposable copy with zero Games, Rallies and Shots. Both models ran on Modal with their registered thresholds. The evaluator scored the same 63 Main View clips for each model. Sideline View counts toward coverage only. We selected some short clips around visible events, so precision can change with the amount of event-free footage. The 95% intervals below resample clips and cannot account for errors in the draft labels.
 
 | Model | Frames | Contact precision | Contact recall | Bounce precision | Bounce recall |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -131,7 +131,7 @@ At ±2 frames, WASB missed 171 contacts, including 123 with no nearby track. Tra
 Set `db` to the Rally Log beside the reviewed `ball_labels.sqlite`. After labelling, check Calibration and Player Tracking, then use **Calibrate > Ball** on **Cloud** to cache each model's tracks on Modal. Score the same checked clips with both caches.
 
 ```sh
-db=databases/evaluation_set_rally_log.duckdb
+db=/path/to/reviewed/Greater-Zion-347.duckdb
 for model in wasb-sbdt/pickleball-v1 tracknetv3/pickleball-v1; do
 	pb-tokei ball-events eval --db "$db" --ball-model "$model"
 done
