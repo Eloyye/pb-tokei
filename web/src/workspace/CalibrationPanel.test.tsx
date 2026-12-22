@@ -62,6 +62,26 @@ function queueItem(
   };
 }
 
+function seekTargets(container: HTMLElement) {
+  return within(container)
+    .getAllByRole("button")
+    .map((btn) => btn.title)
+    .filter((title) => title.startsWith("Seek to "))
+    .map((title) => title.slice("Seek to ".length));
+}
+
+function dragOnto(source: HTMLElement, target: HTMLElement) {
+  const transfer = {
+    setData: vi.fn<(type: string, value: string) => void>(),
+    effectAllowed: "",
+    dropEffect: "",
+  };
+  fireEvent.dragStart(source, { dataTransfer: transfer });
+  fireEvent.dragOver(target, { dataTransfer: transfer });
+  fireEvent.drop(target, { dataTransfer: transfer });
+  fireEvent.dragEnd(source, { dataTransfer: transfer });
+}
+
 function renderPanel(props: Partial<PanelProps> = {}) {
   const onSelect = vi.fn<PanelProps["onSelect"]>();
   const onSeek = vi.fn<PanelProps["onSeek"]>();
@@ -347,19 +367,20 @@ describe("CalibrationPanel", () => {
       expect(screen.queryByRole("region", { name: "Camera Motion" })).toBeNull();
     });
 
-    it("renders Play Segments in queue order with running progress, cancel, and button/drag reorder without a Compute Backend picker", () => {
+    it("groups Play Segments by Camera View with in-progress rows in queue order, inline progress, cancel, and button/drag reorder without backend controls", () => {
       const running = motionSpan(50, "running", { item_id: "running" });
       const first = motionSpan(10, "queued", { item_id: "first" });
       const second = motionSpan(20, "queued", { item_id: "second" });
       const doneClean = motionSpan(30, "done");
+      const sidelinePending = motionSpan(100, "pending", { camera_view: "sideline" });
       const motion: CameraMotionOut = {
         status: "tracking",
         error: null,
         progress: 42.4,
         tracked_spans: 1,
-        total_spans: 4,
+        total_spans: 5,
         unmapped_ranges: [],
-        spans: [first, second, doneClean, running],
+        spans: [first, second, doneClean, running, sidelinePending],
         queue: [
           queueItem(running, { id: "running", match_id: "match-1", status: "running" }),
           queueItem(first, { id: "other", match_id: "match-2", status: "queued" }),
@@ -373,49 +394,66 @@ describe("CalibrationPanel", () => {
 
       expect(within(section).queryByRole("combobox", { name: "Compute Backend" })).toBeNull();
       expect(within(section).queryByRole("checkbox")).toBeNull();
-      expect(within(section).getByText("1/4 tracked")).toBeTruthy();
+      expect(within(section).queryByRole("button", { name: "Select all" })).toBeNull();
+      expect(within(section).queryByRole("button", { name: "None" })).toBeNull();
+      expect(within(section).queryByText(/^(Local|Cloud)$/)).toBeNull();
+      expect(within(section).getByText("1/5 tracked")).toBeTruthy();
+
+      const mainCard = within(section).getByRole("region", { name: "Main View" });
+      const sidelineCard = within(section).getByRole("region", { name: "Sideline View" });
+      expect(within(section).queryByRole("region", { name: "Unmapped ranges" })).toBeNull();
+      expect(within(mainCard).getByText("4 Play Segments · 1 tracked")).toBeTruthy();
+      expect(within(sidelineCard).getByText("1 Play Segment · 0 tracked")).toBeTruthy();
 
       expect(
-        within(section)
-          .getByRole("progressbar", { name: "Running Play Segment progress" })
+        within(mainCard)
+          .getByRole("progressbar", { name: "Main View · 50–59 progress" })
           .getAttribute("value"),
       ).toBe("42.4");
+      expect(within(section).getAllByRole("progressbar")).toHaveLength(1);
 
-      const list = within(section).getByRole("list", { name: "Camera Motion Play Segments" });
-      const rows = within(list).getAllByRole("listitem");
-      expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual([
-        "Main View · 50–59Running 42%",
-        "Main View · 20–29Queued #2",
-        "Main View · 10–19Queued #3",
-        "Main View · 30–39Done",
+      expect(seekTargets(mainCard)).toEqual([
+        "Main View · 50–59",
+        "Main View · 20–29",
+        "Main View · 10–19",
       ]);
+      expect(
+        within(mainCard)
+          .getAllByRole("button", { name: /^Cancel / })
+          .map((btn) => btn.getAttribute("aria-label")),
+      ).toEqual([
+        "Cancel Main View · 50–59",
+        "Cancel Main View · 20–29",
+        "Cancel Main View · 10–19",
+      ]);
+      expect(
+        within(mainCard)
+          .getAllByText(/^(Running \d+%|Queued #\d)$/)
+          .map((el) => el.textContent),
+      ).toEqual(["Running 42%", "Queued #2", "Queued #3"]);
+      expect(
+        within(mainCard).queryByRole("button", { name: "Move Main View · 50–59 up" }),
+      ).toBeNull();
 
-      fireEvent.click(within(section).getByRole("button", { name: /Main View · 30–39/ }));
-      expect(onSeek).toHaveBeenCalledWith(30);
+      fireEvent.click(within(mainCard).getByTitle("Seek to Main View · 50–59"));
+      expect(onSeek).toHaveBeenCalledWith(50);
 
-      fireEvent.click(within(section).getByRole("button", { name: "Cancel Main View · 50–59" }));
-      fireEvent.click(within(section).getByRole("button", { name: "Cancel Main View · 10–19" }));
+      fireEvent.click(within(mainCard).getByRole("button", { name: "Cancel Main View · 50–59" }));
+      fireEvent.click(within(mainCard).getByRole("button", { name: "Cancel Main View · 10–19" }));
       expect(onCancelMotion.mock.calls).toEqual([["running"], ["first"]]);
 
-      fireEvent.click(within(section).getByRole("button", { name: "Move Main View · 20–29 up" }));
-      fireEvent.click(within(section).getByRole("button", { name: "Move Main View · 20–29 down" }));
+      fireEvent.click(within(mainCard).getByRole("button", { name: "Move Main View · 20–29 up" }));
       fireEvent.click(
-        within(section).getByRole("button", { name: "Move Main View · 10–19 to front" }),
+        within(mainCard).getByRole("button", { name: "Move Main View · 20–29 down" }),
+      );
+      fireEvent.click(
+        within(mainCard).getByRole("button", { name: "Move Main View · 10–19 to front" }),
       );
 
-      const source = within(section).getByRole("button", { name: /Queued #3/ });
-      const target = within(section).getByRole("button", { name: /Queued #2/ });
-      const transfer = {
-        setData: vi.fn<(type: string, value: string) => void>(),
-        effectAllowed: "",
-        dropEffect: "",
-      };
-      fireEvent.dragStart(source, { dataTransfer: transfer });
-      fireEvent.dragOver(target, { dataTransfer: transfer });
-      fireEvent.drop(target, { dataTransfer: transfer });
-      fireEvent.dragStart(target, { dataTransfer: transfer });
-      fireEvent.dragOver(source, { dataTransfer: transfer });
-      fireEvent.drop(source, { dataTransfer: transfer });
+      const source = within(mainCard).getByTitle("Drag to reorder Main View · 10–19");
+      const target = within(mainCard).getByTitle("Drag to reorder Main View · 20–29");
+      dragOnto(source, target);
+      dragOnto(target, source);
 
       expect(onReorderMotion.mock.calls).toEqual([
         ["second", { relative_to: "other", placement: "before" }],
@@ -428,103 +466,238 @@ describe("CalibrationPanel", () => {
       rerenderPanel({
         motion: {
           ...motion,
-          spans: [{ ...running, cancelling: true }, first, second, doneClean],
+          spans: [{ ...running, cancelling: true }, first, second, doneClean, sidelinePending],
         },
         motionError: "Camera Motion item not found",
       });
       expect(within(section).getByRole("alert").textContent).toBe("Camera Motion item not found");
-      expect(within(section).getByText("Cancelling")).toBeTruthy();
-      expect(within(section).queryByText("Running 42%")).toBeNull();
+      expect(within(mainCard).getByText("Cancelling")).toBeTruthy();
+      expect(within(mainCard).queryByText("Running 42%")).toBeNull();
       expect(
-        within(section).getByRole<HTMLButtonElement>("button", { name: "Cancel Main View · 50–59" })
-          .disabled,
+        within(mainCard).getByRole<HTMLButtonElement>("button", {
+          name: "Cancel Main View · 50–59",
+        }).disabled,
       ).toBe(true);
 
       rerenderPanel({ motion, motionBusy: true });
       expect(
-        within(section).getByRole<HTMLButtonElement>("button", {
+        within(mainCard).getByRole<HTMLButtonElement>("button", {
+          name: "Cancel Main View · 50–59",
+        }).disabled,
+      ).toBe(true);
+      expect(
+        within(mainCard).getByRole<HTMLButtonElement>("button", {
+          name: "Cancel Main View · 10–19",
+        }).disabled,
+      ).toBe(true);
+      expect(
+        within(mainCard).getByRole<HTMLButtonElement>("button", {
           name: "Move Main View · 10–19 to front",
         }).disabled,
       ).toBe(true);
+      expect(within(mainCard).queryByTitle(/^Drag to reorder/)).toBeNull();
       expect(source.getAttribute("draggable")).toBe("false");
+      onReorderMotion.mockClear();
+      dragOnto(source, target);
+      expect(onReorderMotion).not.toHaveBeenCalled();
     });
 
-    it("offers per-row Retry on errored rows, Track on cancelled rows, uncalibrated notes, and renders unmapped ranges below the list", () => {
-      const unmappedRange = { start_frame: 12, end_frame: 14, camera_view: "main" as const };
-      const doneUnmapped = motionSpan(10, "done", {
-        mapped_frames: 7,
-        unmapped_frames: 3,
-        unmapped_ranges: [unmappedRange],
-      });
+    it("offers per-row Retry on failed rows and Track on cancelled and calibrated pending rows", () => {
       const errored = motionSpan(20, "error", {
         camera_view: "sideline",
         error: "ffmpeg read failed",
       });
       const cancelled = motionSpan(30, "cancelled");
-      const uncalibrated = motionSpan(40, "pending", { calibrated: false });
+      const pendingCalibrated = motionSpan(40, "pending");
       const motion: CameraMotionOut = {
         status: "error",
         error: "ffmpeg read failed",
         progress: 25,
-        tracked_spans: 1,
-        total_spans: 4,
-        unmapped_ranges: [unmappedRange],
-        spans: [doneUnmapped, errored, cancelled, uncalibrated],
+        tracked_spans: 0,
+        total_spans: 3,
+        unmapped_ranges: [],
+        spans: [errored, cancelled, pendingCalibrated],
         queue: [],
       };
 
-      const { rerenderPanel, onRetryMotion, onSeek } = renderPanel({ motion });
+      const { rerenderPanel, onRetryMotion } = renderPanel({ motion });
       const section = screen.getByRole("region", { name: "Camera Motion" });
+      const mainCard = within(section).getByRole("region", { name: "Main View" });
+      const sidelineCard = within(section).getByRole("region", { name: "Sideline View" });
 
       expect(within(section).queryByRole("progressbar")).toBeNull();
-      expect(within(section).getByText("1/4 tracked")).toBeTruthy();
-      expect(within(section).getAllByText("3 unmapped")).toHaveLength(2);
+      expect(sidelineCard.textContent).toContain("1 failed");
+      expect(within(sidelineCard).getByRole("img", { name: "Failed" })).toBeTruthy();
+      expect(within(sidelineCard).getByText("ffmpeg read failed")).toBeTruthy();
+      expect(within(section).queryByRole("button", { name: "Calibrate" })).toBeNull();
 
-      const segmentList = within(section).getByRole("list", {
-        name: "Camera Motion Play Segments",
-      });
-      const doneStatus = within(segmentList).getByText("3 unmapped");
-      expect(doneStatus.className).toContain("flagged");
-
-      expect(within(segmentList).getByText("ffmpeg read failed")).toBeTruthy();
-      expect(within(section).getAllByRole("button", { name: /Retry/ })).toHaveLength(1);
-      fireEvent.click(within(section).getByRole("button", { name: "Retry Sideline View · 20–29" }));
-      expect(onRetryMotion).toHaveBeenCalledWith({
-        start_frame: 20,
-        end_frame: 29,
-        camera_view: "sideline",
-      });
-
-      fireEvent.click(within(section).getByRole("button", { name: "Track Main View · 30–39" }));
-      expect(onRetryMotion).toHaveBeenLastCalledWith({
-        start_frame: 30,
-        end_frame: 39,
-        camera_view: "main",
-      });
-
-      expect(within(segmentList).getByText("Needs a working Calibration")).toBeTruthy();
-      expect(within(section).queryByRole("button", { name: /40–49/ })).not.toBeNull();
-      expect(
-        within(section).queryByRole("button", { name: /(Retry|Track) Main View · 40–49/ }),
-      ).toBeNull();
-
-      const unmappedList = within(section).getByRole("list", { name: "Unmapped ranges" });
-      expect(
-        segmentList.compareDocumentPosition(unmappedList) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      fireEvent.click(within(unmappedList).getByRole("button", { name: /Main View · 12–14/ }));
-      expect(onSeek).toHaveBeenCalledWith(12);
+      fireEvent.click(
+        within(sidelineCard).getByRole("button", { name: "Retry Sideline View · 20–29" }),
+      );
+      fireEvent.click(within(mainCard).getByRole("button", { name: "Track Main View · 30–39" }));
+      fireEvent.click(within(mainCard).getByRole("button", { name: "Track Main View · 40–49" }));
+      expect(onRetryMotion.mock.calls).toEqual([
+        [{ start_frame: 20, end_frame: 29, camera_view: "sideline" }],
+        [{ start_frame: 30, end_frame: 39, camera_view: "main" }],
+        [{ start_frame: 40, end_frame: 49, camera_view: "main" }],
+      ]);
 
       rerenderPanel({ motion, motionBusy: true });
       expect(
-        within(section).getByRole<HTMLButtonElement>("button", {
+        within(sidelineCard).getByRole<HTMLButtonElement>("button", {
           name: "Retry Sideline View · 20–29",
         }).disabled,
       ).toBe(true);
       expect(
-        within(section).getByRole<HTMLButtonElement>("button", { name: "Track Main View · 30–39" })
+        within(mainCard).getByRole<HTMLButtonElement>("button", { name: "Track Main View · 30–39" })
           .disabled,
       ).toBe(true);
+      expect(
+        within(mainCard).getByRole<HTMLButtonElement>("button", { name: "Track Main View · 40–49" })
+          .disabled,
+      ).toBe(true);
+    });
+
+    it("locks uncalibrated rows and folds an all-uncalibrated Camera View behind a banner", () => {
+      const motion: CameraMotionOut = {
+        status: "ready",
+        error: null,
+        progress: 0,
+        tracked_spans: 0,
+        total_spans: 4,
+        unmapped_ranges: [],
+        spans: [
+          motionSpan(10, "pending"),
+          motionSpan(40, "pending", { calibrated: false }),
+          motionSpan(110, "pending", { camera_view: "sideline", calibrated: false }),
+          motionSpan(100, "pending", { camera_view: "sideline", calibrated: false }),
+        ],
+        queue: [],
+      };
+
+      const { onSeek } = renderPanel({ motion });
+      const section = screen.getByRole("region", { name: "Camera Motion" });
+      const mainCard = within(section).getByRole("region", { name: "Main View" });
+      const sidelineCard = within(section).getByRole("region", { name: "Sideline View" });
+
+      expect(within(mainCard).getByText("· 1 needs Calibration", { exact: false })).toBeTruthy();
+      expect(within(mainCard).getByRole("img", { name: "Locked" })).toBeTruthy();
+      expect(within(mainCard).getByText("Needs a working Calibration")).toBeTruthy();
+      expect(
+        within(mainCard).queryByRole("button", { name: /(Retry|Track) Main View · 40–49/ }),
+      ).toBeNull();
+      expect(within(mainCard).queryByRole("button", { name: "Calibrate" })).toBeNull();
+      fireEvent.click(within(mainCard).getByTitle("Seek to Main View · 40–49"));
+      expect(onSeek).toHaveBeenCalledWith(40);
+
+      expect(
+        within(sidelineCard).getByText(
+          "No working Sideline View Calibration yet, so Camera Motion can’t map any of its 2 Play Segments.",
+        ),
+      ).toBeTruthy();
+      expect(sidelineCard.textContent).not.toContain("need");
+      expect(within(sidelineCard).queryByRole("button", { name: "Calibrate" })).toBeNull();
+      const toggle = within(sidelineCard).getByRole("button", {
+        name: "Sideline View Play Segments",
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(seekTargets(sidelineCard)).toEqual([]);
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(seekTargets(sidelineCard)).toEqual([
+        "Sideline View · 100–109",
+        "Sideline View · 110–119",
+      ]);
+      expect(within(sidelineCard).getAllByRole("img", { name: "Locked" })).toHaveLength(2);
+      expect(within(sidelineCard).queryByRole("button", { name: /(Retry|Track)/ })).toBeNull();
+    });
+
+    it("folds tracked rows behind Show/Hide with unmapped counts and renders collapsible Unmapped ranges below the cards", () => {
+      const mainRange = { start_frame: 12, end_frame: 14, camera_view: "main" as const };
+      const sidelineRange = { start_frame: 60, end_frame: 60, camera_view: "sideline" as const };
+      const doneUnmapped = motionSpan(10, "done", {
+        mapped_frames: 7,
+        unmapped_frames: 3,
+        unmapped_ranges: [mainRange],
+      });
+      const doneClean = motionSpan(20, "done");
+      const pending = motionSpan(30, "pending");
+      const motion: CameraMotionOut = {
+        status: "ready",
+        error: null,
+        progress: 0,
+        tracked_spans: 2,
+        total_spans: 3,
+        unmapped_ranges: [mainRange, sidelineRange],
+        spans: [doneUnmapped, doneClean, pending],
+        queue: [],
+      };
+
+      const { onSeek } = renderPanel({ motion });
+      const section = screen.getByRole("region", { name: "Camera Motion" });
+      const mainCard = within(section).getByRole("region", { name: "Main View" });
+
+      expect(within(section).getByText("4 unmapped")).toBeTruthy();
+      expect(within(section).getByText("2/3 tracked")).toBeTruthy();
+      expect(within(mainCard).getByText(/^3 Play Segments · 2 tracked/)).toBeTruthy();
+      expect(within(mainCard).getByText("· 1 with unmapped frames", { exact: false })).toBeTruthy();
+
+      expect(seekTargets(mainCard)).toEqual(["Main View · 30–39"]);
+      const fold = within(mainCard).getByRole("button", { name: /2 Play Segments tracked/ });
+      expect([fold.getAttribute("aria-expanded"), fold.textContent]).toEqual([
+        "false",
+        "2 Play Segments trackedShow",
+      ]);
+
+      fireEvent.click(fold);
+      expect([fold.getAttribute("aria-expanded"), fold.textContent]).toEqual([
+        "true",
+        "2 Play Segments trackedHide",
+      ]);
+      expect(seekTargets(mainCard)).toEqual([
+        "Main View · 30–39",
+        "Main View · 10–19",
+        "Main View · 20–29",
+      ]);
+      expect(within(mainCard).getByText("3 unmapped")).toBeTruthy();
+      expect(within(mainCard).getByText("Done")).toBeTruthy();
+
+      fireEvent.click(within(mainCard).getByTitle("Seek to Main View · 10–19"));
+      fireEvent.click(within(mainCard).getByTitle("Seek to Main View · 20–29"));
+      expect(onSeek.mock.calls).toEqual([[10], [20]]);
+
+      fireEvent.click(fold);
+      expect(seekTargets(mainCard)).toEqual(["Main View · 30–39"]);
+
+      const unmappedCard = within(section).getByRole("region", { name: "Unmapped ranges" });
+      expect(
+        mainCard.compareDocumentPosition(unmappedCard) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(within(unmappedCard).getByText("2 ranges · 4 frames")).toBeTruthy();
+      expect(within(unmappedCard).getByText("3 frames")).toBeTruthy();
+      expect(within(unmappedCard).getByText("1 frame")).toBeTruthy();
+
+      fireEvent.click(within(unmappedCard).getByTitle("Go to unmapped Main View frames 12–14"));
+      fireEvent.click(within(unmappedCard).getByTitle("Go to unmapped Sideline View frames 60–60"));
+      expect(onSeek.mock.calls).toEqual([[10], [20], [12], [60]]);
+
+      const unmappedToggle = within(unmappedCard).getByRole("button", { name: "Unmapped ranges" });
+      const bodyId = unmappedToggle.getAttribute("aria-controls");
+      expect(bodyId).toBeTruthy();
+      const body = document.getElementById(bodyId!);
+      expect(unmappedToggle.getAttribute("aria-expanded")).toBe("true");
+
+      fireEvent.click(unmappedToggle);
+      expect(unmappedToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(body?.getAttribute("aria-hidden")).toBe("true");
+      expect(body?.hasAttribute("inert")).toBe(true);
+      expect(within(unmappedCard).queryByRole("button", { name: /Main View/ })).toBeNull();
+
+      fireEvent.click(unmappedToggle);
+      expect(unmappedToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(body?.hasAttribute("inert")).toBe(false);
+      expect(within(unmappedCard).getByTitle("Go to unmapped Main View frames 12–14")).toBeTruthy();
     });
 
     it("shows other Matches ahead even when this Match has no Play Segments", () => {
@@ -562,6 +735,7 @@ describe("CalibrationPanel", () => {
         "2 items from other Matches ahead",
       );
       expect(within(section).queryByRole("progressbar")).toBeNull();
+      expect(within(section).queryByRole("region")).toBeNull();
     });
   });
 });

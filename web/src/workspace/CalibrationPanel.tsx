@@ -23,9 +23,11 @@ import {
   type Point,
   reuseBlocker,
 } from "../lib/calibrations";
+import { formatLength } from "../lib/frames";
 import { VIEW_LABELS } from "../lib/segments";
+import { Card } from "./Card";
 import { Panel, PanelTitle } from "./Panel";
-import { spanSegment, TrackingSpanList } from "./TrackingSpanList";
+import { PlaySegmentQueue, plural } from "./PlaySegmentQueue";
 
 const CALIBRATE_TABS = ["landmarks", "players", "ball"] as const;
 
@@ -747,7 +749,6 @@ function CameraMotionSection({
     (sum, r) => sum + (r.end_frame - r.start_frame + 1),
     0,
   );
-  const runningHere = motion.spans.some((span) => span.status === "running");
 
   return (
     <CalibrateSection
@@ -763,92 +764,64 @@ function CameraMotionSection({
       }
       className="cal-motion"
     >
-      {runningHere && (
-        <progress
-          aria-label="Running Play Segment progress"
-          className="fetch-bar"
-          value={motion.progress}
-          max={100}
-        />
-      )}
       {error && (
         <p className="fit-summary flagged" role="alert">
           {error}
         </p>
       )}
-      <TrackingSpanList
-        label="Camera Motion Play Segments"
+      <PlaySegmentQueue
+        mode="row"
+        title="Camera Motion"
         matchId={matchId}
+        loaded={motion}
         spans={motion.spans}
         queue={motion.queue}
+        progress={motion.progress}
         busy={busy}
+        lockReason={(span) => (span.calibrated ? null : "calibration")}
+        onTrack={onRetry}
         onCancel={onCancel}
         onReorder={onReorder}
         onSeek={onSeek}
-        statusLabel={(span) => {
-          if (span.status === "done" && span.unmapped_frames > 0) {
-            return { text: `${span.unmapped_frames} unmapped`, className: "flagged" };
-          }
-          if (span.status === "running" && !span.cancelling) {
-            return { text: `Running ${Math.round(motion.progress)}%` };
-          }
-          return undefined;
-        }}
-        renderActions={(span, rowLabel) => {
-          if (span.status === "error" && span.calibrated) {
-            return (
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                aria-label={`Retry ${rowLabel}`}
-                onClick={() => onRetry(spanSegment(span))}
-              >
-                Retry
-              </button>
-            );
-          }
-          if (span.status === "cancelled" && span.calibrated) {
-            return (
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                aria-label={`Track ${rowLabel}`}
-                onClick={() => onRetry(spanSegment(span))}
-              >
-                Track
-              </button>
-            );
-          }
-          return undefined;
-        }}
-        note={(span) => (!span.calibrated ? "Needs a working Calibration" : undefined)}
-      />
-      {motion.unmapped_ranges.length > 0 && (
-        <div className="motion-unmapped">
-          <h4>Unmapped ranges</h4>
-          <ul aria-label="Unmapped ranges">
+      >
+        {motion.unmapped_ranges.length > 0 && (
+          <Card
+            header="Unmapped ranges"
+            summary={
+              <span className="pq-warn">
+                {plural(motion.unmapped_ranges.length, "range")} · {plural(unmappedCount, "frame")}
+              </span>
+            }
+            collapsible
+            toggleLabel="Unmapped ranges"
+          >
             {motion.unmapped_ranges.map((range) => {
               const count = range.end_frame - range.start_frame + 1;
               return (
-                <li key={`${range.camera_view}:${range.start_frame}-${range.end_frame}`}>
-                  <button
-                    type="button"
-                    title={`Go to unmapped ${VIEW_LABELS[range.camera_view]} frames ${range.start_frame}–${range.end_frame}`}
-                    onClick={() => onSeek(range.start_frame)}
-                  >
-                    <span>
-                      {VIEW_LABELS[range.camera_view]} · {range.start_frame}–{range.end_frame}
+                <button
+                  key={`${range.camera_view}:${range.start_frame}-${range.end_frame}`}
+                  type="button"
+                  className="pq-row pq-row-button"
+                  title={`Go to unmapped ${VIEW_LABELS[range.camera_view]} frames ${range.start_frame}–${range.end_frame}`}
+                  onClick={() => onSeek(range.start_frame)}
+                >
+                  <span />
+                  <span className="pq-time-text mono">{formatLength(range.start_frame)}</span>
+                  <span className="pq-detail">
+                    <span>{VIEW_LABELS[range.camera_view]}</span>
+                    <span className="pq-range mono">
+                      {range.start_frame}–{range.end_frame}
                     </span>
-                    <span className="flagged">{count}f</span>
-                  </button>
-                </li>
+                  </span>
+                  <span className="pq-end">
+                    <span className="pq-status warn">{plural(count, "frame")}</span>
+                  </span>
+                </button>
               );
             })}
-          </ul>
-        </div>
-      )}
+          </Card>
+        )}
+      </PlaySegmentQueue>
     </CalibrateSection>
   );
 }

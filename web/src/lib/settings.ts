@@ -36,6 +36,11 @@ export const COMPUTE_BACKEND_OPTIONS = {
   cloud: "Cloud",
 } as const satisfies Record<ComputeBackend, string>;
 
+export const ON_BACKEND = {
+  local: "",
+  cloud: " on cloud",
+} as const satisfies Record<ComputeBackend, string>;
+
 export interface AudioSettings {
   readonly volume: number;
   readonly muted: boolean;

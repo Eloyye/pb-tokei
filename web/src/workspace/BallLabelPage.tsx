@@ -91,7 +91,7 @@ import { baseSizeToRem } from "../lib/layout";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { createSaveQueue, type SaveQueue, type SaveStatus } from "../lib/saveQueue";
 import { sameSegment, VIEW_TAGS } from "../lib/segments";
-import { setShowAcceptPreview, useSettings } from "../lib/settings";
+import { ON_BACKEND, setShowAcceptPreview, useSettings } from "../lib/settings";
 import { fitRange, type FrameRange, fullView, reconcileView } from "../lib/timeline";
 import { reportSaveStatus } from "../lib/unsavedChanges";
 import { usePlayer } from "../player/usePlayer";
@@ -109,7 +109,6 @@ import { CONTEXT_MENU_LABELS, type MenuItem, type OpenContextMenu } from "./cont
 import { Monitor } from "./Monitor";
 import { EventReview } from "./EventReview";
 import { Panel } from "./Panel";
-import { ON_BACKEND, untracked } from "./TrackingSpanList";
 import { useHeldKey } from "./useHeldKey";
 import { type PictureRect, usePictureRect } from "./usePictureRect";
 
@@ -243,6 +242,15 @@ function playSegment(segment: BallLabelSegment): PlaySegment {
     end_frame: segment.end_frame,
     camera_view: segment.camera_view,
   };
+}
+
+function canQueueSpan(span: TrackingSpanOut): boolean {
+  return (
+    span.status === "pending" ||
+    span.status === "error" ||
+    span.status === "cancelled" ||
+    span.cancelling
+  );
 }
 
 /** An untracked Play Segment's ball tracking state. */
@@ -918,7 +926,8 @@ function BallLabeller({
     const span = ballSpan(s);
     if (isTest) return "The test video needs no ball tracking";
     if (ballTracked(s)) return "The ball is already tracked here";
-    if (span && !untracked(span)) return `Ball tracking is ${untrackedStatus(span).toLowerCase()}`;
+    if (span && !canQueueSpan(span))
+      return `Ball tracking is ${untrackedStatus(span).toLowerCase()}`;
     if (!span) return "Loading ball tracking…";
     return trackBusy ? "Starting ball tracking…" : null;
   };
@@ -926,7 +935,7 @@ function BallLabeller({
     const span = ballSpan(s);
     const tracked = ballTracked(s);
     const blocker = trackBlocker(s);
-    const offered = !tracked && !isTest && (!span || untracked(span));
+    const offered = !tracked && !isTest && (!span || canQueueSpan(span));
     return {
       start_frame: s.start_frame,
       end_frame: s.end_frame,

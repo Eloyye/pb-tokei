@@ -863,6 +863,57 @@ it("tracks one Play Segment's ball from its timeline bar and shows it tracked on
   );
 });
 
+it("offers Track ball for pending, error, cancelled, and cancelling spans, and hides it for queued and running spans", async () => {
+  const cases = [
+    { start: 0, end: 99, status: "pending" as const, cancelling: false, offered: true },
+    { start: 100, end: 199, status: "error" as const, cancelling: false, offered: true },
+    { start: 200, end: 299, status: "cancelled" as const, cancelling: false, offered: true },
+    { start: 300, end: 399, status: "running" as const, cancelling: true, offered: true },
+    { start: 400, end: 499, status: "queued" as const, cancelling: false, offered: false },
+    { start: 500, end: 599, status: "running" as const, cancelling: false, offered: false },
+  ];
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: cases.map((c) => ({
+        start_frame: c.start,
+        end_frame: c.end,
+        camera_view: "main" as const,
+        ball_tracked: false,
+      })),
+      clips: [],
+    }),
+  );
+  api.getPlayerTracking.mockResolvedValue(
+    ballTracking(
+      {},
+      {
+        status: "tracking",
+        ball_spans: cases.map((c) => ({
+          start_frame: c.start,
+          end_frame: c.end,
+          camera_view: "main" as const,
+          tracked: false,
+          status: c.status,
+          item_id: c.status === "queued" || c.status === "running" ? `item-${c.start}` : null,
+          backend: c.status === "queued" || c.status === "running" ? "local" : null,
+          phase: null,
+          cancelling: c.cancelling,
+          error: c.status === "error" ? "Ball model failed" : null,
+        })),
+      },
+    ),
+  );
+
+  renderPage();
+  await openVideo();
+  await screen.findByRole("button", { name: "Track ball (0–99)" });
+
+  for (const c of cases) {
+    const button = screen.queryByRole("button", { name: `Track ball (${c.start}–${c.end})` });
+    expect(Boolean(button)).toBe(c.offered);
+  }
+});
+
 it("confirms the cost before tracking one Play Segment's ball on cloud", async () => {
   api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS, clips: [] }));
   api.getPlayerTracking.mockResolvedValue(UNTRACKED);

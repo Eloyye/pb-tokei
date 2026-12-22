@@ -3341,19 +3341,8 @@ button.panel-tab {
   color: var(--text);
 }
 
-.cal-view .players-spans {
-  gap: 0.25rem;
-  margin-top: 0.375rem;
-}
-
 .tracking-queue-note {
   display: block;
-}
-
-.players-spans .span-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
 }
 
 .backend-tag {
@@ -3369,52 +3358,6 @@ button.panel-tab {
 .backend-tag.cloud {
   border-color: var(--accent);
   color: var(--accent);
-}
-
-.players-spans .tracking-segment {
-  display: grid;
-  gap: 0.25rem;
-  padding: 0.25rem 0;
-  border-top: 1px solid var(--line);
-}
-
-.tracking-segment-head {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-}
-
-.tracking-segment-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  padding-inline: 0.375rem;
-}
-
-.tracking-segment button[draggable="true"] {
-  cursor: grab;
-}
-
-.players-spans .tracking-segment.drop-target {
-  border-top-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.players-spans .span-status.done {
-  color: var(--ok);
-}
-
-.players-spans .span-status.running {
-  color: var(--accent);
-}
-
-.players-spans .span-status.pending {
-  color: var(--faint);
-}
-
-.players-spans .span-status.flagged,
-.players-spans .span-status.error {
-  color: var(--warn);
 }
 
 .pq-toolbar {
@@ -3589,6 +3532,20 @@ button.panel-tab {
   background: var(--app);
 }
 
+.pq-row-button {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pq-row-button:hover {
+  background: var(--hover);
+}
+
 .pq-time {
   justify-self: start;
   padding: 0.125rem 0.25rem;
@@ -3604,6 +3561,12 @@ button.panel-tab {
 .pq-time:hover {
   background: var(--raised);
   text-decoration: underline;
+}
+
+.pq-time-text {
+  justify-self: start;
+  color: var(--text);
+  font-size: 0.75rem;
 }
 
 .pq-row.locked .pq-time,
@@ -3628,6 +3591,7 @@ button.panel-tab {
 .pq-error {
   font-size: 0.6875rem;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .pq-end {
@@ -3655,7 +3619,12 @@ button.panel-tab {
   color: var(--ok);
 }
 
-.pq-calibrate {
+.pq-status.warn {
+  color: var(--warn);
+}
+
+.pq-calibrate,
+.pq-row-action {
   padding: 0.25rem 0;
   border: 0;
   background: none;
@@ -3664,6 +3633,20 @@ button.panel-tab {
   text-decoration: underline;
   text-underline-offset: 0.1875rem;
   cursor: pointer;
+}
+
+.pq-row-action {
+  margin-left: 0.25rem;
+  color: var(--accent);
+}
+
+.pq-row-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cal-motion .pq-cards {
+  margin-top: 0.375rem;
 }
 
 .players-swap-bar {
@@ -3850,8 +3833,7 @@ button.panel-tab {
   align-items: center;
 }
 
-.cal-view li > button:first-child,
-.cal-view .tracking-segment-head > button {
+.cal-view li > button:first-child {
   display: flex;
   flex: 1;
   justify-content: space-between;
@@ -3876,8 +3858,7 @@ button.panel-tab {
   white-space: nowrap;
 }
 
-.cal-view li > button:first-child:hover,
-.cal-view .tracking-segment-head > button:hover {
+.cal-view li > button:first-child:hover {
   background: var(--hover);
 }
 
@@ -4234,19 +4215,6 @@ svg.stroke-icon {
   justify-self: start;
   color: var(--text);
   font-size: 0.6875rem;
-}
-
-.cal-motion .motion-unmapped {
-  margin-top: 0.5rem;
-  padding-top: 0.375rem;
-  border-top: 1px solid var(--line);
-}
-
-.cal-motion .motion-unmapped h4 {
-  margin: 0 0 0.25rem;
-  color: var(--dim);
-  font-size: 0.6875rem;
-  font-weight: 600;
 }
 
 .unmapped-banner,
