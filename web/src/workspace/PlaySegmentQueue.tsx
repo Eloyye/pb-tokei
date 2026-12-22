@@ -35,7 +35,7 @@ export interface QueueItem extends Omit<TrackingItemOut, "backend" | "phase" | "
   phase?: CloudPhase | null;
 }
 
-export const STATUS_LABELS = {
+const STATUS_LABELS = {
   pending: "Untracked",
   queued: "Queued",
   running: "Running",
@@ -44,7 +44,7 @@ export const STATUS_LABELS = {
   cancelled: "Cancelled",
 } satisfies Record<QueueSpan["status"], string>;
 
-export function spanSegment(span: QueueSpan) {
+function spanSegment(span: QueueSpan) {
   return {
     start_frame: span.start_frame,
     end_frame: span.end_frame,
@@ -52,7 +52,7 @@ export function spanSegment(span: QueueSpan) {
   };
 }
 
-export function spanLabel(span: QueueSpan): string {
+function spanLabel(span: QueueSpan): string {
   return `${VIEW_LABELS[span.camera_view]} · ${span.start_frame}–${span.end_frame}`;
 }
 
@@ -60,7 +60,7 @@ export function spanLabel(span: QueueSpan): string {
  * `spans` in the shared queue's order, and each Compute Backend's waiting item ids in their own
  * order.
  */
-export function queueOrder<S extends QueueSpan>(spans: S[], queue: QueueItem[]) {
+function queueOrder<S extends QueueSpan>(spans: S[], queue: QueueItem[]) {
   const queueIndex = new Map(queue.map((item, index) => [item.id, index]));
   const waitingOn = (backend: ComputeBackend) =>
     queue
@@ -80,7 +80,7 @@ export function queueOrder<S extends QueueSpan>(spans: S[], queue: QueueItem[]) 
  * Drag-to-reorder among each Compute Backend's waiting items. Called per row, it gives the row its
  * waiting position, whether it can move, whether a drag hovers over it, and its drag props.
  */
-export function useQueueReorder(
+function useQueueReorder(
   waitingBy: Record<ComputeBackend, string[]>,
   busy: boolean,
   onReorder: (id: string, order: ReorderTrackingIn) => void,
@@ -154,7 +154,7 @@ function aheadNote(count: number, backend: ComputeBackend) {
 }
 
 /** How many items from other Matches wait ahead of this Match's first one, per Compute Backend. */
-export function QueueAheadNote({ queue, matchId }: { queue: QueueItem[]; matchId: string }) {
+function QueueAheadNote({ queue, matchId }: { queue: QueueItem[]; matchId: string }) {
   const ahead = (["local", "cloud"] as const)
     .map((backend) => ({ backend, count: otherMatchesAhead(queue, matchId, backend) }))
     .filter(({ count }) => count > 0);
