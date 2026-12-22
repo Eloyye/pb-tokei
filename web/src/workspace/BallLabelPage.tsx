@@ -91,7 +91,7 @@ import { baseSizeToRem } from "../lib/layout";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { createSaveQueue, type SaveQueue, type SaveStatus } from "../lib/saveQueue";
 import { sameSegment, VIEW_TAGS } from "../lib/segments";
-import { setShowAcceptPreview, useSettings } from "../lib/settings";
+import { ON_BACKEND, setShowAcceptPreview, useSettings } from "../lib/settings";
 import { fitRange, type FrameRange, fullView, reconcileView } from "../lib/timeline";
 import { reportSaveStatus } from "../lib/unsavedChanges";
 import { usePlayer } from "../player/usePlayer";
@@ -109,7 +109,6 @@ import { CONTEXT_MENU_LABELS, type MenuItem, type OpenContextMenu } from "./cont
 import { Monitor } from "./Monitor";
 import { EventReview } from "./EventReview";
 import { Panel } from "./Panel";
-import { ON_BACKEND, untracked } from "./TrackingSpanList";
 import { useHeldKey } from "./useHeldKey";
 import { type PictureRect, usePictureRect } from "./usePictureRect";
 
@@ -243,6 +242,16 @@ function playSegment(segment: BallLabelSegment): PlaySegment {
     end_frame: segment.end_frame,
     camera_view: segment.camera_view,
   };
+}
+
+/** A span with no item waiting or running for it, so it can be tracked (again). */
+function untracked(span: TrackingSpanOut): boolean {
+  return (
+    span.status === "pending" ||
+    span.status === "error" ||
+    span.status === "cancelled" ||
+    span.cancelling
+  );
 }
 
 /** An untracked Play Segment's ball tracking state. */

@@ -25,7 +25,8 @@ import {
 } from "../lib/calibrations";
 import { VIEW_LABELS } from "../lib/segments";
 import { Panel, PanelTitle } from "./Panel";
-import { spanSegment, TrackingSpanList } from "./TrackingSpanList";
+import { spanSegment } from "./PlaySegmentQueue";
+import { TrackingSpanList } from "./TrackingSpanList";
 
 const CALIBRATE_TABS = ["landmarks", "players", "ball"] as const;
 

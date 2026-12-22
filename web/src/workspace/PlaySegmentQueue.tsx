@@ -1,23 +1,170 @@
-import { useId, useState } from "react";
-import type { CameraView, ComputeBackend, PlaySegment, ReorderTrackingIn } from "../api/client";
+import { type DragEvent, useId, useState } from "react";
+import type {
+  CameraView,
+  CloudPhase,
+  ComputeBackend,
+  PlaySegment,
+  ReorderTrackingIn,
+  TrackingItemOut,
+  TrackingSpanOut,
+} from "../api/client";
 import { formatLength } from "../lib/frames";
 import { CLOUD_PHASE_LABELS } from "../lib/players";
 import { segmentKey, VIEW_LABELS } from "../lib/segments";
-import { COMPUTE_BACKEND_OPTIONS, setComputeBackend, useSettings } from "../lib/settings";
+import {
+  COMPUTE_BACKEND_OPTIONS,
+  ON_BACKEND,
+  setComputeBackend,
+  useSettings,
+} from "../lib/settings";
 import { Card } from "./Card";
 import { Fold } from "./Fold";
 import { SplitAction, type SplitActionOption } from "./SplitAction";
 import { StatusMark } from "./StatusMark";
-import {
-  type QueueItem,
-  type QueueSpan,
-  QueueAheadNote,
-  queueOrder,
-  STATUS_LABELS,
-  spanLabel,
-  spanSegment,
-  useQueueReorder,
-} from "./TrackingSpanList";
+
+/** Minimal span shape shared by Player Tracking, Ball Tracking, and Camera Motion rows. */
+export interface QueueSpan extends Omit<TrackingSpanOut, "backend" | "phase"> {
+  backend?: ComputeBackend | null;
+  phase?: CloudPhase | null;
+  unmapped_frames?: number;
+}
+
+/** Minimal queue-item shape shared by local-only and cloud-capable tracking queues. */
+export interface QueueItem extends Omit<TrackingItemOut, "backend" | "phase" | "task_kind"> {
+  backend?: ComputeBackend | null;
+  phase?: CloudPhase | null;
+}
+
+export const STATUS_LABELS = {
+  pending: "Untracked",
+  queued: "Queued",
+  running: "Running",
+  done: "Done",
+  error: "Error",
+  cancelled: "Cancelled",
+} satisfies Record<QueueSpan["status"], string>;
+
+export function spanSegment(span: QueueSpan) {
+  return {
+    start_frame: span.start_frame,
+    end_frame: span.end_frame,
+    camera_view: span.camera_view,
+  };
+}
+
+export function spanLabel(span: QueueSpan): string {
+  return `${VIEW_LABELS[span.camera_view]} · ${span.start_frame}–${span.end_frame}`;
+}
+
+/**
+ * `spans` in the shared queue's order, and each Compute Backend's waiting item ids in their own
+ * order.
+ */
+export function queueOrder<S extends QueueSpan>(spans: S[], queue: QueueItem[]) {
+  const queueIndex = new Map(queue.map((item, index) => [item.id, index]));
+  const waitingOn = (backend: ComputeBackend) =>
+    queue
+      .filter((item) => item.status === "queued" && (item.backend ?? "local") === backend)
+      .map((item) => item.id);
+  return {
+    ordered: spans.toSorted(
+      (a, b) =>
+        (queueIndex.get(a.item_id ?? "") ?? queue.length) -
+        (queueIndex.get(b.item_id ?? "") ?? queue.length),
+    ),
+    waitingBy: { local: waitingOn("local"), cloud: waitingOn("cloud") },
+  };
+}
+
+/**
+ * Drag-to-reorder among each Compute Backend's waiting items. Called per row, it gives the row its
+ * waiting position, whether it can move, whether a drag hovers over it, and its drag props.
+ */
+export function useQueueReorder(
+  waitingBy: Record<ComputeBackend, string[]>,
+  busy: boolean,
+  onReorder: (id: string, order: ReorderTrackingIn) => void,
+) {
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+
+  const stopDrag = () => {
+    setDragging(null);
+    setDropTarget(null);
+  };
+
+  return (span: QueueSpan) => {
+    const id = span.item_id;
+    const waiting = waitingBy[span.backend ?? "local"];
+    const position = id === null ? -1 : waiting.indexOf(id);
+    const movable = id !== null && position >= 0 && !busy;
+    const canDrop = movable && dragging !== null && dragging !== id && waiting.includes(dragging);
+    return {
+      waiting,
+      position,
+      movable,
+      isDropTarget: canDrop && dropTarget === id,
+      dragProps: {
+        draggable: movable,
+        onDragStart: (event: DragEvent) => {
+          if (!movable) return;
+          event.dataTransfer.setData("text/plain", id);
+          event.dataTransfer.effectAllowed = "move";
+          setDragging(id);
+        },
+        onDragEnd: stopDrag,
+        onDragOver: (event: DragEvent) => {
+          if (!canDrop) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          setDropTarget(id);
+        },
+        onDragLeave: (event: DragEvent) => {
+          if (
+            !(event.relatedTarget instanceof Node) ||
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
+            setDropTarget(null);
+          }
+        },
+        onDrop: (event: DragEvent) => {
+          if (!canDrop) return;
+          event.preventDefault();
+          onReorder(dragging, {
+            relative_to: id,
+            placement: waiting.indexOf(dragging) < position ? "after" : "before",
+          });
+          stopDrag();
+        },
+      },
+    };
+  };
+}
+
+/** Items from other Matches ahead of this Match's first item on each Compute Backend. */
+function otherMatchesAhead(queue: QueueItem[], matchId: string, backend: ComputeBackend) {
+  const items = queue.filter((item) => (item.backend ?? "local") === backend);
+  const first = items.findIndex((item) => item.match_id === matchId);
+  return first === -1 ? items.length : first;
+}
+
+function aheadNote(count: number, backend: ComputeBackend) {
+  const items = count === 1 ? "1 item" : `${count} items`;
+  return `${items} from other Matches ahead${ON_BACKEND[backend]}`;
+}
+
+/** How many items from other Matches wait ahead of this Match's first one, per Compute Backend. */
+export function QueueAheadNote({ queue, matchId }: { queue: QueueItem[]; matchId: string }) {
+  const ahead = (["local", "cloud"] as const)
+    .map((backend) => ({ backend, count: otherMatchesAhead(queue, matchId, backend) }))
+    .filter(({ count }) => count > 0);
+  if (ahead.length === 0) return null;
+  return (
+    <output className="fit-summary tracking-queue-note">
+      {ahead.map(({ backend, count }) => aheadNote(count, backend)).join(" · ")}
+    </output>
+  );
+}
 
 const BACKEND_ENTRIES: Record<ComputeBackend, SplitActionOption<ComputeBackend>> = {
   local: { value: "local", label: COMPUTE_BACKEND_OPTIONS.local },

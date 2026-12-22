@@ -139,7 +139,7 @@ import {
 } from "../lib/players";
 import { isShot, positionsFromTracking, rosterOf, shotsOf, teamKey } from "../lib/rallyLog";
 import { attachRuleCheckFlags, ruleCheckFlag, ruleCheckFlagKey } from "../lib/ruleCheckFlags";
-import { toggleBallOverlay, updateSettings, useSettings } from "../lib/settings";
+import { ON_BACKEND, toggleBallOverlay, updateSettings, useSettings } from "../lib/settings";
 import { findResumeRally } from "../lib/rallyProgress";
 import {
   adjustmentRallySelection,
@@ -194,7 +194,6 @@ import { CourtPanel } from "./SidePanels";
 import { Splitter } from "./Splitter";
 import { StatusBar } from "./StatusBar";
 import { Timeline } from "./Timeline";
-import { ON_BACKEND } from "./TrackingSpanList";
 import { BALL_TRAIL_FRAMES, useBallEvents, useBallTracking } from "./useBallTracking";
 import { type CameraMotionState, useCameraMotion } from "./useCameraMotion";
 import { usePlayerTracking } from "./usePlayerTracking";
