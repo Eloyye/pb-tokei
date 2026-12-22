@@ -3589,6 +3589,20 @@ button.panel-tab {
   background: var(--app);
 }
 
+.pq-row-button {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pq-row-button:hover {
+  background: var(--hover);
+}
+
 .pq-time {
   justify-self: start;
   padding: 0.125rem 0.25rem;
@@ -3604,6 +3618,12 @@ button.panel-tab {
 .pq-time:hover {
   background: var(--raised);
   text-decoration: underline;
+}
+
+.pq-time-text {
+  justify-self: start;
+  color: var(--text);
+  font-size: 0.75rem;
 }
 
 .pq-row.locked .pq-time,
@@ -3655,7 +3675,12 @@ button.panel-tab {
   color: var(--ok);
 }
 
-.pq-calibrate {
+.pq-status.warn {
+  color: var(--warn);
+}
+
+.pq-calibrate,
+.pq-row-action {
   padding: 0.25rem 0;
   border: 0;
   background: none;
@@ -3664,6 +3689,20 @@ button.panel-tab {
   text-decoration: underline;
   text-underline-offset: 0.1875rem;
   cursor: pointer;
+}
+
+.pq-row-action {
+  margin-left: 0.25rem;
+  color: var(--accent);
+}
+
+.pq-row-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cal-motion .pq-cards {
+  margin-top: 0.375rem;
 }
 
 .players-swap-bar {
