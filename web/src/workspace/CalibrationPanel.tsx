@@ -27,7 +27,7 @@ import { formatLength } from "../lib/frames";
 import { VIEW_LABELS } from "../lib/segments";
 import { Card } from "./Card";
 import { Panel, PanelTitle } from "./Panel";
-import { PlaySegmentQueue } from "./PlaySegmentQueue";
+import { PlaySegmentQueue, plural } from "./PlaySegmentQueue";
 
 const CALIBRATE_TABS = ["landmarks", "players", "ball"] as const;
 
@@ -718,8 +718,6 @@ function CalibrationList({
     </CalibrateSection>
   );
 }
-
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 function CameraMotionSection({
   matchId,

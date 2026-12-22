@@ -195,7 +195,7 @@ function toRow<S extends QueueSpan>(span: S, lockReason: (span: S) => LockReason
 const byStart = <S extends QueueSpan>(a: Row<S>, b: Row<S>) =>
   a.span.start_frame - b.span.start_frame;
 
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /**
  * The rows the operator ticked, kept only in the calling panel. Each newly loaded status object
@@ -365,6 +365,7 @@ export function PlaySegmentQueue<S extends QueueSpan>(props: PlaySegmentQueuePro
   const activeRow = (span: S) => {
     const id = span.item_id;
     const label = spanLabel(span);
+    const backend = span.backend ?? "local";
     const { waiting, position, movable, isDropTarget, dragProps } = rowDrag(span);
     const status = span.cancelling
       ? "Cancelling"
@@ -388,16 +389,14 @@ export function PlaySegmentQueue<S extends QueueSpan>(props: PlaySegmentQueuePro
             <progress
               aria-label={`${label} progress`}
               className="fetch-bar"
-              value={span.backend === "cloud" ? undefined : progress}
+              value={backend === "cloud" ? undefined : progress}
               max={100}
             />
           )}
         </span>
         <span className="pq-end">
-          {span.backend != null && (
-            <span className={`backend-tag ${span.backend}`}>
-              {COMPUTE_BACKEND_OPTIONS[span.backend]}
-            </span>
+          {props.mode === "select" && (
+            <span className={`backend-tag ${backend}`}>{COMPUTE_BACKEND_OPTIONS[backend]}</span>
           )}
           <span className={`pq-status ${span.status}`}>
             {status}
