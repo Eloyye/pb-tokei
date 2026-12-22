@@ -1180,6 +1180,24 @@ def _landmarked(view: CameraView, effective_from: int, x: float | None) -> Calib
             0.1,
             id="the-one-in-effect-is-excluded",
         ),
+        pytest.param(
+            [
+                _landmarked(CameraView.MAIN, 10, 0.1),
+                _landmarked(CameraView.MAIN, 50, 0.2),
+                _landmarked(CameraView.MAIN, 90, 0.3),
+            ],
+            0.2,
+            id="latest-earlier-one-wins",
+        ),
+        pytest.param(
+            [
+                _landmarked(CameraView.MAIN, 0, 0.1),
+                _landmarked(CameraView.MAIN, 300, 0.3),
+                _landmarked(CameraView.MAIN, 150, 0.2),
+            ],
+            0.2,
+            id="earliest-later-one-wins",
+        ),
         pytest.param([_landmarked(CameraView.MAIN, 0, 0.1)], None, id="no-other-calibration"),
     ],
 )
