@@ -95,10 +95,13 @@ _DEDUPE_CELL_PX = 4
 _FINE_CANDIDATES = 128
 _REFINED_CANDIDATES = 3
 
-# Placing, in frame pixels per 960 of frame width: each court line is sampled from `_PLACE_GAP_PX`
-# to `_PLACE_REACH_PX` from the Landmark (skipping the blob where the lines cross), searched this
-# far either side of where the fit puts it, and fitted to at least `_PLACE_MIN_SAMPLES` points
-# within `_PLACE_INLIER_PX` of a straight line.
+# Pixel lengths are given for a frame this wide and scale with the frame's width.
+_REFERENCE_WIDTH = 960
+
+# Placing, in frame pixels per `_REFERENCE_WIDTH` of frame width: each court line is sampled from
+# `_PLACE_GAP_PX` to `_PLACE_REACH_PX` from the Landmark (skipping the blob where the lines cross),
+# searched this far either side of where the fit puts it, and fitted to at least
+# `_PLACE_MIN_SAMPLES` points within `_PLACE_INLIER_PX` of a straight line.
 _PLACE_GAP_PX = 6.0
 _PLACE_REACH_PX = 60.0
 _PLACE_SEARCH_PX = 3.0
@@ -134,7 +137,7 @@ def detect_landmarks(
     if grid is None:
         return None
     score = _white_score(_resize_work(bgr, grid.sw, grid.sh))
-    flank = max(3, round(5 * grid.sw / 960))
+    flank = _flank(grid.sw)
     ridge = _ridge_mask(score, flank)
     support = _support_map(ridge)
 
@@ -152,6 +155,11 @@ def detect_landmarks(
         return None
     court_to_image = _orient(court_to_image, lens, view=view, hints=hints, prior=prior)
     return _place(_white_score(bgr), court_to_image, lens)
+
+
+def _flank(width: int) -> int:
+    """How far either side of a painted line its ridge is looked for, in a frame `width` px wide."""
+    return max(3, round(5 * width / _REFERENCE_WIDTH))
 
 
 def _court_cover(court_to_image: Matrix) -> float:
@@ -173,7 +181,9 @@ def _register(
     Returns `court -> undistorted work px` and the lens, or None when no seed verifies.
     """
     sh, sw = score.shape
-    radius = max(10, round(16 * sw / 960), round(_ANCHOR_SEARCH_PX * sw / 960))
+    radius = max(
+        10, round(16 * sw / _REFERENCE_WIDTH), round(_ANCHOR_SEARCH_PX * sw / _REFERENCE_WIDTH)
+    )
     registered = []
     for seed in seeds:
         reg = _register_to_court_lines(
@@ -549,7 +559,7 @@ def _crossing(
     None when either line has too little ridge near the Landmark, or the crossing is further from
     where the court fit puts it than the search reaches.
     """
-    px = score.shape[1] / 960
+    px = score.shape[1] / _REFERENCE_WIDTH
     lines = []
     for direction in ((1.0, 0.0), (0.0, 1.0)):
         line = _local_line(score, court_to_image, lens, landmark, direction)
@@ -589,8 +599,8 @@ def _local_line(
     """
     height, width = score.shape
     size = np.array([width, height], dtype=np.float64)
-    px = width / 960
-    flank = max(3, round(5 * px))
+    px = width / _REFERENCE_WIDTH
+    flank = _flank(width)
     court = landmark.court_point
     reach = np.arange(-8.0, 8.0001, 0.05)
     xs = court.x + reach * direction[0]

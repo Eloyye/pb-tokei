@@ -20,7 +20,7 @@ from test_calibration import MAIN, SIDELINE
 
 from pb_tokei import camera_motion, main
 from pb_tokei.annotate import server
-from pb_tokei.annotate.app import CalibrationOut, _VideoHasher, create_app
+from pb_tokei.annotate.app import CalibrationOut, _prior_landmarks, _VideoHasher, create_app
 from pb_tokei.annotate.frontend import source_hash, stamp_bundle
 from pb_tokei.annotate.motion import CameraMotionStatus
 from pb_tokei.camera_motion import default_cache_dir
@@ -31,6 +31,7 @@ from pb_tokei.rally_log import (
     AnnotationMode,
     Calibration,
     CameraView,
+    ImagePoint,
     Landmark,
     MatchId,
     PlacedLandmark,
@@ -1111,6 +1112,104 @@ def test_detect_landmarks_needs_the_converted_video(
     )
 
     assert response.status_code == 409
+
+
+def test_detect_landmarks_rejects_a_frame_it_cannot_read_when_the_length_is_unknown(
+    client: TestClient, db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from court_render import panning_camera, write_synthetic_video
+
+    match_id = add_match(db)
+    original = footage(tmp_path, converted=False)
+    write_synthetic_video(tmp_path / "footage" / "abc123.60fps.mp4", [panning_camera(0.0)])
+    set_video(db, match_id, Path("footage") / original.name)
+    monkeypatch.setattr("pb_tokei.annotate.app.video_frame_count", lambda _path: None)
+
+    response = client.post(
+        f"/api/matches/{match_id}/calibrations/main/detect-landmarks",
+        json={"frame": 5, "hints": {}},
+    )
+
+    assert response.status_code == 422
+    assert "can't be read" in response.json()["detail"]
+
+
+def _landmarked(view: CameraView, effective_from: int, x: float | None) -> Calibration:
+    """A Calibration with Near Baseline Left placed at `x`, or with no Landmarks when None."""
+    landmarks = {} if x is None else {Landmark.NEAR_BASELINE_LEFT: PlacedLandmark(x, 0.5, 0)}
+    return Calibration(view, effective_from, effective_from, landmarks)
+
+
+@pytest.mark.parametrize(
+    ("calibrations", "want_x"),
+    [
+        pytest.param(
+            [_landmarked(CameraView.MAIN, 0, 0.1), _landmarked(CameraView.MAIN, 200, 0.2)],
+            0.2,
+            id="only-a-later-one",
+        ),
+        pytest.param(
+            [
+                _landmarked(CameraView.MAIN, 10, 0.1),
+                _landmarked(CameraView.MAIN, 90, 0.2),
+                _landmarked(CameraView.MAIN, 110, 0.3),
+            ],
+            0.1,
+            id="earlier-beats-a-closer-later-one",
+        ),
+        pytest.param(
+            [
+                _landmarked(CameraView.MAIN, 10, 0.1),
+                _landmarked(CameraView.MAIN, 50, None),
+                _landmarked(CameraView.MAIN, 90, 0.2),
+            ],
+            0.1,
+            id="nearest-without-landmarks-is-skipped",
+        ),
+        pytest.param(
+            [
+                _landmarked(CameraView.MAIN, 0, 0.1),
+                _landmarked(CameraView.SIDELINE, 80, 0.2),
+                _landmarked(CameraView.MAIN, 90, 0.3),
+            ],
+            0.1,
+            id="other-camera-view-is-ignored",
+        ),
+        pytest.param(
+            [_landmarked(CameraView.MAIN, 10, 0.1), _landmarked(CameraView.MAIN, 100, 0.2)],
+            0.1,
+            id="the-one-in-effect-is-excluded",
+        ),
+        pytest.param(
+            [
+                _landmarked(CameraView.MAIN, 10, 0.1),
+                _landmarked(CameraView.MAIN, 50, 0.2),
+                _landmarked(CameraView.MAIN, 90, 0.3),
+            ],
+            0.2,
+            id="latest-earlier-one-wins",
+        ),
+        pytest.param(
+            [
+                _landmarked(CameraView.MAIN, 0, 0.1),
+                _landmarked(CameraView.MAIN, 300, 0.3),
+                _landmarked(CameraView.MAIN, 150, 0.2),
+            ],
+            0.2,
+            id="earliest-later-one-wins",
+        ),
+        pytest.param([_landmarked(CameraView.MAIN, 0, 0.1)], None, id="no-other-calibration"),
+    ],
+)
+def test_prior_landmarks_come_from_the_views_nearest_other_calibration(
+    calibrations: list[Calibration], want_x: float | None
+) -> None:
+    prior = _prior_landmarks(calibrations, CameraView.MAIN, 100)
+
+    if want_x is None:
+        assert prior is None
+    else:
+        assert prior == {Landmark.NEAR_BASELINE_LEFT: ImagePoint(want_x, 0.5)}
 
 
 def test_camera_motion_rejects_invalid_frame_windows_and_missing_matches(

@@ -397,6 +397,35 @@ describe("fillDetectedLandmarks and restoreCalibration", () => {
     expect(edit.left).toEqual(LANDMARKS);
   });
 
+  it("clamps detected points into the frame", () => {
+    const edit = fillDetectedLandmarks([cal("main", 1000)], SEGMENT, 1300, {
+      landmarks: {
+        near_baseline_left: { x: -0.02, y: 1.03 },
+        far_baseline_right: { x: 1.4, y: -0.5 },
+      },
+      not_visible: [],
+      expected: {},
+    });
+
+    expect(edit.edited?.landmarks).toEqual({
+      near_baseline_left: { x: 0, y: 1, frame: 1300 },
+      far_baseline_right: { x: 1, y: 0, frame: 1300 },
+    });
+  });
+
+  it("places a Landmark the response also lists as not visible", () => {
+    const edit = fillDetectedLandmarks([cal("main", 1000)], SEGMENT, 1300, {
+      landmarks: { near_baseline_left: { x: 0.1, y: 0.9 } },
+      not_visible: ["near_baseline_left"],
+      expected: {},
+    });
+
+    expect(edit.edited?.landmarks.near_baseline_left).toEqual({ x: 0.1, y: 0.9, frame: 1300 });
+    expect(edit.edited?.not_visible).toEqual([]);
+    expect(edit.placed).toEqual(["near_baseline_left"]);
+    expect(edit.notVisible).toEqual([]);
+  });
+
   it("summarises, leaving out zero parts", () => {
     expect(autoDetectSummary(7, 3, 2)).toBe(
       "Placed 7 · 3 out of shot, marked not visible · 2 left for you",
