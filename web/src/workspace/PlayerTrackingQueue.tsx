@@ -81,6 +81,7 @@ export function PlayerTrackingQueue({
         </p>
       )}
       <PlaySegmentQueue
+        mode="select"
         title="Player Tracking"
         matchId={matchId}
         loaded={tracking}

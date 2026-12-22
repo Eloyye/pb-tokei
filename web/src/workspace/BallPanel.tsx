@@ -66,6 +66,7 @@ export function BallPanel({
         </p>
       )}
       <PlaySegmentQueue
+        mode="select"
         title="Ball Tracking"
         matchId={matchId}
         loaded={tracking}
