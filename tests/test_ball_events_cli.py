@@ -22,7 +22,7 @@ from pb_tokei.ball_labels import (
 from pb_tokei.ball_labels import ImagePoint as LabelPoint
 from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
 from pb_tokei.calibration import fit_landmarks
-from pb_tokei.cli import main
+from pb_tokei.cli import _uncovered_spans, main
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import (
     DEFAULT_DETECTION_STRIDE,
@@ -727,6 +727,51 @@ def test_ball_events_eval_requires_tracking_for_every_checked_clip(
     err = capsys.readouterr().err
     assert "Missing ball tracking" in err
     assert "checked Main View Label Clips" in err
+
+
+@pytest.mark.parametrize("clip", [LabelClip(100, 120), LabelClip(70, 90)])
+def test_ball_events_eval_refuses_checked_clips_outside_play_segments(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], clip: LabelClip
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _match_id, _roster, sha, _conv = _add_eval_match(db, "outside")
+    _label_ball(
+        db,
+        sha,
+        [
+            (LabelClip(0, 60), {10: BallMark.CONTACT}, True),
+            (clip, {}, True),
+        ],
+    )
+
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    captured = capsys.readouterr()
+    assert "Outside Main View Play Segments" in captured.err
+    assert f"at frames {clip.start_frame}–{clip.end_frame}." in captured.err
+    assert captured.out == ""
+
+
+def test_ball_events_eval_refuses_checked_clips_without_player_tracking(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _match_id, _roster, sha, _conv = _add_eval_match(db, "no-players", populate_player_cache=False)
+    _label_ball(db, sha, [(LabelClip(0, 60), {10: BallMark.CONTACT}, True)])
+
+    assert main(["ball-events", "eval", "--db", str(db)]) == 1
+    captured = capsys.readouterr()
+    assert "Missing Player Tracking" in captured.err
+    assert "at frames 0–80." in captured.err
+    assert captured.out == ""
+
+
+def test_uncovered_spans_joins_adjacent_segments_and_reports_gaps() -> None:
+    main_view = CameraView.MAIN
+    segments = [PlaySegment(50, 80, main_view), PlaySegment(0, 49, main_view)]
+    assert _uncovered_spans([(0, 80), (40, 60)], segments) == []
+    assert _uncovered_spans([(40, 81), (90, 95)], segments) == [(40, 81), (90, 95)]
+    gap = [PlaySegment(0, 49, main_view), PlaySegment(51, 80, main_view)]
+    assert _uncovered_spans([(40, 60)], gap) == [(40, 60)]
 
 
 def test_ball_events_eval_scores_a_video_shared_by_two_matches_once(

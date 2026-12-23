@@ -1396,6 +1396,14 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 if seg.camera_view is CameraView.MAIN
                 and any(start <= seg.end_frame and end >= seg.start_frame for start, end in spans)
             ]
+            if source.needs_full_coverage:
+                uncovered = _uncovered_spans(spans, segments)
+                if uncovered:
+                    raise ValueError(
+                        f"Outside Main View Play Segments on Match {item.summary.id}: "
+                        f"{source.scored} at frames {_format_spans(uncovered)}. "
+                        "Extend the Play Segments to cover them before scoring."
+                    )
             if not segments:
                 continue
             if item.sha256 is None or any(not ball_cache.has(item.sha256, seg) for seg in segments):
@@ -1414,6 +1422,18 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 item.anchors,
                 item.team_ends,
             )
+            if source.needs_full_coverage:
+                untracked = [
+                    (seg.start_frame, seg.end_frame)
+                    for seg in segments
+                    if (seg.start_frame, seg.end_frame) not in inputs.layer1_segments
+                ]
+                if untracked:
+                    raise ValueError(
+                        f"Missing Player Tracking on Match {item.summary.id} for Main View Play "
+                        f"Segments at frames {_format_spans(untracked)}. Contacts need a Player "
+                        "near the ball, so track Players there before scoring."
+                    )
             player_tracking: MatchPlayerTracking | None = None
             player_layer2_key: str | None = None
             if inputs.layer1_segments or item.anchors:
@@ -1497,6 +1517,30 @@ class _EvalSource:
         [_EvalMatchInputs, list[PlaySegment], list[BallEvent], set[int], int],
         BallEventsEvaluation,
     ]
+    needs_full_coverage: bool = False
+    """Whether to refuse spans outside Play Segments and segments without Player Tracking, which
+    would otherwise drop out of the score or count every contact as missed."""
+
+
+def _uncovered_spans(
+    spans: Sequence[tuple[int, int]], segments: Sequence[PlaySegment]
+) -> list[tuple[int, int]]:
+    """The spans with any frame outside every segment. Adjacent segments cover a span together."""
+    ordered = sorted(segments, key=lambda seg: seg.start_frame)
+    uncovered: list[tuple[int, int]] = []
+    for start, end in spans:
+        frame = start
+        for seg in ordered:
+            if seg.start_frame <= frame <= seg.end_frame:
+                frame = seg.end_frame + 1
+        if frame <= end:
+            uncovered.append((start, end))
+    return uncovered
+
+
+def _format_spans(spans: Sequence[tuple[int, int]], limit: int = 5) -> str:
+    shown = ", ".join(f"{start}–{end}" for start, end in spans[:limit])
+    return f"{shown} and {len(spans) - limit} more" if len(spans) > limit else shown
 
 
 def _clip_spans(item: _EvalMatchInputs) -> list[tuple[int, int]]:
@@ -1562,6 +1606,7 @@ _LABELS_SOURCE = _EvalSource(
     missing="checked Main View Label Clips inside Main View Play Segments",
     spans=_clip_spans,
     evaluate=_evaluate_clips,
+    needs_full_coverage=True,
 )
 _SHOTS_SOURCE = _EvalSource(
     EvaluationUnit.RALLIES,
