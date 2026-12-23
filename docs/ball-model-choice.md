@@ -104,29 +104,31 @@ BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic 
 
 ## Event baseline
 
-### Greater Zion first pass
+### Greater Zion baseline
 
-**Human review is pending.** On 21 December 2026, the private review copy had 326 contacts and 202 first bounces. It preserves 20 existing marks and adds 508 AI-assisted drafts from the footage and hand-labelled positions, without proposals from either ball model. Only two clips were already checked. The other 96 need a person to verify timing and completeness, including possible missing events.
+On 23 December 2026, the operator reviewed and checked all 98 Label Clips on Greater Zion. The marks began as 20 human marks and 508 AI-assisted drafts, then had a second AI pass from the footage before the operator's review. Neither ball model's proposals were used. The review covers 336 contacts and 203 first bounces.
 
 | View | Label Clips | Frames | Contacts | First bounces |
 | --- | ---: | ---: | ---: | ---: |
-| Main | 63 | 11,414 | 200 | 111 |
-| Sideline | 35 | 7,193 | 126 | 91 |
+| Main | 63 | 11,414 | 211 | 115 |
+| Sideline | 35 | 7,193 | 125 | 88 |
 
-For this **provisional comparison** only, we treated all 98 clips as checked in a disposable copy with zero Games, Rallies and Shots. Both models ran on Modal with their registered thresholds. The evaluator scored the same 63 Main View clips for each model. Sideline View counts toward coverage only. We selected some short clips around visible events, so precision can change with the amount of event-free footage. The 95% intervals below resample clips and cannot account for errors in the draft labels.
+Both models used tracks cached from Modal at their registered thresholds, on a Match with zero Games, Rallies and Shots. The evaluator scored the same 63 Main View clips for each model. Sideline View counts toward coverage only. We chose some short clips because they contained visible events, so precision can change with the amount of event-free footage. Brackets give 95% intervals.
 
-| Model | Frames | Contact precision | Contact recall | Bounce precision | Bounce recall |
+| Model | Window | Contact precision | Contact recall | Bounce precision | Bounce recall |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `wasb-sbdt/pickleball-v1` | ±2 | 28.7% (20.3% to 37.0%) | 14.5% (9.0% to 19.9%) | 100% (3 of 3) | 2.7% (0.0% to 5.8%) |
-| `tracknetv3/pickleball-v1` | ±2 | 21.7% (16.4% to 27.1%) | 24.5% (18.9% to 29.4%) | 80% (8 of 10) | 7.2% (2.8% to 11.8%) |
-| `wasb-sbdt/pickleball-v1` | ±5 | 30.7% (21.3% to 40.0%) | 15.5% (9.7% to 21.6%) | 100% (3 of 3) | 2.7% (0.0% to 5.8%) |
-| `tracknetv3/pickleball-v1` | ±5 | 32.3% (27.4% to 37.8%) | 36.5% (30.6% to 42.0%) | 80% (8 of 10) | 7.2% (2.8% to 11.8%) |
+| `wasb-sbdt/pickleball-v1` | ±2 | 29.7% (22.4% to 37.3%) | 14.2% (9.5% to 19.1%) | 100% (3 of 3) | 2.6% (0.0% to 5.4%) |
+| `tracknetv3/pickleball-v1` | ±2 | 23.0% (18.0% to 28.1%) | 24.6% (19.2% to 29.8%) | 80% (8 of 10) | 7.0% (2.7% to 11.3%) |
+| `wasb-sbdt/pickleball-v1` | ±5 | 31.7% (23.6% to 40.4%) | 15.2% (10.0% to 20.8%) | 100% (3 of 3) | 2.6% (0.0% to 5.4%) |
+| `tracknetv3/pickleball-v1` | ±5 | 34.1% (29.1% to 39.5%) | 36.5% (30.5% to 42.1%) | 80% (8 of 10) | 7.0% (2.7% to 11.3%) |
 
-At ±2 frames, WASB missed 171 contacts, including 123 with no nearby track. TrackNetV3 missed 151, including 74 with no nearby track. Both models rarely predicted bounces. A wider window recovered no additional bounces. Keep the proposed targets and default model until a human checks the clips and both models are scored again.
+At ±2 frames, WASB-SBDT missed 181 of 211 contacts, 133 of them with no nearby track. TrackNetV3 missed 159, 80 of them with no nearby track. Of the bounces, WASB-SBDT missed 112 (55 untracked) and TrackNetV3 missed 107 (29 untracked). So both tracking and the event rules need work.
 
-### Record the reviewed baseline
+**Targets stay as proposed:** at ±2 frames, 90% precision and recall for contacts and 85% recall for bounces. Neither model meets them. A target also has to hold on a second tournament that neither model trained on. The default model does not change.
 
-[Label the test video](annotation-ui.md#label-contacts-and-bounces) in Label ball, which shows no proposals there. In **Review events**, watch each full clip for missing events, correct the marks and press **E** only when the clip is complete. Add events-only clips if the reviewed sample falls short of about 300 contacts and 200 first bounces across both views. Keep event thresholds fixed. The current detector scores Main View only. [#306](https://github.com/Eloyye/pb-tokei/issues/306) covers Sideline View rules.
+### Score reviewed clips
+
+[Label the test video](annotation-ui.md#label-contacts-and-bounces) in Label ball, which shows no proposals there. In **Review events**, watch each full clip for missing events, correct the marks and press **E** only when the clip is complete. Keep event thresholds fixed. The current detector scores Main View only. [#306](https://github.com/Eloyye/pb-tokei/issues/306) covers Sideline View rules.
 
 Set `db` to the Rally Log beside the reviewed `ball_labels.sqlite`. After labelling, check Calibration and Player Tracking, then use **Calibrate > Ball** on **Cloud** to cache each model's tracks on Modal. Score the same checked clips with both caches.
 
@@ -145,7 +147,7 @@ The override reads cached tracks without changing the selected model. By default
 - **Uncertainty.** The 95% percentile intervals resample whole checked clips 2,000 times. Each sample pools counts before division. Samples with no denominator drop out. The report warns below 10 checked clips.
 - **Shots.** `--source shots` scores Rally Log Shots instead, one Rally at a time, and adds hitter agreement and landing error. Landing error is the distance in feet to the matched bounce, grouped by the landing's own Certainty. In a partly timed Rally, unmatched predictions count as false positives.
 
-The proposed ±2 targets are 90% precision and recall for contacts and 85% recall for bounces. Revisit them and set a landing error target after both baseline runs. A target also has to hold on a second tournament that neither model trained on.
+No landing error target is set yet: Greater Zion has no Shots to score landings against.
 
 ## Limits
 
