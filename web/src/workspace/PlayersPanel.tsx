@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type {
   ComputeBackend,
   MatchDetail,
@@ -23,43 +23,13 @@ import { Card } from "./Card";
 import { CourtDiagram, type CourtNavigation, type CourtPlayerDot } from "./CourtDiagram";
 import { CourtViewControls } from "./CourtViewControls";
 import { PlayerTrackingQueue } from "./PlayerTrackingQueue";
-
-type PlayersCardId = "players-on-frame" | "court-preview";
-type PlayersCardOpenState = Record<PlayersCardId, boolean>;
+import { useSessionFoldState } from "./useSessionFoldState";
 
 const PLAYERS_CARD_OPEN_KEY = "pb-tokei:players-card-open";
-const DEFAULT_PLAYERS_CARD_OPEN: PlayersCardOpenState = {
+const DEFAULT_PLAYERS_CARD_OPEN = {
   "players-on-frame": true,
   "court-preview": true,
-};
-
-function readPlayersCardOpen(): PlayersCardOpenState {
-  try {
-    const raw = window.sessionStorage.getItem(PLAYERS_CARD_OPEN_KEY);
-    if (raw === null) return { ...DEFAULT_PLAYERS_CARD_OPEN };
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { ...DEFAULT_PLAYERS_CARD_OPEN };
-    }
-    const record = parsed as Record<string, unknown>;
-    return {
-      "players-on-frame":
-        typeof record["players-on-frame"] === "boolean" ? record["players-on-frame"] : true,
-      "court-preview":
-        typeof record["court-preview"] === "boolean" ? record["court-preview"] : true,
-    };
-  } catch {
-    return { ...DEFAULT_PLAYERS_CARD_OPEN };
-  }
-}
-
-function writePlayersCardOpen(state: PlayersCardOpenState): void {
-  try {
-    window.sessionStorage.setItem(PLAYERS_CARD_OPEN_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota or privacy-mode errors; in-memory state still updates.
-  }
-}
+} as const;
 
 /**
  * `Calibrate → Players` tab: Play Segment queue, 4-Player checklist (Zone, Settled, certainty, selection), 1-click Swap A / Swap B /
@@ -112,16 +82,10 @@ export function PlayersPanel({
   onDeleteTeamEnd: (effectiveFromFrame: number) => void;
   courtNavigation?: CourtNavigation;
 }) {
-  const [cardOpen, setCardOpenState] = useState<PlayersCardOpenState>(readPlayersCardOpen);
-
-  const setCardOpen = (id: PlayersCardId, open: boolean) => {
-    setCardOpenState((prev) => {
-      if (prev[id] === open) return prev;
-      const next = { ...prev, [id]: open };
-      writePlayersCardOpen(next);
-      return next;
-    });
-  };
+  const [cardOpen, setCardOpen] = useSessionFoldState(
+    PLAYERS_CARD_OPEN_KEY,
+    DEFAULT_PLAYERS_CARD_OPEN,
+  );
 
   // Kept: without it the compiler treats initials as mutable up to its last read and merges the
   // JSX below into one cache block, so every frame rebuilds all of it.

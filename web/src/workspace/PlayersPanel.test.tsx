@@ -398,16 +398,18 @@ describe("PlayersPanel", () => {
     expect(onMovePlayerOnCourt).toHaveBeenCalledTimes(1);
   });
 
-  it("folds either card, hides body from a11y tree while keeping header actions, and persists per session", () => {
+  it("folds either card, keeps header actions usable, and persists per session", () => {
+    const onSwapTeam = vi.fn<(team: "a" | "b") => void>();
+    const toggleOrientation = vi.fn<() => void>();
     const courtNavigation: CourtNavigation = {
       orientation: "vertical",
-      toggleOrientation: vi.fn<() => void>(),
+      toggleOrientation,
       view: FIT_COURT,
       setView: vi.fn<CourtNavigation["setView"]>(),
       consumeSpaceForPan: () => false,
     };
 
-    const { unmount } = renderPlayersPanel({ courtNavigation });
+    const { unmount } = renderPlayersPanel({ courtNavigation, onSwapTeam });
 
     const playersCard = screen.getByRole("region", { name: "Players on frame 120" });
     const playersToggle = within(playersCard).getByRole("button", {
@@ -421,7 +423,8 @@ describe("PlayersPanel", () => {
     expect(playersBody?.getAttribute("aria-hidden")).toBe("true");
     expect(playersBody?.hasAttribute("inert")).toBe(true);
     expect(within(playersCard).queryByRole("button", { name: "Anna Bright" })).toBeNull();
-    expect(within(playersCard).getByRole("button", { name: /Swap A/i })).toBeTruthy();
+    fireEvent.click(within(playersCard).getByRole("button", { name: /Swap A/i }));
+    expect(onSwapTeam).toHaveBeenCalledExactlyOnceWith("a");
 
     const courtCard = screen.getByRole("region", { name: "Court preview" });
     const courtToggle = within(courtCard).getByRole("button", { name: "Toggle Court preview" });
@@ -430,10 +433,15 @@ describe("PlayersPanel", () => {
     expect(courtToggle.getAttribute("aria-expanded")).toBe("false");
     expect(courtBody?.getAttribute("aria-hidden")).toBe("true");
     expect(courtBody?.hasAttribute("inert")).toBe(true);
-    expect(within(courtCard).getByRole("button", { name: "Fit" })).toBeTruthy();
+    fireEvent.click(within(courtCard).getByRole("button", { name: "Vertical" }));
+    expect(toggleOrientation).toHaveBeenCalledTimes(1);
+
+    expect(window.sessionStorage.getItem("pb-tokei:players-card-open")).toBe(
+      JSON.stringify({ "players-on-frame": false, "court-preview": false }),
+    );
 
     unmount();
-    renderPlayersPanel({ courtNavigation });
+    renderPlayersPanel({ courtNavigation, onSwapTeam });
 
     expect(
       screen
@@ -445,18 +453,48 @@ describe("PlayersPanel", () => {
     ).toBe("false");
   });
 
-  it("falls back to both cards open when sessionStorage contains corrupt data", () => {
-    window.sessionStorage.setItem("pb-tokei:players-card-open", "{not valid json");
-    renderPlayersPanel();
-
+  it("handles partial, non-object, corrupt, and failing sessionStorage cleanly", () => {
+    window.sessionStorage.setItem(
+      "pb-tokei:players-card-open",
+      JSON.stringify({ "players-on-frame": false }),
+    );
+    const { unmount } = renderPlayersPanel();
     expect(
       screen
         .getByRole("button", { name: "Toggle Players on frame 120" })
         .getAttribute("aria-expanded"),
-    ).toBe("true");
+    ).toBe("false");
     expect(
       screen.getByRole("button", { name: "Toggle Court preview" }).getAttribute("aria-expanded"),
     ).toBe("true");
+    unmount();
+
+    for (const raw of ["{not valid json", "[]", "null"]) {
+      window.sessionStorage.setItem("pb-tokei:players-card-open", raw);
+      const rendered = renderPlayersPanel();
+      expect(
+        screen
+          .getByRole("button", { name: "Toggle Players on frame 120" })
+          .getAttribute("aria-expanded"),
+      ).toBe("true");
+      expect(
+        screen.getByRole("button", { name: "Toggle Court preview" }).getAttribute("aria-expanded"),
+      ).toBe("true");
+      rendered.unmount();
+    }
+
+    window.sessionStorage.clear();
+    const setItemSpy = vi.spyOn(window.sessionStorage, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      renderPlayersPanel();
+      const playersToggle = screen.getByRole("button", { name: "Toggle Players on frame 120" });
+      fireEvent.click(playersToggle);
+      expect(playersToggle.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 });
 
