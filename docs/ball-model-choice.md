@@ -104,15 +104,38 @@ BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic 
 
 ## Event baseline
 
-**Greater Zion is awaiting human labels.** On 17 December 2026 its evaluation Rally Log had 13 Play Segments, no Rallies and no Shots. Neither `wasb-sbdt/pickleball-v1` nor `tracknetv3/pickleball-v1` has an event baseline yet. The frame scores above cannot confirm an event target.
+### Greater Zion baseline
 
-[Label the test video](annotation-ui.md#label-contacts-and-bounces) in Label ball, which shows no proposals there. Use **Review events** to check existing positions, then add events-only clips for more footage. Mark about 300 contacts and 200 first bounces on Keyframes across Main View and Sideline View, and check each clip's events. Keep event thresholds fixed. The current detector scores Main View only. [#306](https://github.com/Eloyye/pb-tokei/issues/306) covers Sideline View rules.
+On 23 December 2026, the operator reviewed and checked all 98 Label Clips on Greater Zion. The marks began as 20 human marks and 508 AI-assisted drafts, then had a second AI pass from the footage before the operator's review. Neither ball model's proposals were used. The review covers 336 contacts and 203 first bounces.
 
-After labelling, check Calibration and Player Tracking, then use **Calibrate > Ball** on **Cloud** to cache each model's tracks on Modal. Score the same checked clips with both caches.
+| View | Label Clips | Frames | Contacts | First bounces |
+| --- | ---: | ---: | ---: | ---: |
+| Main | 63 | 11,414 | 211 | 115 |
+| Sideline | 35 | 7,193 | 125 | 88 |
+
+Both models used tracks cached from Modal at their registered thresholds, on a Match with zero Games, Rallies and Shots. The evaluator scored the same 63 Main View clips for each model. Sideline View counts toward coverage only. We chose some short clips because they contained visible events, so precision can change with the amount of event-free footage. Brackets give 95% intervals.
+
+| Model | Window | Contact precision | Contact recall | Bounce precision | Bounce recall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `wasb-sbdt/pickleball-v1` | ±2 | 29.7% (22.4% to 37.3%) | 14.2% (9.5% to 19.1%) | 100% (3 of 3) | 2.6% (0.0% to 5.4%) |
+| `tracknetv3/pickleball-v1` | ±2 | 23.0% (18.0% to 28.1%) | 24.6% (19.2% to 29.8%) | 80% (8 of 10) | 7.0% (2.7% to 11.3%) |
+| `wasb-sbdt/pickleball-v1` | ±5 | 31.7% (23.6% to 40.4%) | 15.2% (10.0% to 20.8%) | 100% (3 of 3) | 2.6% (0.0% to 5.4%) |
+| `tracknetv3/pickleball-v1` | ±5 | 34.1% (29.1% to 39.5%) | 36.5% (30.5% to 42.1%) | 80% (8 of 10) | 7.0% (2.7% to 11.3%) |
+
+At ±2 frames, WASB-SBDT missed 181 of 211 contacts, 133 of them with no nearby track. TrackNetV3 missed 159, 80 of them with no nearby track. Of the bounces, WASB-SBDT missed 112 (55 untracked) and TrackNetV3 missed 107 (29 untracked). So both tracking and the event rules need work.
+
+**Targets stay as proposed:** at ±2 frames, 90% precision and recall for contacts and 85% recall for bounces. Neither model meets them. A target also has to hold on a second tournament that neither model trained on. The default model does not change.
+
+### Score reviewed clips
+
+[Label the test video](annotation-ui.md#label-contacts-and-bounces) in Label ball, which shows no proposals there. In **Review events**, watch each full clip for missing events, correct the marks and press **E** only when the clip is complete. Keep event thresholds fixed. The current detector scores Main View only. [#306](https://github.com/Eloyye/pb-tokei/issues/306) covers Sideline View rules.
+
+Set `db` to the Rally Log beside the reviewed `ball_labels.sqlite`. After labelling, check Calibration and Player Tracking, then use **Calibrate > Ball** on **Cloud** to cache each model's tracks on Modal. Score the same checked clips with both caches.
 
 ```sh
+db=/path/to/reviewed/Greater-Zion-347.duckdb
 for model in wasb-sbdt/pickleball-v1 tracknetv3/pickleball-v1; do
-	pb-tokei ball-events eval --db databases/evaluation_set_rally_log.duckdb --ball-model "$model"
+	pb-tokei ball-events eval --db "$db" --ball-model "$model"
 done
 ```
 
@@ -124,7 +147,7 @@ The override reads cached tracks without changing the selected model. By default
 - **Uncertainty.** The 95% percentile intervals resample whole checked clips 2,000 times. Each sample pools counts before division. Samples with no denominator drop out. The report warns below 10 checked clips.
 - **Shots.** `--source shots` scores Rally Log Shots instead, one Rally at a time, and adds hitter agreement and landing error. Landing error is the distance in feet to the matched bounce, grouped by the landing's own Certainty. In a partly timed Rally, unmatched predictions count as false positives.
 
-The proposed ±2 targets are 90% precision and recall for contacts and 85% recall for bounces. Revisit them and set a landing error target after both baseline runs. A target also has to hold on a second tournament that neither model trained on.
+No landing error target is set yet: Greater Zion has no Shots to score landings against.
 
 ## Limits
 
