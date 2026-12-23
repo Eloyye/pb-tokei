@@ -1483,7 +1483,7 @@ export function Workspace({
       (event.key === " " || event.key === "Enter") &&
       event.target instanceof Element &&
       event.target.closest(
-        "button[data-court-control], .players-status button, .ball-untracked-overlay button, [data-calibrate-section-toggle], .badge button",
+        "button[data-court-control], .players-status button, .ball-untracked-overlay button, [data-calibrate-section-toggle], .badge button, .card-toggle, .players-swap-group button",
       )
     ) {
       if (!event.repeat && keyAction(event, speed)?.type === "togglePlay") {

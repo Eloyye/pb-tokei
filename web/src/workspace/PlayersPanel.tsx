@@ -1,5 +1,4 @@
-import { CalibrateSection } from "./CalibrateSection";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type {
   ComputeBackend,
   MatchDetail,
@@ -19,9 +18,48 @@ import {
   settledLabel,
   zoneShortLabel,
 } from "../lib/players";
+import { CalibrateSection } from "./CalibrateSection";
+import { Card } from "./Card";
 import { CourtDiagram, type CourtNavigation, type CourtPlayerDot } from "./CourtDiagram";
 import { CourtViewControls } from "./CourtViewControls";
 import { PlayerTrackingQueue } from "./PlayerTrackingQueue";
+
+type PlayersCardId = "players-on-frame" | "court-preview";
+type PlayersCardOpenState = Record<PlayersCardId, boolean>;
+
+const PLAYERS_CARD_OPEN_KEY = "pb-tokei:players-card-open";
+const DEFAULT_PLAYERS_CARD_OPEN: PlayersCardOpenState = {
+  "players-on-frame": true,
+  "court-preview": true,
+};
+
+function readPlayersCardOpen(): PlayersCardOpenState {
+  try {
+    const raw = window.sessionStorage.getItem(PLAYERS_CARD_OPEN_KEY);
+    if (raw === null) return { ...DEFAULT_PLAYERS_CARD_OPEN };
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ...DEFAULT_PLAYERS_CARD_OPEN };
+    }
+    const record = parsed as Record<string, unknown>;
+    return {
+      "players-on-frame":
+        typeof record["players-on-frame"] === "boolean" ? record["players-on-frame"] : true,
+      "court-preview":
+        typeof record["court-preview"] === "boolean" ? record["court-preview"] : true,
+    };
+  } catch {
+    return { ...DEFAULT_PLAYERS_CARD_OPEN };
+  }
+}
+
+function writePlayersCardOpen(state: PlayersCardOpenState): void {
+  try {
+    window.sessionStorage.setItem(PLAYERS_CARD_OPEN_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or privacy-mode errors; in-memory state still updates.
+  }
+}
 
 /**
  * `Calibrate → Players` tab: Play Segment queue, 4-Player checklist (Zone, Settled, certainty, selection), 1-click Swap A / Swap B /
@@ -74,6 +112,17 @@ export function PlayersPanel({
   onDeleteTeamEnd: (effectiveFromFrame: number) => void;
   courtNavigation?: CourtNavigation;
 }) {
+  const [cardOpen, setCardOpenState] = useState<PlayersCardOpenState>(readPlayersCardOpen);
+
+  const setCardOpen = (id: PlayersCardId, open: boolean) => {
+    setCardOpenState((prev) => {
+      if (prev[id] === open) return prev;
+      const next = { ...prev, [id]: open };
+      writePlayersCardOpen(next);
+      return next;
+    });
+  };
+
   // Kept: without it the compiler treats initials as mutable up to its last read and merges the
   // JSX below into one cache block, so every frame rebuilds all of it.
   const initials = useMemo(() => playerInitialsMap(match.players), [match.players]);
@@ -116,97 +165,100 @@ export function PlayersPanel({
         onCalibrate={onCalibrate}
       />
 
-      <CalibrateSection
-        section="players-on-frame"
-        title={`Players on frame ${frame}`}
-        badge={<span>click a box on video to anchor</span>}
-        className="players-checklist"
-      >
-        <div className="players-swap-bar">
-          <button
-            type="button"
-            className="button"
-            title="Swap Team A partners from the playhead forward"
-            onClick={() => onSwapTeam("a")}
-          >
-            <span className="swatch team-a" /> Swap A
-          </button>
-          <button
-            type="button"
-            className="button"
-            title="Swap Team B partners from the playhead forward"
-            onClick={() => onSwapTeam("b")}
-          >
-            <span className="swatch team-b" /> Swap B
-          </button>
-          <button
-            type="button"
-            className="button"
-            title="Flip which Team plays at the near end from the playhead forward"
-            onClick={onSwapEnds}
-          >
-            Swap ends
-          </button>
-        </div>
-        <ul className="players-rows">
-          {match.players.map((p) => {
-            const tp = trackedById.get(p.id);
-            const certainty = tp?.position_certainty ?? "unknown";
-            const settledCert = tp?.settled_certainty ?? "unknown";
-            const settledText = settledLabel(tp?.settled ?? null, settledCert);
-            const isSelected = p.id === selectedPlayerId;
-            return (
-              <li key={p.id}>
-                <button
-                  type="button"
-                  className={`player-row ${isSelected ? "selected" : ""}`}
-                  aria-label={p.name}
-                  aria-pressed={isSelected}
-                  onClick={() => onSelectPlayer(p.id)}
-                >
-                  <span className="player-id-cell">
-                    <span className={`swatch team-${p.team}`} />
-                    <span className="mono player-initials">{initials.get(p.id)}</span>
-                    <span className="player-name">{p.name}</span>
-                  </span>
-                  <span className="player-facts">
-                    <span className={`fact-chip cert-${certainty}`}>
-                      {certainty === "unknown" ? "Unknown" : zoneShortLabel(tp?.zone ?? null)}
-                      {certainty === "inferred" && <span className="inf-tag">inf</span>}
+      <div className="players-cards">
+        <Card
+          header={`Players on frame ${frame}`}
+          summary="Click a box on video to anchor"
+          className="players-checklist"
+          actions={
+            <fieldset className="players-swap-group" aria-label="Swap players">
+              <button
+                type="button"
+                title="Swap Team A partners from the playhead forward"
+                onClick={() => onSwapTeam("a")}
+              >
+                <span className="swatch team-a" /> Swap A
+              </button>
+              <button
+                type="button"
+                title="Swap Team B partners from the playhead forward"
+                onClick={() => onSwapTeam("b")}
+              >
+                <span className="swatch team-b" /> Swap B
+              </button>
+              <button
+                type="button"
+                title="Flip which Team plays at the near end from the playhead forward"
+                onClick={onSwapEnds}
+              >
+                Swap ends
+              </button>
+            </fieldset>
+          }
+          open={cardOpen["players-on-frame"]}
+          onOpenChange={(open) => setCardOpen("players-on-frame", open)}
+        >
+          <ul className="players-rows">
+            {match.players.map((p) => {
+              const tp = trackedById.get(p.id);
+              const certainty = tp?.position_certainty ?? "unknown";
+              const settledCert = tp?.settled_certainty ?? "unknown";
+              const settledText = settledLabel(tp?.settled ?? null, settledCert);
+              const isSelected = p.id === selectedPlayerId;
+              return (
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    className={`player-row ${isSelected ? "selected" : ""}`}
+                    aria-label={p.name}
+                    aria-pressed={isSelected}
+                    onClick={() => onSelectPlayer(p.id)}
+                  >
+                    <span className="player-id-cell">
+                      <span className={`swatch team-${p.team}`} />
+                      <span className="mono player-initials">{initials.get(p.id)}</span>
+                      <span className="player-name">{p.name}</span>
                     </span>
-                    <span className={`fact-chip cert-${settledCert}`}>
-                      {settledText}
-                      {settledCert === "inferred" && <span className="inf-tag">inf</span>}
+                    <span className="player-facts">
+                      <span className={`fact-chip cert-${certainty}`}>
+                        {certainty === "unknown" ? "Unknown" : zoneShortLabel(tp?.zone ?? null)}
+                        {certainty === "inferred" && <span className="inf-tag">inf</span>}
+                      </span>
+                      <span className={`fact-chip cert-${settledCert}`}>
+                        {settledText}
+                        {settledCert === "inferred" && <span className="inf-tag">inf</span>}
+                      </span>
                     </span>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </CalibrateSection>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
 
-      <CalibrateSection
-        section="court-preview"
-        title="Court preview"
-        controls={courtNavigation && <CourtViewControls navigation={courtNavigation} />}
-        className="players-court-preview"
-      >
-        <div className="players-court-wrap">
-          <CourtDiagram
-            nearTeam={nearLabel}
-            farTeam={farLabel}
-            nearTeamKey={nearKey}
-            players={courtDots}
-            interactive
-            selectedPlayerId={selectedPlayerId}
-            onSelectPlayer={onSelectPlayer}
-            onMovePlayer={onMovePlayerOnCourt}
-            onPlaceOnCourt={onPlacePlayerOnCourt}
-            navigation={courtNavigation}
-          />
-        </div>
-      </CalibrateSection>
+        <Card
+          header="Court preview"
+          className="players-court-preview"
+          actions={courtNavigation && <CourtViewControls navigation={courtNavigation} />}
+          open={cardOpen["court-preview"]}
+          onOpenChange={(open) => setCardOpen("court-preview", open)}
+        >
+          <div className="players-court-wrap">
+            <CourtDiagram
+              nearTeam={nearLabel}
+              farTeam={farLabel}
+              nearTeamKey={nearKey}
+              players={courtDots}
+              interactive
+              selectedPlayerId={selectedPlayerId}
+              onSelectPlayer={onSelectPlayer}
+              onMovePlayer={onMovePlayerOnCourt}
+              onPlaceOnCourt={onPlacePlayerOnCourt}
+              navigation={courtNavigation}
+            />
+          </div>
+        </Card>
+      </div>
 
       <CalibrateSection section="anchors" title="Anchors" badge={<span>{anchors.length}</span>}>
         {anchors.length === 0 ? (
