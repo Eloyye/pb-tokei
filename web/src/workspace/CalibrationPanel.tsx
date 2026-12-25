@@ -6,7 +6,6 @@ import type {
   CameraMotionOut,
   CameraView,
   Landmark,
-  LandmarkErrorOut,
   PlaySegment,
   ReorderTrackingIn,
   UnmappedRangeOut,
@@ -18,18 +17,57 @@ import {
   isCarriedOver,
   isInFramePoint,
   landmarkCounts,
+  LANDMARK_ERROR_WARNING_FT,
   LANDMARKS,
   landmarkLabel,
+  MIN_LANDMARKS_FOR_FIT,
   type Point,
   reuseBlocker,
 } from "../lib/calibrations";
 import { formatLength } from "../lib/frames";
 import { VIEW_LABELS } from "../lib/segments";
 import { Card } from "./Card";
+import { Fold } from "./Fold";
 import { Panel, PanelTitle } from "./Panel";
 import { PlaySegmentQueue, plural } from "./PlaySegmentQueue";
+import { StatusMark } from "./StatusMark";
+import { useSessionFoldState } from "./useSessionFoldState";
 
 const CALIBRATE_TABS = ["landmarks", "players", "ball"] as const;
+
+const LANDMARKS_CARD_OPEN_KEY = "pb-tokei:landmarks-card-open";
+const DEFAULT_LANDMARKS_CARD_OPEN = {
+  "main-calibrations": true,
+  "sideline-calibrations": true,
+} as const;
+
+const CALIBRATION_VIEWS: readonly {
+  view: CameraView;
+  cardKey: keyof typeof DEFAULT_LANDMARKS_CARD_OPEN;
+}[] = [
+  { view: "main", cardKey: "main-calibrations" },
+  { view: "sideline", cardKey: "sideline-calibrations" },
+];
+
+type FitHeaderStatus =
+  | { tone: "ok"; label: string }
+  | { tone: "warn"; label: string }
+  | { tone: "neutral"; label: string };
+
+type LandmarkDotState =
+  | { kind: "not_visible" }
+  | { kind: "remaining"; clickVideo: boolean }
+  | { kind: "unmapped"; frame: number; carried: boolean }
+  | {
+      kind: "placed";
+      frame: number;
+      otherFrame: boolean;
+      carried: boolean;
+      errorFt: number | null;
+      offCourt: boolean;
+      needsAttention: boolean;
+      leaveOneOut: boolean;
+    };
 
 /**
  * Auto-detect on the Calibration in effect, for this session: running, what the last run did, or
@@ -153,6 +191,11 @@ export function CalibrationPanel({
   ballPanel?: ReactNode;
   trackingBanner?: ReactNode;
 }) {
+  const [cardOpen, setCardOpen] = useSessionFoldState(
+    LANDMARKS_CARD_OPEN_KEY,
+    DEFAULT_LANDMARKS_CARD_OPEN,
+  );
+
   const fit = calibration && currentFit(fits, calibration);
   const counts = landmarkCounts(calibration);
   const notVisibleSet = new Set(calibration?.not_visible ?? []);
@@ -165,7 +208,6 @@ export function CalibrationPanel({
         ).length
       : 0;
   const selectedPlaced = selected ? calibration?.landmarks[selected] : undefined;
-  const selectedNotVisible = selected ? notVisibleSet.has(selected) : false;
   const leftForYou = new Set(autoDetect?.state === "done" ? autoDetect.left : []);
   const confirmableCount =
     calibration && onRef
@@ -185,6 +227,24 @@ export function CalibrationPanel({
     selectedPlaced.frame !== frame &&
     isInFramePoint(fit?.resolved_landmarks[selected]),
   );
+
+  const dotStates = segment
+    ? new Map<Landmark, LandmarkDotState>(
+        LANDMARKS.map((landmark) => [
+          landmark,
+          landmarkDotState(
+            landmark,
+            calibration,
+            segment,
+            fit,
+            notVisibleSet,
+            unmappedSet,
+            leftForYou,
+          ),
+        ]),
+      )
+    : null;
+  const selectedState = selected && dotStates ? dotStates.get(selected) : undefined;
 
   const tabs = onTabChange ? (
     <div role="tablist" aria-label="Calibrate" style={{ display: "flex" }}>
@@ -219,174 +279,104 @@ export function CalibrationPanel({
     <Panel id="calibration" focused={focused} tabs={tabs}>
       {trackingBanner}
       <div className="panel-body calibration-panel">
-        {segment ? (
-          <section className="cal-current">
-            <h3>
-              {VIEW_LABELS[segment.camera_view]}
-              <span>
-                {calibration
-                  ? `from frame ${calibration.effective_from_frame} · ref ${calibration.reference_frame}`
-                  : "not calibrated yet"}
-              </span>
-            </h3>
-            <p className="cal-counts">
-              <span>{counts.placed} placed</span>
-              <span aria-hidden>·</span>
-              <span>{counts.notVisible} not visible</span>
-              <span aria-hidden>·</span>
-              <span>{counts.remaining} remaining</span>
-            </p>
-            <AutoDetect
-              remaining={counts.remaining}
-              status={autoDetect}
-              unavailable={autoDetectUnavailable}
-              onRun={onAutoDetect}
-              onUndo={onUndoAutoDetect}
-            />
-            {calibration && (counts.otherFrame > 0 || !onRef) && (
-              <div className="cal-frame-bar">
-                <span>
-                  {carriedOverCount > 0
-                    ? `${counts.confirmedOnRef} confirmed on ref ${calibration.reference_frame} · ${carriedOverCount} carried over`
-                    : counts.otherFrame > 0
-                      ? `${counts.confirmedOnRef} on ref ${calibration.reference_frame} · ${counts.otherFrame} from other ${counts.otherFrame === 1 ? "frame" : "frames"}`
-                      : `Viewing frame ${frame} · clicks map to ref ${calibration.reference_frame}`}
+        <div className="cal-cards">
+          {segment && dotStates ? (
+            <Card
+              className="cal-current-card"
+              header={VIEW_LABELS[segment.camera_view]}
+              summary={
+                <span className="cal-card-summary">
+                  <span className="mono">
+                    {calibration
+                      ? `from frame ${calibration.effective_from_frame} · ref ${calibration.reference_frame}`
+                      : "not calibrated yet"}
+                  </span>
+                  <span className="cal-summary-counts mono">
+                    <span>{counts.placed} placed</span>
+                    <span aria-hidden>·</span>
+                    <span>{counts.notVisible} not visible</span>
+                    <span aria-hidden>·</span>
+                    <span>{counts.remaining} remaining</span>
+                  </span>
                 </span>
-                <div className="cal-frame-actions">
-                  {!onRef && (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      title={`Seek to reference frame ${calibration.reference_frame}`}
-                      onClick={() => onSeek(calibration.reference_frame)}
-                    >
-                      Go to ref {calibration.reference_frame}
+              }
+              actions={<FitStatusBadge status={fitHeaderStatus(counts.placed, fit)} />}
+            >
+              <div className="cal-card-body">
+                <AutoDetect
+                  remaining={counts.remaining}
+                  status={autoDetect}
+                  unavailable={autoDetectUnavailable}
+                  onRun={onAutoDetect}
+                  onUndo={onUndoAutoDetect}
+                />
+                {calibration && (counts.otherFrame > 0 || !onRef) && (
+                  <div className="cal-frame-bar">
+                    <span>
+                      {carriedOverCount > 0
+                        ? `${counts.confirmedOnRef} confirmed on ref ${calibration.reference_frame} · ${carriedOverCount} carried over`
+                        : counts.otherFrame > 0
+                          ? `${counts.confirmedOnRef} on ref ${calibration.reference_frame} · ${counts.otherFrame} from other ${counts.otherFrame === 1 ? "frame" : "frames"}`
+                          : `Viewing frame ${frame} · clicks map to ref ${calibration.reference_frame}`}
+                    </span>
+                    <div className="cal-frame-actions">
+                      {!onRef && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          title={`Seek to reference frame ${calibration.reference_frame}`}
+                          onClick={() => onSeek(calibration.reference_frame)}
+                        >
+                          Go to ref {calibration.reference_frame}
+                        </button>
+                      )}
+                      {onRef && confirmableCount > 0 && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          title={`Confirm ${confirmableCount} mapped off-reference ${confirmableCount === 1 ? "Landmark" : "Landmarks"} on frame ${frame}`}
+                          onClick={onConfirmAll}
+                        >
+                          Confirm all on f{frame}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <LandmarkCourtMap states={dotStates} selected={selected} onSelect={onSelect} />
+                <LandmarkCourtKey />
+                {selected && selectedState && (
+                  <SelectedLandmarkBar
+                    selected={selected}
+                    state={selectedState}
+                    frame={frame}
+                    referenceFrame={calibration?.reference_frame}
+                    onRef={onRef}
+                    canConfirm={canConfirmSelected}
+                    onConfirm={onConfirmLandmark}
+                    onMarkNotVisible={onMarkNotVisible}
+                    onClear={onClearLandmark}
+                  />
+                )}
+                {unmappedRange && (
+                  <div className="motion-unmapped-callout">
+                    <span>
+                      Tracking lost on frames {unmappedRange.start_frame}–{unmappedRange.end_frame}.
+                      Positions here are Unknown.
+                    </span>
+                    <button type="button" className="button" onClick={onReanchor}>
+                      New Calibration at frame {frame}
                     </button>
-                  )}
-                  {onRef && confirmableCount > 0 && (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      title={`Confirm ${confirmableCount} mapped off-reference ${confirmableCount === 1 ? "Landmark" : "Landmarks"} on frame ${frame}`}
-                      onClick={onConfirmAll}
-                    >
-                      Confirm all on f{frame}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-            <div className="cal-body">
-              <LandmarkCourt
-                calibration={calibration}
-                errors={fit?.errors ?? {}}
-                unmapped={unmappedSet}
-                selected={selected}
-                onSelect={onSelect}
-              />
-              <ol className="landmarks">
-                {LANDMARKS.map((landmark) => {
-                  const placed = calibration?.landmarks[landmark];
-                  const isNotVisible = notVisibleSet.has(landmark);
-                  const isOffRef = Boolean(
-                    placed && calibration && placed.frame !== calibration.reference_frame,
-                  );
-                  const carried = Boolean(
-                    placed &&
-                    calibration &&
-                    isCarriedOver(placed.frame, calibration.reference_frame, segment),
-                  );
-                  const isUnmapped = unmappedSet.has(landmark);
-                  return (
-                    <li key={landmark}>
-                      <button
-                        type="button"
-                        className={`${landmark === selected ? "selected" : ""} ${isNotVisible ? "not-visible" : ""}`}
-                        aria-pressed={landmark === selected}
-                        onClick={() => onSelect(landmark)}
-                      >
-                        <span className="landmark-name">
-                          {landmarkLabel(landmark)}
-                          {isOffRef && placed && (
-                            <span
-                              className={`frame-tag ${carried ? "carried" : ""}`}
-                              title={
-                                carried
-                                  ? `Carried over from frame ${placed.frame} (reference frame is ${calibration?.reference_frame})`
-                                  : `Clicked on frame ${placed.frame} (mapped to reference frame ${calibration?.reference_frame})`
-                              }
-                            >
-                              {carried ? `carried f${placed.frame}` : `f${placed.frame}`}
-                            </span>
-                          )}
-                        </span>
-                        <ErrorCell
-                          placed={Boolean(placed)}
-                          notVisible={isNotVisible}
-                          unmapped={isUnmapped}
-                          clickVideo={!placed && !isNotVisible && leftForYou.has(landmark)}
-                          clickedFrame={placed?.frame}
-                          referenceFrame={calibration?.reference_frame}
-                          error={fit?.errors[landmark]}
-                        />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-            {selected && (
-              <div className="cal-selected-actions">
-                <button
-                  type="button"
-                  className="button cal-not-visible"
-                  disabled={selectedNotVisible}
-                  title="Mark the selected Landmark as not visible (V)"
-                  onClick={() => onMarkNotVisible(selected)}
-                >
-                  <EyeOffIcon /> Not visible <kbd>V</kbd>
-                </button>
-                <button
-                  type="button"
-                  className="button cal-clear"
-                  disabled={!selectedPlaced && !selectedNotVisible}
-                  title="Clear the selected Landmark back to remaining (X)"
-                  onClick={() => onClearLandmark(selected)}
-                >
-                  <CrossIcon /> Clear <kbd>X</kbd>
-                </button>
-                {canConfirmSelected && (
-                  <button
-                    type="button"
-                    className="button"
-                    title={`Confirm ${landmarkLabel(selected)} on frame ${frame} (C)`}
-                    onClick={() => onConfirmLandmark(selected)}
-                  >
-                    Confirm on f{frame} <kbd>C</kbd>
-                  </button>
+                  </div>
                 )}
               </div>
-            )}
-            <p className={`fit-summary ${fit?.needs_attention ? "flagged" : ""}`}>
-              {fitSummary(counts.placed, fit)}
+            </Card>
+          ) : (
+            <p className="empty">
+              Go to a Play Segment to calibrate its Camera View. Mark one with Shift+I and Shift+O.
             </p>
-            {unmappedRange && (
-              <div className="motion-unmapped-callout">
-                <span>
-                  Tracking lost on frames {unmappedRange.start_frame}–{unmappedRange.end_frame}.
-                  Positions here are Unknown.
-                </span>
-                <button type="button" className="button" onClick={onReanchor}>
-                  New Calibration at frame {frame}
-                </button>
-              </div>
-            )}
-          </section>
-        ) : (
-          <p className="empty">
-            Go to a Play Segment to calibrate its Camera View. Mark one with Shift+I and Shift+O.
-          </p>
-        )}
+          )}
+        </div>
         <CameraMotionSection
           matchId={matchId}
           motion={motion}
@@ -397,20 +387,24 @@ export function CalibrationPanel({
           onRetry={onRetryMotion}
           onSeek={onSeek}
         />
-        {(["main", "sideline"] as const).map((view) => (
-          <CalibrationList
-            key={view}
-            view={view}
-            calibrations={calibrations.filter((c) => c.camera_view === view)}
-            all={calibrations}
-            fits={fits}
-            current={calibration}
-            segment={segment}
-            onSeek={onSeek}
-            onDelete={onDelete}
-            onReuse={onReuse}
-          />
-        ))}
+        <div className="cal-cards">
+          {CALIBRATION_VIEWS.map(({ view, cardKey }) => (
+            <CalibrationList
+              key={view}
+              view={view}
+              calibrations={calibrations.filter((c) => c.camera_view === view)}
+              all={calibrations}
+              fits={fits}
+              current={calibration}
+              segment={segment}
+              open={cardOpen[cardKey]}
+              onOpenChange={(open) => setCardOpen(cardKey, open)}
+              onSeek={onSeek}
+              onDelete={onDelete}
+              onReuse={onReuse}
+            />
+          ))}
+        </div>
         <p className="cal-keys">
           <kbd>A</kbd> auto-detect · <kbd>Click</kbd> place · <kbd>V</kbd> not visible ·{" "}
           <kbd>C</kbd> confirm · <kbd>Tab</kbd> skip · <kbd>X</kbd> clear · <kbd>N</kbd> new
@@ -419,6 +413,69 @@ export function CalibrationPanel({
       </div>
     </Panel>
   );
+}
+
+function fitHeaderStatus(placed: number, fit: CalibrationOut | undefined): FitHeaderStatus {
+  if (fit?.complete) {
+    if (fit.worst_error_ft === null) return { tone: "warn", label: "Off court" };
+    const unmapped = fit.unmapped_landmarks.length;
+    const label = `Fit · ${fit.worst_error_ft.toFixed(2)} ft${unmapped > 0 ? ` · ${unmapped} unmapped` : ""}`;
+    return fit.needs_attention ? { tone: "warn", label } : { tone: "ok", label };
+  }
+  if (placed < MIN_LANDMARKS_FOR_FIT) {
+    const needed = MIN_LANDMARKS_FOR_FIT - placed;
+    return {
+      tone: "warn",
+      label: `needs ${needed} more ${needed === 1 ? "Landmark" : "Landmarks"}`,
+    };
+  }
+  if (!fit) return { tone: "neutral", label: "Fitting…" };
+  if (fit.unmapped_landmarks.length > 0) {
+    return { tone: "warn", label: `Incomplete · ${fit.unmapped_landmarks.length} unmapped` };
+  }
+  return { tone: "warn", label: `Needs ${MIN_LANDMARKS_FOR_FIT} non-collinear Landmarks` };
+}
+
+function FitStatusBadge({ status }: { status: FitHeaderStatus }) {
+  return (
+    <span className={`cal-fit-badge ${status.tone}`}>
+      {status.tone === "ok" && <StatusMark kind="done" decorative />}
+      <span>{status.label}</span>
+    </span>
+  );
+}
+
+function landmarkDotState(
+  landmark: Landmark,
+  calibration: Calibration | undefined,
+  segment: PlaySegment,
+  fit: CalibrationOut | undefined,
+  notVisibleSet: ReadonlySet<Landmark>,
+  unmappedSet: ReadonlySet<Landmark>,
+  leftForYou: ReadonlySet<Landmark>,
+): LandmarkDotState {
+  if (notVisibleSet.has(landmark)) return { kind: "not_visible" };
+  const placed = calibration?.landmarks[landmark];
+  if (!placed) return { kind: "remaining", clickVideo: leftForYou.has(landmark) };
+  const otherFrame = Boolean(calibration && placed.frame !== calibration.reference_frame);
+  const carried = Boolean(
+    calibration && isCarriedOver(placed.frame, calibration.reference_frame, segment),
+  );
+  if (unmappedSet.has(landmark)) {
+    return { kind: "unmapped", frame: placed.frame, carried };
+  }
+  const error = fit?.errors[landmark];
+  const errorFt = error ? (error.leave_one_out_ft ?? error.residual_ft) : null;
+  return {
+    kind: "placed",
+    frame: placed.frame,
+    otherFrame,
+    carried,
+    errorFt,
+    offCourt: Boolean(error?.off_court),
+    needsAttention: Boolean(error?.needs_attention),
+    leaveOneOut: error?.leave_one_out_ft !== null && error?.leave_one_out_ft !== undefined,
+  };
 }
 
 /**
@@ -575,70 +632,176 @@ function UndoIcon() {
   );
 }
 
-function fitSummary(placed: number, fit: CalibrationOut | undefined): string {
-  if (placed === 0)
-    return "Click the highlighted Landmark on the video, or press V if not visible.";
-  if (!fit) return "Fitting…";
-  const unmappedCount = fit.unmapped_landmarks.length;
-  if (!fit.complete) {
-    if (unmappedCount > 0) {
-      return `Incomplete: ${unmappedCount} off-reference ${unmappedCount === 1 ? "Landmark" : "Landmarks"} couldn't be mapped to the reference frame.`;
-    }
-    return "Incomplete: place at least 4 Landmarks, not all on one line.";
-  }
-  if (fit.worst_error_ft === null) return "A Landmark is off the court: move it onto its line.";
-  const base = `Worst error ${fit.worst_error_ft.toFixed(2)} ft`;
-  if (unmappedCount > 0) {
-    return `${base} · ${unmappedCount} unmapped from other ${unmappedCount === 1 ? "frame" : "frames"}`;
-  }
-  return `${base}${fit.needs_attention ? ": check the flagged Landmarks" : ""}`;
+function SelectedLandmarkBar({
+  selected,
+  state,
+  frame,
+  referenceFrame,
+  onRef,
+  canConfirm,
+  onConfirm,
+  onMarkNotVisible,
+  onClear,
+}: {
+  selected: Landmark;
+  state: LandmarkDotState;
+  frame: number;
+  referenceFrame: number | undefined;
+  onRef: boolean;
+  canConfirm: boolean;
+  onConfirm: (landmark: Landmark) => void;
+  onMarkNotVisible: (landmark: Landmark) => void;
+  onClear: (landmark: Landmark) => void;
+}) {
+  const name = landmarkLabel(selected);
+  const frameTag =
+    state.kind === "unmapped" || (state.kind === "placed" && state.otherFrame)
+      ? { frame: state.frame, carried: state.carried }
+      : null;
+
+  const confirmTitle = canConfirm
+    ? `Confirm ${name} on frame ${frame} (C)`
+    : state.kind === "remaining" || state.kind === "not_visible"
+      ? `${name} isn't placed`
+      : !onRef && referenceFrame !== undefined
+        ? `Go to reference frame ${referenceFrame} to confirm ${name} (C)`
+        : state.kind === "placed" && !state.otherFrame
+          ? `${name} is already confirmed on frame ${frame}`
+          : `Can't confirm ${name} automatically: re-click on frame ${frame}`;
+
+  return (
+    <div className="cal-selected-bar">
+      <div className="cal-selected-info">
+        <span className="cal-selected-name">
+          <span>{name}</span>
+          {frameTag && (
+            <span
+              className={`frame-tag ${frameTag.carried ? "carried" : ""}`}
+              title={
+                frameTag.carried
+                  ? `Carried over from frame ${frameTag.frame} (reference frame is ${referenceFrame})`
+                  : `Clicked on frame ${frameTag.frame} (mapped to reference frame ${referenceFrame})`
+              }
+            >
+              {frameTag.carried ? `carried f${frameTag.frame}` : `f${frameTag.frame}`}
+            </span>
+          )}
+        </span>
+        <SelectedLandmarkStatus state={state} referenceFrame={referenceFrame} />
+      </div>
+      <div className="cal-selected-actions">
+        <button
+          type="button"
+          className="button"
+          disabled={!canConfirm}
+          title={confirmTitle}
+          onClick={() => onConfirm(selected)}
+        >
+          {onRef ? `Confirm on f${frame}` : "Confirm"} <kbd>C</kbd>
+        </button>
+        <button
+          type="button"
+          className="button cal-not-visible"
+          disabled={state.kind === "not_visible"}
+          title="Mark the selected Landmark as not visible (V)"
+          onClick={() => onMarkNotVisible(selected)}
+        >
+          <EyeOffIcon /> Not visible <kbd>V</kbd>
+        </button>
+        <button
+          type="button"
+          className="button cal-clear"
+          disabled={state.kind === "remaining"}
+          title="Clear the selected Landmark back to remaining (X)"
+          onClick={() => onClear(selected)}
+        >
+          <CrossIcon /> Clear <kbd>X</kbd>
+        </button>
+      </div>
+    </div>
+  );
 }
 
-function ErrorCell({
-  placed,
-  notVisible,
-  unmapped,
-  clickVideo,
-  clickedFrame,
+function SelectedLandmarkStatus({
+  state,
   referenceFrame,
-  error,
 }: {
-  placed: boolean;
-  notVisible: boolean;
-  unmapped: boolean;
-  /** Auto-detect left it for the operator to click. */
-  clickVideo: boolean;
-  clickedFrame: number | undefined;
+  state: LandmarkDotState;
   referenceFrame: number | undefined;
-  error: LandmarkErrorOut | undefined;
 }) {
-  if (notVisible) return <span className="error-cell not-visible">not visible</span>;
-  if (!placed && clickVideo) return <span className="error-cell click-video">click on video</span>;
-  if (!placed) return <span className="error-cell unplaced">—</span>;
-  if (unmapped) {
-    return (
-      <span
-        className="error-cell flagged"
-        title={`Could not register frame ${clickedFrame} to reference frame ${referenceFrame}: re-click or confirm on the reference frame`}
-      >
-        unmapped
-      </span>
-    );
-  }
-  if (!error) return <span className="error-cell">placed</span>;
-  const feet = error.leave_one_out_ft ?? error.residual_ft;
-  return (
-    <span
-      className={`error-cell ${error.needs_attention ? "flagged" : ""}`}
-      title={
-        error.leave_one_out_ft !== null
-          ? "Leave-one-out error: how far off the fit without this Landmark puts it"
-          : "Error of the fit including this Landmark"
+  switch (state.kind) {
+    case "not_visible":
+      return <span className="cal-selected-status muted">not visible</span>;
+    case "remaining":
+      return state.clickVideo ? (
+        <span className="cal-selected-status warn">click on video</span>
+      ) : (
+        <span className="cal-selected-status muted">not placed</span>
+      );
+    case "unmapped":
+      return (
+        <span
+          className="cal-selected-status warn"
+          title={`Could not register frame ${state.frame} to reference frame ${referenceFrame}: re-click or confirm on the reference frame`}
+        >
+          unmapped
+        </span>
+      );
+    case "placed": {
+      if (state.offCourt) {
+        return (
+          <span
+            className="cal-selected-status warn"
+            title="This Landmark projects off the court: move it onto its line"
+          >
+            off court
+          </span>
+        );
       }
-    >
-      {error.off_court ? "off court" : `${feet?.toFixed(2)} ft`}
-    </span>
+      if (state.errorFt === null) {
+        return <span className="cal-selected-status">placed</span>;
+      }
+      return (
+        <span
+          className={`cal-selected-status ${state.needsAttention ? "warn" : "ok"}`}
+          title={
+            state.leaveOneOut
+              ? "Leave-one-out error: how far off the fit without this Landmark puts it"
+              : "Error of the fit including this Landmark"
+          }
+        >
+          {state.errorFt.toFixed(2)} ft
+        </span>
+      );
+    }
+  }
+}
+
+function isSameCalibration(a: Calibration, b: Calibration | undefined): boolean {
+  return (
+    b !== undefined &&
+    a.camera_view === b.camera_view &&
+    a.effective_from_frame === b.effective_from_frame
   );
+}
+
+function splitCalibrations(
+  calibrations: readonly Calibration[],
+  current: Calibration | undefined,
+): { visible: Calibration[]; older: Calibration[] } {
+  const sorted = calibrations.toSorted((a, b) => a.effective_from_frame - b.effective_from_frame);
+  if (sorted.length === 0) return { visible: [], older: [] };
+  const latest = sorted[sorted.length - 1];
+  const visible: Calibration[] = [];
+  const older: Calibration[] = [];
+  for (const c of sorted) {
+    if (c === latest || isSameCalibration(c, current)) {
+      visible.push(c);
+    } else {
+      older.push(c);
+    }
+  }
+  return { visible, older };
 }
 
 function CalibrationList({
@@ -648,74 +811,92 @@ function CalibrationList({
   fits,
   current,
   segment,
+  open,
+  onOpenChange,
   onSeek,
   onDelete,
   onReuse,
 }: {
   view: CameraView;
   calibrations: Calibration[];
-  /** Every Calibration, both views: what "Use here" checks against. */
+  /** Every Calibration, both views: what "Reuse" checks against. */
   all: Calibration[];
   fits: Map<string, CalibrationOut>;
   current: Calibration | undefined;
   segment: PlaySegment | undefined;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onSeek: (frame: number) => void;
   onDelete: (view: CameraView, effectiveFrom: number) => void;
   onReuse: (source: Calibration) => void;
 }) {
+  const { visible, older } = splitCalibrations(calibrations, current);
+
+  const renderRow = (c: Calibration) => {
+    const fit = currentFit(fits, c);
+    const reuseOn = segment && reuseBlocker(all, c, segment) === null ? segment : undefined;
+    const worst = fit ? fitWorst(fit) : "…";
+    const isCurrent = isSameCalibration(c, current);
+    return (
+      <div key={c.effective_from_frame} className={`cal-list-row${isCurrent ? " current" : ""}`}>
+        <button
+          type="button"
+          className="cal-list-main"
+          title={`Go to frame ${c.reference_frame}, where it was clicked`}
+          onClick={() => onSeek(c.reference_frame)}
+        >
+          <span className="cal-list-from mono">
+            from frame {c.effective_from_frame}
+            {isCurrent && <span className="cal-in-effect-tag">In effect</span>}
+          </span>
+          <span className={`cal-list-fit mono${fit?.needs_attention ? " flagged" : ""}`}>
+            {worst}
+          </span>
+        </button>
+        {reuseOn && (
+          <button
+            type="button"
+            className="pq-row-action cal-list-reuse"
+            title={`The camera is back at this angle: use these points from frame ${reuseOn.start_frame}`}
+            onClick={() => onReuse(c)}
+          >
+            Reuse
+          </button>
+        )}
+        <button
+          type="button"
+          className="icon-button cal-list-delete"
+          aria-label={`Delete the ${VIEW_LABELS[view]} Calibration from frame ${c.effective_from_frame}`}
+          title="Delete this Calibration"
+          onClick={() => onDelete(view, c.effective_from_frame)}
+        >
+          ×
+        </button>
+      </div>
+    );
+  };
+
   return (
-    <CalibrateSection
-      section={`${view}-calibrations`}
-      title={`${VIEW_LABELS[view]} Calibrations`}
-      badge={<span>{calibrations.length}</span>}
+    <Card
+      className="cal-list-card"
+      header={`${VIEW_LABELS[view]} Calibrations`}
+      summary={plural(calibrations.length, "Calibration")}
+      open={open}
+      onOpenChange={onOpenChange}
     >
       {calibrations.length === 0 ? (
-        <p className="empty">None yet: click Landmarks on a {VIEW_LABELS[view]} Play Segment.</p>
+        <p className="empty cal-list-empty">
+          None yet: click Landmarks on a {VIEW_LABELS[view]} Play Segment.
+        </p>
       ) : (
-        <ul>
-          {calibrations
-            .toSorted((a, b) => a.effective_from_frame - b.effective_from_frame)
-            .map((c) => {
-              const fit = currentFit(fits, c);
-              // The Play Segment under the playhead, if "Use here" can put these points on it.
-              const reuseOn =
-                segment && reuseBlocker(all, c, segment) === null ? segment : undefined;
-              const worst = fit ? fitWorst(fit) : "…";
-              return (
-                <li key={c.effective_from_frame} className={c === current ? "current" : ""}>
-                  <button
-                    type="button"
-                    title={`Go to frame ${c.reference_frame}, where it was clicked`}
-                    onClick={() => onSeek(c.reference_frame)}
-                  >
-                    from frame {c.effective_from_frame}
-                    <span className={fit?.needs_attention ? "flagged" : ""}>{worst}</span>
-                  </button>
-                  {reuseOn && (
-                    <button
-                      type="button"
-                      className="icon-button reuse"
-                      title={`The camera is back at this angle: use these points from frame ${reuseOn.start_frame}`}
-                      onClick={() => onReuse(c)}
-                    >
-                      Use here
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={`Delete the ${VIEW_LABELS[view]} Calibration from frame ${c.effective_from_frame}`}
-                    title="Delete this Calibration"
-                    onClick={() => onDelete(view, c.effective_from_frame)}
-                  >
-                    ×
-                  </button>
-                </li>
-              );
-            })}
-        </ul>
+        <div className="cal-list-rows">
+          {visible.map(renderRow)}
+          {older.length > 0 && (
+            <Fold label={plural(older.length, "older Calibration")}>{older.map(renderRow)}</Fold>
+          )}
+        </div>
       )}
-    </CalibrateSection>
+    </Card>
   );
 }
 
@@ -831,70 +1012,251 @@ function fitWorst(fit: CalibrationOut): string {
   return fit.worst_error_ft === null ? "off court" : `${fit.worst_error_ft.toFixed(2)} ft`;
 }
 
-/** Feet to the mini court's SVG units: 4 to the foot, the near (Main View camera's) end down. */
-const X = (feet: number) => feet * 4;
-const Y = (feet: number) => -feet * 4;
+/** Feet to the court map's SVG units: 5 to the foot, the near (Main View camera's) end down. */
+const MAP_SCALE = 5;
+const mapX = (feet: number) => feet * MAP_SCALE;
+const mapY = (feet: number) => -feet * MAP_SCALE;
 
-/** A small top-down court with the 12 Landmarks: placed ones filled, not visible dimmed, selected ringed. */
-function LandmarkCourt({
-  calibration,
-  errors,
-  unmapped,
+function landmarkDotRadius(state: LandmarkDotState): number {
+  switch (state.kind) {
+    case "not_visible":
+    case "remaining":
+      return 4.5;
+    case "unmapped":
+      return 7.5;
+    case "placed":
+      if (state.offCourt) return 10;
+      if (state.errorFt === null) return 5;
+      return 4.5 + Math.min(Math.max(state.errorFt, 0), 1.0) * 5.5;
+  }
+}
+
+function dotErrorLabel(state: LandmarkDotState): string | null {
+  switch (state.kind) {
+    case "not_visible":
+      return null;
+    case "remaining":
+      return state.clickVideo ? "click" : null;
+    case "unmapped":
+      return "unmapped";
+    case "placed":
+      if (state.offCourt) return "off court";
+      return state.errorFt !== null ? `${state.errorFt.toFixed(2)} ft` : null;
+  }
+}
+
+function dotLabelTone(state: LandmarkDotState): "ok" | "warn" {
+  switch (state.kind) {
+    case "placed":
+      return state.needsAttention || state.offCourt ? "warn" : "ok";
+    case "unmapped":
+    case "remaining":
+    case "not_visible":
+      return "warn";
+  }
+}
+
+function dotLabelPosition(
+  landmark: Landmark,
+  at: Point,
+  cx: number,
+  cy: number,
+  r: number,
+): {
+  x: number;
+  y: number;
+  textAnchor: "start" | "middle" | "end";
+  dominantBaseline: "auto" | "central";
+} {
+  if (at.x < 0) {
+    return { x: cx - (r + 5), y: cy, textAnchor: "end", dominantBaseline: "central" };
+  }
+  if (at.x > 0) {
+    return { x: cx + (r + 5), y: cy, textAnchor: "start", dominantBaseline: "central" };
+  }
+  if (landmark === "far_baseline_centre" || landmark === "near_kitchen_centre") {
+    return { x: cx, y: cy - (r + 5), textAnchor: "middle", dominantBaseline: "auto" };
+  }
+  return { x: cx, y: cy + (r + 11), textAnchor: "middle", dominantBaseline: "auto" };
+}
+
+function landmarkAriaLabel(landmark: Landmark, state: LandmarkDotState): string {
+  const name = landmarkLabel(landmark);
+  switch (state.kind) {
+    case "not_visible":
+      return `${name}: not visible`;
+    case "remaining":
+      return state.clickVideo ? `${name}: click on video` : `${name}: not placed`;
+    case "unmapped": {
+      const from = state.carried ? `carried f${state.frame}` : `f${state.frame}`;
+      return `${name}: unmapped (${from})`;
+    }
+    case "placed": {
+      const detail = state.offCourt
+        ? "off court"
+        : state.errorFt !== null
+          ? `${state.errorFt.toFixed(2)} ft`
+          : "placed";
+      if (!state.otherFrame) return `${name}: ${detail}`;
+      const from = state.carried ? `carried f${state.frame}` : `f${state.frame}`;
+      return `${name}: ${detail} (${from})`;
+    }
+  }
+}
+
+/**
+ * Interactive top-down court map with all 12 Landmarks. Dot radius scales with error, colour
+ * distinguishes within-threshold (accent) from over-threshold (warn), and clicking selects.
+ */
+function LandmarkCourtMap({
+  states,
   selected,
   onSelect,
 }: {
-  calibration: Calibration | undefined;
-  errors: CalibrationOut["errors"];
-  unmapped: ReadonlySet<Landmark>;
+  states: ReadonlyMap<Landmark, LandmarkDotState>;
   selected: Landmark | null;
   onSelect: (landmark: Landmark) => void;
 }) {
-  const points = calibration?.landmarks ?? {};
-  const notVisible = new Set(calibration?.not_visible ?? []);
   return (
-    <svg className="landmark-court" viewBox="-52 -100 104 200" role="img" aria-label="Landmarks">
-      <rect className="line" x={X(-10)} y={Y(22)} width={X(20)} height={X(44)} />
+    <svg className="cal-court-map" viewBox="-120 -152 240 308" aria-label="Court Landmarks">
+      <rect
+        className="court-surface"
+        x={mapX(-10)}
+        y={mapY(22)}
+        width={mapX(20)}
+        height={mapX(44)}
+      />
+      <rect
+        className="court-kitchen"
+        x={mapX(-10)}
+        y={mapY(7)}
+        width={mapX(20)}
+        height={mapX(14)}
+      />
+      <rect className="line" x={mapX(-10)} y={mapY(22)} width={mapX(20)} height={mapX(44)} />
       {[-7, 7].map((y) => (
-        <line key={y} className="line" x1={X(-10)} y1={Y(y)} x2={X(10)} y2={Y(y)} />
+        <line key={y} className="line" x1={mapX(-10)} y1={mapY(y)} x2={mapX(10)} y2={mapY(y)} />
       ))}
-      <line className="line" x1={0} y1={Y(-22)} x2={0} y2={Y(-7)} />
-      <line className="line" x1={0} y1={Y(7)} x2={0} y2={Y(22)} />
-      <line className="net" x1={X(-11)} y1={0} x2={X(11)} y2={0} />
+      <line className="line" x1={0} y1={mapY(-22)} x2={0} y2={mapY(-7)} />
+      <line className="line" x1={0} y1={mapY(7)} x2={0} y2={mapY(22)} />
+      <line className="net" x1={mapX(-11)} y1={0} x2={mapX(11)} y2={0} />
+      <text className="court-end-label" x={0} y={-138} fontSize={8.5} textAnchor="middle">
+        Far
+      </text>
+      <text className="court-end-label" x={0} y={146} fontSize={8.5} textAnchor="middle">
+        Near · camera
+      </text>
       {LANDMARKS.map((landmark) => {
         const at = courtPoint(landmark);
-        const placed = points[landmark];
-        const otherFrame = Boolean(
-          placed && calibration && placed.frame !== calibration.reference_frame,
-        );
-        const isNotVisible = notVisible.has(landmark);
-        const classes = [
-          "dot",
-          placed ? "placed" : "",
-          otherFrame ? "other-frame" : "",
-          isNotVisible ? "not-visible" : "",
-          landmark === selected ? "selected" : "",
-          errors[landmark]?.needs_attention || unmapped.has(landmark) ? "flagged" : "",
-        ];
+        const cx = mapX(at.x);
+        const cy = mapY(at.y);
+        const state = states.get(landmark) ?? { kind: "remaining", clickVideo: false };
+        const r = landmarkDotRadius(state);
+        const isSelected = landmark === selected;
+        const label = dotErrorLabel(state);
+        const labelPos = label !== null ? dotLabelPosition(landmark, at, cx, cy, r) : null;
+        const ariaLabel = landmarkAriaLabel(landmark, state);
+        const hasOffRefRing =
+          state.kind === "unmapped" || (state.kind === "placed" && state.otherFrame);
+        const isWarn =
+          state.kind === "unmapped" ||
+          (state.kind === "placed" && (state.needsAttention || state.offCourt));
+
         return (
-          <circle
+          /* oxlint-disable jsx-a11y/prefer-tag-over-role -- SVG <g> cannot use an HTML <button>. */
+          <g
             key={landmark}
-            className={classes.join(" ")}
-            cx={X(at.x)}
-            cy={Y(at.y)}
-            r={4}
+            role="button"
+            tabIndex={0}
+            className={`landmark-node${isSelected ? " selected" : ""}`}
+            aria-label={ariaLabel}
+            aria-pressed={isSelected}
+            data-landmark={landmark}
             onClick={() => onSelect(landmark)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onSelect(landmark);
+              }
+            }}
           >
-            <title>
-              {landmarkLabel(landmark)}
-              {isNotVisible
-                ? " (not visible)"
-                : otherFrame && placed
-                  ? ` (frame ${placed.frame})`
-                  : ""}
-            </title>
-          </circle>
+            {/* oxlint-enable jsx-a11y/prefer-tag-over-role */}
+            <title>{ariaLabel}</title>
+            <circle className="hit" cx={cx} cy={cy} r={14} />
+            {isSelected && <circle className="selection-ring" cx={cx} cy={cy} r={r + 4.5} />}
+            {hasOffRefRing && (
+              <circle
+                className={`other-frame-ring ${isWarn ? "warn" : "ok"}`}
+                cx={cx}
+                cy={cy}
+                r={r + 2.5}
+              />
+            )}
+            {state.kind === "not_visible" && (
+              <>
+                <circle className="dot not-visible" cx={cx} cy={cy} r={r} />
+                <line
+                  className="not-visible-slash"
+                  x1={cx - r * 0.7}
+                  y1={cy + r * 0.7}
+                  x2={cx + r * 0.7}
+                  y2={cy - r * 0.7}
+                />
+              </>
+            )}
+            {state.kind === "remaining" && (
+              <circle
+                className={`dot remaining${state.clickVideo ? " click-video" : ""}`}
+                cx={cx}
+                cy={cy}
+                r={r}
+              />
+            )}
+            {state.kind === "unmapped" && (
+              <circle className="dot unmapped warn" cx={cx} cy={cy} r={r} />
+            )}
+            {state.kind === "placed" && (
+              <circle className={`dot placed ${isWarn ? "warn" : "ok"}`} cx={cx} cy={cy} r={r} />
+            )}
+            {label !== null && labelPos !== null && (
+              <text
+                className={`dot-label ${dotLabelTone(state)}`}
+                x={labelPos.x}
+                y={labelPos.y}
+                fontSize={8.5}
+                textAnchor={labelPos.textAnchor}
+                dominantBaseline={labelPos.dominantBaseline}
+              >
+                {label}
+              </text>
+            )}
+          </g>
         );
       })}
     </svg>
+  );
+}
+
+/** One-line legend under the court map explaining dot colour, size, remaining, and not visible. */
+function LandmarkCourtKey() {
+  return (
+    <div className="cal-court-key" aria-label="Court map legend">
+      <span className="cal-key-item">
+        <span className="cal-key-dot ok" aria-hidden />≤ {LANDMARK_ERROR_WARNING_FT} ft
+      </span>
+      <span className="cal-key-item">
+        <span className="cal-key-dot warn" aria-hidden />
+        &gt; {LANDMARK_ERROR_WARNING_FT} ft
+      </span>
+      <span className="cal-key-item">size = error</span>
+      <span className="cal-key-item">
+        <span className="cal-key-dot remaining" aria-hidden />
+        remaining
+      </span>
+      <span className="cal-key-item">
+        <span className="cal-key-dot not-visible" aria-hidden />
+        not visible
+      </span>
+    </div>
   );
 }

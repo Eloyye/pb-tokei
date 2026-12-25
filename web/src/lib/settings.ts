@@ -49,8 +49,6 @@ export interface AudioSettings {
 export const DEFAULT_AUDIO: AudioSettings = { volume: 1, muted: false };
 
 const CALIBRATE_SECTIONS = [
-  "main-calibrations",
-  "sideline-calibrations",
   "camera-motion",
   "player-tracking",
   "anchors",

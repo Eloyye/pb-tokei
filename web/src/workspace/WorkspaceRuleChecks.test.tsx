@@ -388,7 +388,9 @@ describe("Workspace Court layout", () => {
     expect(play).not.toHaveBeenCalled();
     fireEvent.click(main);
     expect(main.getAttribute("aria-expanded")).toBe("false");
-    expect(document.getElementById(main.getAttribute("aria-controls")!)?.hidden).toBe(true);
+    expect(
+      document.getElementById(main.getAttribute("aria-controls")!)?.hasAttribute("inert"),
+    ).toBe(true);
     expect(
       screen
         .getByRole("button", { name: /Sideline View Calibrations/ })
