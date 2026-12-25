@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ from pb_tokei.ball_labels import (
 from pb_tokei.ball_labels import ImagePoint as LabelPoint
 from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
 from pb_tokei.calibration import fit_landmarks
-from pb_tokei.cli import _uncovered_spans, main
+from pb_tokei.cli import _format_spans, _uncovered_spans, main
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import (
     DEFAULT_DETECTION_STRIDE,
@@ -772,6 +773,27 @@ def test_uncovered_spans_joins_adjacent_segments_and_reports_gaps() -> None:
     assert _uncovered_spans([(40, 81), (90, 95)], segments) == [(40, 81), (90, 95)]
     gap = [PlaySegment(0, 49, main_view), PlaySegment(51, 80, main_view)]
     assert _uncovered_spans([(40, 60)], gap) == [(40, 60)]
+
+
+def test_format_spans_counts_the_spans_it_leaves_out() -> None:
+    assert _format_spans([(i, i) for i in range(5)]) == "0–0, 1–1, 2–2, 3–3, 4–4"
+    assert _format_spans([(i, i) for i in range(7)]) == "0–0, 1–1, 2–2, 3–3, 4–4 and 2 more"
+
+
+def test_ball_events_eval_scores_shots_in_a_rally_that_outlasts_its_play_segment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    match_id, *_ = _add_eval_match(db, "long-rally")
+    with RallyLog.open(db) as log:
+        (game,) = log.get_games(match_id)
+        (rally,) = game.rallies
+        log.replace_games(match_id, (Game(1, (replace(rally, end_frame=120),)),))
+
+    assert main([*SHOTS_EVAL, "--db", str(db)]) == 0
+    captured = capsys.readouterr()
+    assert "Outside Main View Play Segments" not in captured.err
+    assert "Matches evaluated: 1, Rallies: 1" in captured.out
 
 
 def test_ball_events_eval_scores_a_video_shared_by_two_matches_once(

@@ -1396,7 +1396,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 if seg.camera_view is CameraView.MAIN
                 and any(start <= seg.end_frame and end >= seg.start_frame for start, end in spans)
             ]
-            if source.needs_full_coverage:
+            if source.refuses_incomplete_inputs:
                 uncovered = _uncovered_spans(spans, segments)
                 if uncovered:
                     raise ValueError(
@@ -1422,7 +1422,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 item.anchors,
                 item.team_ends,
             )
-            if source.needs_full_coverage:
+            if source.refuses_incomplete_inputs:
                 untracked = [
                     (seg.start_frame, seg.end_frame)
                     for seg in segments
@@ -1517,7 +1517,7 @@ class _EvalSource:
         [_EvalMatchInputs, list[PlaySegment], list[BallEvent], set[int], int],
         BallEventsEvaluation,
     ]
-    needs_full_coverage: bool = False
+    refuses_incomplete_inputs: bool = False
     """Whether to refuse spans outside Play Segments and segments without Player Tracking, which
     would otherwise drop out of the score or count every contact as missed."""
 
@@ -1606,7 +1606,7 @@ _LABELS_SOURCE = _EvalSource(
     missing="checked Main View Label Clips inside Main View Play Segments",
     spans=_clip_spans,
     evaluate=_evaluate_clips,
-    needs_full_coverage=True,
+    refuses_incomplete_inputs=True,
 )
 _SHOTS_SOURCE = _EvalSource(
     EvaluationUnit.RALLIES,
