@@ -17,8 +17,10 @@ import {
   isCarriedOver,
   isInFramePoint,
   landmarkCounts,
+  LANDMARK_ERROR_WARNING_FT,
   LANDMARKS,
   landmarkLabel,
+  MIN_LANDMARKS_FOR_FIT,
   type Point,
   reuseBlocker,
 } from "../lib/calibrations";
@@ -416,11 +418,12 @@ export function CalibrationPanel({
 function fitHeaderStatus(placed: number, fit: CalibrationOut | undefined): FitHeaderStatus {
   if (fit?.complete) {
     if (fit.worst_error_ft === null) return { tone: "warn", label: "Off court" };
-    const label = `Fit · ${fit.worst_error_ft.toFixed(2)} ft`;
+    const unmapped = fit.unmapped_landmarks.length;
+    const label = `Fit · ${fit.worst_error_ft.toFixed(2)} ft${unmapped > 0 ? ` · ${unmapped} unmapped` : ""}`;
     return fit.needs_attention ? { tone: "warn", label } : { tone: "ok", label };
   }
-  if (placed < 4) {
-    const needed = 4 - placed;
+  if (placed < MIN_LANDMARKS_FOR_FIT) {
+    const needed = MIN_LANDMARKS_FOR_FIT - placed;
     return {
       tone: "warn",
       label: `needs ${needed} more ${needed === 1 ? "Landmark" : "Landmarks"}`,
@@ -430,7 +433,7 @@ function fitHeaderStatus(placed: number, fit: CalibrationOut | undefined): FitHe
   if (fit.unmapped_landmarks.length > 0) {
     return { tone: "warn", label: `Incomplete · ${fit.unmapped_landmarks.length} unmapped` };
   }
-  return { tone: "warn", label: "Needs 4 non-collinear Landmarks" };
+  return { tone: "warn", label: `Needs ${MIN_LANDMARKS_FOR_FIT} non-collinear Landmarks` };
 }
 
 function FitStatusBadge({ status }: { status: FitHeaderStatus }) {
@@ -1239,11 +1242,11 @@ function LandmarkCourtKey() {
   return (
     <div className="cal-court-key" aria-label="Court map legend">
       <span className="cal-key-item">
-        <span className="cal-key-dot ok" aria-hidden />≤ 0.5 ft
+        <span className="cal-key-dot ok" aria-hidden />≤ {LANDMARK_ERROR_WARNING_FT} ft
       </span>
       <span className="cal-key-item">
         <span className="cal-key-dot warn" aria-hidden />
-        &gt; 0.5 ft
+        &gt; {LANDMARK_ERROR_WARNING_FT} ft
       </span>
       <span className="cal-key-item">size = error</span>
       <span className="cal-key-item">

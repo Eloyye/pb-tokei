@@ -34,6 +34,12 @@ export const LANDMARKS: Landmark[] = [
   "far_baseline_right",
 ];
 
+/** Feet above which the server flags a Landmark error (`ERROR_WARNING_FT` in `pb_tokei/calibration.py`). */
+export const LANDMARK_ERROR_WARNING_FT = 0.5;
+
+/** Minimum non-collinear Landmarks required to solve a court homography. */
+export const MIN_LANDMARKS_FOR_FIT = 4;
+
 export interface Point {
   x: number;
   y: number;

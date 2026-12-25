@@ -1037,6 +1037,24 @@ describe("CalibrationPanel", () => {
       expect(warnBadge?.classList.contains("warn")).toBe(true);
       expect(warnBadge?.querySelector(".status-mark")).toBeNull();
 
+      // Complete with unmapped Landmarks -> amber Fit · 0.20 ft · 2 unmapped
+      const completeUnmappedFit = makeFit({
+        complete: true,
+        worst_error_ft: 0.2,
+        unmapped_landmarks: ["near_kitchen_left", "near_kitchen_right"],
+        needs_attention: true,
+      });
+      rerenderPanel({
+        calibration: baseCal,
+        calibrations: [baseCal],
+        fits: new Map([[fitKey(baseCal), completeUnmappedFit]]),
+      });
+      const completeUnmappedBadge = within(screen.getByRole("region", { name: "Sideline View" }))
+        .getByText("Fit · 0.20 ft · 2 unmapped")
+        .closest(".cal-fit-badge");
+      expect(completeUnmappedBadge?.classList.contains("warn")).toBe(true);
+      expect(completeUnmappedBadge?.querySelector(".status-mark")).toBeNull();
+
       // Complete, clean -> green Fit · 0.24 ft with done StatusMark
       const okFit = makeFit({
         complete: true,
@@ -1072,6 +1090,12 @@ describe("CalibrationPanel", () => {
       expect(within(sidelineCard).getByText("from frame 1000")).toBeTruthy();
       expect(within(sidelineCard).getByText("In effect")).toBeTruthy();
 
+      // Current row (already in effect on this segment) has no Reuse button.
+      const currentRow = within(sidelineCard)
+        .getByRole("button", { name: /^from frame 1000\b/ })
+        .closest<HTMLElement>(".cal-list-row")!;
+      expect(within(currentRow).queryByRole("button", { name: "Reuse" })).toBeNull();
+
       // Older calibrations (100, 500) are folded by default.
       const foldBtn = within(sidelineCard).getByRole("button", { name: /2 older Calibrations/ });
       expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
@@ -1089,8 +1113,8 @@ describe("CalibrationPanel", () => {
       fireEvent.click(from100);
       expect(onSeek).toHaveBeenCalledWith(110);
 
-      const reuseButtons = within(sidelineCard).getAllByRole("button", { name: "Reuse" });
-      fireEvent.click(reuseButtons[0]!);
+      const row100 = from100.closest<HTMLElement>(".cal-list-row")!;
+      fireEvent.click(within(row100).getByRole("button", { name: "Reuse" }));
       expect(onReuse).toHaveBeenCalledWith(c1);
 
       fireEvent.click(
@@ -1120,6 +1144,41 @@ describe("CalibrationPanel", () => {
         "main-calibrations": true,
         "sideline-calibrations": false,
       });
+    });
+
+    it("renders Main View Calibrations with Delete, hides Reuse for other-view rows, and shows empty states", () => {
+      const mainCal: Calibration = {
+        ...makeCalibration(200, 250),
+        camera_view: "main",
+      };
+      const { rerenderPanel, onDelete } = renderPanel({
+        calibrations: [mainCal],
+      });
+
+      const mainCard = screen.getByRole("region", { name: "Main View Calibrations" });
+      expect(within(mainCard).getByText("1 Calibration")).toBeTruthy();
+      expect(within(mainCard).getByRole("button", { name: /^from frame 200\b/ })).toBeTruthy();
+      // Active segment is sideline, so Reuse is blocked on Main View rows.
+      expect(within(mainCard).queryByRole("button", { name: "Reuse" })).toBeNull();
+
+      fireEvent.click(
+        within(mainCard).getByRole("button", {
+          name: "Delete the Main View Calibration from frame 200",
+        }),
+      );
+      expect(onDelete).toHaveBeenCalledWith("main", 200);
+
+      rerenderPanel({ calibration: undefined, calibrations: [] });
+      expect(
+        within(screen.getByRole("region", { name: "Main View Calibrations" })).getByText(
+          "None yet: click Landmarks on a Main View Play Segment.",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(screen.getByRole("region", { name: "Sideline View Calibrations" })).getByText(
+          "None yet: click Landmarks on a Sideline View Play Segment.",
+        ),
+      ).toBeTruthy();
     });
   });
 });
