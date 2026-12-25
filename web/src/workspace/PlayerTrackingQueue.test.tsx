@@ -656,7 +656,7 @@ describe("selection", () => {
     const card = screen.getByRole("region", { name: "Main View" });
     expect(card.textContent).toContain("1 failed");
     expect(within(card).getByText("Cloud worker ran out of memory")).toBeTruthy();
-    expect(within(card).getByText("Failed")).toBeTruthy();
+    expect(within(card).getByRole("img", { name: "Failed" })).toBeTruthy();
     fireEvent.click(checkbox(10)!);
     fireEvent.click(trackSelected(1));
     expect(props.onTrack.mock.calls[0]?.[0]).toEqual([

@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FootageJobOut, MatchDetail } from "../api/client";
 import { FetchPanel } from "./FetchPanel";
@@ -18,6 +21,11 @@ import { cancelMatchFootage, fetchMatchFootage, getMatchFootage } from "../api/c
 
 const MATCH_ID = "0b1c0c55-1f43-4a87-9d2a-2a1f6c0f7f3e";
 const SAMPLE_URL = "https://www.youtube.com/watch?v=abc123";
+
+const stylesCss = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), "../styles.css"),
+  "utf8",
+);
 
 function makeMatch(overrides: Partial<MatchDetail> = {}): MatchDetail {
   return {
@@ -123,12 +131,18 @@ function makeJob(overrides: Partial<FootageJobOut> = {}): FootageJobOut {
 function renderPanel(match: MatchDetail = makeMatch()) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-  render(
+  const result = render(
     <QueryClientProvider client={queryClient}>
       <FetchPanel match={match} />
     </QueryClientProvider>,
   );
-  return { queryClient, invalidateSpy };
+  return { ...result, queryClient, invalidateSpy };
+}
+
+function getStep(step: "download" | "convert"): HTMLElement {
+  const el = document.querySelector<HTMLElement>(`li.fetch-step[data-step="${step}"]`);
+  if (!el) throw new Error(`Missing step element: ${step}`);
+  return el;
 }
 
 beforeEach(() => {
@@ -140,28 +154,41 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe("FetchPanel", () => {
-  it("renders idle state with pre-filled URL, remembered cookies/profile, Fetch, and terminal command", async () => {
+  it("renders not-started state with pending steps, pre-filled URL, remembered cookies/profile, and submits on click", async () => {
     vi.mocked(getMatchFootage).mockResolvedValue(
       makeJob({ cookies_from_browser: "chrome:Profile 1" }),
     );
     renderPanel(makeMatch({ source_url: SAMPLE_URL }));
 
-    const urlInput = screen.getByLabelText("Video URL") as HTMLInputElement;
+    const card = screen.getByRole("region", { name: "Footage" });
+    expect(card).toBeTruthy();
+
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    expect(downloadStep.dataset.status).toBe("pending");
+    expect(convertStep.dataset.status).toBe("pending");
+    expect(within(downloadStep).getByRole("img", { name: "Download not started" })).toBeTruthy();
+    expect(within(convertStep).getByRole("img", { name: "Convert not started" })).toBeTruthy();
+
+    const urlInput = screen.getByLabelText<HTMLInputElement>("Video URL");
     expect(urlInput.value).toBe(SAMPLE_URL);
 
     await waitFor(() => {
-      expect((screen.getByLabelText("Cookies from") as HTMLSelectElement).value).toBe("chrome");
+      expect(screen.getByLabelText<HTMLSelectElement>("Cookies from").value).toBe("chrome");
     });
-    expect((screen.getByLabelText("Profile (optional)") as HTMLInputElement).value).toBe(
-      "Profile 1",
-    );
-    expect(screen.getByText(/or from the terminal/i)).toBeTruthy();
-    expect(screen.getByText(/pb-tokei download/)).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>("Profile (optional)").value).toBe("Profile 1");
 
-    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
+    const submitBtn = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Download and convert",
+    });
+    expect(submitBtn.type).toBe("submit");
+    expect(submitBtn.disabled).toBe(false);
+
+    fireEvent.click(submitBtn);
     await waitFor(() =>
       expect(fetchMatchFootage).toHaveBeenCalledWith(MATCH_ID, {
         url: SAMPLE_URL,
@@ -170,7 +197,34 @@ describe("FetchPanel", () => {
     );
   });
 
-  it("renders only a Convert button when original footage is already on disk", async () => {
+  it("supports custom remembered browser, Enter-key form submit, and disables submit when URL is blank", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ cookies_from_browser: "vivaldi:Work" }));
+    renderPanel(makeMatch({ source_url: null }));
+
+    const submitBtn = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Download and convert",
+    });
+    expect(submitBtn.disabled).toBe(true);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText<HTMLSelectElement>("Cookies from").value).toBe("vivaldi");
+    });
+    expect(screen.getByLabelText<HTMLInputElement>("Profile (optional)").value).toBe("Work");
+
+    const urlInput = screen.getByLabelText<HTMLInputElement>("Video URL");
+    fireEvent.change(urlInput, { target: { value: `  ${SAMPLE_URL}  ` } });
+    expect(submitBtn.disabled).toBe(false);
+
+    fireEvent.submit(urlInput.closest("form")!);
+    await waitFor(() =>
+      expect(fetchMatchFootage).toHaveBeenCalledWith(MATCH_ID, {
+        url: SAMPLE_URL,
+        cookies_from_browser: "vivaldi:Work",
+      }),
+    );
+  });
+
+  it("renders Download done, Convert pending, and Convert button when original footage is already on disk", async () => {
     renderPanel(
       makeMatch({
         video_status: "not_converted",
@@ -180,6 +234,13 @@ describe("FetchPanel", () => {
       }),
     );
 
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    expect(downloadStep.dataset.status).toBe("done");
+    expect(convertStep.dataset.status).toBe("pending");
+    expect(within(downloadStep).getByRole("img", { name: "Download complete" })).toBeTruthy();
+    expect(within(convertStep).getByRole("img", { name: "Convert not started" })).toBeTruthy();
+
     expect(screen.queryByLabelText("Video URL")).toBeNull();
     const convertBtn = await screen.findByRole("button", { name: "Convert" });
     fireEvent.click(convertBtn);
@@ -187,35 +248,96 @@ describe("FetchPanel", () => {
     await waitFor(() => expect(fetchMatchFootage).toHaveBeenCalledWith(MATCH_ID, {}));
   });
 
-  it("renders queued state with queue position and cancels on click", async () => {
+  it("renders download-queued state with queue position, indeterminate bar under Download, and Cancel", async () => {
     vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ state: "queued", queue_position: 2 }));
     renderPanel();
 
-    expect(await screen.findByText("Queued (2)")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    await waitFor(() => {
+      expect(downloadStep.dataset.status).toBe("running");
+    });
+    expect(convertStep.dataset.status).toBe("pending");
+    expect(within(downloadStep).getByRole("img", { name: "Download queued" })).toBeTruthy();
+    expect(within(downloadStep).getByText("Queued (2)")).toBeTruthy();
 
+    const bar = within(downloadStep).getByRole("progressbar", { name: "Download queued" });
+    expect(bar.getAttribute("value")).toBeNull();
+    expect(within(convertStep).queryByRole("progressbar")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(cancelMatchFootage).toHaveBeenCalledWith(MATCH_ID));
   });
 
-  it("renders downloading progress with percent, speed, ETA, and converting progress", async () => {
+  it("renders convert-only-queued state with indeterminate bar under Convert", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ state: "queued", queue_position: 3 }));
+    renderPanel(makeMatch({ video_status: "not_converted", original_present: true }));
+
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    await waitFor(() => {
+      expect(convertStep.dataset.status).toBe("running");
+    });
+    expect(downloadStep.dataset.status).toBe("done");
+    expect(within(downloadStep).getByRole("img", { name: "Download complete" })).toBeTruthy();
+    expect(within(convertStep).getByRole("img", { name: "Convert queued" })).toBeTruthy();
+    expect(within(convertStep).getByText("Queued (3)")).toBeTruthy();
+
+    const bar = within(convertStep).getByRole("progressbar", { name: "Convert queued" });
+    expect(bar.getAttribute("value")).toBeNull();
+    expect(within(downloadStep).queryByRole("progressbar")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelMatchFootage).toHaveBeenCalledWith(MATCH_ID));
+  });
+
+  it("renders downloading progress with determinate bar, percent, speed/ETA under Download, and Cancel", async () => {
     vi.mocked(getMatchFootage).mockResolvedValue(
       makeJob({ state: "downloading", percent: 42.4, speed: "5.23MiB/s", eta: "00:42" }),
     );
-    const { queryClient } = renderPanel();
+    renderPanel(makeMatch({ source_url: SAMPLE_URL }));
 
-    expect(await screen.findByText("Downloading 42%")).toBeTruthy();
-    expect(screen.getByText("5.23MiB/s · ETA 00:42")).toBeTruthy();
-    expect(screen.getByRole("progressbar")).toBeTruthy();
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    await waitFor(() => {
+      expect(downloadStep.dataset.status).toBe("running");
+    });
+    expect(convertStep.dataset.status).toBe("pending");
+    expect(within(downloadStep).getByRole("img", { name: "Downloading" })).toBeTruthy();
+    expect(within(downloadStep).getByText("42%")).toBeTruthy();
+    expect(within(downloadStep).getByText("5.23MiB/s · ETA 00:42")).toBeTruthy();
 
-    // Update cached job to converting phase.
-    queryClient.setQueryData(
-      ["matches", MATCH_ID, "footage"],
-      makeJob({ state: "converting", percent: 68 }),
-    );
-    expect(await screen.findByText("Converting to 60 fps 68%")).toBeTruthy();
+    const bar = within(downloadStep).getByRole("progressbar", { name: "Downloading footage" });
+    expect(bar.getAttribute("value")).toBe("42.4");
+    expect(within(convertStep).queryByRole("progressbar")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelMatchFootage).toHaveBeenCalledWith(MATCH_ID));
   });
 
-  it("renders error with hint, clickable link, and expandable stderr", async () => {
+  it("renders converting progress with Download done and determinate bar under Convert", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ state: "converting", percent: 42 }));
+    renderPanel();
+
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    await waitFor(() => {
+      expect(convertStep.dataset.status).toBe("running");
+    });
+    expect(downloadStep.dataset.status).toBe("done");
+    expect(within(downloadStep).getByRole("img", { name: "Download complete" })).toBeTruthy();
+    expect(within(convertStep).getByRole("img", { name: "Converting" })).toBeTruthy();
+    expect(within(convertStep).getByText("42%")).toBeTruthy();
+
+    const bar = within(convertStep).getByRole("progressbar", { name: "Converting footage" });
+    expect(bar.getAttribute("value")).toBe("42");
+    expect(within(downloadStep).queryByRole("progressbar")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelMatchFootage).toHaveBeenCalledWith(MATCH_ID));
+  });
+
+  it("renders download failure inside Download step with hint link, stderr, editable form, and Retry download", async () => {
     vi.mocked(getMatchFootage).mockResolvedValue(
       makeJob({
         state: "error",
@@ -227,17 +349,184 @@ describe("FetchPanel", () => {
     );
     renderPanel();
 
-    const alert = await screen.findByRole("alert");
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+
+    const alert = await within(downloadStep).findByRole("alert");
+    expect(downloadStep.dataset.status).toBe("failed");
+    expect(convertStep.dataset.status).toBe("pending");
+    expect(within(downloadStep).getByRole("img", { name: "Download failed" })).toBeTruthy();
+    expect(within(convertStep).queryByRole("alert")).toBeNull();
+
     expect(alert.textContent).toContain("yt-dlp is not installed");
-    const link = screen.getByRole("link", {
+    const link = within(downloadStep).getByRole("link", {
       name: "https://github.com/yt-dlp/yt-dlp#installation",
     });
     expect(link.getAttribute("href")).toBe("https://github.com/yt-dlp/yt-dlp#installation");
-    expect(screen.getByText("Raw output (stderr)")).toBeTruthy();
-    expect(screen.getByText("FileNotFoundError: yt-dlp")).toBeTruthy();
-    // Retry form remains available underneath.
-    expect(screen.getByRole("button", { name: "Fetch" })).toBeTruthy();
-    expect(screen.getByLabelText<HTMLInputElement>("Video URL").value).toBe(SAMPLE_URL);
+    expect(within(downloadStep).getByText("Raw output (stderr)")).toBeTruthy();
+    expect(within(downloadStep).getByText("FileNotFoundError: yt-dlp")).toBeTruthy();
+
+    const urlInput = screen.getByLabelText<HTMLInputElement>("Video URL");
+    expect(urlInput.value).toBe(SAMPLE_URL);
+    fireEvent.change(urlInput, { target: { value: "https://www.youtube.com/watch?v=retry999" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry download" }));
+    await waitFor(() =>
+      expect(fetchMatchFootage).toHaveBeenCalledWith(MATCH_ID, {
+        url: "https://www.youtube.com/watch?v=retry999",
+        cookies_from_browser: null,
+      }),
+    );
+  });
+
+  it("renders convert failure inside Convert step when original_present is true on load", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(
+      makeJob({
+        state: "error",
+        error: "ffmpeg exited with code 1",
+        stderr_tail: "Invalid data found when processing input",
+      }),
+    );
+    renderPanel(makeMatch({ video_status: "not_converted", original_present: true }));
+
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+
+    const alert = await within(convertStep).findByRole("alert");
+    expect(downloadStep.dataset.status).toBe("done");
+    expect(convertStep.dataset.status).toBe("failed");
+    expect(within(downloadStep).getByRole("img", { name: "Download complete" })).toBeTruthy();
+    expect(within(convertStep).getByRole("img", { name: "Convert failed" })).toBeTruthy();
+    expect(within(downloadStep).queryByRole("alert")).toBeNull();
+    expect(alert.textContent).toContain("ffmpeg exited with code 1");
+    expect(screen.queryByLabelText("Video URL")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry convert" }));
+    await waitFor(() => expect(fetchMatchFootage).toHaveBeenCalledWith(MATCH_ID, {}));
+  });
+
+  it("renders convert failure inside Convert step when transitioning live from converting to error", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ state: "converting", percent: 75 }));
+    const { queryClient } = renderPanel(
+      makeMatch({ video_status: "none", original_present: false }),
+    );
+
+    const convertStep = getStep("convert");
+    await waitFor(() => {
+      expect(convertStep.dataset.status).toBe("running");
+    });
+
+    queryClient.setQueryData(
+      ["matches", MATCH_ID, "footage"],
+      makeJob({ state: "error", error: "ffmpeg crashed mid-encode" }),
+    );
+
+    const downloadStep = getStep("download");
+    const alert = await within(convertStep).findByRole("alert");
+    expect(downloadStep.dataset.status).toBe("done");
+    expect(convertStep.dataset.status).toBe("failed");
+    expect(within(downloadStep).queryByRole("alert")).toBeNull();
+    expect(alert.textContent).toContain("ffmpeg crashed mid-encode");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry convert" }));
+    await waitFor(() => expect(fetchMatchFootage).toHaveBeenCalledWith(MATCH_ID, {}));
+  });
+
+  it("shows request error inside the appropriate step when fetch mutation rejects", async () => {
+    vi.mocked(fetchMatchFootage).mockRejectedValueOnce(new Error("Network offline"));
+    renderPanel(makeMatch({ source_url: SAMPLE_URL }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Download and convert" }));
+
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    const alert = await within(downloadStep).findByRole("alert");
+    expect(alert.textContent).toContain("Network offline");
+    expect(within(convertStep).queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry download" })).toBeTruthy();
+
+    cleanup();
+
+    vi.mocked(fetchMatchFootage).mockRejectedValueOnce(new Error("Disk full"));
+    renderPanel(makeMatch({ video_status: "not_converted", original_present: true }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Convert" }));
+
+    const convertStep2 = getStep("convert");
+    const downloadStep2 = getStep("download");
+    const alert2 = await within(convertStep2).findByRole("alert");
+    expect(alert2.textContent).toContain("Disk full");
+    expect(within(downloadStep2).queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry convert" })).toBeTruthy();
+  });
+
+  it("renders both steps done with no primary or cancel action when video_status is ready", async () => {
+    renderPanel(makeMatch({ video_status: "ready", original_present: true }));
+
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    expect(downloadStep.dataset.status).toBe("done");
+    expect(convertStep.dataset.status).toBe("done");
+    expect(within(downloadStep).getByRole("img", { name: "Download complete" })).toBeTruthy();
+    expect(within(convertStep).getByRole("img", { name: "Convert complete" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Download|Convert|Cancel|Retry/ })).toBeNull();
+  });
+
+  it("folds the CLI command closed by default, expands on click, copies to clipboard, and hides again", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const fixCommand = `pb-tokei download <url> --match ${MATCH_ID}`;
+    renderPanel(makeMatch({ fix_command: fixCommand }));
+
+    const toggle = screen.getByRole("button", { name: /CLI command/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("Show command");
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toContain("Hide command");
+    expect(screen.getByText(fixCommand)).toBeTruthy();
+
+    const copyBtn = screen.getByRole("button", { name: "Copy" });
+    fireEvent.click(copyBtn);
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(fixCommand);
+      expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+    });
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: /Copy|Copied/ })).toBeNull();
+  });
+
+  it("handles clipboard rejection without throwing and omits the CLI fold when fix_command is null", async () => {
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockRejectedValue(new Error("Permission denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderPanel(makeMatch({ fix_command: "pb-tokei download <url>" }));
+    fireEvent.click(screen.getByRole("button", { name: /CLI command/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledOnce();
+    });
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+
+    cleanup();
+
+    renderPanel(makeMatch({ fix_command: null }));
+    expect(screen.queryByRole("button", { name: /CLI command/ })).toBeNull();
   });
 
   it("rechecks the Match when a job can have finished before the Workspace's first poll", async () => {
@@ -248,18 +537,66 @@ describe("FetchPanel", () => {
     });
   });
 
-  it("invalidates Match queries when an active job completes so Workspace remounts ready", async () => {
-    vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ state: "converting", percent: 90 }));
+  it("invalidates Match queries on downloading -> converting and active -> idle transitions", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ state: "downloading", percent: 50 }));
     const { queryClient, invalidateSpy } = renderPanel();
 
-    expect(await screen.findByText("Converting to 60 fps 90%")).toBeTruthy();
+    await waitFor(() => {
+      expect(getStep("download").dataset.status).toBe("running");
+    });
+    invalidateSpy.mockClear();
 
-    // Simulate job finishing (transitions converting -> idle).
+    queryClient.setQueryData(
+      ["matches", MATCH_ID, "footage"],
+      makeJob({ state: "converting", percent: 10 }),
+    );
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["matches", MATCH_ID], exact: true });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["matches"], exact: true });
+    });
+    invalidateSpy.mockClear();
+
     queryClient.setQueryData(["matches", MATCH_ID, "footage"], makeJob({ state: "idle" }));
 
     await waitFor(() => {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["matches", MATCH_ID], exact: true });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["matches"], exact: true });
     });
+  });
+
+  it("uses only CSS custom properties for colours in .fetch-* rules", () => {
+    const uncommented = stylesCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    const fetchRules = Array.from(
+      uncommented.matchAll(/([^{}@]+)\{([^{}]*)\}/g),
+      ([, selector = "", body = ""]) => ({ selector: selector.trim(), body }),
+    ).filter(({ selector }) =>
+      selector.split(",").some((part) => part.trim().startsWith(".fetch-")),
+    );
+
+    expect(fetchRules.length).toBeGreaterThan(0);
+
+    const hardCodedColour =
+      /#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklch|oklab|color)\s*\(/i;
+    const colourProp =
+      /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left))?-color|accent-color|fill|stroke)$/;
+    const allowedBareValues = /^(?:none|transparent|currentcolor|inherit)$/i;
+    const violations: string[] = [];
+    for (const { selector, body } of fetchRules) {
+      if (hardCodedColour.test(body)) {
+        violations.push(selector);
+        continue;
+      }
+      for (const decl of body.split(";")) {
+        const colon = decl.indexOf(":");
+        if (colon === -1) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        const val = decl.slice(colon + 1).trim();
+        if (colourProp.test(prop) && !val.includes("var(--") && !allowedBareValues.test(val)) {
+          violations.push(`${selector} (${prop}: ${val})`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });

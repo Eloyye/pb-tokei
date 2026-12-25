@@ -6,56 +6,60 @@ import { type StatusKind, StatusMark } from "./StatusMark";
 afterEach(cleanup);
 
 describe("StatusMark", () => {
-  it.each([
+  const ALL_KINDS = [
     ["done", "Done"],
     ["failed", "Failed"],
     ["locked", "Locked"],
-  ] as const satisfies readonly (readonly [StatusKind, string])[])(
-    "exposes %s with its default accessible name",
-    (kind, expectedName) => {
-      render(<StatusMark kind={kind} />);
+    ["pending", "Not started"],
+    ["running", "Running"],
+  ] as const satisfies readonly (readonly [StatusKind, string])[];
 
-      const mark = screen.getByRole("img", { name: expectedName });
-      expect(mark.parentElement?.title).toBe(expectedName);
-      expect(screen.getByText(expectedName)).toBeTruthy();
-    },
-  );
+  it.each(ALL_KINDS)("exposes %s with its default accessible name", (kind, expectedName) => {
+    render(<StatusMark kind={kind} />);
+
+    const mark = screen.getByRole("img", { name: expectedName });
+    expect(mark.getAttribute("aria-label")).toBe(expectedName);
+    expect(mark.parentElement?.title).toBe(expectedName);
+    expect(mark.querySelector("title")).toBeNull();
+  });
 
   it("uses a custom label when provided", () => {
-    render(<StatusMark kind="failed" label="Upload failed" />);
+    render(<StatusMark kind="running" label="Downloading" />);
 
-    const mark = screen.getByRole("img", { name: "Upload failed" });
-    expect(mark.parentElement?.title).toBe("Upload failed");
-    expect(screen.getByText("Upload failed")).toBeTruthy();
-    expect(screen.queryByText("Failed")).toBeNull();
+    const mark = screen.getByRole("img", { name: "Downloading" });
+    expect(mark.getAttribute("aria-label")).toBe("Downloading");
+    expect(mark.parentElement?.title).toBe("Downloading");
+    expect(screen.queryByRole("img", { name: "Running" })).toBeNull();
   });
 
   it("keeps decorative marks out of the accessibility tree and textContent", () => {
     const { container } = render(
       <span>
-        <StatusMark kind="done" decorative />
-        <StatusMark kind="failed" decorative />
-        <StatusMark kind="locked" decorative />
+        {ALL_KINDS.map(([kind]) => (
+          <StatusMark key={kind} kind={kind} decorative />
+        ))}
       </span>,
     );
 
     expect(container.textContent).toBe("");
     expect(screen.queryByRole("img")).toBeNull();
     const marks = container.querySelectorAll(".status-mark");
-    expect(marks).toHaveLength(3);
+    expect(marks).toHaveLength(ALL_KINDS.length);
     for (const mark of marks) {
       expect(mark.getAttribute("aria-hidden")).toBe("true");
     }
   });
 
-  it("renders a tinted badge while keeping accessible naming intact", () => {
-    render(<StatusMark kind="failed" badge />);
+  it.each(ALL_KINDS)(
+    "renders %s as a tinted badge while keeping accessible naming intact",
+    (kind, expectedName) => {
+      render(<StatusMark kind={kind} badge />);
 
-    const mark = screen.getByRole("img", { name: "Failed" });
-    const wrapper = mark.parentElement;
-    expect(wrapper?.classList.contains("status-mark-badge")).toBe(true);
-    expect(wrapper?.classList.contains("badge")).toBe(false);
-    expect(wrapper?.classList.contains("failed")).toBe(true);
-    expect(screen.getByText("Failed")).toBeTruthy();
-  });
+      const mark = screen.getByRole("img", { name: expectedName });
+      const wrapper = mark.parentElement;
+      expect(wrapper?.classList.contains("status-mark-badge")).toBe(true);
+      expect(wrapper?.classList.contains("badge")).toBe(false);
+      expect(wrapper?.classList.contains(kind)).toBe(true);
+    },
+  );
 });
