@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FootageJobOut, MatchDetail } from "../api/client";
-import { FetchPanel } from "./FetchPanel";
+import { deriveFetchView, FetchPanel } from "./FetchPanel";
 
 type Client = typeof import("../api/client");
 
@@ -598,5 +598,182 @@ describe("FetchPanel", () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it("shows cancel failure alert outside both steps while keeping Download running and Cancel offered", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(
+      makeJob({ state: "downloading", percent: 30, requested_url: SAMPLE_URL }),
+    );
+    vi.mocked(cancelMatchFootage).mockRejectedValueOnce(new Error("Cancel failed"));
+    renderPanel();
+
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    await waitFor(() => {
+      expect(downloadStep.dataset.status).toBe("running");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Cancel failed");
+    expect(within(downloadStep).queryByRole("alert")).toBeNull();
+    expect(within(convertStep).queryByRole("alert")).toBeNull();
+    expect(downloadStep.dataset.status).toBe("running");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
+
+  it("shows Cancelling… while cancel is pending and preserves the URL on cancel success", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(
+      makeJob({ state: "downloading", percent: 55, requested_url: SAMPLE_URL }),
+    );
+    let resolveCancel!: (job: FootageJobOut) => void;
+    vi.mocked(cancelMatchFootage).mockImplementationOnce(
+      () =>
+        new Promise<FootageJobOut>((done) => {
+          resolveCancel = done;
+        }),
+    );
+    renderPanel(makeMatch({ source_url: null }));
+
+    await waitFor(() => {
+      expect(getStep("download").dataset.status).toBe("running");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const cancellingBtn = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Cancelling…",
+    });
+    expect(cancellingBtn.disabled).toBe(true);
+
+    vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ state: "idle", requested_url: null }));
+    resolveCancel(makeJob({ state: "idle", requested_url: null }));
+
+    const urlInput = await screen.findByLabelText<HTMLInputElement>("Video URL");
+    expect(urlInput.value).toBe(SAMPLE_URL);
+    expect(getStep("download").dataset.status).toBe("pending");
+    expect(screen.getByRole("button", { name: "Download and convert" })).toBeTruthy();
+  });
+
+  it("resets remembered converting phase on queued so a later error files under Download", async () => {
+    vi.mocked(getMatchFootage).mockResolvedValue(makeJob({ state: "converting", percent: 60 }));
+    const { queryClient } = renderPanel(
+      makeMatch({ video_status: "none", original_present: false, source_url: SAMPLE_URL }),
+    );
+
+    await waitFor(() => {
+      expect(getStep("convert").dataset.status).toBe("running");
+    });
+
+    queryClient.setQueryData(
+      ["matches", MATCH_ID, "footage"],
+      makeJob({ state: "error", error: "ffmpeg failed" }),
+    );
+    expect(await within(getStep("convert")).findByRole("alert")).toBeTruthy();
+
+    queryClient.setQueryData(
+      ["matches", MATCH_ID, "footage"],
+      makeJob({ state: "queued", queue_position: 1 }),
+    );
+    await waitFor(() => {
+      expect(getStep("download").dataset.status).toBe("running");
+    });
+
+    queryClient.setQueryData(
+      ["matches", MATCH_ID, "footage"],
+      makeJob({ state: "error", error: "yt-dlp failed" }),
+    );
+    const downloadStep = getStep("download");
+    const convertStep = getStep("convert");
+    const alert = await within(downloadStep).findByRole("alert");
+    expect(alert.textContent).toContain("yt-dlp failed");
+    expect(within(convertStep).queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("Video URL")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry download" })).toBeTruthy();
+  });
+
+  it("resets Copied back to Copy after the feedback timer elapses", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      renderPanel(makeMatch({ fix_command: "pb-tokei download <url>" }));
+      fireEvent.click(screen.getByRole("button", { name: /CLI command/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+
+      act(() => {
+        vi.advanceTimersByTime(1800);
+      });
+      expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses the running StatusMark spinner under prefers-reduced-motion", () => {
+    expect(stylesCss).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.status-mark\.running\s+svg\s*\{[^}]*animation:\s*none;/,
+    );
+  });
+});
+
+describe("deriveFetchView", () => {
+  it("clamps running percentages into [0, 100]", () => {
+    const low = deriveFetchView({
+      videoStatus: "none",
+      originalPresent: false,
+      job: makeJob({ state: "downloading", percent: -12 }),
+      requestError: null,
+      lastActivePhase: null,
+    });
+    expect(low.download).toMatchObject({ kind: "running", percent: 0, detail: "0%" });
+
+    const high = deriveFetchView({
+      videoStatus: "not_converted",
+      originalPresent: true,
+      job: makeJob({ state: "converting", percent: 145 }),
+      requestError: null,
+      lastActivePhase: null,
+    });
+    expect(high.convert).toMatchObject({ kind: "running", percent: 100, detail: "100%" });
+  });
+
+  it("falls back to a generic error message when job.error is null and suppresses hint/stderr on requestError", () => {
+    const fallback = deriveFetchView({
+      videoStatus: "none",
+      originalPresent: false,
+      job: makeJob({ state: "error", error: null }),
+      requestError: null,
+      lastActivePhase: null,
+    });
+    expect(fallback.download).toMatchObject({ kind: "failed", error: "Footage fetch failed." });
+
+    const reqErr = deriveFetchView({
+      videoStatus: "none",
+      originalPresent: false,
+      job: makeJob({
+        state: "error",
+        error: "Server error",
+        hint: "Some hint",
+        stderr_tail: "stderr output",
+      }),
+      requestError: "Network timeout",
+      lastActivePhase: null,
+    });
+    expect(reqErr.download).toMatchObject({
+      kind: "failed",
+      error: "Network timeout",
+      hint: null,
+      stderrTail: null,
+    });
   });
 });

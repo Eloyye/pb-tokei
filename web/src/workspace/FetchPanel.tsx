@@ -46,14 +46,6 @@ export function formatCookiesSpec(browser: string, profile: string): string | nu
   return cleanProfile ? `${cleanBrowser}:${cleanProfile}` : cleanBrowser;
 }
 
-export type FetchPhase =
-  | "not_started"
-  | "queued"
-  | "downloading"
-  | "converting"
-  | "failed"
-  | "done";
-
 export type FetchStepState =
   | {
       kind: "pending";
@@ -89,12 +81,10 @@ export type FetchAction =
   | { kind: "none" };
 
 export type FetchView = {
-  phase: FetchPhase;
   summary: string;
   download: FetchStepState;
   convert: FetchStepState;
   action: FetchAction;
-  showForm: boolean;
 };
 
 export type DeriveFetchViewInput = {
@@ -123,7 +113,6 @@ export function deriveFetchView({
     const queuedText = `Queued (${position})`;
     if (convertOnly) {
       return {
-        phase: "queued",
         summary: `Queued for conversion (position ${position}).`,
         download: { kind: "done", label: "Download complete", detail: "On disk" },
         convert: {
@@ -135,11 +124,9 @@ export function deriveFetchView({
           progressLabel: "Convert queued",
         },
         action: { kind: "cancel" },
-        showForm: false,
       };
     }
     return {
-      phase: "queued",
       summary: `Queued for download (position ${position}).`,
       download: {
         kind: "running",
@@ -155,7 +142,6 @@ export function deriveFetchView({
         detail: "Waiting for download",
       },
       action: { kind: "cancel" },
-      showForm: false,
     };
   }
 
@@ -163,7 +149,6 @@ export function deriveFetchView({
     const metaParts = [job?.speed, job?.eta ? `ETA ${job.eta}` : null].filter(Boolean);
     const meta = metaParts.length > 0 ? metaParts.join(" · ") : null;
     return {
-      phase: "downloading",
       summary: percentText ? `Downloading ${percentText}` : "Downloading broadcast footage…",
       download: {
         kind: "running",
@@ -179,13 +164,11 @@ export function deriveFetchView({
         detail: "Waiting for download",
       },
       action: { kind: "cancel" },
-      showForm: false,
     };
   }
 
   if (state === "converting") {
     return {
-      phase: "converting",
       summary: percentText ? `Converting to 60 fps · ${percentText}` : "Converting to 60 fps…",
       download: { kind: "done", label: "Download complete", detail: "Complete" },
       convert: {
@@ -197,18 +180,15 @@ export function deriveFetchView({
         progressLabel: "Converting footage",
       },
       action: { kind: "cancel" },
-      showForm: false,
     };
   }
 
   if (videoStatus === "ready") {
     return {
-      phase: "done",
       summary: "Footage is ready at constant 60 fps.",
       download: { kind: "done", label: "Download complete", detail: "Complete" },
       convert: { kind: "done", label: "Convert complete", detail: "60 fps ready" },
       action: { kind: "none" },
-      showForm: false,
     };
   }
 
@@ -220,7 +200,6 @@ export function deriveFetchView({
 
     if (failedInConvert) {
       return {
-        phase: "failed",
         summary: "Conversion failed. Retry to convert the downloaded footage.",
         download: { kind: "done", label: "Download complete", detail: "On disk" },
         convert: {
@@ -232,12 +211,10 @@ export function deriveFetchView({
           stderrTail,
         },
         action: { kind: "convert", label: "Retry convert" },
-        showForm: false,
       };
     }
 
     return {
-      phase: "failed",
       summary: "Download failed. Check the URL or browser cookies and retry.",
       download: {
         kind: "failed",
@@ -253,28 +230,23 @@ export function deriveFetchView({
         detail: "Waiting for download",
       },
       action: { kind: "download_and_convert", label: "Retry download" },
-      showForm: true,
     };
   }
 
   if (convertOnly) {
     return {
-      phase: "not_started",
       summary: "Original footage is on disk. Convert to constant 60 fps.",
       download: { kind: "done", label: "Download complete", detail: "On disk" },
       convert: { kind: "pending", label: "Convert not started", detail: "Constant 60 fps" },
       action: { kind: "convert", label: "Convert" },
-      showForm: false,
     };
   }
 
   return {
-    phase: "not_started",
     summary: "Download broadcast footage and convert to constant 60 fps.",
     download: { kind: "pending", label: "Download not started", detail: "Source video" },
     convert: { kind: "pending", label: "Convert not started", detail: "Constant 60 fps" },
     action: { kind: "download_and_convert", label: "Download and convert" },
-    showForm: true,
   };
 }
 
@@ -349,6 +321,29 @@ function FetchStepRow({
   );
 }
 
+/** Remembers whether a live job was downloading or converting so an immediate error lands under that step before the Match query refetches. */
+function useLastActivePhase(
+  state: FootageJobState | undefined,
+): "downloading" | "converting" | null {
+  const [tracked, setTracked] = useState<{
+    state: FootageJobState | undefined;
+    lastActivePhase: "downloading" | "converting" | null;
+  }>({ state: undefined, lastActivePhase: null });
+
+  const lastActivePhase =
+    state === "downloading" || state === "converting"
+      ? state
+      : state === "idle" || state === "queued"
+        ? null
+        : tracked.lastActivePhase;
+
+  if (tracked.state !== state) {
+    setTracked({ state, lastActivePhase });
+  }
+
+  return lastActivePhase;
+}
+
 /**
  * Shown in the Monitor whenever a Match does not yet have a playable 60 fps video.
  * Lets the operator download and/or convert footage in-app, track progress, cancel, or fall back
@@ -361,10 +356,6 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
     null,
   );
   const [requestError, setRequestError] = useState<string | null>(null);
-  const [trackedPhase, setTrackedPhase] = useState<{
-    state: FootageJobState | undefined;
-    lastActivePhase: "downloading" | "converting" | null;
-  }>({ state: undefined, lastActivePhase: null });
   const [copied, setCopied] = useState(false);
 
   const copyTimerRef = useRef<number | null>(null);
@@ -386,17 +377,7 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
   const job = footageQuery.data;
   const url = urlDraft ?? job?.requested_url ?? match.source_url ?? "";
   const prevStateRef = useRef<FootageJobState | undefined>(undefined);
-
-  const lastActivePhase =
-    job?.state === "downloading" || job?.state === "converting"
-      ? job.state
-      : job?.state === "idle" || job?.state === "queued"
-        ? null
-        : trackedPhase.lastActivePhase;
-
-  if (trackedPhase.state !== job?.state) {
-    setTrackedPhase({ state: job?.state, lastActivePhase });
-  }
+  const lastActivePhase = useLastActivePhase(job?.state);
 
   // When a job moves from downloading -> converting (SourceVideo recorded), or finishes / errors,
   // refresh the Match detail and Match list so Workspace remounts once the video becomes ready.
@@ -510,7 +491,7 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
             </div>
           )}
 
-          {view.showForm ? (
+          {view.action.kind === "download_and_convert" ? (
             <form className="fetch-form" onSubmit={submitFetch}>
               <label className="fetch-field">
                 <span>Video URL</span>
@@ -563,17 +544,15 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
                 )}
               </div>
 
-              {view.action.kind === "download_and_convert" && (
-                <div className="fetch-actions">
-                  <button
-                    type="submit"
-                    className="button primary"
-                    disabled={fetchMutation.isPending || !url.trim()}
-                  >
-                    {fetchMutation.isPending ? "Starting…" : view.action.label}
-                  </button>
-                </div>
-              )}
+              <div className="fetch-actions">
+                <button
+                  type="submit"
+                  className="button primary"
+                  disabled={fetchMutation.isPending || !url.trim()}
+                >
+                  {fetchMutation.isPending ? "Starting…" : view.action.label}
+                </button>
+              </div>
             </form>
           ) : view.action.kind === "convert" ? (
             <div className="fetch-actions">
