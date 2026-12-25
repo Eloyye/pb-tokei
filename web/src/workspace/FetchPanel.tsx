@@ -9,9 +9,13 @@ import {
   getMatchFootage,
   type MatchDetail,
 } from "../api/client";
-import { isActiveFootageJob, VIDEO_STATUS_LABELS } from "../routes/teams";
+import { isActiveFootageJob } from "../routes/teams";
+import { Card } from "./Card";
+import { Fold } from "./Fold";
+import { StatusMark } from "./StatusMark";
 
 const POLL_MS = 1000;
+const COPIED_RESET_MS = 1800;
 
 export const COOKIE_BROWSERS = [
   { value: "", label: "None" },
@@ -42,6 +46,210 @@ export function formatCookiesSpec(browser: string, profile: string): string | nu
   return cleanProfile ? `${cleanBrowser}:${cleanProfile}` : cleanBrowser;
 }
 
+export type FetchStepState =
+  | {
+      kind: "pending";
+      label: string;
+      detail: string | null;
+    }
+  | {
+      kind: "running";
+      label: string;
+      detail: string | null;
+      percent: number | null;
+      meta: string | null;
+      progressLabel: string;
+    }
+  | {
+      kind: "done";
+      label: string;
+      detail: string | null;
+    }
+  | {
+      kind: "failed";
+      label: string;
+      detail: string | null;
+      error: string;
+      hint: string | null;
+      stderrTail: string | null;
+    };
+
+export type FetchAction =
+  | { kind: "download_and_convert"; label: string }
+  | { kind: "convert"; label: string }
+  | { kind: "cancel" }
+  | { kind: "none" };
+
+export type FetchView = {
+  summary: string;
+  download: FetchStepState;
+  convert: FetchStepState;
+  action: FetchAction;
+};
+
+export type DeriveFetchViewInput = {
+  videoStatus: MatchDetail["video_status"];
+  originalPresent: boolean;
+  job: FootageJobOut | undefined;
+  requestError: string | null;
+  lastActivePhase: "downloading" | "converting" | null;
+};
+
+export function deriveFetchView({
+  videoStatus,
+  originalPresent,
+  job,
+  requestError,
+  lastActivePhase,
+}: DeriveFetchViewInput): FetchView {
+  const convertOnly = videoStatus === "not_converted" && originalPresent;
+  const state = job?.state ?? "idle";
+  const rawPercent = job?.percent ?? null;
+  const percent = rawPercent !== null ? Math.min(100, Math.max(0, rawPercent)) : null;
+  const percentText = percent !== null ? `${Math.round(percent)}%` : null;
+
+  if (state === "queued") {
+    const position = job?.queue_position ?? 1;
+    const queuedText = `Queued (${position})`;
+    if (convertOnly) {
+      return {
+        summary: `Queued for conversion (position ${position}).`,
+        download: { kind: "done", label: "Download complete", detail: "On disk" },
+        convert: {
+          kind: "running",
+          label: "Convert queued",
+          detail: queuedText,
+          percent: null,
+          meta: null,
+          progressLabel: "Convert queued",
+        },
+        action: { kind: "cancel" },
+      };
+    }
+    return {
+      summary: `Queued for download (position ${position}).`,
+      download: {
+        kind: "running",
+        label: "Download queued",
+        detail: queuedText,
+        percent: null,
+        meta: null,
+        progressLabel: "Download queued",
+      },
+      convert: {
+        kind: "pending",
+        label: "Convert not started",
+        detail: "Waiting for download",
+      },
+      action: { kind: "cancel" },
+    };
+  }
+
+  if (state === "downloading") {
+    const metaParts = [job?.speed, job?.eta ? `ETA ${job.eta}` : null].filter(Boolean);
+    const meta = metaParts.length > 0 ? metaParts.join(" · ") : null;
+    return {
+      summary: percentText ? `Downloading ${percentText}` : "Downloading broadcast footage…",
+      download: {
+        kind: "running",
+        label: "Downloading",
+        detail: percentText ?? "Downloading…",
+        percent,
+        meta,
+        progressLabel: "Downloading footage",
+      },
+      convert: {
+        kind: "pending",
+        label: "Convert not started",
+        detail: "Waiting for download",
+      },
+      action: { kind: "cancel" },
+    };
+  }
+
+  if (state === "converting") {
+    return {
+      summary: percentText ? `Converting to 60 fps · ${percentText}` : "Converting to 60 fps…",
+      download: { kind: "done", label: "Download complete", detail: "Complete" },
+      convert: {
+        kind: "running",
+        label: "Converting",
+        detail: percentText ?? "Converting…",
+        percent,
+        meta: null,
+        progressLabel: "Converting footage",
+      },
+      action: { kind: "cancel" },
+    };
+  }
+
+  if (videoStatus === "ready") {
+    return {
+      summary: "Footage is ready at constant 60 fps.",
+      download: { kind: "done", label: "Download complete", detail: "Complete" },
+      convert: { kind: "done", label: "Convert complete", detail: "60 fps ready" },
+      action: { kind: "none" },
+    };
+  }
+
+  if (requestError !== null || state === "error") {
+    const errorText = requestError ?? job?.error ?? "Footage fetch failed.";
+    const errorHint = requestError ? null : (job?.hint ?? null);
+    const stderrTail = requestError ? null : (job?.stderr_tail ?? null);
+    const failedInConvert = convertOnly || lastActivePhase === "converting";
+
+    if (failedInConvert) {
+      return {
+        summary: "Conversion failed. Retry to convert the downloaded footage.",
+        download: { kind: "done", label: "Download complete", detail: "On disk" },
+        convert: {
+          kind: "failed",
+          label: "Convert failed",
+          detail: "Failed",
+          error: errorText,
+          hint: errorHint,
+          stderrTail,
+        },
+        action: { kind: "convert", label: "Retry convert" },
+      };
+    }
+
+    return {
+      summary: "Download failed. Check the URL or browser cookies and retry.",
+      download: {
+        kind: "failed",
+        label: "Download failed",
+        detail: "Failed",
+        error: errorText,
+        hint: errorHint,
+        stderrTail,
+      },
+      convert: {
+        kind: "pending",
+        label: "Convert not started",
+        detail: "Waiting for download",
+      },
+      action: { kind: "download_and_convert", label: "Retry download" },
+    };
+  }
+
+  if (convertOnly) {
+    return {
+      summary: "Original footage is on disk. Convert to constant 60 fps.",
+      download: { kind: "done", label: "Download complete", detail: "On disk" },
+      convert: { kind: "pending", label: "Convert not started", detail: "Constant 60 fps" },
+      action: { kind: "convert", label: "Convert" },
+    };
+  }
+
+  return {
+    summary: "Download broadcast footage and convert to constant 60 fps.",
+    download: { kind: "pending", label: "Download not started", detail: "Source video" },
+    convert: { kind: "pending", label: "Convert not started", detail: "Constant 60 fps" },
+    action: { kind: "download_and_convert", label: "Download and convert" },
+  };
+}
+
 function renderHintWithLinks(hint: string): ReactNode {
   const urlPattern = /(https?:\/\/[^\s)]+)/g;
   const parts = hint.split(urlPattern);
@@ -56,6 +264,86 @@ function renderHintWithLinks(hint: string): ReactNode {
   );
 }
 
+function FetchStepRow({
+  stepKey,
+  title,
+  step,
+}: {
+  stepKey: "download" | "convert";
+  title: string;
+  step: FetchStepState;
+}) {
+  return (
+    <li className="fetch-step" data-step={stepKey} data-status={step.kind}>
+      <div className="fetch-step-head">
+        <StatusMark kind={step.kind} badge label={step.label} />
+        <span className="fetch-step-title">{title}</span>
+        {step.detail && (
+          <span
+            className={
+              step.kind === "running" && step.percent !== null
+                ? "mono fetch-step-detail"
+                : "fetch-step-detail"
+            }
+          >
+            {step.detail}
+          </span>
+        )}
+      </div>
+
+      {step.kind === "running" && (
+        <div className="fetch-step-body">
+          <progress
+            className="fetch-bar"
+            max={100}
+            value={step.percent !== null ? step.percent : undefined}
+            aria-label={step.progressLabel}
+          />
+          {step.meta && <span className="mono fetch-meta">{step.meta}</span>}
+        </div>
+      )}
+
+      {step.kind === "failed" && (
+        <div className="fetch-step-body">
+          <div className="fetch-error" role="alert">
+            <p className="fetch-error-message">{step.error}</p>
+            {step.hint && <p className="fetch-hint">{renderHintWithLinks(step.hint)}</p>}
+            {step.stderrTail && (
+              <details className="fetch-stderr">
+                <summary>Raw output (stderr)</summary>
+                <pre>{step.stderrTail}</pre>
+              </details>
+            )}
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** Remembers whether a live job was downloading or converting so an immediate error lands under that step before the Match query refetches. */
+function useLastActivePhase(
+  state: FootageJobState | undefined,
+): "downloading" | "converting" | null {
+  const [tracked, setTracked] = useState<{
+    state: FootageJobState | undefined;
+    lastActivePhase: "downloading" | "converting" | null;
+  }>({ state: undefined, lastActivePhase: null });
+
+  const lastActivePhase =
+    state === "downloading" || state === "converting"
+      ? state
+      : state === "idle" || state === "queued"
+        ? null
+        : tracked.lastActivePhase;
+
+  if (tracked.state !== state) {
+    setTracked({ state, lastActivePhase });
+  }
+
+  return lastActivePhase;
+}
+
 /**
  * Shown in the Monitor whenever a Match does not yet have a playable 60 fps video.
  * Lets the operator download and/or convert footage in-app, track progress, cancel, or fall back
@@ -68,6 +356,17 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
     null,
   );
   const [requestError, setRequestError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const footageQuery = useQuery({
     queryKey: ["matches", match.id, "footage"],
@@ -78,6 +377,7 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
   const job = footageQuery.data;
   const url = urlDraft ?? job?.requested_url ?? match.source_url ?? "";
   const prevStateRef = useRef<FootageJobState | undefined>(undefined);
+  const lastActivePhase = useLastActivePhase(job?.state);
 
   // When a job moves from downloading -> converting (SourceVideo recorded), or finishes / errors,
   // refresh the Match detail and Match list so Workspace remounts once the video becomes ready.
@@ -132,9 +432,14 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
   const hasCustomBrowser =
     Boolean(browser) && !COOKIE_BROWSERS.some((option) => option.value === browser);
 
-  const state = job?.state ?? "idle";
-  const active = isActiveFootageJob(state);
-  const convertOnly = match.video_status === "not_converted" && match.original_present;
+  const active = isActiveFootageJob(job?.state);
+  const view = deriveFetchView({
+    videoStatus: match.video_status,
+    originalPresent: match.original_present,
+    job,
+    requestError,
+    lastActivePhase,
+  });
 
   const submitFetch = (event: FormEvent) => {
     event.preventDefault();
@@ -150,56 +455,117 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
     fetchMutation.mutate({});
   };
 
-  const errorText = requestError ?? (state === "error" ? job?.error : null);
-  const errorHint = requestError ? null : state === "error" ? job?.hint : null;
-  const stderrTail = requestError ? null : state === "error" ? job?.stderr_tail : null;
+  const copyFixCommand = () => {
+    if (!match.fix_command) return;
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) return;
+    void clipboard.writeText(match.fix_command).then(
+      () => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, COPIED_RESET_MS);
+      },
+      () => {
+        // Ignore clipboard rejection (e.g. unfocused tab or denied permission).
+      },
+    );
+  };
 
   return (
     <div className="fix fetch-panel">
-      <div className="fetch-card">
-        <div className="fetch-head">
-          <span className={`pill pill-${match.video_status}`}>
-            {VIDEO_STATUS_LABELS[match.video_status]}
-          </span>
-          <span className="fetch-title">
-            {convertOnly
-              ? "Original footage is on disk. Convert it to constant 60 fps to open this Match."
-              : "Fetch broadcast footage and convert it to constant 60 fps."}
-          </span>
-        </div>
+      <Card className="fetch-card" header="Footage" summary={view.summary}>
+        <div className="fetch-body">
+          <ol className="fetch-steps">
+            <FetchStepRow stepKey="download" title="Download" step={view.download} />
+            <FetchStepRow stepKey="convert" title="Convert" step={view.convert} />
+          </ol>
 
-        {active && job ? (
-          <div className="fetch-progress">
-            <div className="fetch-progress-head">
-              <span className="fetch-phase">
-                {state === "queued" && `Queued (${job.queue_position ?? 1})`}
-                {state === "downloading" &&
-                  (job.percent !== null
-                    ? `Downloading ${Math.round(job.percent)}%`
-                    : "Downloading…")}
-                {state === "converting" &&
-                  (job.percent !== null
-                    ? `Converting to 60 fps ${Math.round(job.percent)}%`
-                    : "Converting to 60 fps…")}
-              </span>
-              {state === "downloading" && (job.speed || job.eta) && (
-                <span className="mono fetch-meta">
-                  {[job.speed, job.eta ? `ETA ${job.eta}` : null].filter(Boolean).join(" · ")}
-                </span>
-              )}
+          {active && requestError && (
+            <div className="fetch-error" role="alert">
+              <p className="fetch-error-message">{requestError}</p>
             </div>
-            <progress
-              className="fetch-bar"
-              max={100}
-              value={job.percent !== null ? Math.min(100, Math.max(0, job.percent)) : undefined}
-              aria-label={
-                state === "queued"
-                  ? "Queued"
-                  : state === "downloading"
-                    ? "Downloading footage"
-                    : "Converting footage"
-              }
-            />
+          )}
+
+          {view.action.kind === "download_and_convert" ? (
+            <form className="fetch-form" onSubmit={submitFetch}>
+              <label className="fetch-field">
+                <span>Video URL</span>
+                <input
+                  type="url"
+                  className="picker-path"
+                  value={url}
+                  onChange={(event) => setUrlDraft(event.target.value)}
+                  placeholder="https://www.youtube.com/watch?v=…"
+                  autoComplete="off"
+                  required
+                />
+              </label>
+
+              <div className="fetch-cookies">
+                <label className="fetch-field">
+                  <span>Cookies from</span>
+                  <select
+                    className="fetch-select"
+                    value={browser}
+                    onChange={(event) =>
+                      setCookiesDraft({
+                        browser: event.target.value,
+                        profile: event.target.value ? profile : "",
+                      })
+                    }
+                  >
+                    {COOKIE_BROWSERS.map((option) => (
+                      <option key={option.value || "none"} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                    {hasCustomBrowser && <option value={browser}>{browser}</option>}
+                  </select>
+                </label>
+                {browser && (
+                  <label className="fetch-field">
+                    <span>Profile (optional)</span>
+                    <input
+                      type="text"
+                      className="picker-path"
+                      value={profile}
+                      onChange={(event) =>
+                        setCookiesDraft({ browser, profile: event.target.value })
+                      }
+                      placeholder="e.g. Profile 1"
+                      autoComplete="off"
+                    />
+                  </label>
+                )}
+              </div>
+
+              <div className="fetch-actions">
+                <button
+                  type="submit"
+                  className="button primary"
+                  disabled={fetchMutation.isPending || !url.trim()}
+                >
+                  {fetchMutation.isPending ? "Starting…" : view.action.label}
+                </button>
+              </div>
+            </form>
+          ) : view.action.kind === "convert" ? (
+            <div className="fetch-actions">
+              <button
+                type="button"
+                className="button primary"
+                disabled={fetchMutation.isPending}
+                onClick={startConvert}
+              >
+                {fetchMutation.isPending ? "Starting…" : view.action.label}
+              </button>
+            </div>
+          ) : view.action.kind === "cancel" ? (
             <div className="fetch-actions">
               <button
                 type="button"
@@ -210,107 +576,20 @@ export function FetchPanel({ match }: { match: MatchDetail }) {
                 {cancelMutation.isPending ? "Cancelling…" : "Cancel"}
               </button>
             </div>
-          </div>
-        ) : (
-          <>
-            {errorText && (
-              <div className="fetch-error" role="alert">
-                <p className="fetch-error-message">{errorText}</p>
-                {errorHint && <p className="fetch-hint">{renderHintWithLinks(errorHint)}</p>}
-                {stderrTail && (
-                  <details className="fetch-stderr">
-                    <summary>Raw output (stderr)</summary>
-                    <pre>{stderrTail}</pre>
-                  </details>
-                )}
-              </div>
-            )}
-
-            {convertOnly ? (
-              <div className="fetch-actions">
-                <button
-                  type="button"
-                  className="button primary"
-                  disabled={fetchMutation.isPending}
-                  onClick={startConvert}
-                >
-                  {fetchMutation.isPending ? "Starting…" : "Convert"}
-                </button>
-              </div>
-            ) : (
-              <form className="fetch-form" onSubmit={submitFetch}>
-                <label className="fetch-field">
-                  <span>Video URL</span>
-                  <input
-                    type="url"
-                    className="picker-path"
-                    value={url}
-                    onChange={(event) => setUrlDraft(event.target.value)}
-                    placeholder="https://www.youtube.com/watch?v=…"
-                    autoComplete="off"
-                    required
-                  />
-                </label>
-
-                <div className="fetch-cookies">
-                  <label className="fetch-field">
-                    <span>Cookies from</span>
-                    <select
-                      className="fetch-select"
-                      value={browser}
-                      onChange={(event) =>
-                        setCookiesDraft({
-                          browser: event.target.value,
-                          profile: event.target.value ? profile : "",
-                        })
-                      }
-                    >
-                      {COOKIE_BROWSERS.map((option) => (
-                        <option key={option.value || "none"} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                      {hasCustomBrowser && <option value={browser}>{browser}</option>}
-                    </select>
-                  </label>
-                  {browser && (
-                    <label className="fetch-field">
-                      <span>Profile (optional)</span>
-                      <input
-                        type="text"
-                        className="picker-path"
-                        value={profile}
-                        onChange={(event) =>
-                          setCookiesDraft({ browser, profile: event.target.value })
-                        }
-                        placeholder="e.g. Profile 1"
-                        autoComplete="off"
-                      />
-                    </label>
-                  )}
-                </div>
-
-                <div className="fetch-actions">
-                  <button
-                    type="submit"
-                    className="button primary"
-                    disabled={fetchMutation.isPending || !url.trim()}
-                  >
-                    {fetchMutation.isPending ? "Starting…" : "Fetch"}
-                  </button>
-                </div>
-              </form>
-            )}
-          </>
-        )}
+          ) : null}
+        </div>
 
         {match.fix_command && (
-          <div className="fetch-terminal">
-            <span className="fetch-terminal-label">or from the terminal</span>
-            <pre>{match.fix_command}</pre>
-          </div>
+          <Fold label="CLI command" showLabel="Show command" hideLabel="Hide command">
+            <div className="fetch-cli">
+              <pre className="mono fetch-cli-command">{match.fix_command}</pre>
+              <button type="button" className="button fetch-cli-copy" onClick={copyFixCommand}>
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+          </Fold>
         )}
-      </div>
+      </Card>
     </div>
   );
 }

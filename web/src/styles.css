@@ -2210,6 +2210,30 @@ button.panel-tab {
   color: var(--warn);
 }
 
+.status-mark.pending {
+  color: var(--faint);
+}
+
+.status-mark.running {
+  color: var(--accent);
+}
+
+.status-mark.running svg {
+  animation: status-mark-spin 0.9s linear infinite;
+}
+
+@keyframes status-mark-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-mark.running svg {
+    animation: none;
+  }
+}
+
 .status-mark-badge {
   width: 1.25rem;
   height: 1.25rem;
@@ -2226,6 +2250,14 @@ button.panel-tab {
 
 .status-mark-badge.locked {
   background: var(--warn-soft);
+}
+
+.status-mark-badge.pending {
+  background: var(--raised);
+}
+
+.status-mark-badge.running {
+  background: var(--accent-soft);
 }
 
 /* --- Monitor ------------------------------------------------------------------------------ */
@@ -2531,28 +2563,67 @@ button.panel-tab {
 
 .fetch-card {
   width: min(33.75rem, 100%);
-  display: grid;
-  gap: 0.875rem;
-  padding: 1.125rem 1.25rem;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 0.375rem;
 }
 
-.fetch-head {
+.fetch-body {
+  display: grid;
+  gap: 0.75rem;
+  padding: var(--card-pad-y) var(--card-pad-x) 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.fetch-steps {
+  display: grid;
+  gap: 0.625rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fetch-step {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.fetch-step-head {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
-  flex-wrap: wrap;
+  gap: var(--card-gap);
+  min-width: 0;
 }
 
-.fetch-title {
+.fetch-step-title {
   color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.fetch-step[data-status="pending"] .fetch-step-title {
+  color: var(--dim);
+}
+
+.fetch-step-detail {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+
+.fetch-step[data-status="failed"] .fetch-step-detail {
+  color: var(--fail);
+}
+
+.fetch-step-body {
+  display: grid;
+  gap: 0.375rem;
+  padding-left: calc(1.25rem + var(--card-gap));
 }
 
 .fetch-form {
   display: grid;
   gap: 0.625rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
 }
 
 .fetch-field {
@@ -2601,23 +2672,6 @@ button.panel-tab {
 .button:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.fetch-progress {
-  display: grid;
-  gap: 0.5rem;
-}
-
-.fetch-progress-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.75rem;
-}
-
-.fetch-phase {
-  color: var(--text);
-  font-weight: 600;
 }
 
 .fetch-meta {
@@ -2729,18 +2783,23 @@ button.panel-tab {
   font-size: 0.6875rem;
 }
 
-.fetch-terminal {
-  display: grid;
-  gap: 0.25rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--line);
+.fetch-cli {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--card-gap);
+  padding: var(--card-pad-y) var(--card-pad-x);
+  background: var(--app);
 }
 
-.fetch-terminal-label {
-  color: var(--faint);
-  font-size: 0.6875rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.fetch-cli-command {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-x: auto;
+}
+
+.fetch-cli-copy {
+  flex: none;
 }
 
 /* --- Court -------------------------------------------------------------------------------- */
