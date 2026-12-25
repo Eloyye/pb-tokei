@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ComputeBackend,
@@ -11,12 +11,14 @@ import type {
   ReorderTrackingIn,
   TeamEnd,
 } from "../api/client";
-import { CourtDiagram } from "./CourtDiagram";
+import { FIT_COURT } from "../lib/courtView";
+import { CourtDiagram, type CourtNavigation } from "./CourtDiagram";
 import { PlayerOverlay } from "./PlayerOverlay";
 import { PlayersPanel } from "./PlayersPanel";
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
 });
 
 const MATCH: MatchDetail = {
@@ -208,6 +210,35 @@ function setupLayerRect(layer: HTMLElement) {
   layer.releasePointerCapture = vi.fn<(pointerId: number) => void>();
 }
 
+function renderPlayersPanel(overrides: Partial<Parameters<typeof PlayersPanel>[0]> = {}) {
+  return render(
+    <PlayersPanel
+      match={MATCH}
+      frame={120}
+      tracking={null}
+      frameData={FRAME_DATA}
+      anchors={[]}
+      teamEnds={[]}
+      selectedPlayerId="p-a1"
+      onSelectPlayer={vi.fn<(playerId: string) => void>()}
+      queueBusy={false}
+      queueError={null}
+      onTrack={vi.fn<Parameters<typeof PlayersPanel>[0]["onTrack"]>()}
+      onCancelTrack={vi.fn<(id: string) => void>()}
+      onReorderTrack={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
+      onSwapTeam={vi.fn<(team: "a" | "b") => void>()}
+      onSwapEnds={vi.fn<() => void>()}
+      onMovePlayerOnCourt={vi.fn<(playerId: string, pt: { x: number; y: number }) => void>()}
+      onPlacePlayerOnCourt={vi.fn<(courtPoint: { x: number; y: number }) => void>()}
+      onSeek={vi.fn<(frame: number) => void>()}
+      onCalibrate={vi.fn<(frame: number) => void>()}
+      onDeleteAnchor={vi.fn<(anchor: PlayerAnchor) => void>()}
+      onDeleteTeamEnd={vi.fn<(effectiveFromFrame: number) => void>()}
+      {...overrides}
+    />,
+  );
+}
+
 describe("PlayersPanel", () => {
   it("renders device badge, tracking controls, 4-Player checklist, swap buttons, and anchor/end lists", () => {
     const onTrack =
@@ -310,6 +341,160 @@ describe("PlayersPanel", () => {
     expect(onDeleteAnchor).toHaveBeenLastCalledWith(anchors[1]);
     fireEvent.click(screen.getByRole("button", { name: /Delete end change from frame 0/i }));
     expect(onDeleteTeamEnd).toHaveBeenCalledWith(0);
+  });
+
+  it("renders Players on frame as a card with swap group in header and Zone/Settled facts in body", () => {
+    renderPlayersPanel();
+
+    const card = screen.getByRole("region", { name: "Players on frame 120" });
+    const swapGroup = within(card).getByRole("group", { name: "Swap players" });
+    expect(within(swapGroup).getByRole("button", { name: /Swap A/i })).toBeTruthy();
+    expect(within(swapGroup).getByRole("button", { name: /Swap B/i })).toBeTruthy();
+    expect(within(swapGroup).getByRole("button", { name: /Swap ends/i })).toBeTruthy();
+
+    const annaRow = within(card).getByRole("button", { name: "Anna Bright" });
+    expect(annaRow.getAttribute("aria-pressed")).toBe("true");
+    expect(within(annaRow).getByText("FC")).toBeTruthy();
+    expect(within(annaRow).getByText("Settled")).toBeTruthy();
+
+    const benRow = within(card).getByRole("button", { name: "Ben Johns" });
+    expect(within(benRow).getByText("MC")).toBeTruthy();
+    expect(within(benRow).getByText("Moving")).toBeTruthy();
+    expect(within(benRow).getAllByText("inf")).toHaveLength(2);
+
+    const caraRow = within(card).getByRole("button", { name: "Cara Lee" });
+    expect(within(caraRow).getAllByText("Unknown")).toHaveLength(2);
+  });
+
+  it("renders Court preview as a card with CourtViewControls and interactive Player dragging", () => {
+    const toggleOrientation = vi.fn<() => void>();
+    const setView = vi.fn<CourtNavigation["setView"]>();
+    const onMovePlayerOnCourt = vi.fn<(playerId: string, pt: { x: number; y: number }) => void>();
+    const courtNavigation: CourtNavigation = {
+      orientation: "vertical",
+      toggleOrientation,
+      view: FIT_COURT,
+      setView,
+      consumeSpaceForPan: () => false,
+    };
+
+    renderPlayersPanel({ courtNavigation, onMovePlayerOnCourt });
+
+    const card = screen.getByRole("region", { name: "Court preview" });
+    fireEvent.click(within(card).getByRole("button", { name: "Vertical" }));
+    expect(toggleOrientation).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(card).getByRole("button", { name: "Fit" }));
+    expect(setView).toHaveBeenCalledWith(FIT_COURT);
+
+    const svg = card.querySelector<SVGSVGElement>("svg.court")!;
+    svg.setPointerCapture = vi.fn<(pointerId: number) => void>();
+    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 0, y: 0, width: 320, height: 672 }),
+    );
+    const dot = svg.querySelector<SVGGElement>('[data-player-id="p-a1"]')!;
+    fireEvent.pointerDown(dot, { pointerId: 1, button: 0, clientX: 120, clientY: 416 });
+    fireEvent.pointerMove(svg, { pointerId: 1, clientX: 160, clientY: 380 });
+    fireEvent.pointerUp(svg, { pointerId: 1, button: 0, clientX: 160, clientY: 380 });
+    expect(onMovePlayerOnCourt).toHaveBeenCalledTimes(1);
+  });
+
+  it("folds either card, keeps header actions usable, and persists per session", () => {
+    const onSwapTeam = vi.fn<(team: "a" | "b") => void>();
+    const toggleOrientation = vi.fn<() => void>();
+    const courtNavigation: CourtNavigation = {
+      orientation: "vertical",
+      toggleOrientation,
+      view: FIT_COURT,
+      setView: vi.fn<CourtNavigation["setView"]>(),
+      consumeSpaceForPan: () => false,
+    };
+
+    const { unmount } = renderPlayersPanel({ courtNavigation, onSwapTeam });
+
+    const playersCard = screen.getByRole("region", { name: "Players on frame 120" });
+    const playersToggle = within(playersCard).getByRole("button", {
+      name: "Toggle Players on frame 120",
+    });
+    const playersBody = document.getElementById(playersToggle.getAttribute("aria-controls")!);
+    expect(playersToggle.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(playersToggle);
+    expect(playersToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(playersBody?.getAttribute("aria-hidden")).toBe("true");
+    expect(playersBody?.hasAttribute("inert")).toBe(true);
+    expect(within(playersCard).queryByRole("button", { name: "Anna Bright" })).toBeNull();
+    fireEvent.click(within(playersCard).getByRole("button", { name: /Swap A/i }));
+    expect(onSwapTeam).toHaveBeenCalledExactlyOnceWith("a");
+
+    const courtCard = screen.getByRole("region", { name: "Court preview" });
+    const courtToggle = within(courtCard).getByRole("button", { name: "Toggle Court preview" });
+    const courtBody = document.getElementById(courtToggle.getAttribute("aria-controls")!);
+    fireEvent.click(courtToggle);
+    expect(courtToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(courtBody?.getAttribute("aria-hidden")).toBe("true");
+    expect(courtBody?.hasAttribute("inert")).toBe(true);
+    fireEvent.click(within(courtCard).getByRole("button", { name: "Vertical" }));
+    expect(toggleOrientation).toHaveBeenCalledTimes(1);
+
+    expect(window.sessionStorage.getItem("pb-tokei:players-card-open")).toBe(
+      JSON.stringify({ "players-on-frame": false, "court-preview": false }),
+    );
+
+    unmount();
+    renderPlayersPanel({ courtNavigation, onSwapTeam });
+
+    expect(
+      screen
+        .getByRole("button", { name: "Toggle Players on frame 120" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      screen.getByRole("button", { name: "Toggle Court preview" }).getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
+  it("handles partial, non-object, corrupt, and failing sessionStorage cleanly", () => {
+    window.sessionStorage.setItem(
+      "pb-tokei:players-card-open",
+      JSON.stringify({ "players-on-frame": false }),
+    );
+    const { unmount } = renderPlayersPanel();
+    expect(
+      screen
+        .getByRole("button", { name: "Toggle Players on frame 120" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      screen.getByRole("button", { name: "Toggle Court preview" }).getAttribute("aria-expanded"),
+    ).toBe("true");
+    unmount();
+
+    for (const raw of ["{not valid json", "[]", "null"]) {
+      window.sessionStorage.setItem("pb-tokei:players-card-open", raw);
+      const rendered = renderPlayersPanel();
+      expect(
+        screen
+          .getByRole("button", { name: "Toggle Players on frame 120" })
+          .getAttribute("aria-expanded"),
+      ).toBe("true");
+      expect(
+        screen.getByRole("button", { name: "Toggle Court preview" }).getAttribute("aria-expanded"),
+      ).toBe("true");
+      rendered.unmount();
+    }
+
+    window.sessionStorage.clear();
+    const setItemSpy = vi.spyOn(window.sessionStorage, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      renderPlayersPanel();
+      const playersToggle = screen.getByRole("button", { name: "Toggle Players on frame 120" });
+      fireEvent.click(playersToggle);
+      expect(playersToggle.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 });
 
