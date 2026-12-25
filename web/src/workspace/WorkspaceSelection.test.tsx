@@ -4445,7 +4445,8 @@ describe("Calibrate Auto-detect", () => {
     expect(panel.getByRole("button", { pressed: true }).textContent).toContain(
       "Near kitchen line, left",
     );
-    expect(panel.getAllByText("click on video")).toHaveLength(7);
+    expect(panel.getAllByText("click")).toHaveLength(7);
+    expect(panel.getByText("click on video")).toBeTruthy();
 
     // A Landmark the court fit expects but couldn't see is ringed where it should be.
     expect(container.querySelector(".landmark-expected")).toBeNull();

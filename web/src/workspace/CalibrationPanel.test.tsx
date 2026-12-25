@@ -14,6 +14,7 @@ import { CalibrationPanel } from "./CalibrationPanel";
 
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
 });
 
 const SEGMENT: PlaySegment = { start_frame: 1000, end_frame: 1999, camera_view: "sideline" };
@@ -23,6 +24,22 @@ type PanelProps = Parameters<typeof CalibrationPanel>[0];
 /** Auto-detect's button, whatever it reads. */
 const button = () =>
   screen.getByRole<HTMLButtonElement>("button", { name: /^(Auto-detect|All Landmarks|Detecting)/ });
+
+function makeCalibration(
+  effectiveFrom: number,
+  refFrame: number,
+  view: Calibration["camera_view"] = "sideline",
+): Calibration {
+  return {
+    camera_view: view,
+    effective_from_frame: effectiveFrom,
+    reference_frame: refFrame,
+    landmarks: {
+      near_baseline_left: { x: 0.1 + effectiveFrom / 10000, y: 0.9, frame: refFrame },
+    },
+    not_visible: [],
+  };
+}
 
 function motionSpan(
   start: number,
@@ -163,6 +180,8 @@ function renderPanel(props: Partial<PanelProps> = {}) {
     rerenderPanel: (nextProps: Partial<PanelProps>) => utils.rerender(element(nextProps)),
     onSelect,
     onSeek,
+    onDelete,
+    onReuse,
     onMarkNotVisible,
     onClearLandmark,
     onConfirmLandmark,
@@ -176,25 +195,35 @@ function renderPanel(props: Partial<PanelProps> = {}) {
 }
 
 describe("CalibrationPanel", () => {
-  it("shows placed, not visible, and remaining counts separately", () => {
+  it("shows placed, not visible, and remaining counts separately in the active Calibration card", () => {
     renderPanel();
 
-    expect(screen.getByText("3 placed")).toBeTruthy();
-    expect(screen.getByText("2 not visible")).toBeTruthy();
-    expect(screen.getByText("7 remaining")).toBeTruthy();
+    const card = screen.getByRole("region", { name: "Sideline View" });
+    expect(within(card).getByText("from frame 1000 · ref 1500")).toBeTruthy();
+    expect(within(card).getByText("3 placed")).toBeTruthy();
+    expect(within(card).getByText("2 not visible")).toBeTruthy();
+    expect(within(card).getByText("7 remaining")).toBeTruthy();
+    // Active Calibration card is non-collapsible.
+    expect(within(card).queryByRole("button", { name: /Toggle Sideline View/i })).toBeNull();
   });
 
   it("distinguishes confirmed, carried-over, and other-frame Landmarks and wires actions", () => {
-    const { onMarkNotVisible, onClearLandmark, onConfirmAll } = renderPanel();
+    const { onMarkNotVisible, onClearLandmark, onConfirmAll, rerenderPanel } = renderPanel();
 
     expect(screen.getByText("1 confirmed on ref 1500 · 1 carried over")).toBeTruthy();
     expect(screen.getByText("carried f120")).toBeTruthy();
-    expect(screen.getByText("f1520")).toBeTruthy();
-    expect(screen.getByText("unmapped")).toBeTruthy();
-    expect(screen.getAllByText("not visible")).toHaveLength(2);
+    expect(screen.getAllByText("unmapped").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("button", { name: "Near baseline, left: not visible" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Near baseline, centreline: not visible" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Far kitchen line, right: placed (f1520)" }),
+    ).toBeTruthy();
 
-    // Selected Landmark is unmapped -> Confirm button is hidden.
-    expect(screen.queryByRole("button", { name: /Confirm on f1500/i })).toBeNull();
+    // Selected Landmark is unmapped -> Confirm button is disabled in the action row.
+    const confirmBtn = screen.getByRole<HTMLButtonElement>("button", { name: /Confirm on f1500/i });
+    expect(confirmBtn.disabled).toBe(true);
 
     // `far_kitchen_right` is mapped in-frame -> Confirm all is available.
     fireEvent.click(screen.getByRole("button", { name: /Confirm all on f1500/i }));
@@ -205,17 +234,27 @@ describe("CalibrationPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Clear X$/i }));
     expect(onClearLandmark).toHaveBeenCalledWith("near_kitchen_right");
+
+    // Selecting `far_kitchen_right` shows its `f1520` tag in the selected Landmark bar.
+    rerenderPanel({ selected: "far_kitchen_right" });
+    expect(screen.getByText("f1520")).toBeTruthy();
   });
 
-  it("shows Confirm on reference_frame for a mapped off-ref Landmark, and hides it off reference_frame", () => {
+  it("enables Confirm on reference_frame for a mapped off-ref Landmark, and disables it off reference_frame", () => {
     const onRef = renderPanel({ selected: "far_kitchen_right" });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm on f1500/i }));
+    const confirmOnRef = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Confirm on f1500/i,
+    });
+    expect(confirmOnRef.disabled).toBe(false);
+    fireEvent.click(confirmOnRef);
     expect(onRef.onConfirmLandmark).toHaveBeenCalledWith("far_kitchen_right");
 
     cleanup();
 
     const offRef = renderPanel({ frame: 1520, selected: "near_kitchen_right" });
-    expect(screen.queryByRole("button", { name: /Confirm on f/i })).toBeNull();
+    const confirmOffRef = screen.getByRole<HTMLButtonElement>("button", { name: /^Confirm C$/i });
+    expect(confirmOffRef.disabled).toBe(true);
+    expect(confirmOffRef.title).toContain("reference frame 1500");
     expect(screen.queryByRole("button", { name: /Confirm all on f/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Go to ref 1500/i }));
     expect(offRef.onSeek).toHaveBeenCalledWith(1500);
@@ -301,8 +340,9 @@ describe("CalibrationPanel", () => {
       expect(screen.getByRole("status").textContent).toBe(
         "✓Placed 7 · 3 out of shot, marked not visible · 2 left for you",
       );
-      // The Landmarks left to click say so in the list.
-      expect(screen.getAllByText("click on video")).toHaveLength(2);
+      // The Landmarks left to click show "click" on the court map and "click on video" when selected.
+      expect(screen.getAllByText("click")).toHaveLength(2);
+      expect(screen.getByText("click on video")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Undo auto-detect" }));
       expect(onUndoAutoDetect).toHaveBeenCalledOnce();
 
@@ -736,6 +776,350 @@ describe("CalibrationPanel", () => {
       );
       expect(within(section).queryByRole("progressbar")).toBeNull();
       expect(within(section).queryByRole("region")).toBeNull();
+    });
+  });
+
+  describe("Court map", () => {
+    it("renders all 12 Landmark dots and selects on click or keyboard activation", () => {
+      const { container, onSelect } = renderPanel({ selected: "near_kitchen_left" });
+      const map = screen.getByLabelText("Court Landmarks");
+      const nodes = map.querySelectorAll<SVGGElement>("[data-landmark]");
+      expect(nodes).toHaveLength(12);
+
+      const selectedNode = container.querySelector<SVGGElement>(
+        '[data-landmark="near_kitchen_left"]',
+      );
+      expect(selectedNode?.getAttribute("aria-pressed")).toBe("true");
+      expect(selectedNode?.querySelector(".selection-ring")).toBeTruthy();
+
+      const target = container.querySelector<SVGGElement>('[data-landmark="far_baseline_right"]');
+      expect(target?.getAttribute("aria-pressed")).toBe("false");
+      expect(target?.querySelector(".selection-ring")).toBeNull();
+
+      fireEvent.click(target!);
+      fireEvent.keyDown(target!, { key: "Enter" });
+      fireEvent.keyDown(target!, { key: " " });
+      expect(onSelect.mock.calls).toEqual([
+        ["far_baseline_right"],
+        ["far_baseline_right"],
+        ["far_baseline_right"],
+      ]);
+    });
+
+    it("scales dot radius with error, colours within/over threshold, and prints error labels", () => {
+      const calibration: Calibration = {
+        camera_view: "sideline",
+        effective_from_frame: 1000,
+        reference_frame: 1500,
+        landmarks: {
+          near_baseline_left: { x: 0.1, y: 0.9, frame: 1500 },
+          near_baseline_right: { x: 0.9, y: 0.9, frame: 1500 },
+          far_baseline_left: { x: 0.2, y: 0.2, frame: 1500 },
+          far_baseline_right: { x: 0.8, y: 0.2, frame: 1520 },
+          far_kitchen_left: { x: 0.25, y: 0.4, frame: 120 },
+        },
+        not_visible: ["near_kitchen_centre"],
+      };
+      const fit: CalibrationOut = {
+        ...calibration,
+        complete: true,
+        image_to_court: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        court_to_image: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        errors: {
+          near_baseline_left: {
+            residual_ft: 0.12,
+            leave_one_out_ft: 0.15,
+            off_court: false,
+            needs_attention: false,
+          },
+          near_baseline_right: {
+            residual_ft: 0.65,
+            leave_one_out_ft: 0.85,
+            off_court: false,
+            needs_attention: true,
+          },
+          far_baseline_left: {
+            residual_ft: null,
+            leave_one_out_ft: null,
+            off_court: true,
+            needs_attention: true,
+          },
+          far_baseline_right: {
+            residual_ft: 0.3,
+            leave_one_out_ft: null,
+            off_court: false,
+            needs_attention: false,
+          },
+        },
+        resolved_landmarks: {
+          far_baseline_right: { x: 0.8, y: 0.2 },
+        },
+        unmapped_landmarks: ["far_kitchen_left"],
+        worst_error_ft: 0.85,
+        needs_attention: true,
+      };
+
+      const { container } = renderPanel({
+        calibration,
+        calibrations: [calibration],
+        fits: new Map([[fitKey(calibration), fit]]),
+        selected: "near_baseline_left",
+      });
+
+      const dotRadius = (landmark: string) =>
+        Number(
+          container
+            .querySelector<SVGCircleElement>(`[data-landmark="${landmark}"] .dot`)
+            ?.getAttribute("r"),
+        );
+
+      const okDot = container.querySelector('[data-landmark="near_baseline_left"] .dot');
+      const warnDot = container.querySelector('[data-landmark="near_baseline_right"] .dot');
+      const offCourtDot = container.querySelector('[data-landmark="far_baseline_left"] .dot');
+      const otherFrameNode = container.querySelector('[data-landmark="far_baseline_right"]');
+      const unmappedNode = container.querySelector('[data-landmark="far_kitchen_left"]');
+      const notVisibleNode = container.querySelector('[data-landmark="near_kitchen_centre"]');
+
+      expect(okDot?.classList.contains("ok")).toBe(true);
+      expect(warnDot?.classList.contains("warn")).toBe(true);
+      expect(offCourtDot?.classList.contains("warn")).toBe(true);
+
+      // Radius grows monotonically with error; off-court gets the maximum radius.
+      expect(dotRadius("near_baseline_left")).toBeLessThan(dotRadius("near_baseline_right"));
+      expect(dotRadius("near_baseline_right")).toBeLessThan(dotRadius("far_baseline_left"));
+      expect(dotRadius("far_baseline_left")).toBe(10);
+
+      // Labels printed beside dots on the court map.
+      expect(
+        container.querySelector('[data-landmark="near_baseline_left"] .dot-label')?.textContent,
+      ).toBe("0.15 ft");
+      expect(
+        container.querySelector('[data-landmark="near_baseline_right"] .dot-label')?.textContent,
+      ).toBe("0.85 ft");
+      expect(
+        container.querySelector('[data-landmark="far_baseline_left"] .dot-label')?.textContent,
+      ).toBe("off court");
+      expect(
+        container.querySelector('[data-landmark="far_kitchen_left"] .dot-label')?.textContent,
+      ).toBe("unmapped");
+
+      // Off-reference and unmapped dots carry a dashed outer ring; not-visible gets a slash.
+      expect(otherFrameNode?.querySelector(".other-frame-ring")).toBeTruthy();
+      expect(unmappedNode?.querySelector(".other-frame-ring")).toBeTruthy();
+      expect(notVisibleNode?.querySelector(".dot.not-visible")).toBeTruthy();
+      expect(notVisibleNode?.querySelector(".not-visible-slash")).toBeTruthy();
+    });
+  });
+
+  describe("Fit header status", () => {
+    const fourLandmarks: Calibration["landmarks"] = {
+      near_baseline_left: { x: 0.1, y: 0.9, frame: 1500 },
+      near_baseline_right: { x: 0.9, y: 0.9, frame: 1500 },
+      far_baseline_left: { x: 0.2, y: 0.2, frame: 1500 },
+      far_baseline_right: { x: 0.8, y: 0.2, frame: 1500 },
+    };
+    const baseCal: Calibration = {
+      camera_view: "sideline",
+      effective_from_frame: 1000,
+      reference_frame: 1500,
+      landmarks: fourLandmarks,
+      not_visible: [],
+    };
+    const makeFit = (overrides: Partial<CalibrationOut>): CalibrationOut => ({
+      ...baseCal,
+      complete: true,
+      image_to_court: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ],
+      court_to_image: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ],
+      errors: {},
+      resolved_landmarks: {},
+      unmapped_landmarks: [],
+      worst_error_ft: 0.24,
+      needs_attention: false,
+      ...overrides,
+    });
+
+    it("covers every fit status state in the active Calibration card header", () => {
+      // 3 placed -> needs 1 more Landmark (warn)
+      const { rerenderPanel } = renderPanel();
+      expect(
+        within(screen.getByRole("region", { name: "Sideline View" })).getByText(
+          "needs 1 more Landmark",
+        ),
+      ).toBeTruthy();
+
+      // 4 placed without fit -> Fitting… (neutral)
+      rerenderPanel({ calibration: baseCal, calibrations: [baseCal], fits: new Map() });
+      expect(
+        within(screen.getByRole("region", { name: "Sideline View" })).getByText("Fitting…"),
+      ).toBeTruthy();
+
+      // 4 placed, incomplete with unmapped -> Incomplete · 1 unmapped
+      const unmappedFit = makeFit({
+        complete: false,
+        unmapped_landmarks: ["far_baseline_right"],
+        worst_error_ft: null,
+        needs_attention: true,
+      });
+      rerenderPanel({
+        calibration: baseCal,
+        calibrations: [baseCal],
+        fits: new Map([[fitKey(baseCal), unmappedFit]]),
+      });
+      expect(
+        within(screen.getByRole("region", { name: "Sideline View" })).getByText(
+          "Incomplete · 1 unmapped",
+        ),
+      ).toBeTruthy();
+
+      // 4 placed, incomplete without unmapped -> Needs 4 non-collinear Landmarks
+      const collinearFit = makeFit({
+        complete: false,
+        unmapped_landmarks: [],
+        worst_error_ft: null,
+        needs_attention: false,
+      });
+      rerenderPanel({
+        calibration: baseCal,
+        calibrations: [baseCal],
+        fits: new Map([[fitKey(baseCal), collinearFit]]),
+      });
+      expect(
+        within(screen.getByRole("region", { name: "Sideline View" })).getByText(
+          "Needs 4 non-collinear Landmarks",
+        ),
+      ).toBeTruthy();
+
+      // Complete, worst_error_ft === null -> Off court
+      const offCourtFit = makeFit({
+        complete: true,
+        worst_error_ft: null,
+        needs_attention: true,
+      });
+      rerenderPanel({
+        calibration: baseCal,
+        calibrations: [baseCal],
+        fits: new Map([[fitKey(baseCal), offCourtFit]]),
+      });
+      expect(
+        within(screen.getByRole("region", { name: "Sideline View" })).getByText("Off court"),
+      ).toBeTruthy();
+
+      // Complete, needs_attention -> amber Fit · 0.82 ft without done mark
+      const warnFit = makeFit({
+        complete: true,
+        worst_error_ft: 0.82,
+        needs_attention: true,
+      });
+      rerenderPanel({
+        calibration: baseCal,
+        calibrations: [baseCal],
+        fits: new Map([[fitKey(baseCal), warnFit]]),
+      });
+      const warnBadge = within(screen.getByRole("region", { name: "Sideline View" }))
+        .getByText("Fit · 0.82 ft")
+        .closest(".cal-fit-badge");
+      expect(warnBadge?.classList.contains("warn")).toBe(true);
+      expect(warnBadge?.querySelector(".status-mark")).toBeNull();
+
+      // Complete, clean -> green Fit · 0.24 ft with done StatusMark
+      const okFit = makeFit({
+        complete: true,
+        worst_error_ft: 0.24,
+        needs_attention: false,
+      });
+      rerenderPanel({
+        calibration: baseCal,
+        calibrations: [baseCal],
+        fits: new Map([[fitKey(baseCal), okFit]]),
+      });
+      const okBadge = within(screen.getByRole("region", { name: "Sideline View" }))
+        .getByText("Fit · 0.24 ft")
+        .closest(".cal-fit-badge");
+      expect(okBadge?.classList.contains("ok")).toBe(true);
+      expect(okBadge?.querySelector(".status-mark.done")).toBeTruthy();
+    });
+  });
+
+  describe("Calibrations per Camera View cards", () => {
+    it("folds older Calibrations while always showing latest and current, and wires seek, reuse, delete, and collapse", () => {
+      const c1 = makeCalibration(100, 110);
+      const c2 = makeCalibration(500, 510);
+      const c3 = makeCalibration(1000, 1500);
+
+      const { rerenderPanel, onSeek, onReuse, onDelete } = renderPanel({
+        calibration: c3,
+        calibrations: [c3, c1, c2],
+      });
+
+      const sidelineCard = screen.getByRole("region", { name: "Sideline View Calibrations" });
+      expect(within(sidelineCard).getByText("3 Calibrations")).toBeTruthy();
+      expect(within(sidelineCard).getByText("from frame 1000")).toBeTruthy();
+      expect(within(sidelineCard).getByText("In effect")).toBeTruthy();
+
+      // Older calibrations (100, 500) are folded by default.
+      const foldBtn = within(sidelineCard).getByRole("button", { name: /2 older Calibrations/ });
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(within(sidelineCard).queryByRole("button", { name: /^from frame 100\b/ })).toBeNull();
+
+      fireEvent.click(foldBtn);
+      expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+      const from100 = within(sidelineCard).getByRole("button", { name: /^from frame 100\b/ });
+      const from500 = within(sidelineCard).getByRole("button", { name: /^from frame 500\b/ });
+      expect(
+        from100.compareDocumentPosition(from500) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      // Clicking a row seeks to its reference frame; Reuse and Delete fire their callbacks.
+      fireEvent.click(from100);
+      expect(onSeek).toHaveBeenCalledWith(110);
+
+      const reuseButtons = within(sidelineCard).getAllByRole("button", { name: "Reuse" });
+      fireEvent.click(reuseButtons[0]!);
+      expect(onReuse).toHaveBeenCalledWith(c1);
+
+      fireEvent.click(
+        within(sidelineCard).getByRole("button", {
+          name: "Delete the Sideline View Calibration from frame 500",
+        }),
+      );
+      expect(onDelete).toHaveBeenCalledWith("sideline", 500);
+
+      // When `current` is an older Calibration (c1), both c1 and latest (c3) are visible directly,
+      // and only c2 is inside the fold.
+      rerenderPanel({ calibration: c1, calibrations: [c3, c1, c2] });
+      expect(
+        within(sidelineCard).getByRole("button", { name: /1 older Calibration/ }),
+      ).toBeTruthy();
+      expect(within(sidelineCard).getByRole("button", { name: /^from frame 100\b/ })).toBeTruthy();
+      expect(within(sidelineCard).getByRole("button", { name: /^from frame 1000\b/ })).toBeTruthy();
+
+      // Collapsing the card persists in sessionStorage.
+      const toggle = within(sidelineCard).getByRole("button", {
+        name: "Toggle Sideline View Calibrations",
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(JSON.parse(sessionStorage.getItem("pb-tokei:landmarks-card-open") ?? "{}")).toEqual({
+        "main-calibrations": true,
+        "sideline-calibrations": false,
+      });
     });
   });
 });

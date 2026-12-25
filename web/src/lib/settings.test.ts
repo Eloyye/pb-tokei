@@ -93,9 +93,9 @@ describe("Settings parsing", () => {
 
   it("restores collapsed sections after reloading the browser settings", async () => {
     const { toggleCalibrateSection } = await import("./settings");
-    toggleCalibrateSection("main-calibrations");
+    toggleCalibrateSection("camera-motion");
     toggleCalibrateSection("ball-tracking");
-    toggleCalibrateSection("main-calibrations");
+    toggleCalibrateSection("camera-motion");
 
     vi.resetModules();
     const { useSettings } = await import("./settings");
