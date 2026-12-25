@@ -3649,39 +3649,87 @@ button.panel-tab {
   margin-top: 0.375rem;
 }
 
-.players-swap-bar {
+.players-cards {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  margin-bottom: 0.375rem;
+  flex-direction: column;
+  gap: var(--card-gap);
+  padding: var(--card-pad-y) var(--card-pad-x);
+  border-bottom: 1px solid var(--line);
 }
 
-.players-swap-bar .button {
+.players-checklist .card-head {
+  flex-wrap: wrap;
+}
+
+.players-checklist .card-title {
+  min-width: 8rem;
+}
+
+.players-swap-group {
+  display: inline-flex;
+  align-items: stretch;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 0.25rem;
+  overflow: hidden;
+  background: var(--raised);
+}
+
+.players-swap-group button {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.125rem 0.4375rem;
+  padding: 0.1875rem 0.375rem;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
   font-size: 0.6875rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.players-swap-group button + button {
+  border-left: 1px solid var(--line-2);
+}
+
+.players-swap-group button:hover {
+  background: var(--hover);
 }
 
 .players-rows {
-  display: grid;
-  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.players-rows li {
+  border-top: 1px solid var(--line);
 }
 
 .player-row {
-  display: flex !important;
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.375rem;
   width: 100%;
-  padding: 0.25rem 0.375rem !important;
-  border-radius: 0.1875rem !important;
-  color: var(--text) !important;
+  padding: 0.375rem var(--card-pad-x);
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.player-row:hover {
+  background: var(--hover);
 }
 
 .player-row.selected {
-  background: var(--accent-soft) !important;
+  background: var(--accent-soft);
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
@@ -3743,6 +3791,7 @@ button.panel-tab {
 .players-court-wrap {
   height: 13.75rem;
   display: flex;
+  border-top: 1px solid var(--line);
 }
 
 .players-court-wrap svg {

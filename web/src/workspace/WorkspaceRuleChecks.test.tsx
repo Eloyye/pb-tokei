@@ -243,6 +243,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   vi.clearAllMocks();
 });
 
@@ -395,9 +396,25 @@ describe("Workspace Court layout", () => {
     ).toBe("true");
 
     fireEvent.click(screen.getByRole("tab", { name: "Players" }));
-    const court = screen.getByRole("button", { name: "Court preview" });
+    const court = screen.getByRole("button", { name: "Toggle Court preview" });
+    court.focus();
+    for (const key of ["Enter", " "]) {
+      expect(fireEvent.keyDown(court, { key })).toBe(true);
+      expect(fireEvent.keyUp(court, { key })).toBe(true);
+    }
+    const swapA = screen.getByRole("button", { name: /Swap A/i });
+    swapA.focus();
+    for (const key of ["Enter", " "]) {
+      expect(fireEvent.keyDown(swapA, { key })).toBe(true);
+      expect(fireEvent.keyUp(swapA, { key })).toBe(true);
+    }
+    expect(play).not.toHaveBeenCalled();
     fireEvent.click(court);
-    expect(screen.queryByRole("button", { name: "Fit" })).toBeNull();
+    expect(court.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      document.getElementById(court.getAttribute("aria-controls")!)?.hasAttribute("inert"),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Fit" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Ball" }));
     expect(
       screen.getByRole("button", { name: /Ball Tracking/ }).getAttribute("aria-expanded"),

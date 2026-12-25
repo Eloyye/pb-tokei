@@ -53,8 +53,6 @@ const CALIBRATE_SECTIONS = [
   "sideline-calibrations",
   "camera-motion",
   "player-tracking",
-  "players-on-frame",
-  "court-preview",
   "anchors",
   "end-changes",
   "ball-tracking",
