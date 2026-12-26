@@ -13,7 +13,6 @@ import type {
   Let,
   LetReason,
   Rally,
-  RallyStatus,
   RefereeCall,
   Ruling,
   Shot,
@@ -91,7 +90,7 @@ import {
   type ScoreSlots,
   savedScoreNote,
 } from "./ScorePicker";
-import { type StatusKind, StatusMark } from "./StatusMark";
+import { RALLY_STATUS_MARK, StatusMark } from "./StatusMark";
 import { useSessionFoldState } from "./useSessionFoldState";
 
 export type InspectorTab = "shot" | "rally";
@@ -99,12 +98,6 @@ export type RallyEditor = "score" | "challenge";
 
 const INSPECTOR_CARD_OPEN_KEY = "pb-tokei:inspector-card-open";
 const DEFAULT_INSPECTOR_CARD_OPEN = { positions: true, derived: true } as const;
-
-const RALLY_STATUS_MARK: Record<RallyStatus, StatusKind> = {
-  empty: "pending",
-  in_progress: "in_progress",
-  done: "done",
-};
 
 const RALLY_EDITOR_TAB_ORDER: readonly ("score" | RallyChoiceField)[] = [
   "score",
@@ -377,11 +370,7 @@ export function InspectorPanel({
               <kbd>↑</kbd>/<kbd>↓</kbd> to move between Shots.
             </p>
           ) : entry.type === "gap" ? (
-            <Card
-              className="insp-card"
-              header={`Observation Gap (${entry.missing})`}
-              summary="Unseen Shots"
-            >
+            <Card header={`Observation Gap (${entry.missing})`} summary="Unseen Shots">
               <div className="insp-card-note">
                 An {entry.missing} number of Shots happened unseen. <kbd>G</kbd>/<kbd>⇧G</kbd> flip
                 or remove it, <kbd>⌫</kbd> deletes it.
@@ -551,7 +540,6 @@ function ShotTab({
   return (
     <>
       <Card
-        className="insp-card"
         label={shotHeader}
         header={shotHeader}
         summary={
@@ -703,7 +691,6 @@ function ShotTab({
         </div>
       </Card>
       <Card
-        className="insp-card"
         header="Positions at contact"
         summary={`${knownPositions}/${roster.players.length} known`}
         actions={
@@ -757,7 +744,6 @@ function ShotTab({
         </div>
       </Card>
       <Card
-        className="insp-card"
         header="Derived"
         summary="Computed, never stored"
         open={cardOpen.derived}
@@ -946,7 +932,6 @@ function RallyTab({
   return (
     <>
       <Card
-        className="insp-card"
         label={rallyHeader}
         leading={<StatusMark kind={RALLY_STATUS_MARK[rally.status]} decorative />}
         header={rallyHeader}
@@ -1102,7 +1087,6 @@ function RallyTab({
       </Card>
       {shotIssues.length > 0 && (
         <Card
-          className="insp-card"
           header="Shot issues in this Rally"
           summary={`${shotIssues.length} ${shotIssues.length === 1 ? "issue" : "issues"}`}
         >

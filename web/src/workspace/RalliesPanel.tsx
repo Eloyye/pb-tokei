@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Adjustment, Game, RallyStatus } from "../api/client";
+import type { Adjustment, Game } from "../api/client";
 import type { Selection } from "../lib/annotate";
 import {
   adjustmentsOf,
@@ -19,13 +19,7 @@ import { AdjustmentRow } from "./AdjustmentRow";
 import { Card } from "./Card";
 import type { OpenContextMenu } from "./contextMenuItems";
 import { Panel, PanelTitle } from "./Panel";
-import { type StatusKind, StatusMark } from "./StatusMark";
-
-const RALLY_STATUS_MARK: Record<RallyStatus, StatusKind> = {
-  empty: "pending",
-  in_progress: "in_progress",
-  done: "done",
-};
+import { RALLY_STATUS_MARK, type StatusKind, StatusMark } from "./StatusMark";
 
 /** True when a Game has at least one Rally and every Rally is Done. */
 export function isFinishedGame(game: Game): boolean {
@@ -79,12 +73,12 @@ export function RalliesPanel({
 }) {
   const selectedRallyGameNumber =
     selection.rally !== null ? (games[selection.game]?.number ?? null) : null;
+  const selectedRallyKey =
+    selectedRallyGameNumber !== null ? `${selectedRallyGameNumber}:${selection.rally}` : null;
   const [foldOverrides, setFoldOverrides] = useState<Record<number, boolean>>({});
-  const [lastSelectedRallyGame, setLastSelectedRallyGame] = useState<number | null>(
-    selectedRallyGameNumber,
-  );
-  if (selectedRallyGameNumber !== lastSelectedRallyGame) {
-    setLastSelectedRallyGame(selectedRallyGameNumber);
+  const [lastSelectedRallyKey, setLastSelectedRallyKey] = useState<string | null>(selectedRallyKey);
+  if (selectedRallyKey !== lastSelectedRallyKey) {
+    setLastSelectedRallyKey(selectedRallyKey);
     if (selectedRallyGameNumber !== null && foldOverrides[selectedRallyGameNumber] === false) {
       setFoldOverrides((prev) => {
         const next = { ...prev };

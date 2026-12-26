@@ -432,4 +432,80 @@ describe("Workspace Annotate cards and StatusBar E2E", () => {
       expect(saveState.querySelector(".status-mark.failed")).toBeTruthy();
     });
   });
+
+  it("unfolds a manually folded finished Game when navigating to another Rally inside the same Game", async () => {
+    renderAnnotateWorkspace(multiGameMatch());
+
+    const game1Card = await screen.findByRole("region", { name: "Game 1" });
+    const game1Toggle = within(game1Card).getByRole("button", { name: "Toggle Game 1" });
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Unfold Game 1 manually, select R1, then manually fold Game 1 again.
+    fireEvent.click(game1Toggle);
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(within(game1Card).getByRole("button", { name: /R1.*0-0-2/ }));
+    fireEvent.click(game1Toggle);
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Pressing PgDn moves to R2 within the same Game 1 and must unfold Game 1 so R2 is visible.
+    fireEvent.keyDown(window, { key: "PageDown" });
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(game1Card)
+        .getByRole("button", { name: /R2.*1-0-2/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("unfolds finished Game 1 when clicking a Game 1 Rally clip on the Timeline", async () => {
+    const { container } = renderAnnotateWorkspace(multiGameMatch());
+
+    const game1Card = await screen.findByRole("region", { name: "Game 1" });
+    const game2Card = screen.getByRole("region", { name: "Game 2" });
+    const game1Toggle = within(game1Card).getByRole("button", { name: "Toggle Game 1" });
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Select a Rally in Game 2 first so Game 1 stays folded.
+    fireEvent.click(within(game2Card).getByRole("button", { name: /R1.*0-0-2/ }));
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Click Game 1 Rally 1's clip on the Timeline (first .clip in the Rally lane).
+    const g1Clip = container.querySelector<HTMLButtonElement>(".clip")!;
+    expect(g1Clip).toBeTruthy();
+    fireEvent.click(g1Clip);
+
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(game1Card)
+        .getByRole("button", { name: /R1.*0-0-2/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("unfolds finished Game 1 when F8 jumps to a Rule Check issue inside it", async () => {
+    const games = multiGameMatch();
+    // Remove Serve landing in finished Game 1 Rally 1 to create a real amber Rule Check issue.
+    const g1r1Shot = games[0]!.rallies[0]!.entries[0]!;
+    if (g1r1Shot.type === "shot") {
+      g1r1Shot.landing = { value: null, certainty: "unknown" };
+    }
+    renderAnnotateWorkspace(games);
+
+    const game1Card = await screen.findByRole("region", { name: "Game 1" });
+    const game2Card = screen.getByRole("region", { name: "Game 2" });
+    const game1Toggle = within(game1Card).getByRole("button", { name: "Toggle Game 1" });
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Select Game 2 Rally 1, then press F8 to jump to the Rule Check issue in Game 1 Rally 1.
+    fireEvent.click(within(game2Card).getByRole("button", { name: /R1.*0-0-2/ }));
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.keyDown(window, { key: "F8" });
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(game1Card)
+        .getByRole("button", { name: /R1.*0-0-2/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
 });
