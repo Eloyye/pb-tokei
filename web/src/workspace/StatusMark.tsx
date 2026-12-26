@@ -1,10 +1,18 @@
 import type { ReactNode } from "react";
+import type { RallyStatus } from "../api/client";
 
-export type StatusKind = "done" | "failed" | "locked" | "pending" | "running";
+export type StatusKind = "done" | "failed" | "in_progress" | "locked" | "pending" | "running";
+
+export const RALLY_STATUS_MARK: Record<RallyStatus, StatusKind> = {
+  empty: "pending",
+  in_progress: "in_progress",
+  done: "done",
+};
 
 const DEFAULT_LABELS = {
   done: "Done",
   failed: "Failed",
+  in_progress: "In progress",
   locked: "Locked",
   pending: "Not started",
   running: "Running",
@@ -27,6 +35,11 @@ const GLYPHS = {
         strokeLinecap="round"
       />
     ),
+  },
+  in_progress: {
+    size: 12,
+    viewBox: "0 0 12 12",
+    body: <circle cx="6" cy="6" r="4.2" fill="currentColor" />,
   },
   locked: {
     size: 16,

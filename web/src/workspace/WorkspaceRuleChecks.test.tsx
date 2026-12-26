@@ -621,7 +621,7 @@ describe("Workspace live rule checks and F8 navigation", () => {
     fireEvent.keyDown(window, { key: "Enter" });
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalled());
     const r1Row = container.querySelectorAll(".r-row")[0]!;
-    expect(r1Row.querySelector(".st.done")).toBeTruthy();
+    expect(r1Row.querySelector(".status-mark.done")).toBeTruthy();
 
     // Clicking the Timeline Shot triangle selects Shot 2, switches to Shot tab, and focuses Contact Kind.
     const tri = container.querySelector<HTMLButtonElement>(".issue-tri")!;
@@ -748,7 +748,7 @@ describe("Workspace live rule checks and F8 navigation", () => {
     // Enter (Mark Done) is never blocked by the warning.
     fireEvent.keyDown(window, { key: "Enter" });
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalled());
-    expect(container.querySelector(".r-row .st.done")).toBeTruthy();
+    expect(container.querySelector(".r-row .status-mark.done")).toBeTruthy();
 
     // Clicking the Court diagram records the Serve's landing and clears its warning live.
     const svg = container.querySelector<SVGSVGElement>("svg.court")!;

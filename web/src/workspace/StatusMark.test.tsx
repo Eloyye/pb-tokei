@@ -9,6 +9,7 @@ describe("StatusMark", () => {
   const ALL_KINDS = [
     ["done", "Done"],
     ["failed", "Failed"],
+    ["in_progress", "In progress"],
     ["locked", "Locked"],
     ["pending", "Not started"],
     ["running", "Running"],

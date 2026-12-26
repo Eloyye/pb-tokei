@@ -72,12 +72,14 @@ import {
   letsOf,
   observed,
   playerName,
+  RALLY_STATUS_LABEL,
   type Roster,
   teamKey,
   teamPlayers,
   UNKNOWN,
   zoneForPoint,
 } from "../lib/rallyLog";
+import { Card } from "./Card";
 import { ChipGroup, type ChipOption } from "./ChipGroup";
 import { HelpTip } from "./HelpTip";
 import { Panel } from "./Panel";
@@ -88,9 +90,14 @@ import {
   type ScoreSlots,
   savedScoreNote,
 } from "./ScorePicker";
+import { RALLY_STATUS_MARK, StatusMark } from "./StatusMark";
+import { useSessionFoldState } from "./useSessionFoldState";
 
 export type InspectorTab = "shot" | "rally";
 export type RallyEditor = "score" | "challenge";
+
+const INSPECTOR_CARD_OPEN_KEY = "pb-tokei:inspector-card-open";
+const DEFAULT_INSPECTOR_CARD_OPEN = { positions: true, derived: true } as const;
 
 const RALLY_EDITOR_TAB_ORDER: readonly ("score" | RallyChoiceField)[] = [
   "score",
@@ -363,13 +370,12 @@ export function InspectorPanel({
               <kbd>↑</kbd>/<kbd>↓</kbd> to move between Shots.
             </p>
           ) : entry.type === "gap" ? (
-            <div className="insp-title">
-              <div className="t">Observation Gap ({entry.missing})</div>
-              <div className="s">
+            <Card header={`Observation Gap (${entry.missing})`} summary="Unseen Shots">
+              <div className="insp-card-note">
                 An {entry.missing} number of Shots happened unseen. <kbd>G</kbd>/<kbd>⇧G</kbd> flip
                 or remove it, <kbd>⌫</kbd> deletes it.
               </div>
-            </div>
+            </Card>
           ) : (
             <ShotTab
               shot={entry}
@@ -518,34 +524,47 @@ function ShotTab({
       { caption: fact.value !== true && <FactValue fact={fact} format={() => "No"} /> },
     );
   };
+  const [cardOpen, setCardOpen] = useSessionFoldState(
+    INSPECTOR_CARD_OPEN_KEY,
+    DEFAULT_INSPECTOR_CARD_OPEN,
+  );
   const error = shot.error;
   const playerOptions = playerChipOptions(roster);
   const statuses = teamStatuses(roster, rally).get(index);
   const type = shotType(roster, rally, index);
   const phase = rallyPhase(roster, rally, index);
+  const knownPositions = roster.players.filter(
+    (p) => (shot.positions[p.id]?.position.value ?? null) !== null,
+  ).length;
+  const shotHeader = number === null ? "Shot ?" : `Shot ${number}`;
   return (
     <>
-      <div className="insp-title">
-        <div className="t">
-          {number === null ? "Shot ?" : `Shot ${number}`}
-          {number === null && (
-            <span className="dimmed" style={{ fontWeight: 400, fontSize: "0.6875rem" }}>
-              number unknown after an Observation Gap
+      <Card
+        label={shotHeader}
+        header={shotHeader}
+        summary={
+          <span className="insp-card-meta">
+            <span>
+              {contact === null
+                ? "contact Unknown"
+                : `frame ${contact} · ${formatTimecode(contact)}`}
             </span>
-          )}
-        </div>
-        <div className="s">
-          {contact === null ? "contact Unknown" : `frame ${contact} · ${formatTimecode(contact)}`}
-          {contact !== null && contact !== frame && (
-            <span className="insp-offset" title="The playhead isn't on this Shot's contact">
-              {frame > contact ? "+" : "−"}
-              {Math.abs(frame - contact)} f
-            </span>
-          )}
-          {contact !== frame && (
+            {contact !== null && contact !== frame && (
+              <span className="insp-offset" title="The playhead isn't on this Shot's contact">
+                {frame > contact ? "+" : "−"}
+                {Math.abs(frame - contact)} f
+              </span>
+            )}
+            {number === null && (
+              <span className="dimmed">number unknown after an Observation Gap</span>
+            )}
+          </span>
+        }
+        actions={
+          contact !== frame && (
             <button
               type="button"
-              className="button"
+              className="button insp-card-action"
               onClick={() => {
                 onCursor(at("contact_frame"));
                 onMoveContactHere();
@@ -553,180 +572,199 @@ function ShotTab({
             >
               {contact === null ? "Set contact here" : "Move contact here"}
             </button>
+          )
+        }
+      >
+        <div className="insp-card-rows">
+          {choiceRow("hitter_id", "Hitter", shot.hitter_id, playerOptions, setHitter, {
+            caption: <Keys keys={["X", "⇧H"]} />,
+          })}
+          {choiceRow("shot_class", "Shot Class", shot.shot_class, SHOT_CLASS_CHIPS, setShotClass, {
+            help: (
+              <HelpTip label="Shot Class help" title="Soft or Hard?">
+                <p>
+                  <b>Soft:</b> descending as it crosses the net and landing (or, for a Volley, would
+                  land) in the opponent's Frontcourt.
+                </p>
+                <p>
+                  <b>Hard:</b> anything else that isn't a Lob or Overhead.
+                </p>
+              </HelpTip>
+            ),
+          })}
+          {choiceRow(
+            "contact_kind",
+            "Contact Kind",
+            shot.contact_kind,
+            CONTACT_KIND_CHIPS,
+            setContactKind,
           )}
-        </div>
-      </div>
-      <div className="sect">Recorded</div>
-      {choiceRow("hitter_id", "Hitter", shot.hitter_id, playerOptions, setHitter, {
-        caption: <Keys keys={["X", "⇧H"]} />,
-      })}
-      {choiceRow("shot_class", "Shot Class", shot.shot_class, SHOT_CLASS_CHIPS, setShotClass, {
-        help: (
-          <HelpTip label="Shot Class help" title="Soft or Hard?">
-            <p>
-              <b>Soft:</b> descending as it crosses the net and landing (or, for a Volley, would
-              land) in the opponent's Frontcourt.
-            </p>
-            <p>
-              <b>Hard:</b> anything else that isn't a Lob or Overhead.
-            </p>
-          </HelpTip>
-        ),
-      })}
-      {choiceRow(
-        "contact_kind",
-        "Contact Kind",
-        shot.contact_kind,
-        CONTACT_KIND_CHIPS,
-        setContactKind,
-      )}
-      {choiceRow(
-        "contact_zone",
-        "Contact Zone",
-        shot.contact_zone,
-        CONTACT_ZONE_CHIPS,
-        setContactZone,
-      )}
-      {flagRow("erne", "Erne", "E")}
-      {flagRow("atp", "ATP", "T")}
-      {flagRow("net_cord", "Net Cord")}
-      <Row
-        label="Contact frame"
-        {...row("contact_frame")}
-        onClick={() => onCursor(at("contact_frame"))}
-      >
-        <FactValue fact={shot.contact_frame} format={String} />
-      </Row>
-      <Row
-        label="Bounce frame"
-        {...row("bounce_frame")}
-        onClick={() => onCursor(at("bounce_frame"))}
-        keys={
-          <span className="keys">
-            <button
-              type="button"
-              className="button"
-              aria-keyshortcuts="Shift+B"
-              onClick={() => {
-                onCursor(at("bounce_frame"));
-                onEdit(setBounceFrame);
-              }}
-            >
-              Set bounce here <kbd aria-hidden="true">⇧B</kbd>
-            </button>
-          </span>
-        }
-      >
-        <FactValue fact={shot.bounce_frame ?? UNKNOWN} format={String} />
-      </Row>
-      <Row
-        label="Landing"
-        {...row("landing")}
-        onClick={() => onCursor(at("landing"))}
-        keys={
-          <span className="keys">
-            <span className="hint">click court / video</span>
-          </span>
-        }
-      >
-        <FactValue fact={shot.landing} format={(p) => `${p.x.toFixed(1)}, ${p.y.toFixed(1)} ft`} />
-      </Row>
-      <Row
-        label="Error"
-        {...row("error")}
-        onClick={() => onCursor(at("error"))}
-        triggerProps={{ onKeyDown: inlineButtonKeys }}
-        chips
-      >
-        <ChipGroup
-          label="Error"
-          fact={error?.kind ?? UNKNOWN}
-          options={ERROR_OPTIONS}
-          onChoose={(value) => {
-            onCursor(at("error"));
-            onEdit((c) => setError(c, value));
-          }}
-          onKeyDown={allowNativeTab}
-        />
-        <kbd title="Clear Error">0</kbd>
-      </Row>
-      {error && error.kind.value !== null && (
-        <div className="insp-subrows">
-          <Row label="Player" cursor={false} readOnly chips>
+          {choiceRow(
+            "contact_zone",
+            "Contact Zone",
+            shot.contact_zone,
+            CONTACT_ZONE_CHIPS,
+            setContactZone,
+          )}
+          {flagRow("erne", "Erne", "E")}
+          {flagRow("atp", "ATP", "T")}
+          {flagRow("net_cord", "Net Cord")}
+          <Row
+            label="Contact frame"
+            {...row("contact_frame")}
+            onClick={() => onCursor(at("contact_frame"))}
+          >
+            <FactValue fact={shot.contact_frame} format={String} />
+          </Row>
+          <Row
+            label="Bounce frame"
+            {...row("bounce_frame")}
+            onClick={() => onCursor(at("bounce_frame"))}
+            keys={
+              <span className="keys">
+                <button
+                  type="button"
+                  className="button"
+                  aria-keyshortcuts="Shift+B"
+                  onClick={() => {
+                    onCursor(at("bounce_frame"));
+                    onEdit(setBounceFrame);
+                  }}
+                >
+                  Set bounce here <kbd aria-hidden="true">⇧B</kbd>
+                </button>
+              </span>
+            }
+          >
+            <FactValue fact={shot.bounce_frame ?? UNKNOWN} format={String} />
+          </Row>
+          <Row
+            label="Landing"
+            {...row("landing")}
+            onClick={() => onCursor(at("landing"))}
+            keys={
+              <span className="keys">
+                <span className="hint">click court / video</span>
+              </span>
+            }
+          >
+            <FactValue
+              fact={shot.landing}
+              format={(p) => `${p.x.toFixed(1)}, ${p.y.toFixed(1)} ft`}
+            />
+          </Row>
+          <Row
+            label="Error"
+            {...row("error")}
+            onClick={() => onCursor(at("error"))}
+            triggerProps={{ onKeyDown: inlineButtonKeys }}
+            chips
+          >
             <ChipGroup
-              label="Error's Player"
-              fact={error.player_id}
-              options={playerOptions}
-              onChoose={(id) => {
+              label="Error"
+              fact={error?.kind ?? UNKNOWN}
+              options={ERROR_OPTIONS}
+              onChoose={(value) => {
                 onCursor(at("error"));
-                onEdit((c) => setErrorPlayer(c, id));
+                onEdit((c) => setError(c, value));
               }}
               onKeyDown={allowNativeTab}
             />
+            <kbd title="Clear Error">0</kbd>
           </Row>
-        </div>
-      )}
-      <div className="sect">
-        Positions at contact
-        <button
-          type="button"
-          title="Re-pull positions and Settled from Player Tracking (⌘Z undoes)"
-          onClick={onSyncFromTracking}
-        >
-          Sync from tracking
-        </button>
-      </div>
-      <div className="insp-positions">
-        {roster.players.map((p) => {
-          const pos = shot.positions[p.id] ?? { position: UNKNOWN, settled: UNKNOWN };
-          const point = pos.position.value;
-          const settled = pos.settled;
-          return (
-            <div key={p.id} className="insp-position">
-              <span className={`swatch team-${p.team}`} />
-              <button
-                type="button"
-                className="name"
-                title="Make this Player the hitter"
-                onClick={() => onEdit((c) => setHitter(c, p.id))}
-                style={{ fontWeight: shot.hitter_id.value === p.id ? 600 : 400 }}
-              >
-                {p.name}
-              </button>
-              <FactValue
-                fact={pos.position}
-                format={() =>
-                  point &&
-                  `${point.x.toFixed(1)}, ${Math.abs(point.y).toFixed(1)} ft · ${ZONE_LABELS[zoneForPoint(point)]}`
-                }
-              />
-              <button
-                type="button"
-                className={`settled-badge cert-${settled.certainty}`}
-                title="Settled: in the Frontcourt and no longer moving toward the net (click to change)"
-                onClick={() => onEdit((c) => cycleSettled(c, p.id))}
-              >
-                {settled.value === null ? "Unknown" : settled.value ? "Settled" : "Moving"}
-              </button>
+          {error && error.kind.value !== null && (
+            <div className="insp-subrows">
+              <Row label="Player" cursor={false} readOnly chips>
+                <ChipGroup
+                  label="Error's Player"
+                  fact={error.player_id}
+                  options={playerOptions}
+                  onChoose={(id) => {
+                    onCursor(at("error"));
+                    onEdit((c) => setErrorPlayer(c, id));
+                  }}
+                  onKeyDown={allowNativeTab}
+                />
+              </Row>
             </div>
-          );
-        })}
-      </div>
-      <div className="sect">Derived</div>
-      <Row label="Shot Type" cursor={false} readOnly>
-        <span className="val derived">{type === null ? "—" : SHOT_TYPE_LABELS[type]}</span>
-      </Row>
-      <Row label="Rally Phase" cursor={false} readOnly>
-        <span className="val derived">{phase === null ? "—" : RALLY_PHASE_LABELS[phase]}</span>
-      </Row>
-      {[roster.teamA, roster.teamB].map((team) => (
-        <Row key={team} label="Team Status" cursor={false} readOnly>
-          <span className="val derived">
-            {teamLabel(roster, team)}: {TEAM_STATUS_LABELS[statuses?.[team] ?? "unknown"]}
-          </span>
-        </Row>
-      ))}
-      <div className="derived-label">Derived · computed, never stored</div>
+          )}
+        </div>
+      </Card>
+      <Card
+        header="Positions at contact"
+        summary={`${knownPositions}/${roster.players.length} known`}
+        actions={
+          <button
+            type="button"
+            className="button insp-card-action"
+            title="Re-pull positions and Settled from Player Tracking (⌘Z undoes)"
+            onClick={onSyncFromTracking}
+          >
+            Sync from tracking
+          </button>
+        }
+        open={cardOpen.positions}
+        onOpenChange={(open) => setCardOpen("positions", open)}
+      >
+        <div className="insp-positions">
+          {roster.players.map((p) => {
+            const pos = shot.positions[p.id] ?? { position: UNKNOWN, settled: UNKNOWN };
+            const point = pos.position.value;
+            const settled = pos.settled;
+            return (
+              <div key={p.id} className="insp-position">
+                <span className={`swatch team-${p.team}`} />
+                <button
+                  type="button"
+                  className="name"
+                  title="Make this Player the hitter"
+                  onClick={() => onEdit((c) => setHitter(c, p.id))}
+                  style={{ fontWeight: shot.hitter_id.value === p.id ? 600 : 400 }}
+                >
+                  {p.name}
+                </button>
+                <FactValue
+                  fact={pos.position}
+                  format={() =>
+                    point &&
+                    `${point.x.toFixed(1)}, ${Math.abs(point.y).toFixed(1)} ft · ${ZONE_LABELS[zoneForPoint(point)]}`
+                  }
+                />
+                <button
+                  type="button"
+                  className={`settled-badge cert-${settled.certainty}`}
+                  title="Settled: in the Frontcourt and no longer moving toward the net (click to change)"
+                  onClick={() => onEdit((c) => cycleSettled(c, p.id))}
+                >
+                  {settled.value === null ? "Unknown" : settled.value ? "Settled" : "Moving"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+      <Card
+        header="Derived"
+        summary="Computed, never stored"
+        open={cardOpen.derived}
+        onOpenChange={(open) => setCardOpen("derived", open)}
+      >
+        <div className="insp-card-rows">
+          <Row label="Shot Type" cursor={false} readOnly>
+            <span className="val derived">{type === null ? "—" : SHOT_TYPE_LABELS[type]}</span>
+          </Row>
+          <Row label="Rally Phase" cursor={false} readOnly>
+            <span className="val derived">{phase === null ? "—" : RALLY_PHASE_LABELS[phase]}</span>
+          </Row>
+          {[roster.teamA, roster.teamB].map((team) => (
+            <Row key={team} label="Team Status" cursor={false} readOnly>
+              <span className="val derived">
+                {teamLabel(roster, team)}: {TEAM_STATUS_LABELS[statuses?.[team] ?? "unknown"]}
+              </span>
+            </Row>
+          ))}
+        </div>
+      </Card>
     </>
   );
 }
@@ -890,156 +928,168 @@ function RallyTab({
   const shots = rally.entries.filter((e) => e.type === "shot").length;
   const frames =
     rally.start_frame === null ? "Unseen" : `${rally.start_frame}–${rally.end_frame ?? "open"}`;
+  const rallyHeader = `Game ${gameNumber} · Rally ${rally.number}`;
   return (
     <>
-      <div className="insp-title">
-        <div className="t">
-          Game {gameNumber} · Rally {rally.number}
+      <Card
+        label={rallyHeader}
+        leading={<StatusMark kind={RALLY_STATUS_MARK[rally.status]} decorative />}
+        header={rallyHeader}
+        summary={
+          <span className="insp-card-meta">
+            {frames}
+            {rally.start_frame !== null && ` · ${formatTimecode(rally.start_frame)}`} · {shots}{" "}
+            {shots === 1 ? "Shot" : "Shots"}
+          </span>
+        }
+        actions={
           <button
             type="button"
-            className="button"
-            style={{ marginLeft: "auto" }}
+            className="button insp-card-action"
             title="Delete this Rally (⇧⌫)"
             onClick={onDeleteRally}
           >
             Delete
           </button>
-        </div>
-        <div className="s">
-          {frames}
-          {rally.start_frame !== null && ` · ${formatTimecode(rally.start_frame)}`} · {shots}{" "}
-          {shots === 1 ? "Shot" : "Shots"}
-        </div>
-      </div>
-      <Row label="Frames" {...row("frames")} keys={<Keys keys={["⇧I", "⇧O"]} />}>
-        <span className={`val ${rally.start_frame === null ? "cert-unknown" : "cert-observed"}`}>
-          {frames}
-        </span>
-      </Row>
-      <Row
-        label="Score called"
-        {...row("score")}
-        onClick={() => openEditor("score")}
-        keys={<Keys keys={["⇧S"]} />}
-        triggerProps={{
-          ref: (button) => {
-            labels.current.score = button;
-          },
-          tabIndex: editor === "score" ? -1 : undefined,
-          onKeyDown: (event) => {
-            if (event.key === "Tab") tabBetweenEditors("score", event);
-            else if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-          },
-        }}
+        }
       >
-        {editor === "score" ? (
-          <ScorePicker
-            candidates={candidates}
-            current={rally.score.value}
-            previous={previous?.score.value ?? null}
-            initial={scoreDraft ?? EMPTY_SLOTS}
-            onSave={(value) => {
-              setInvalidScore(null);
-              onEdit((c) => setRallyField(c, { field: "score", value }));
+        <div className="insp-card-rows">
+          <Row label="Frames" {...row("frames")} keys={<Keys keys={["⇧I", "⇧O"]} />}>
+            <span
+              className={`val ${rally.start_frame === null ? "cert-unknown" : "cert-observed"}`}
+            >
+              {frames}
+            </span>
+          </Row>
+          <Row
+            label="Score called"
+            {...row("score")}
+            onClick={() => openEditor("score")}
+            keys={<Keys keys={["⇧S"]} />}
+            triggerProps={{
+              ref: (button) => {
+                labels.current.score = button;
+              },
+              tabIndex: editor === "score" ? -1 : undefined,
+              onKeyDown: (event) => {
+                if (event.key === "Tab") tabBetweenEditors("score", event);
+                else if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+              },
             }}
-            onInvalid={(slots) => setInvalidScore({ rally, slots })}
-            onDiscardDraft={() => setInvalidScore(null)}
-            onCancel={() => {
-              setInvalidScore(null);
-              closeScore(true);
+          >
+            {editor === "score" ? (
+              <ScorePicker
+                candidates={candidates}
+                current={rally.score.value}
+                previous={previous?.score.value ?? null}
+                initial={scoreDraft ?? EMPTY_SLOTS}
+                onSave={(value) => {
+                  setInvalidScore(null);
+                  onEdit((c) => setRallyField(c, { field: "score", value }));
+                }}
+                onInvalid={(slots) => setInvalidScore({ rally, slots })}
+                onDiscardDraft={() => setInvalidScore(null)}
+                onCancel={() => {
+                  setInvalidScore(null);
+                  closeScore(true);
+                }}
+                onClose={closeScore}
+                onTab={(event, save) => tabBetweenEditors("score", event, save)}
+              />
+            ) : scoreDraft !== null ? (
+              <span className="val invalid-score" title="Invalid score">
+                {formatSlots(scoreDraft)}
+              </span>
+            ) : (
+              <>
+                <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
+                {scoreNote && <output className="score-note saved">{scoreNote}</output>}
+              </>
+            )}
+          </Row>
+          {choiceRow("serving_team_id", "Serving Team", rally.serving_team_id, teamOptions)}
+          {choiceRow("server_id", "Server", rally.server_id, playerOptions)}
+          {choiceRow("returner_id", "Returner", rally.returner_id, playerOptions)}
+          <Row label="Referee Call" {...row("referee_call")} chips>
+            <ChipGroup
+              label="Referee Call"
+              fact={rally.referee_call}
+              options={calls}
+              onChoose={(value) => {
+                onCursor(at("referee_call"));
+                onEdit((ctx) => setRallyField(ctx, { field: "referee_call", value }));
+              }}
+            />
+          </Row>
+          <Row
+            label="Challenge"
+            {...row("challenge", onToggleChallenge)}
+            keys={<Keys keys={["⇧C"]} />}
+            triggerProps={{
+              "aria-expanded": challengeOpen,
+              "aria-keyshortcuts": "Shift+C",
+              onKeyDown: inlineButtonKeys,
+              ref: (button) => {
+                labels.current.challenge = button;
+              },
             }}
-            onClose={closeScore}
-            onTab={(event, save) => tabBetweenEditors("score", event, save)}
-          />
-        ) : scoreDraft !== null ? (
-          <span className="val invalid-score" title="Invalid score">
-            {formatSlots(scoreDraft)}
-          </span>
-        ) : (
-          <>
-            <FactValue fact={rally.score} format={() => formatScore(rally.score)} />
-            {scoreNote && <output className="score-note saved">{scoreNote}</output>}
-          </>
-        )}
-      </Row>
-      {choiceRow("serving_team_id", "Serving Team", rally.serving_team_id, teamOptions)}
-      {choiceRow("server_id", "Server", rally.server_id, playerOptions)}
-      {choiceRow("returner_id", "Returner", rally.returner_id, playerOptions)}
-      <Row label="Referee Call" {...row("referee_call")} chips>
-        <ChipGroup
-          label="Referee Call"
-          fact={rally.referee_call}
-          options={calls}
-          onChoose={(value) => {
-            onCursor(at("referee_call"));
-            onEdit((ctx) => setRallyField(ctx, { field: "referee_call", value }));
-          }}
-        />
-      </Row>
-      <Row
-        label="Challenge"
-        {...row("challenge", onToggleChallenge)}
-        keys={<Keys keys={["⇧C"]} />}
-        triggerProps={{
-          "aria-expanded": challengeOpen,
-          "aria-keyshortcuts": "Shift+C",
-          onKeyDown: inlineButtonKeys,
-          ref: (button) => {
-            labels.current.challenge = button;
-          },
-        }}
-      >
-        {challenge ? (
-          <span className="val cert-observed">
-            {playerName(roster, challenge.challenger_id.value)} ·{" "}
-            {challenge.original_call.value ?? "call Unknown"} ·{" "}
-            {challenge.ruling.value ?? "ruling Unknown"}
-          </span>
-        ) : (
-          <span className="val cert-observed">None</span>
-        )}
-      </Row>
-      {challengeOpen && (
-        <ChallengeFields
-          challenge={challenge}
-          players={playerOptions}
-          onEdit={(edit) => {
-            onCursor(at("challenge"));
-            onEdit(edit);
-          }}
-          onClear={() => {
-            onEdit((c) => setChallenge(c, null));
-            onCloseEditor("challenge");
-            labels.current.challenge?.focus();
-          }}
-        />
-      )}
-      <LetRows lets={letsOf(rally)} onEdit={onEdit} row={row("lets")} />
-      {choiceRow(
-        "winner_id",
-        "Winner",
-        manual === null ? UNKNOWN : observed(manual),
-        teamOptions,
-        winner,
-      )}
-      {choiceRow("scoreboard_winner_id", "Scoreboard", rally.scoreboard_winner_id, teamOptions)}
-      <Row
-        label="Status"
-        {...row("status")}
-        onClick={() => {
-          onCursor(at("status"));
-          // Clicking a Done Rally's Status un-Dones it (#133); Enter only ever marks Done.
-          if (rally.status === "done") onEdit(markRallyInProgress);
-        }}
-        keys={<Keys keys={["Enter"]} lit={rally.status === "done" ? ["Enter"] : []} />}
-      >
-        <span className="val cert-observed">
-          {{ empty: "○ Empty", in_progress: "● In progress", done: "✓ Done" }[rally.status]}
-        </span>
-      </Row>
+          >
+            {challenge ? (
+              <span className="val cert-observed">
+                {playerName(roster, challenge.challenger_id.value)} ·{" "}
+                {challenge.original_call.value ?? "call Unknown"} ·{" "}
+                {challenge.ruling.value ?? "ruling Unknown"}
+              </span>
+            ) : (
+              <span className="val cert-observed">None</span>
+            )}
+          </Row>
+          {challengeOpen && (
+            <ChallengeFields
+              challenge={challenge}
+              players={playerOptions}
+              onEdit={(edit) => {
+                onCursor(at("challenge"));
+                onEdit(edit);
+              }}
+              onClear={() => {
+                onEdit((c) => setChallenge(c, null));
+                onCloseEditor("challenge");
+                labels.current.challenge?.focus();
+              }}
+            />
+          )}
+          <LetRows lets={letsOf(rally)} onEdit={onEdit} row={row("lets")} />
+          {choiceRow(
+            "winner_id",
+            "Winner",
+            manual === null ? UNKNOWN : observed(manual),
+            teamOptions,
+            winner,
+          )}
+          {choiceRow("scoreboard_winner_id", "Scoreboard", rally.scoreboard_winner_id, teamOptions)}
+          <Row
+            label="Status"
+            {...row("status")}
+            onClick={() => {
+              onCursor(at("status"));
+              // Clicking a Done Rally's Status un-Dones it (#133); Enter only ever marks Done.
+              if (rally.status === "done") onEdit(markRallyInProgress);
+            }}
+            keys={<Keys keys={["Enter"]} lit={rally.status === "done" ? ["Enter"] : []} />}
+          >
+            <span className="val cert-observed status-row-value">
+              <StatusMark kind={RALLY_STATUS_MARK[rally.status]} decorative />
+              {RALLY_STATUS_LABEL[rally.status]}
+            </span>
+          </Row>
+        </div>
+      </Card>
       {shotIssues.length > 0 && (
-        <>
-          <div className="sect">Shot issues in this Rally</div>
+        <Card
+          header="Shot issues in this Rally"
+          summary={`${shotIssues.length} ${shotIssues.length === 1 ? "issue" : "issues"}`}
+        >
           <div className="rally-shot-issues">
             {shotIssues.map((issue) => {
               const entry = issue.entryIndex === null ? undefined : rally.entries[issue.entryIndex];
@@ -1055,7 +1105,7 @@ function RallyTab({
               );
             })}
           </div>
-        </>
+        </Card>
       )}
     </>
   );

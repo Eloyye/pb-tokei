@@ -2848,12 +2848,13 @@ describe("Workspace context menus", () => {
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2));
     expect(apiMocks.replaceGames.mock.lastCall![1][0]!.rallies[0]!.status).toBe("in_progress");
     expect(clip.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByText("● In progress")).toBeTruthy();
+    const statusValue = screen.getByText("In progress");
+    expect(statusValue.querySelector(".status-mark.in_progress")).toBeTruthy();
 
     // Clicking Status on a Rally that is not Done only moves the field cursor: no edit, no message.
     fireEvent.click(screen.getByRole("button", { name: "Status" }));
     await act(async () => {});
-    expect(screen.getByText("● In progress")).toBeTruthy();
+    expect(screen.getByText("In progress").querySelector(".status-mark.in_progress")).toBeTruthy();
     expect(screen.queryByText(/is not Done/)).toBeNull();
     expect(apiMocks.replaceGames).toHaveBeenCalledTimes(2);
   });
