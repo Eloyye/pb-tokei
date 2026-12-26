@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DERIVED_JOB_LABELS, type DerivedJob } from "../lib/derivedWork";
+import { StatusMark } from "./StatusMark";
 
 const POPUP_GAP = 6;
 
@@ -42,7 +43,14 @@ export function DerivedWorkIndicator({ jobs }: { jobs: DerivedJob[] }) {
   }, [anchor]);
 
   const headline = jobs.find((job) => job.state === "failed") ?? jobs[0];
-  if (headline === undefined) return <output className="derived-work">Up to date</output>;
+  if (headline === undefined) {
+    return (
+      <output className="derived-work">
+        <StatusMark kind="done" decorative />
+        Up to date
+      </output>
+    );
+  }
   const failed = headline.state === "failed";
   return (
     <span className={`derived-work${failed ? " failed" : ""}`}>
@@ -59,6 +67,7 @@ export function DerivedWorkIndicator({ jobs }: { jobs: DerivedJob[] }) {
           );
         }}
       >
+        <StatusMark kind={failed ? "failed" : "running"} decorative />
         {summary(headline)}
       </button>
       {anchor !== null &&
@@ -76,14 +85,18 @@ export function DerivedWorkIndicator({ jobs }: { jobs: DerivedJob[] }) {
                 <li key={job.kind} className={job.state}>
                   {job.state === "running" ? (
                     <>
-                      <span>{DERIVED_JOB_LABELS[job.kind]}</span>
+                      <span className="derived-work-job">
+                        <StatusMark kind="running" decorative />
+                        {DERIVED_JOB_LABELS[job.kind]}
+                      </span>
                       <span className="mono">
                         {job.progress ? `${job.progress.done}/${job.progress.total}` : "…"}
                       </span>
                     </>
                   ) : (
                     <>
-                      <span>
+                      <span className="derived-work-job">
+                        <StatusMark kind="failed" decorative />
                         {DERIVED_JOB_LABELS[job.kind]} failed: {job.error}
                       </span>
                       <button type="button" onClick={job.onRetry}>

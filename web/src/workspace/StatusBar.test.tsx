@@ -259,16 +259,62 @@ describe("rule check counts in the StatusBar", () => {
     expect(onNextIssue).toHaveBeenCalledTimes(1);
   });
 
-  it("shows 'No issues' when both counts are zero and singular 'issue' for 1", () => {
+  it("shows 'No issues' with a done mark when both counts are zero and singular 'issue' for 1", () => {
     renderBar({}, "review", { issueCounts: { red: 0, amber: 0 } });
-    expect(screen.getByRole("button", { name: "No issues" })).toBeTruthy();
+    const noIssues = screen.getByRole("button", { name: "No issues" });
+    expect(noIssues.querySelector(".status-mark.done")).toBeTruthy();
     cleanup();
     renderBar({}, "annotate", { issueCounts: { red: 1, amber: 0 } });
-    expect(screen.getByRole("button", { name: /● 1\s*issue$/ })).toBeTruthy();
+    const oneIssue = screen.getByRole("button", { name: /● 1\s*issue$/ });
+    expect(oneIssue.querySelector(".status-mark.done")).toBeNull();
   });
 
   it("omits rule check counts in Calibrate", () => {
     renderBar({}, "calibrate", { issueCounts: { red: 2, amber: 1 } });
     expect(screen.queryByText(/issues/)).toBeNull();
+  });
+});
+
+describe("StatusMark glyphs in the StatusBar", () => {
+  it.each([
+    [{ state: "saved" } as SaveStatus, "done"],
+    [{ state: "saving" } as SaveStatus, "running"],
+    [{ state: "retrying", error: "network down" } as SaveStatus, "failed"],
+    [{ state: "refused", error: STALE_MATCH_MESSAGE } as SaveStatus, "failed"],
+  ])("renders a decorative %s mark beside save state %j", (saveStatus, expectedKind) => {
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <StatusBar
+          match={match}
+          workspace="annotate"
+          message="Annotate"
+          saveStatus={saveStatus}
+          derivedJobs={[]}
+        />
+      </QueryClientProvider>,
+    );
+    const saveOutput = container.querySelector(".save-state")!;
+    expect(saveOutput.querySelector(`.status-mark.${expectedKind}`)).toBeTruthy();
+  });
+
+  it("renders decorative marks on Up to date, the derived-work button, and popup rows", () => {
+    const update = renderBar();
+    expect(document.querySelector(".derived-work .status-mark.done")).toBeTruthy();
+
+    update({ state: "saved" }, [
+      { kind: "camera-motion", state: "running", progress: { done: 2, total: 5 } },
+      { kind: "positions", state: "failed", error: "boom", onRetry: () => {} },
+    ]);
+    expect(indicator().querySelector(".status-mark.failed")).toBeTruthy();
+
+    fireEvent.click(indicator());
+    const items = screen.getAllByRole("listitem");
+    expect(items[0]!.querySelector(".status-mark.running")).toBeTruthy();
+    expect(items[1]!.querySelector(".status-mark.failed")).toBeTruthy();
+
+    update({ state: "saved" }, [
+      { kind: "camera-motion", state: "running", progress: { done: 2, total: 5 } },
+    ]);
+    expect(indicator().querySelector(".status-mark.running")).toBeTruthy();
   });
 });

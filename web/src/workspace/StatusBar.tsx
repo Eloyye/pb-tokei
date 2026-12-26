@@ -14,6 +14,7 @@ import type { SaveStatus } from "../lib/saveQueue";
 import type { OperatorWorkspace } from "../lib/workspaces";
 import { useOpenHelp } from "../shell/help";
 import { DerivedWorkIndicator } from "./DerivedWorkIndicator";
+import { type StatusKind, StatusMark } from "./StatusMark";
 import { useOperatorTime } from "./useOperatorTime";
 
 const SAVE_LABELS: Record<SaveStatus["state"], string> = {
@@ -21,6 +22,13 @@ const SAVE_LABELS: Record<SaveStatus["state"], string> = {
   saving: "Saving…",
   retrying: "Save failed, retrying",
   refused: "Save refused",
+};
+
+const SAVE_STATUS_MARK: Record<SaveStatus["state"], StatusKind> = {
+  saved: "done",
+  saving: "running",
+  retrying: "failed",
+  refused: "failed",
 };
 
 /**
@@ -77,6 +85,7 @@ export function StatusBar({
         className={`save-state ${saveStatus.state}`}
         title={"error" in saveStatus ? saveStatus.error : undefined}
       >
+        <StatusMark kind={SAVE_STATUS_MARK[saveStatus.state]} decorative />
         {SAVE_LABELS[saveStatus.state]}
         {failed && "error" in saveStatus && `: ${saveStatus.error}`}
         {stale && (
@@ -120,6 +129,7 @@ export function StatusBar({
             }
             onClick={onNextIssue}
           >
+            {totalIssues === 0 && <StatusMark kind="done" decorative />}
             {issueCounts.red > 0 && <span className="sb-red">● {issueCounts.red}</span>}
             {issueCounts.amber > 0 && <span className="sb-amber">● {issueCounts.amber}</span>}
             <span>{totalIssues === 0 ? "No issues" : totalIssues === 1 ? "issue" : "issues"}</span>
