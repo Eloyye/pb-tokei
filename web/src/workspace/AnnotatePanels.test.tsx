@@ -26,13 +26,14 @@ import { checkMatch, type RuleIssue } from "../lib/ruleChecks";
 import { ROSTER } from "../lib/testRoster";
 import { wheelEvent } from "../test/wheelEvent";
 import { InspectorPanel, type InspectorTab, type RallyEditor } from "./Inspector";
-import { RalliesPanel } from "./RalliesPanel";
+import { gameStatusKind, isFinishedGame, RalliesPanel } from "./RalliesPanel";
 import { CourtPanel } from "./SidePanels";
 import { Timeline } from "./Timeline";
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 const MATCH: MatchDetail = {
@@ -348,7 +349,7 @@ describe("InspectorPanel", () => {
     ).toContain("cursor");
     expect(screen.getByRole("button", { name: "Shot Class help" })).toBeTruthy();
     expect(screen.getAllByText("Moving")).toHaveLength(4);
-    expect(screen.getByText("Derived · computed, never stored")).toBeTruthy();
+    expect(screen.getByText("Computed, never stored")).toBeTruthy();
     expect(screen.getAllByText("Serve").length).toBeGreaterThan(0);
   });
 
@@ -1808,5 +1809,229 @@ describe("rule check UI surfaces", () => {
     const row = ralliesPanel.container.querySelector(".r-row")!;
     expect(row.querySelector(".iss .red")).toBeNull();
     expect(row.querySelector(".iss .amber")?.textContent).toBe("2");
+  });
+});
+
+function makeGame(number: number, statuses: ("empty" | "in_progress" | "done")[]): Game {
+  return {
+    number,
+    start_frame: null,
+    end_frame: null,
+    rallies: statuses.map((status, idx) => ({
+      ...newRally(idx + 1, 100 * (idx + 1)),
+      end_frame: 100 * (idx + 1) + 50,
+      status,
+    })),
+  };
+}
+
+describe("RalliesPanel Game cards", () => {
+  it("classifies finished Games and roll-up status kinds", () => {
+    const emptyGame = makeGame(1, []);
+    const pendingGame = makeGame(2, ["empty", "empty"]);
+    const activeGame = makeGame(3, ["done", "empty"]);
+    const inProgressGame = makeGame(4, ["in_progress"]);
+    const finishedGame = makeGame(5, ["done", "done"]);
+
+    expect(isFinishedGame(emptyGame)).toBe(false);
+    expect(isFinishedGame(pendingGame)).toBe(false);
+    expect(isFinishedGame(activeGame)).toBe(false);
+    expect(isFinishedGame(finishedGame)).toBe(true);
+
+    expect(gameStatusKind(emptyGame)).toBe("pending");
+    expect(gameStatusKind(pendingGame)).toBe("pending");
+    expect(gameStatusKind(activeGame)).toBe("in_progress");
+    expect(gameStatusKind(inProgressGame)).toBe("in_progress");
+    expect(gameStatusKind(finishedGame)).toBe("done");
+  });
+
+  it("folds finished Games by default, keeps unfinished Games open, supports manual toggles, and auto-unfolds when a Rally inside becomes selected", () => {
+    const games = [makeGame(1, ["done", "done"]), makeGame(2, ["in_progress", "empty"])];
+    const renderPanel = (selection: Selection) => (
+      <RalliesPanel
+        focused={false}
+        games={games}
+        selection={selection}
+        roster={ROSTER}
+        onSelectRally={vi.fn<() => void>()}
+        onSelectGame={vi.fn<() => void>()}
+        onAddUnseen={vi.fn<() => void>()}
+        onAddGame={vi.fn<() => void>()}
+        onDeleteGame={vi.fn<() => void>()}
+      />
+    );
+
+    const { rerender } = render(renderPanel({ game: 1, rally: 0, entry: null }));
+
+    const game1Card = screen.getByRole("region", { name: "Game 1" });
+    const game2Card = screen.getByRole("region", { name: "Game 2" });
+    const game1Toggle = within(game1Card).getByRole("button", { name: "Toggle Game 1" });
+    const game2Toggle = within(game2Card).getByRole("button", { name: "Toggle Game 2" });
+
+    expect(game1Card.classList.contains("finished")).toBe(true);
+    expect(game1Card.classList.contains("active")).toBe(false);
+    expect(game1Card.querySelector(".card-head .status-mark.done")).toBeTruthy();
+    expect(within(game1Card).getByText("2/2 done")).toBeTruthy();
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    expect(game2Card.classList.contains("active")).toBe(true);
+    expect(game2Card.querySelector(".card-head .status-mark.in_progress")).toBeTruthy();
+    expect(within(game2Card).getByText("0/2 done")).toBeTruthy();
+    expect(game2Toggle.getAttribute("aria-expanded")).toBe("true");
+
+    // Rally rows render StatusMark glyphs instead of raw unicode.
+    const game2Rows = game2Card.querySelectorAll(".r-row");
+    expect(game2Rows[0]!.querySelector(".status-mark.in_progress")).toBeTruthy();
+    expect(game2Rows[1]!.querySelector(".status-mark.pending")).toBeTruthy();
+
+    // Manual chevron toggle unfolds Game 1 and folds it back.
+    fireEvent.click(game1Toggle);
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(game1Card.querySelectorAll(".r-row .status-mark.done")).toHaveLength(2);
+    fireEvent.click(game1Toggle);
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Selecting a Rally in Game 1 clears the folded override and automatically unfolds Game 1.
+    rerender(renderPanel({ game: 0, rally: 1, entry: null }));
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(game1Card.classList.contains("active")).toBe(true);
+
+    // Explicit chevron click still folds Game 1 while staying on the same Rally.
+    fireEvent.click(game1Toggle);
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Navigating away to Game 2 and back to Game 1 unfolds Game 1 again.
+    rerender(renderPanel({ game: 1, rally: 0, entry: null }));
+    rerender(renderPanel({ game: 0, rally: 0, entry: null }));
+    expect(game1Toggle.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("shows the Empty summary and delete action on an empty Game card", () => {
+    const games = [makeGame(1, [])];
+    const onDeleteGame = vi.fn<(gi: number) => void>();
+    render(
+      <RalliesPanel
+        focused={false}
+        games={games}
+        selection={{ game: 0, rally: null, entry: null }}
+        roster={ROSTER}
+        onSelectRally={vi.fn<() => void>()}
+        onSelectGame={vi.fn<() => void>()}
+        onAddUnseen={vi.fn<() => void>()}
+        onAddGame={vi.fn<() => void>()}
+        onDeleteGame={onDeleteGame}
+      />,
+    );
+    const card = screen.getByRole("region", { name: "Game 1" });
+    expect(within(card).getByText("Empty")).toBeTruthy();
+    expect(card.querySelector(".card-head .status-mark.pending")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Delete Game 1" }));
+    expect(onDeleteGame).toHaveBeenCalledWith(0);
+  });
+});
+
+describe("InspectorPanel cards", () => {
+  it("renders Shot, Positions at contact, and Derived as Cards and persists fold state in sessionStorage", () => {
+    const { unmount } = render(<InspectorHarness initial={onFirstShot()} />);
+
+    const shotCard = screen.getByRole("region", { name: "Shot 1" });
+    const positionsCard = screen.getByRole("region", { name: "Positions at contact" });
+    const derivedCard = screen.getByRole("region", { name: "Derived" });
+
+    // Shot card is non-collapsible so the field cursor stays visible.
+    expect(within(shotCard).queryByRole("button", { name: /Toggle/ })).toBeNull();
+    expect(
+      within(shotCard).getByRole("button", { name: "Shot Class" }).closest(".insp-row")?.className,
+    ).toContain("cursor");
+
+    // Positions and Derived cards are collapsible and start open.
+    expect(within(positionsCard).getByText("4/4 known")).toBeTruthy();
+    const posToggle = within(positionsCard).getByRole("button", {
+      name: "Toggle Positions at contact",
+    });
+    const derivedToggle = within(derivedCard).getByRole("button", { name: "Toggle Derived" });
+    expect(posToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(derivedToggle.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(posToggle);
+    fireEvent.click(derivedToggle);
+    expect(posToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(derivedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(JSON.parse(sessionStorage.getItem("pb-tokei:inspector-card-open")!)).toEqual({
+      positions: false,
+      derived: false,
+    });
+
+    // Remounting restores the folded state from sessionStorage.
+    unmount();
+    render(<InspectorHarness initial={onFirstShot()} />);
+    expect(
+      screen
+        .getByRole("button", { name: "Toggle Positions at contact" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      screen.getByRole("button", { name: "Toggle Derived" }).getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
+  it("renders an Observation Gap inside a Card", () => {
+    const state = annotated();
+    const games = structuredClone(state.games);
+    games[0]!.rallies[0]!.entries.splice(1, 0, { type: "gap", missing: "odd" });
+    render(
+      <InspectorHarness
+        initial={{ ...state, games, selection: { game: 0, rally: 0, entry: 1 } }}
+      />,
+    );
+    const gapCard = screen.getByRole("region", { name: "Observation Gap (odd)" });
+    expect(within(gapCard).getByText("Unseen Shots")).toBeTruthy();
+    expect(gapCard.textContent).toContain("An odd number of Shots happened unseen.");
+  });
+
+  it("renders Rally card with StatusMark and optional Shot issues Card", () => {
+    const state = annotated();
+    const games = structuredClone(state.games);
+    games[0]!.rallies[0]!.status = "done";
+    const issues = checkMatch(games, ROSTER);
+    const onSelectIssue = vi.fn<(issue: RuleIssue) => void>();
+
+    render(
+      <InspectorPanel
+        focused={false}
+        tab="rally"
+        onTabChange={vi.fn<() => void>()}
+        games={games}
+        selection={{ game: 0, rally: 0, entry: null }}
+        roster={ROSTER}
+        frame={150}
+        cursor={{ shot: 0, rally: 0 }}
+        onCursor={vi.fn<() => void>()}
+        editor={null}
+        onOpenEditor={vi.fn<() => void>()}
+        onCloseEditor={vi.fn<() => void>()}
+        onToggleChallenge={vi.fn<() => void>()}
+        onEdit={vi.fn<() => void>()}
+        onMoveContactHere={vi.fn<() => void>()}
+        onSyncFromTracking={vi.fn<() => void>()}
+        onDeleteRally={vi.fn<() => void>()}
+        issues={issues}
+        onSelectIssue={onSelectIssue}
+      />,
+    );
+
+    const rallyCard = screen.getByRole("region", { name: "Game 1 · Rally 1" });
+    expect(rallyCard.querySelector(".card-head .status-mark.done")).toBeTruthy();
+    expect(within(rallyCard).queryByRole("button", { name: /Toggle/ })).toBeNull();
+    expect(
+      within(rallyCard).getByRole("button", { name: "Frames" }).closest(".insp-row")?.className,
+    ).toContain("cursor");
+    const statusVal = within(rallyCard).getByText("Done");
+    expect(statusVal.querySelector(".status-mark.done")).toBeTruthy();
+
+    const issuesCard = screen.getByRole("region", { name: "Shot issues in this Rally" });
+    expect(within(issuesCard).getByText(/\d+ issues?/)).toBeTruthy();
+    fireEvent.click(within(issuesCard).getAllByRole("button")[0]!);
+    expect(onSelectIssue).toHaveBeenCalledOnce();
   });
 });
