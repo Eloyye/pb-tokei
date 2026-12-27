@@ -2593,6 +2593,7 @@ def test_contact_in_a_gap_reads_the_same_speed_in_padded_footage() -> None:
     [
         (0.012, -0.008, ContactEvent),
         (0.012, -0.0115, ContactEvent),
+        (0.0078125, -0.0078125, BounceEvent),
         (0.008, -0.0085, BounceEvent),
         (0.004, -0.010, BounceEvent),
     ],
