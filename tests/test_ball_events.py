@@ -2122,3 +2122,211 @@ def test_pure_floor_bounce_overrides_2d_player_overlap_and_far_court_contacts_sc
     res_grav = detect_ball_events(_solved_segment(0, grav_fall), lookup)
     assert [e for e in res_grav.events if isinstance(e, ContactEvent)] == []
     assert [e for e in res_grav.events if isinstance(e, BounceEvent)] == []
+
+
+def test_gap_bridged_contact_recovers_occluded_and_track_id_split_hits() -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.45, 0.35, 0.55, 0.65))})
+
+    # 1. 6-frame body occlusion across a sharp paddle contact at frame 12 (9..14 missing).
+    coords: list[tuple[float, float] | None] = []
+    tids: list[int] = []
+    for f in range(25):
+        if 9 <= f <= 14:
+            coords.append(None)
+            tids.append(1)
+        elif f < 9:
+            coords.append((0.50 + 0.012 * (f - 12), 0.50 + 0.004 * (f - 12)))
+            tids.append(1)
+        else:
+            coords.append((0.50 - 0.015 * (f - 12), 0.50 - 0.008 * (f - 12)))
+            tids.append(2)
+    res_occ = detect_ball_events(_solved_segment(0, coords, track_ids=tids), lookup)
+    contacts_occ = [e for e in res_occ.events if isinstance(e, ContactEvent)]
+    assert [c.frame for c in contacts_occ] == [12]
+    assert contacts_occ[0].hitter_id == p1
+    assert [e for e in res_occ.events if isinstance(e, BounceEvent)] == []
+
+    # 2. A 1-frame stray fragment sitting inside the occlusion gap does not block pairing.
+    coords_frag = list(coords)
+    tids_frag = list(tids)
+    coords_frag[11] = (0.20, 0.20)
+    tids_frag[11] = 99
+    res_frag = detect_ball_events(_solved_segment(0, coords_frag, track_ids=tids_frag), lookup)
+    assert [e.frame for e in res_frag.events if isinstance(e, ContactEvent)] == [12]
+
+    # 3. Zero-gap track_id split at frame 10/11 (and 1-frame-past-kink split at 11/12).
+    split_coords: list[tuple[float, float] | None] = [
+        (0.50 + 0.010 * (f - 10), 0.50 + 0.003 * (f - 10))
+        if f <= 10
+        else (0.50 - 0.014 * (f - 10), 0.50 - 0.006 * (f - 10))
+        for f in range(21)
+    ]
+    split_tids = [1 if f <= 10 else 2 for f in range(21)]
+    res_split = detect_ball_events(_solved_segment(0, split_coords, track_ids=split_tids), lookup)
+    assert [e.frame for e in res_split.events if isinstance(e, ContactEvent)] == [10]
+
+    past_coords: list[tuple[float, float] | None] = [
+        None if f < 8 else split_coords[f] for f in range(21)
+    ]
+    past_tids = [1 if f <= 11 else 2 for f in range(21)]
+    res_past = detect_ball_events(_solved_segment(0, past_coords, track_ids=past_tids), lookup)
+    assert [e.frame for e in res_past.events if isinstance(e, ContactEvent)] == [11]
+
+    # 4. describe_frame_kinematics reports gap intersection metrics on untracked gap frames.
+    snap = ball_events.describe_frame_kinematics(
+        (_solved_segment(0, coords, track_ids=tids),), 12, lookup
+    )
+    assert "gap=6" in snap
+    assert "t*=12.0" in snap
+
+
+def test_gap_bridged_bounce_recovers_occluded_and_track_id_split_bounces() -> None:
+    # 1. 5-frame occlusion across a perspective-drifted ground bounce at frame 10 (8..12 missing).
+    coords: list[tuple[float, float] | None] = []
+    courts: list[CourtPoint | None] = []
+    tids: list[int] = []
+    for f in range(23):
+        if 8 <= f <= 12:
+            coords.append(None)
+            courts.append(None)
+            tids.append(1)
+        else:
+            x = 0.50 + 0.002 * (f - 10)
+            y = 0.52 - 0.003 * (f - 10) - 0.005 * abs(f - 10)
+            coords.append((x, y))
+            courts.append(CourtPoint(1.0 + 0.1 * (f - 10), 8.0 + 0.3 * (f - 10)))
+            tids.append(1 if f < 8 else 2)
+
+    res_occ = detect_ball_events(
+        _solved_segment(0, coords, court_points=courts, track_ids=tids),
+    )
+    bounces = [e for e in res_occ.events if isinstance(e, BounceEvent)]
+    assert [b.frame for b in bounces] == [10]
+    assert bounces[0].court_point.x == pytest.approx(1.0, abs=0.05)
+    assert bounces[0].court_point.y == pytest.approx(8.0, abs=0.05)
+
+    # 2. Zero-gap track_id split right at a pure floor bounce overlapping a player's 2D box:
+    #    emits Bounce at frame 10 and suppresses duplicate Contact.
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.45, 0.25, 0.55, 0.55))})
+    split_coords: list[tuple[float, float] | None] = [
+        (0.50 + 0.002 * (f - 10), 0.42 + (0.012 * (f - 10) if f <= 10 else -0.005 * (f - 10)))
+        for f in range(21)
+    ]
+    split_courts: list[CourtPoint | None] = [CourtPoint(0.0, -6.0) for _ in split_coords]
+    split_tids = [1 if f <= 10 else 2 for f in range(21)]
+    res_split = detect_ball_events(
+        _solved_segment(0, split_coords, court_points=split_courts, track_ids=split_tids),
+        lookup,
+    )
+    assert [e.frame for e in res_split.events if isinstance(e, BounceEvent)] == [10]
+    assert [e for e in res_split.events if isinstance(e, ContactEvent)] == []
+
+
+def test_gap_bridged_vetoes_gravity_arcs_misses_decoys_no_player_and_long_gaps() -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.44, 0.20, 0.56, 0.60))})
+
+    # 1. Occluded smooth gravity parabola passing behind a player's 2D box (7..13 missing):
+    #    tangent lines intersect at t*=10 with >90 deg turn, yet parabola_rms == 0 -> 0 events!
+    grav_coords: list[tuple[float, float] | None] = [
+        None if 7 <= f <= 13 else (0.50 + 0.004 * (f - 10), 0.30 + 0.0005 * (f - 10) ** 2)
+        for f in range(21)
+    ]
+    grav_tids = [1 if f < 7 else 2 for f in range(21)]
+    res_grav = detect_ball_events(_solved_segment(0, grav_coords, track_ids=grav_tids), lookup)
+    assert [e for e in res_grav.events if isinstance(e, (ContactEvent, BounceEvent))] == []
+
+    # 2. Straight un-deflected flight across a gap inside a player box -> 0 events.
+    straight: list[tuple[float, float] | None] = [
+        None if 8 <= f <= 12 else (0.40 + 0.010 * f, 0.40) for f in range(21)
+    ]
+    res_straight = detect_ball_events(
+        _solved_segment(0, straight, track_ids=[1 if f < 8 else 2 for f in range(21)]),
+        lookup,
+    )
+    assert [e for e in res_straight.events if isinstance(e, (ContactEvent, BounceEvent))] == []
+
+    # 3. Unrelated tracks whose extrapolated rays miss each other spatially -> 0 events.
+    miss_coords: list[tuple[float, float] | None] = [
+        None
+        if 8 <= f <= 12
+        else ((0.45 + 0.008 * (f - 10), 0.30) if f < 8 else (0.55 - 0.008 * (f - 10), 0.52))
+        for f in range(21)
+    ]
+    res_miss = detect_ball_events(
+        _solved_segment(0, miss_coords, track_ids=[1 if f < 8 else 2 for f in range(21)]),
+        lookup,
+    )
+    assert [e for e in res_miss.events if isinstance(e, (ContactEvent, BounceEvent))] == []
+
+    # 4. Sharp contact across a gap with NO nearby player -> 0 contacts.
+    turn_coords: list[tuple[float, float] | None] = [
+        None
+        if 8 <= f <= 12
+        else (
+            (0.20 + 0.010 * (f - 10), 0.40)
+            if f < 8
+            else (0.20 - 0.012 * (f - 10), 0.40 - 0.006 * (f - 10))
+        )
+        for f in range(21)
+    ]
+    res_no_player = detect_ball_events(
+        _solved_segment(0, turn_coords, track_ids=[1 if f < 8 else 2 for f in range(21)]),
+        lookup,
+    )
+    assert [e for e in res_no_player.events if isinstance(e, ContactEvent)] == []
+
+    # 5. Collinear jump into a stationary decoy blip (s_out == 0) inside a player box -> 0 contacts.
+    decoy_coords: list[tuple[float, float] | None] = [
+        None if 8 <= f <= 10 else ((0.50 + 0.012 * (f - 9), 0.40) if f < 8 else (0.50, 0.40))
+        for f in range(18)
+    ]
+    res_decoy = detect_ball_events(
+        _solved_segment(0, decoy_coords, track_ids=[1 if f < 8 else 2 for f in range(18)]),
+        lookup,
+    )
+    assert [e for e in res_decoy.events if isinstance(e, ContactEvent)] == []
+
+    # 6. Gap wider than GAP_EVENT_MAX_FRAMES (15 missing frames > 12) -> 0 events.
+    long_gap = ball_events.GAP_EVENT_MAX_FRAMES + 3
+    total = 20 + long_gap
+    mid = 8 + long_gap // 2
+    long_coords: list[tuple[float, float] | None] = [
+        None
+        if 8 <= f < 8 + long_gap
+        else (
+            (0.50 + 0.010 * (f - mid), 0.40)
+            if f < 8
+            else (0.50 - 0.010 * (f - mid), 0.40 - 0.008 * (f - mid))
+        )
+        for f in range(total)
+    ]
+    res_long = detect_ball_events(
+        _solved_segment(0, long_coords, track_ids=[1 if f < 8 else 2 for f in range(total)]),
+        lookup,
+    )
+    assert [e for e in res_long.events if isinstance(e, ContactEvent)] == []
+
+    # 7. Continuous-run Contact strictly outranks a nearby gap candidate in NMS.
+    cont_then_gap: list[tuple[float, float] | None] = []
+    cont_tids: list[int] = []
+    for f in range(26):
+        if 13 <= f <= 15:
+            cont_then_gap.append(None)
+            cont_tids.append(1)
+        elif f <= 10:
+            cont_then_gap.append((0.50 + 0.010 * (f - 10), 0.45))
+            cont_tids.append(1)
+        elif f <= 12:
+            cont_then_gap.append((0.50 - 0.012 * (f - 10), 0.45 - 0.006 * (f - 10)))
+            cont_tids.append(1)
+        else:
+            cont_then_gap.append((0.50 - 0.012 * (f - 10), 0.45 + 0.006 * (f - 14)))
+            cont_tids.append(2)
+    res_prio = detect_ball_events(
+        _solved_segment(0, cont_then_gap, track_ids=cont_tids),
+        lookup,
+    )
+    assert [e.frame for e in res_prio.events if isinstance(e, ContactEvent)] == [10]
