@@ -27,8 +27,7 @@ from pb_tokei.calibration import (
     Homography,
     Lens,
     Matrix,
-    fit_landmarks,
-    resolve_landmarks,
+    tracking_fit,
 )
 from pb_tokei.camera_motion import (
     CalibrationSpan,
@@ -189,7 +188,7 @@ def _make_fits_court(
     def fits_court(cal: Calibration) -> bool:
         key = (cal.camera_view, cal.effective_from_frame)
         if key not in fits:
-            fits[key] = fit_landmarks(resolve_landmarks(cal, reg_map.get(key))[0]) is not None
+            fits[key] = tracking_fit(cal, reg_map.get(key)) is not None
         return fits[key]
 
     return fits_court

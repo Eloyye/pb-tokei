@@ -14,7 +14,7 @@ A Calibration therefore fits one radial coefficient (`k1`, the `Lens` of ADR 001
 - **The lens must earn its place.** `k1` minimises the clicks' squared distance from the fit, in units of a 1.5 px click error, plus `(k1 / 0.05)²`. Four Landmarks fit exactly with any lens, so they get none and the fit is the plain one. With five or six, ordinary click noise barely moves it. There is no switch at a Landmark count.
 - **It is the court mapping.** `CourtMapping` uses it for Main View frames and for frames with no Camera Motion. The API sends the lens beside the matrices, and the overlay and Monitor clicks go through it.
 - **Landmark errors are measured with it**, including the leave-one-out refits. The 0.5 ft warning stays.
-- **Camera Motion still tracks from the plain fit** (`fit_landmarks`). A Sideline View span stores its matrices relative to that fit, and composing with the same fit cancels it out. Changing it would put every cached span off.
+- **Camera Motion still tracks from the plain fit** (`tracking_fit`). A Sideline View span stores its matrices relative to that fit, and composing with the same fit cancels it out. Changing it would put every cached span off.
 
 ## Measurements
 

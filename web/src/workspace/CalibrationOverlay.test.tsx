@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Calibration, CalibrationOut } from "../api/client";
+import { distort } from "../lib/calibrations";
 import { CalibrationOverlay } from "./CalibrationOverlay";
 
 afterEach(() => {
@@ -143,8 +144,11 @@ describe("CalibrationOverlay", () => {
     const lens = { k1: 0.09, aspect: 16 / 9 };
     const template = (fit: CalibrationOut, props: Partial<OverlayProps> = {}) => {
       const { container, unmount } = renderOverlay({ calibration, fit, ...props });
-      const points = [...container.querySelectorAll("polyline")].map((l) =>
-        l.getAttribute("points"),
+      const points = [...container.querySelectorAll("polyline")].flatMap((l) =>
+        l
+          .getAttribute("points")!
+          .split(" ")
+          .map((p) => p.split(",").map(Number) as [number, number]),
       );
       unmount();
       expect(points.length).toBeGreaterThan(0);
@@ -152,7 +156,16 @@ describe("CalibrationOverlay", () => {
     };
     const straight = template(makeFit(calibration));
     const bent = template(makeFit(calibration, { lens }));
-    expect(bent).not.toEqual(straight);
+    // The near left corner, then every other vertex, lies where the lens bends its straight one.
+    expect(straight).toContainEqual([expect.closeTo(0.1, 9), expect.closeTo(0.94, 9)]);
+    expect(bent).toHaveLength(straight.length);
+    for (const [i, [x, y]] of straight.entries()) {
+      const at = distort({ x, y }, lens);
+      expect(bent[i]).toEqual([expect.closeTo(at.x, 9), expect.closeTo(at.y, 9)]);
+    }
+    expect(
+      Math.hypot(bent[0]![0] - straight[0]![0], bent[0]![1] - straight[0]![1]),
+    ).toBeGreaterThan(0.01);
     // A tracked frame brings its own lens, or none: the static fit's doesn't leak into it.
     const tracked = { frameMatrix: COURT_MATRIX };
     expect(template(makeFit(calibration, { lens }), tracked)).toEqual(straight);

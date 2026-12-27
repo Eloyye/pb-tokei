@@ -276,8 +276,10 @@ def bowed(point: ImagePoint, lens: Lens = BROADCAST_LENS) -> ImagePoint:
     return ImagePoint(float(x), float(y))
 
 
-def bowed_clicks(camera: Camera, noise_px: float = 0, seed: int = 0) -> dict[Landmark, ImagePoint]:
-    clicks = {lm: bowed(p) for lm, p in camera.clicks(noise_px=noise_px, seed=seed).items()}
+def bowed_clicks(
+    camera: Camera, noise_px: float = 0, seed: int = 0, lens: Lens = BROADCAST_LENS
+) -> dict[Landmark, ImagePoint]:
+    clicks = {lm: bowed(p, lens) for lm, p in camera.clicks(noise_px=noise_px, seed=seed).items()}
     return {lm: p for lm, p in clicks.items() if 0 <= p.x <= 1 and 0 <= p.y <= 1}
 
 
@@ -295,17 +297,34 @@ def court_error(homography: Homography, camera: Camera, lens: Lens | None = None
     return worst
 
 
+@pytest.mark.parametrize("k1", [-0.06, 0.09])
 @pytest.mark.parametrize("camera", [MAIN, WIDE_SIDELINE])
-def test_clicks_through_a_broadcast_lens_recover_the_lens(camera: Camera) -> None:
-    clicks = bowed_clicks(camera)
+def test_clicks_through_a_broadcast_lens_recover_the_lens(camera: Camera, k1: float) -> None:
+    lens = Lens(k1, WIDTH / HEIGHT)
+    clicks = bowed_clicks(camera, lens=lens)
     assert len(clicks) >= 8
     plain, fit = fit_landmarks(clicks), fit_landmarks_with_lens(clicks)
     assert plain is not None and plain.lens is None
     assert fit is not None and fit.lens is not None
 
-    assert fit.lens.k1 == pytest.approx(BROADCAST_LENS.k1, abs=0.01)
-    assert court_error(fit, camera, BROADCAST_LENS) < 0.05
-    assert court_error(plain, camera, BROADCAST_LENS) > 0.2
+    assert fit.lens.k1 == pytest.approx(k1, abs=0.01)
+    assert court_error(fit, camera, lens) < 0.05
+    assert court_error(plain, camera, lens) > 0.15
+
+
+@pytest.mark.parametrize("camera", [MAIN, WIDE_SIDELINE])
+def test_clicks_through_no_lens_get_none(camera: Camera) -> None:
+    fit = fit_landmarks_with_lens(camera.clicks())
+    assert fit is not None
+    assert fit.lens is None or abs(fit.lens.k1) < 1e-3
+    assert court_error(fit, camera) < 0.01
+
+
+def test_a_lens_beyond_any_broadcast_lens_is_held_to_the_limit() -> None:
+    fit = fit_landmarks_with_lens(bowed_clicks(MAIN, lens=Lens(0.6, WIDTH / HEIGHT)))
+    assert fit is not None and fit.lens is not None
+    assert fit.lens.k1 == pytest.approx(0.3, abs=1e-3)
+    assert fit.lens.k1 <= 0.3
 
 
 def test_four_landmarks_fit_without_a_lens() -> None:
@@ -543,14 +562,14 @@ def test_multi_frame_landmarks_mapped_through_frame_to_ref_recover_exact_homogra
     # With pan_to_ref, all 5 resolve into reference-frame coordinates and fit exactly.
     fit = assess(cal, frame_to_ref={150: pan_to_ref})
     assert fit.complete
-    assert fit.homography is not None
+    assert fit.court_homography is not None
     assert fit.unmapped_landmarks == frozenset()
     assert fit.worst_error_ft == pytest.approx(0, abs=1e-5)
     assert not fit.needs_attention
 
     for x, y in [(0.0, -7.0), (5.0, 7.0), (10.0, 12.0)]:
         if cam_ref.in_frame(x, y):
-            assert_near(fit.homography.to_court(cam_ref.image(x, y)), CourtPoint(x, y), 1e-5)
+            assert_near(fit.court_homography.to_court(cam_ref.image(x, y)), CourtPoint(x, y), 1e-5)
 
 
 def test_off_reference_clicks_are_undistorted_before_a_camera_motion_warp() -> None:

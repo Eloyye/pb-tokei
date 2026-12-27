@@ -676,7 +676,7 @@ class CalibrationOut(CalibrationIn):
         frame_to_ref: Mapping[int, Matrix] | None = None,
     ) -> CalibrationOut:
         fit = assess(calibration, frame_to_ref=frame_to_ref)
-        homography = fit.lens_homography
+        homography = fit.court_homography
         lens = None if homography is None else homography.lens
         return CalibrationOut(
             camera_view=calibration.camera_view,

@@ -44,7 +44,7 @@ ERROR_WARNING_FT = 0.5
 FIT_VERSION = 2
 """Bump whenever the court mapping of the same clicks changes, so cached court positions (Layer 2
 of Player and ball tracking) are solved again. Camera Motion doesn't depend on it: it tracks from
-`fit_landmarks`, which must not change without a bump of its own `METHOD_VERSION`."""
+`tracking_fit`, which must not change without a bump of its own `METHOD_VERSION`."""
 
 _MAX_CONDITION = 1e12
 
@@ -225,19 +225,19 @@ class LandmarkError:
 class CalibrationFit:
     """A Calibration's fits, or None while it is incomplete, and its errors.
 
-    `lens_homography` is the court mapping, and what `errors` are measured with. `homography` is
-    the fit without a lens, which Camera Motion tracks from.
+    `court_homography` is the court mapping, with a lens, and what `errors` are measured with.
+    `tracking_homography` has none and is only for Camera Motion to track from (`tracking_fit`).
     """
 
-    homography: Homography | None
-    lens_homography: Homography | None
+    tracking_homography: Homography | None
+    court_homography: Homography | None
     errors: dict[Landmark, LandmarkError]
     resolved_landmarks: dict[Landmark, ImagePoint] = field(default_factory=dict)
     unmapped_landmarks: frozenset[Landmark] = field(default_factory=frozenset)
 
     @property
     def complete(self) -> bool:
-        return self.homography is not None
+        return self.court_homography is not None
 
     @property
     def worst_error_ft(self) -> float | None:
@@ -360,6 +360,17 @@ def _click_misses(fit: Homography, image: np.ndarray, court: np.ndarray) -> floa
     return float(np.sum(off**2))
 
 
+def tracking_fit(
+    calibration: Calibration, frame_to_ref: Mapping[int, Matrix] | None = None
+) -> Homography | None:
+    """The fit Camera Motion tracks a Calibration from, or None while it is incomplete.
+
+    It never has a lens: cached spans hold their matrices relative to it, and `CourtMapping`
+    composes them with the same fit so that it cancels out (ADR 0033).
+    """
+    return fit_landmarks(resolve_landmarks(calibration, frame_to_ref)[0])
+
+
 def assess(
     calibration: Calibration,
     *,
@@ -372,19 +383,19 @@ def assess(
     `unmapped_landmarks`.
     """
     resolved, unmapped = resolve_landmarks(calibration, frame_to_ref)
-    homography = fit_landmarks(resolved)
-    lens_homography = fit_landmarks_with_lens(resolved)
-    if homography is None or lens_homography is None:
+    tracking = fit_landmarks(resolved)
+    court = fit_landmarks_with_lens(resolved)
+    if tracking is None or court is None:
         return CalibrationFit(None, None, {}, resolved, unmapped)
     errors = {}
     for landmark, point in resolved.items():
         others = {lm: p for lm, p in resolved.items() if lm is not landmark}
         refit = fit_landmarks_with_lens(others)
         errors[landmark] = LandmarkError(
-            residual_ft=_error_ft(lens_homography, landmark, point),
+            residual_ft=_error_ft(court, landmark, point),
             leave_one_out_ft=None if refit is None else _error_ft(refit, landmark, point),
         )
-    return CalibrationFit(homography, lens_homography, errors, resolved, unmapped)
+    return CalibrationFit(tracking, court, errors, resolved, unmapped)
 
 
 def calibration_at(
@@ -405,6 +416,15 @@ def calibration_at(
     return of_view[0] if of_view else None
 
 
+@dataclass(frozen=True, eq=False)
+class _ClickedFits:
+    """One Calibration's fits, named as in `CalibrationFit`, and its Landmarks' court points."""
+
+    tracking: Homography
+    court: Homography
+    court_points: np.ndarray
+
+
 class CourtMapping:
     """The court mapping at any frame of a Match, from Play Segments, Calibrations and motion."""
 
@@ -419,9 +439,7 @@ class CourtMapping:
         self._calibrations = tuple(calibrations)
         self._camera_motion = camera_motion
         self._landmark_frame_to_ref = landmark_frame_to_ref
-        # Each Calibration's fit without a lens, and with one.
-        self._fits: dict[tuple[CameraView, int], tuple[Homography | None, Homography | None]] = {}
-        self._landmark_courts: dict[tuple[CameraView, int], np.ndarray] = {}
+        self._fits: dict[tuple[CameraView, int], _ClickedFits | None] = {}
 
     def _frame_to_ref_for(
         self, calibration: Calibration
@@ -453,6 +471,13 @@ class CourtMapping:
                             lenses[placed.frame] = span.lens
         return f2r, lenses
 
+    def _fit(self, calibration: Calibration) -> _ClickedFits | None:
+        resolved, _ = resolve_landmarks(calibration, *self._frame_to_ref_for(calibration))
+        tracking, court = fit_landmarks(resolved), fit_landmarks_with_lens(resolved)
+        if tracking is None or court is None:
+            return None
+        return _ClickedFits(tracking, court, court_points=_point_pairs(resolved)[1])
+
     def at(self, frame: int) -> Homography | None:
         """The homography for a frame, or None outside Play Segments, unmapped, or incomplete."""
         segment = next((s for s in self._segments if s.contains(frame)), None)
@@ -463,30 +488,23 @@ class CourtMapping:
             return None
         key = (calibration.camera_view, calibration.effective_from_frame)
         if key not in self._fits:
-            f2r, lenses = self._frame_to_ref_for(calibration)
-            resolved, _ = resolve_landmarks(calibration, f2r, lenses)
-            self._fits[key] = (fit_landmarks(resolved), fit_landmarks_with_lens(resolved))
-            if resolved:
-                self._landmark_courts[key] = np.array(
-                    [[lm.court_point.x, lm.court_point.y] for lm in resolved],
-                    dtype=np.float64,
-                )
-        plain, with_lens = self._fits[key]
-        if plain is None or with_lens is None:
+            self._fits[key] = self._fit(calibration)
+        fits = self._fits[key]
+        if fits is None:
             return None
         if self._camera_motion is None or not self._camera_motion.covers(frame):
-            return with_lens
+            return fits.court
         frame_to_ref = self._camera_motion.at(frame)
         if frame_to_ref is None:
             return None
-        base, lens = plain, self._camera_motion.lens_at(frame)
+        base, lens = fits.tracking, self._camera_motion.lens_at(frame)
         if calibration.camera_view is CameraView.MAIN and lens is None:
             # The Main View is matched straight to the reference frame (ADR 0026), so the clicked
             # fit stands there, lens and all. Its camera barely moves, so the same matrix serves
-            # for the undistorted images. Other views' matrices were tracked from the plain fit and
+            # for the undistorted images. Other views' matrices start from the tracking fit and
             # cancel it out, so only that fit composes with them.
-            base, lens = with_lens, with_lens.lens
-        return base.compose(frame_to_ref, court_points=self._landmark_courts.get(key), lens=lens)
+            base, lens = fits.court, fits.court.lens
+        return base.compose(frame_to_ref, court_points=fits.court_points, lens=lens)
 
 
 # --- Fitting ------------------------------------------------------------------------------
