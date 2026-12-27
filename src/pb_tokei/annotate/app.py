@@ -10,14 +10,25 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import math
 import shlex
 import shutil
 import threading
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import cache
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
@@ -69,6 +80,7 @@ from pb_tokei.annotate.games import GameIO, frames_in, games_from_domain
 from pb_tokei.annotate.jobs import (
     BackgroundJobKind,
     BackgroundJobOut,
+    JobsPausedIn,
     ReorderTrackingIn,
     TrackingSegment,
 )
@@ -110,6 +122,7 @@ from pb_tokei.annotate.players import (
     TeamEndIO,
     TrackPlayersIn,
 )
+from pb_tokei.annotate.suspended_jobs import SuspendedJobs, SuspendedJobsFile
 from pb_tokei.ball_labels import default_ball_labels_path
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, default_ball_cache_dir
 from pb_tokei.calibration import Matrix, assess, calibration_at, fit_landmarks
@@ -253,6 +266,8 @@ MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 RALLY_LOG_HEADER = "X-Rally-Log"
 RALLY_LOG_SUFFIX = ".duckdb"
 STALE_MATCH_MESSAGE = "This Match was edited elsewhere; reload"
+
+_logger = logging.getLogger(__name__)
 
 
 def _allowed_origins_for_host(host_header: str) -> frozenset[str]:
@@ -897,11 +912,18 @@ class _OpenRallyLog:
             self.video_match_name,
         )
         self._hasher = _VideoHasher(self._record_video_sha256)
+        self._suspended = SuspendedJobsFile(db_file)
         self._io_cond = threading.Condition()
+        self._closing = False
         self._closed = False
         self._active_io = 0
 
     def close(self) -> None:
+        with self._io_cond:
+            already_closing, self._closing = self._closing, True
+        # Closing the services cancels their jobs, so only the first close still sees them.
+        if not already_closing:
+            self._save_running_and_queued_jobs()
         self.motion.close()
         self.footage.close()
         self.players.close()
@@ -910,6 +932,88 @@ class _OpenRallyLog:
             self._closed = True
             while self._active_io > 0:
                 self._io_cond.wait()
+
+    def _save_running_and_queued_jobs(self) -> None:
+        try:
+            self._suspended.save(
+                SuspendedJobs(
+                    footage=self.footage.suspended_jobs(),
+                    camera_motion=self.motion.suspended_jobs(),
+                    tracking=self.players.suspended_jobs(),
+                )
+            )
+        except OSError:
+            _logger.warning("Couldn't save the background jobs to resume them later", exc_info=True)
+
+    def set_paused(self, paused: bool) -> None:
+        self.footage.set_paused(paused)
+        self.motion.set_paused(paused)
+        self.players.set_paused(paused)
+
+    def resume_suspended_jobs(self) -> None:
+        jobs = self._suspended.take()
+        inputs = cache(self.motion_inputs)
+
+        def has_match(match_id: UUID) -> bool:
+            return self.run(lambda log: log.has_match(MatchId(match_id)))
+
+        with match_write_lock:
+            for match_id, motion_run in groupby(jobs.camera_motion, lambda job: job.match_id):
+                with _skip_job_that_cannot_resume():
+                    i = inputs(match_id)
+                    if i.video_path is not None:
+                        self.motion.enqueue(
+                            i.match_id,
+                            i.video_path,
+                            i.segments,
+                            i.calibrations,
+                            requested=_surviving_segments(i.segments, motion_run),
+                            explicit=True,
+                            landmark_frame_to_ref=self.motion.cache.landmark_frame_to_ref(
+                                i.video_path, i.segments, i.calibrations, cached_only=True
+                            ),
+                        )
+            for (match_id, task_kind, backend, device), tracking_run in groupby(
+                jobs.tracking, lambda job: (job.match_id, job.task_kind, job.backend, job.device)
+            ):
+                with _skip_job_that_cannot_resume():
+                    i = inputs(match_id)
+                    if i.video_path is not None:
+                        self.players.enqueue(
+                            i.match_id,
+                            i.video_path,
+                            i.video_sha256,
+                            _surviving_segments(i.segments, tracking_run),
+                            device=device,
+                            backend=backend,
+                            task_kind=task_kind,
+                        )
+            for job in jobs.footage:
+                with _skip_job_that_cannot_resume():
+                    matches = [
+                        MatchId(match_id)
+                        for match_id in (job.match_id, *job.shared_with)
+                        if has_match(match_id)
+                    ]
+                    if not matches:
+                        continue
+                    original: Path | None = None
+                    if job.url is None:
+                        _summary, video = self.lookup(matches[0])
+                        if not video.original_present:
+                            continue
+                        original = video.source_path
+                    else:
+                        validate_url(job.url)
+                    if job.cookies_from_browser is not None:
+                        validate_cookies_from_browser(job.cookies_from_browser)
+                    self.footage.enqueue(
+                        matches[0],
+                        url=job.url,
+                        convert_source=original,
+                        cookies_from_browser=job.cookies_from_browser,
+                        shared_with=matches[1:],
+                    )
 
     def video(self, summary: MatchSummary) -> _VideoState:
         """The Match's video on disk. A converted video this process has not hashed yet gets
@@ -1191,6 +1295,22 @@ class _OpenRallyLog:
         return out
 
 
+@contextmanager
+def _skip_job_that_cannot_resume() -> Generator[None]:
+    try:
+        yield
+    except Exception:
+        _logger.warning("Skipped a suspended job that can't be queued again", exc_info=True)
+
+
+def _surviving_segments(
+    segments: Sequence[PlaySegment], wanted: Iterable[TrackingSegment]
+) -> list[PlaySegment]:
+    by_bounds = {(s.start_frame, s.end_frame, s.camera_view): s for s in segments}
+    found = (by_bounds.get((w.start_frame, w.end_frame, w.camera_view)) for w in wanted)
+    return [segment for segment in found if segment is not None]
+
+
 def _match_summary(log: RallyLog, match_id: UUID) -> MatchSummary:
     try:
         return log.get_match_summary(MatchId(match_id))
@@ -1223,23 +1343,33 @@ class _RallyLogs:
         self._player_backend_factory = player_backend_factory
         self._ball_backend_factory = ball_backend_factory
         self._cloud_factory = cloud_factory
+        self._paused = False
         self._current = None if db_file is None else self._open(db_file)
 
     def _open(self, db_file: Path) -> _OpenRallyLog:
-        return _OpenRallyLog(
+        rally_log = _OpenRallyLog(
             db_file,
             footage_runner=self._footage_runner,
             player_backend_factory=self._player_backend_factory,
             ball_backend_factory=self._ball_backend_factory,
             cloud_factory=self._cloud_factory,
         )
+        rally_log.set_paused(self._paused)
+        rally_log.resume_suspended_jobs()
+        return rally_log
 
     @property
     def current(self) -> _OpenRallyLog | None:
         return self._current
 
+    def set_paused(self, paused: bool) -> None:
+        with self._lock:
+            self._paused = paused
+            if self._current is not None:
+                self._current.set_paused(paused)
+
     def switch(self, db_file: Path) -> None:
-        """Serves `db_file` from now on, cancelling the old Rally Log's background jobs."""
+        """Serves `db_file` from now on, suspending the old Rally Log's background jobs."""
         with self._lock:
             old = self._current
             if old is not None and old.db_file == db_file:
@@ -1280,6 +1410,8 @@ class _RallyLogs:
                 self._current = None
             try:
                 target.unlink()
+                with suppress(OSError):
+                    SuspendedJobsFile(target).discard()
                 target.with_name(target.name + ".wal").unlink(missing_ok=True)
             except OSError as exc:
                 if was_open and target.is_file():
@@ -1537,9 +1669,7 @@ def create_app(
     def get_rally_log() -> RallyLogOut:
         return rally_log_out()
 
-    @app.get("/api/jobs", operation_id="listJobs")
-    def list_jobs(response: Response) -> list[BackgroundJobOut]:
-        response.headers["Cache-Control"] = "no-store"
+    def background_jobs() -> list[BackgroundJobOut]:
         current = rally_logs.current
         if current is None:
             return []
@@ -1556,9 +1686,23 @@ def create_app(
                         match_id=item.match_id,
                         label=item.label,
                         state=item.state,
+                        progress=item.progress,
+                        starts_over=item.starts_over,
                     )
                 )
         return jobs
+
+    @app.get("/api/jobs", operation_id="listJobs")
+    def list_jobs(response: Response) -> list[BackgroundJobOut]:
+        response.headers["Cache-Control"] = "no-store"
+        return background_jobs()
+
+    @app.put("/api/jobs/paused", operation_id="setJobsPaused")
+    def set_jobs_paused(body: JobsPausedIn) -> list[BackgroundJobOut]:
+        """Pauses or unpauses every job queue. While paused, running jobs carry on, and queued and
+        newly queued ones wait."""
+        rally_logs.set_paused(body.paused)
+        return background_jobs()
 
     @app.post("/api/rally-log", operation_id="openRallyLog")
     def open_rally_log(body: OpenRallyLogIn) -> RallyLogOut:

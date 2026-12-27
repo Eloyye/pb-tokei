@@ -1,12 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useMatch, useParams } from "@tanstack/react-router";
-import {
-  type KeyboardEvent as ReactKeyboardEvent,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   getMatch,
   getRallyLog,
@@ -18,6 +12,8 @@ import { isTextEntry } from "../lib/keymap";
 import { WORKSPACE_LABELS, WORKSPACES } from "../lib/workspaces";
 import { teamsLabel } from "../routes/teams";
 import { OpenHelpContext } from "./help";
+import { keepButtonKeysLocal } from "./keepButtonKeysLocal";
+import { QuitBar } from "./QuitBar";
 import { listenForRallyLogSwitch, OpenRallyLogPickerContext, rallyLogFileName } from "./rallyLog";
 import { RallyLogPicker } from "./RallyLogPicker";
 import { type OpenSettings, OpenSettingsContext, type SettingsSectionId } from "./settings";
@@ -112,6 +108,7 @@ export function AppShell() {
               rallyLog={rallyLog}
             />
             <Outlet />
+            <QuitBar />
           </div>
           {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} />}
           {settingsOpen && (
@@ -143,11 +140,6 @@ const DASHBOARD_TABS = [
   { to: "/leaderboard", label: "Leaderboard" },
   { to: "/compare", label: "Compare" },
 ] as const;
-
-// Workspace shortcuts would otherwise consume native Enter and Space activation.
-function keepButtonKeysLocal(event: ReactKeyboardEvent<HTMLButtonElement>) {
-  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-}
 
 function TopBar({
   onHelp,

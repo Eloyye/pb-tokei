@@ -26,6 +26,8 @@ class ActiveJob:
     match_id: MatchId
     label: str
     state: BackgroundJobState
+    progress: float | None = None
+    starts_over: bool = False
 
 
 class BackgroundJobOut(BaseModel):
@@ -35,6 +37,17 @@ class BackgroundJobOut(BaseModel):
     match_id: UUID
     label: str
     state: BackgroundJobState
+    progress: float | None = Field(description="Percent done, or null when queued or unknown.")
+    starts_over: bool = Field(
+        description=(
+            "Running work on this machine whose progress is lost if the server stops now. False "
+            "for a download, which keeps its partial file, and for a cloud item."
+        )
+    )
+
+
+class JobsPausedIn(BaseModel):
+    paused: bool
 
 
 class TrackingItemState(StrEnum):

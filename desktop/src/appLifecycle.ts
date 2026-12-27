@@ -6,6 +6,7 @@ import type { LogSink } from "./log.js";
 import type { PortCheckResult } from "./port.js";
 import type { BackendCrashChoice, ConfirmDialogContent, QuitDialogChoice } from "./quitDialogs.js";
 import { QuitFlowController } from "./quitFlow.js";
+import type { QuitAnswer, QuitStatus } from "./quitStatus.js";
 import { decideNavigation } from "./security.js";
 import type { SecondInstanceAction, SecondInstanceDbOptions } from "./singleInstance.js";
 import {
@@ -42,6 +43,7 @@ export interface ManagedMainWindow extends ManagedWindow {
   onWillPreventUnload(handler: () => void): void;
   onSessionEnd(handler: () => void): void;
   reload(): void;
+  sendQuitStatus(status: QuitStatus | null): void;
   readSaveFailureReason(): Promise<string | null>;
 }
 
@@ -90,6 +92,7 @@ export interface DesktopLifecycleDeps {
   readonly createMainWindow: () => ManagedMainWindow;
   readonly createLog: () => LogSink;
   readonly fetchActiveJobs: (port: number) => Promise<JobsCheckResult>;
+  readonly setJobsPaused: (port: number, paused: boolean) => Promise<JobsCheckResult>;
   readonly confirmQuitDialog: (
     content: ConfirmDialogContent,
     signal: AbortSignal,
@@ -110,6 +113,7 @@ export interface DesktopController {
   handleSecondInstance(): void;
   handleWindowAllClosed(): void;
   handleBeforeQuit(): boolean;
+  handleQuitAnswer(answer: QuitAnswer): void;
   handleSignal(): void;
   handleSystemShutdown(): void;
 }
@@ -223,10 +227,31 @@ function createDesktopController(context: ControllerContext): DesktopController 
     }
   };
 
+  const focusOpenWindow = (): void => {
+    const target =
+      mainWindow !== null &&
+      !mainWindow.isDestroyed() &&
+      (mainWindowRevealed || loadingWindow === null)
+        ? mainWindow
+        : loadingWindow !== null && !loadingWindow.isDestroyed()
+          ? loadingWindow
+          : null;
+    if (target === null) {
+      return;
+    }
+    if (target.isMinimized()) {
+      target.restore();
+    }
+    target.show();
+    target.focus();
+  };
+
   const quitFlow = new QuitFlowController({
     getMainWindow: () => mainWindow,
     closeLoadingWindow,
     isBackendRunning: () => backendState === "running",
+    focusWindow: focusOpenWindow,
+    setJobsPaused: (paused) => deps.setJobsPaused(port, paused),
     fetchActiveJobs: () => deps.fetchActiveJobs(port),
     confirmQuitWithJobs: (content, signal) => deps.confirmQuitDialog(content, signal),
     confirmQuitWithUnsaved: (content, signal) => deps.confirmQuitDialog(content, signal),
@@ -523,7 +548,8 @@ function createDesktopController(context: ControllerContext): DesktopController 
 
         let revealed = false;
         const revealMainWindow = (): void => {
-          if (revealed || isShuttingDown() || failingStartup) {
+          const windowStaysOpen = quitFlow.shouldPreventMainWindowClose();
+          if (revealed || !windowStaysOpen || failingStartup) {
             return;
           }
           revealed = true;
@@ -555,22 +581,7 @@ function createDesktopController(context: ControllerContext): DesktopController 
     },
 
     handleSecondInstance(): void {
-      const target =
-        mainWindow !== null &&
-        !mainWindow.isDestroyed() &&
-        (mainWindowRevealed || loadingWindow === null)
-          ? mainWindow
-          : loadingWindow !== null && !loadingWindow.isDestroyed()
-            ? loadingWindow
-            : null;
-      if (target === null) {
-        return;
-      }
-      if (target.isMinimized()) {
-        target.restore();
-      }
-      target.show();
-      target.focus();
+      focusOpenWindow();
     },
 
     handleWindowAllClosed(): void {
@@ -581,6 +592,10 @@ function createDesktopController(context: ControllerContext): DesktopController 
 
     handleBeforeQuit(): boolean {
       return quitFlow.handleBeforeQuit();
+    },
+
+    handleQuitAnswer(answer: QuitAnswer): void {
+      quitFlow.handleQuitAnswer(answer);
     },
 
     handleSignal(): void {

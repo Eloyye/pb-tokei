@@ -12,11 +12,12 @@ import {
 } from "./appLifecycle.js";
 import { APP_ORIGIN, DEFAULT_DESKTOP_PORT } from "./cli.js";
 import type { FootageToolName } from "./footageTools.js";
-import type { JobsCheckResult } from "./jobs.js";
+import type { BackgroundJob, JobsCheckResult } from "./jobs.js";
 import { loadingWindowDataUrl } from "./loading.js";
 import type { LogSink } from "./log.js";
 import type { PortCheckResult } from "./port.js";
 import type { ConfirmDialogContent, QuitDialogChoice } from "./quitDialogs.js";
+import type { QuitStatus } from "./quitStatus.js";
 import type { SecondInstanceAction, SecondInstanceDbOptions } from "./singleInstance.js";
 import type { BackendKind, FrontEndCheckResult, StartupDialogContent } from "./startup.js";
 import { BackendSupervisorError } from "./supervisor.js";
@@ -41,6 +42,13 @@ function createDeferred<T = void>(): Deferred<T> {
   };
 }
 
+const TRACKING: BackgroundJob = {
+  kind: "player_tracking",
+  state: "running",
+  progress: 40,
+  startsOver: true,
+};
+
 class FakeWindow implements ManagedMainWindow {
   readonly name: string;
   readonly loadedUrls: string[] = [];
@@ -54,6 +62,7 @@ class FakeWindow implements ManagedMainWindow {
   reloadCount = 0;
   blockedUnloadAttempts = 0;
   saveFailureReason: string | null = null;
+  quitStatus: QuitStatus | null = null;
 
   private readonly closeHandlers: Array<(event: { preventDefault(): void }) => void> = [];
   private readonly closedHandlers: Array<() => void> = [];
@@ -151,6 +160,10 @@ class FakeWindow implements ManagedMainWindow {
   reload(): void {
     this.reloadCount += 1;
     this.onEvent(`${this.name}.reload`);
+  }
+
+  sendQuitStatus(status: QuitStatus | null): void {
+    this.quitStatus = status;
   }
 
   readSaveFailureReason(): Promise<string | null> {
@@ -253,7 +266,7 @@ interface HarnessOptions {
   readonly onMainLoadUrl?: (url: string, win: FakeWindow) => Promise<void>;
   readonly startSupervisor?: (index: number) => Promise<void>;
   readonly stopSupervisor?: (index: number) => Promise<void>;
-  readonly fetchActiveJobs?: (port: number) => Promise<JobsCheckResult>;
+  readonly activeJobs?: readonly BackgroundJob[];
   readonly confirmQuitDialog?: (
     content: ConfirmDialogContent,
     signal: AbortSignal,
@@ -284,7 +297,7 @@ function createHarness(options: HarnessOptions = {}) {
   let supervisorStartCalls = 0;
   let supervisorStopCalls = 0;
   let frontEndCheckCalls = 0;
-  let fetchJobsCalls = 0;
+  const pauseCalls: boolean[] = [];
   let waitPageRequestsCalls = 0;
   let logCloseCalls = 0;
   let stderrLines: readonly string[] = [];
@@ -350,6 +363,8 @@ function createHarness(options: HarnessOptions = {}) {
       };
     },
   };
+
+  const jobsResult: JobsCheckResult = { kind: "ok", jobs: options.activeJobs ?? [] };
 
   const deps: DesktopLifecycleDeps = {
     argv: options.argv ?? ["electron", "."],
@@ -417,13 +432,11 @@ function createHarness(options: HarnessOptions = {}) {
       events.push("createLog");
       return log;
     },
-    fetchActiveJobs: async (port) => {
-      fetchJobsCalls += 1;
-      events.push(`fetchActiveJobs:${port}`);
-      if (options.fetchActiveJobs) {
-        return options.fetchActiveJobs(port);
-      }
-      return { kind: "ok", jobs: [], matchNames: new Map() };
+    fetchActiveJobs: () => Promise.resolve(jobsResult),
+    setJobsPaused: async (port, paused) => {
+      pauseCalls.push(paused);
+      events.push(`setJobsPaused:${port}:${paused}`);
+      return jobsResult;
     },
     confirmQuitDialog: async (content, signal) => {
       quitDialogs.push(content);
@@ -494,7 +507,7 @@ function createHarness(options: HarnessOptions = {}) {
     getSupervisorStartCalls: () => supervisorStartCalls,
     getSupervisorStopCalls: () => supervisorStopCalls,
     getFrontEndCheckCalls: () => frontEndCheckCalls,
-    getFetchJobsCalls: () => fetchJobsCalls,
+    pauseCalls,
     getWaitPageRequestsCalls: () => waitPageRequestsCalls,
     getLogCloseCalls: () => logCloseCalls,
     setStderrLines: (lines: readonly string[]) => {
@@ -677,7 +690,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
 
     expect(exitCode).toBe(0);
     expect(harness.events).toEqual([
-      `fetchActiveJobs:${DEFAULT_DESKTOP_PORT}`,
+      `setJobsPaused:${DEFAULT_DESKTOP_PORT}:true`,
       "mainWindow.close",
       "waitForPendingPageRequests",
       "supervisor.stop",
@@ -691,59 +704,57 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(controller.handleBeforeQuit()).toBe(false);
   });
 
-  it("shares the quit flow between Cmd+Q and window close including jobs confirm and cancel", async () => {
-    const firstDialogShown = createDeferred<void>();
-    const firstChoice = createDeferred<QuitDialogChoice>();
-    let dialogCall = 0;
-    const harness = createHarness({
-      fetchActiveJobs: () =>
-        Promise.resolve({
-          kind: "ok",
-          jobs: [
-            {
-              kind: "footage",
-              matchId: "m-1",
-              label: "Downloading footage",
-              state: "running",
-            },
-          ],
-          matchNames: new Map([["m-1", "A / B vs C / D"]]),
-        }),
-      confirmQuitDialog: () => {
-        dialogCall += 1;
-        if (dialogCall === 1) {
-          firstDialogShown.resolve();
-          return firstChoice.promise;
-        }
-        return Promise.resolve("quit_anyway");
-      },
-    });
+  it("shares the quit flow between Cmd+Q and window close, with the page's quit bar", async () => {
+    const harness = createHarness({ activeJobs: [TRACKING] });
     const controller = harness.getController();
-
     await controller.onReady();
+    const main = harness.getMainWindow();
+    if (main !== null) {
+      main.minimized = true;
+    }
 
-    harness.getMainWindow()?.close();
-    await firstDialogShown.promise;
-    firstChoice.resolve("cancel");
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0);
-    });
+    main?.close();
+    await vi.waitFor(() => expect(main?.quitStatus?.segments).toBe(1));
+    expect(main?.minimized).toBe(false);
+    expect(main?.focusCount).toBe(1);
 
-    expect(harness.quitDialogs).toHaveLength(1);
-    expect(harness.quitDialogs[0]?.message).toBe("Downloading footage for A / B vs C / D…");
-    expect(harness.getMainWindow()?.destroyed).toBe(false);
+    controller.handleQuitAnswer("keep_open");
+    await vi.waitFor(() => expect(main?.quitStatus).toBeNull());
+    expect(harness.pauseCalls).toEqual([true, false]);
+    expect(main?.destroyed).toBe(false);
     expect(harness.getSupervisorStopCalls()).toBe(0);
     expect(harness.exitCodes).toEqual([]);
 
     expect(controller.handleBeforeQuit()).toBe(true);
+    await vi.waitFor(() => expect(main?.quitStatus?.segments).toBe(1));
+    controller.handleQuitAnswer("quit_now");
     const exitCode = await harness.waitForExit();
 
     expect(exitCode).toBe(0);
-    expect(harness.quitDialogs).toHaveLength(2);
-    expect(harness.getMainWindow()?.destroyed).toBe(true);
+    expect(harness.quitDialogs).toEqual([]);
+    expect(main?.destroyed).toBe(true);
     expect(harness.getWaitPageRequestsCalls()).toBe(1);
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.getLogCloseCalls()).toBe(1);
+  });
+
+  it("reveals a main window that finishes loading during the wind-down", async () => {
+    const harness = createHarness({
+      activeJobs: [TRACKING],
+      onMainLoadUrl: () => Promise.resolve(),
+    });
+    const controller = harness.getController();
+    await controller.onReady();
+    const main = harness.getMainWindow();
+
+    controller.handleBeforeQuit();
+    await vi.waitFor(() => expect(main?.quitStatus?.segments).toBe(1));
+    expect(main?.showCount).toBe(0);
+
+    main?.emitReadyToShow();
+    expect(main?.showCount).toBe(1);
+    controller.handleQuitAnswer("quit_now");
+    expect(await harness.waitForExit()).toBe(0);
   });
 
   it("handles re-entrant before-quit by calling supervisor.stop() only once", async () => {
@@ -780,19 +791,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     vi.useFakeTimers();
     try {
       const harness = createHarness({
-        fetchActiveJobs: () =>
-          Promise.resolve({
-            kind: "ok",
-            jobs: [
-              {
-                kind: "camera_motion",
-                matchId: "m-1",
-                label: "Camera motion",
-                state: "running",
-              },
-            ],
-            matchNames: new Map(),
-          }),
+        activeJobs: [TRACKING],
       });
       const controller = harness.getController();
 
@@ -808,7 +807,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
       const exitCode = await harness.waitForExit();
 
       expect(exitCode).toBe(0);
-      expect(harness.getFetchJobsCalls()).toBe(0);
+      expect(harness.pauseCalls).toEqual([]);
       expect(harness.quitDialogs).toEqual([]);
       expect(main?.destroyed).toBe(true);
       expect(main?.destroyCount).toBe(0);
@@ -822,19 +821,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
 
   it("routes Windows session-end through the non-interactive system shutdown path", async () => {
     const harness = createHarness({
-      fetchActiveJobs: () =>
-        Promise.resolve({
-          kind: "ok",
-          jobs: [
-            {
-              kind: "footage",
-              matchId: "m-1",
-              label: "Downloading footage",
-              state: "running",
-            },
-          ],
-          matchNames: new Map(),
-        }),
+      activeJobs: [TRACKING],
     });
     const controller = harness.getController();
 
@@ -843,7 +830,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
 
     const exitCode = await harness.waitForExit();
     expect(exitCode).toBe(0);
-    expect(harness.getFetchJobsCalls()).toBe(0);
+    expect(harness.pauseCalls).toEqual([]);
     expect(harness.quitDialogs).toEqual([]);
     expect(harness.getSupervisorStopCalls()).toBe(1);
   });
@@ -943,19 +930,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     const quitDialogShown = createDeferred<void>();
     const confirmJobsDeferred = createDeferred<QuitDialogChoice>();
     const harness = createHarness({
-      fetchActiveJobs: () =>
-        Promise.resolve({
-          kind: "ok",
-          jobs: [
-            {
-              kind: "footage",
-              matchId: "m-1",
-              label: "Downloading footage",
-              state: "running",
-            },
-          ],
-          matchNames: new Map(),
-        }),
+      activeJobs: [TRACKING],
       confirmQuitDialog: () => {
         quitDialogShown.resolve();
         return confirmJobsDeferred.promise;
@@ -1017,7 +992,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
       await vi.advanceTimersByTimeAsync(4_750);
 
       expect(harness.quitDialogs).toHaveLength(1);
-      expect(harness.getFetchJobsCalls()).toBe(0);
+      expect(harness.pauseCalls).not.toContain(true);
 
       confirmChoice = "quit_anyway";
       if (main !== null) {
@@ -1026,7 +1001,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
       controller.handleBeforeQuit();
       const exitCode = await harness.waitForExit();
       expect(exitCode).toBe(0);
-      expect(harness.getFetchJobsCalls()).toBe(1);
+      expect(harness.pauseCalls.filter((paused) => paused)).toHaveLength(1);
       expect(harness.supervisors[1]?.stopCalls).toBe(1);
     } finally {
       vi.useRealTimers();
@@ -1207,7 +1182,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     expect(harness.exitCodes).toEqual([0]);
     expect(harness.errorDialogs).toEqual([]);
     expect(harness.getMainWindow()).toBeNull();
-    expect(harness.getFetchJobsCalls()).toBe(0);
+    expect(harness.pauseCalls).toEqual([]);
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.getLogCloseCalls()).toBe(1);
   });
@@ -1313,7 +1288,7 @@ describe("initializeDesktopApp and desktop lifecycle", () => {
     controller.handleSignal();
     const exitCode = await harness.waitForExit();
     expect(exitCode).toBe(0);
-    expect(harness.getFetchJobsCalls()).toBe(0);
+    expect(harness.pauseCalls).toEqual([]);
     expect(harness.getSupervisorStopCalls()).toBe(1);
     expect(harness.getLogCloseCalls()).toBe(1);
   });

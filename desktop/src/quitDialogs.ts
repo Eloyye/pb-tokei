@@ -1,5 +1,3 @@
-import type { BackgroundJob } from "./jobs.js";
-
 export const DEFAULT_SAVE_REASON_TIMEOUT_MS = 500;
 
 const MAX_SAVE_REASON_LENGTH = 300;
@@ -35,44 +33,12 @@ export const READ_SAVE_FAILURE_REASON_SCRIPT = `(() => {
   return null;
 })()`;
 
-function isFootageDownload(job: BackgroundJob): boolean {
-  return job.kind === "footage" && job.label.toLowerCase().includes("download");
-}
-
-function formatJobLine(job: BackgroundJob, matchNames?: ReadonlyMap<string, string>): string {
-  const matchName = matchNames?.get(job.matchId);
-  const base =
-    matchName !== undefined && matchName.length > 0 ? `${job.label} for ${matchName}` : job.label;
-  return job.state === "running" ? `${base}…` : `${base} (queued)`;
-}
-
-export function formatRunningJobsDialog(
-  jobs: readonly BackgroundJob[],
-  matchNames?: ReadonlyMap<string, string>,
-): ConfirmDialogContent {
-  const first = jobs[0];
-  if (jobs.length === 1 && first !== undefined) {
-    return {
-      title: "Background work in progress",
-      message: formatJobLine(first, matchNames),
-      detail: isFootageDownload(first)
-        ? "Quitting cancels it; downloads resume next time."
-        : "Quitting cancels it.",
-      confirmLabel: "Quit anyway",
-      cancelLabel: "Cancel",
-    };
-  }
-
-  const lines = jobs.map((job) => `- ${formatJobLine(job, matchNames)}`);
-  const footer = jobs.some(isFootageDownload)
-    ? "Quitting cancels them; downloads resume next time."
-    : "Quitting cancels them.";
-
+export function formatSuspendJobsDialog(jobCount: number): ConfirmDialogContent {
   return {
     title: "Background work in progress",
-    message: `${jobs.length} background jobs are active.`,
-    detail: lines.length > 0 ? `${lines.join("\n")}\n\n${footer}` : footer,
-    confirmLabel: "Quit anyway",
+    message: `Suspend ${jobCount} background ${jobCount === 1 ? "job" : "jobs"} and quit?`,
+    detail: "Work in progress starts over. Everything else resumes next time.",
+    confirmLabel: "Suspend and Quit",
     cancelLabel: "Cancel",
   };
 }

@@ -22,6 +22,7 @@ from pb_tokei.annotate.jobs import (
     TrackingItemState,
     TrackingSegment,
 )
+from pb_tokei.annotate.suspended_jobs import SuspendedCameraMotion
 from pb_tokei.calibration import (
     CourtMapping,
     Homography,
@@ -313,7 +314,13 @@ class CameraMotionService:
         self._waiting: list[_MotionItem] = []
         self._running: _MotionItem | None = None
         self._worker: threading.Thread | None = None
+        self._paused = False
         self._closed = False
+
+    def set_paused(self, paused: bool) -> None:
+        with self._lock:
+            self._paused = paused
+            self._start_worker()
 
     def close(self) -> None:
         """Stops all work before a Rally Log switch and waits for the worker to finish.
@@ -399,27 +406,36 @@ class CameraMotionService:
             if not items:
                 self._items.pop(match_id, None)
 
+    def _active_locked(self) -> list[_MotionItem]:
+        running = [] if self._running is None else [self._running]
+        return [item for item in running + self._waiting if not item.cancel.is_set()]
+
     def active_jobs(self) -> list[ActiveJob]:
-        jobs: list[ActiveJob] = []
         with self._lock:
-            if self._running is not None and not self._running.cancel.is_set():
-                jobs.append(
-                    ActiveJob(
-                        match_id=self._running.match_id,
-                        label=self._running.label,
-                        state=BackgroundJobState.RUNNING,
-                    )
+            return [
+                ActiveJob(
+                    match_id=item.match_id,
+                    label=item.label,
+                    state=BackgroundJobState.RUNNING,
+                    progress=round(item.progress, 1),
+                    starts_over=True,
                 )
-            for item in self._waiting:
-                if not item.cancel.is_set():
-                    jobs.append(
-                        ActiveJob(
-                            match_id=item.match_id,
-                            label=item.label,
-                            state=BackgroundJobState.QUEUED,
-                        )
-                    )
-        return jobs
+                if item.status is TrackingItemState.RUNNING
+                else ActiveJob(item.match_id, item.label, BackgroundJobState.QUEUED)
+                for item in self._active_locked()
+            ]
+
+    def suspended_jobs(self) -> list[SuspendedCameraMotion]:
+        with self._lock:
+            return [
+                SuspendedCameraMotion(
+                    match_id=item.match_id,
+                    start_frame=item.segment.start_frame,
+                    end_frame=item.segment.end_frame,
+                    camera_view=item.segment.camera_view,
+                )
+                for item in self._active_locked()
+            ]
 
     @property
     def cache(self) -> CameraMotionCache:
@@ -729,15 +745,18 @@ class CameraMotionService:
 
             if not items:
                 self._items.pop(match_id, None)
-            if self._waiting and self._worker is None:
-                self._worker = threading.Thread(target=self._run_queue, daemon=True)
-                self._worker.start()
+            self._start_worker()
             return done
+
+    def _start_worker(self) -> None:
+        if self._waiting and self._worker is None and not self._paused:
+            self._worker = threading.Thread(target=self._run_queue, daemon=True)
+            self._worker.start()
 
     def _run_queue(self) -> None:
         while True:
             with self._lock:
-                if not self._waiting:
+                if not self._waiting or self._paused:
                     self._worker = None
                     return
                 item = self._waiting.pop(0)

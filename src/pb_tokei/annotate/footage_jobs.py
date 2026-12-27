@@ -18,6 +18,7 @@ import duckdb
 from pydantic import BaseModel
 
 from pb_tokei.annotate.jobs import ActiveJob, BackgroundJobState
+from pb_tokei.annotate.suspended_jobs import SuspendedFootage
 from pb_tokei.camera_motion import video_frame_count
 from pb_tokei.convert import (
     ConvertProgress,
@@ -158,8 +159,14 @@ class FootageJobService:
         self._queue: deque[_FootageJob] = deque()
         self._active: _FootageJob | None = None
         self._jobs: dict[MatchId, _FootageJob] = {}
+        self._paused = False
         self._closed = False
         self._worker: threading.Thread | None = None
+
+    def set_paused(self, paused: bool) -> None:
+        with self._cond:
+            self._paused = paused
+            self._cond.notify_all()
 
     def close(self, *, timeout: float = 5.0) -> None:
         """Cancels every queued and running job and waits for the worker to clean up."""
@@ -200,42 +207,50 @@ class FootageJobService:
                 return _idle_out(cookies)
             return self._to_out_locked(job, cookies)
 
+    def _active_locked(self) -> list[tuple[_FootageJob, list[MatchId]]]:
+        running = [] if self._active is None else [self._active]
+        return [
+            (job, served)
+            for job in [*running, *self._queue]
+            if self._is_active_locked(job)
+            and not job.cancel.is_set()
+            and (served := self._served_locked(job))
+        ]
+
     def active_jobs(self) -> list[ActiveJob]:
         """Running and queued jobs, each listed under the first Match it still serves."""
         jobs: list[ActiveJob] = []
         with self._lock:
-            active = self._active
-            if (
-                active is not None
-                and not active.cancel.is_set()
-                and active.state in {FootageJobState.DOWNLOADING, FootageJobState.CONVERTING}
-                and (served := self._served_locked(active))
-            ):
-                label = (
-                    "Downloading footage"
-                    if active.state is FootageJobState.DOWNLOADING
-                    else "Converting footage"
-                )
-                jobs.append(
-                    ActiveJob(
-                        match_id=served[0],
-                        label=label,
-                        state=BackgroundJobState.RUNNING,
-                    )
-                )
-            for job in self._queue:
-                if not job.cancel.is_set() and (served := self._served_locked(job)):
+            for job, served in self._active_locked():
+                if job.state is FootageJobState.QUEUED:
                     label = (
                         "Convert footage" if job.convert_source is not None else "Download footage"
                     )
-                    jobs.append(
-                        ActiveJob(
-                            match_id=served[0],
-                            label=label,
-                            state=BackgroundJobState.QUEUED,
-                        )
+                    jobs.append(ActiveJob(served[0], label, BackgroundJobState.QUEUED))
+                    continue
+                converting = job.state is FootageJobState.CONVERTING
+                jobs.append(
+                    ActiveJob(
+                        match_id=served[0],
+                        label="Converting footage" if converting else "Downloading footage",
+                        state=BackgroundJobState.RUNNING,
+                        progress=job.percent,
+                        starts_over=converting,
                     )
+                )
         return jobs
+
+    def suspended_jobs(self) -> list[SuspendedFootage]:
+        with self._lock:
+            return [
+                SuspendedFootage(
+                    match_id=served[0],
+                    url=job.url,
+                    cookies_from_browser=job.cookies_from_browser,
+                    shared_with=tuple(served[1:]),
+                )
+                for job, served in self._active_locked()
+            ]
 
     def enqueue(
         self,
@@ -369,7 +384,7 @@ class FootageJobService:
     def _worker_loop(self) -> None:
         while True:
             with self._cond:
-                while not self._closed and not self._queue:
+                while not self._closed and (self._paused or not self._queue):
                     self._cond.wait()
                 if self._closed:
                     return

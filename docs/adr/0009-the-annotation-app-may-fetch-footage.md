@@ -4,10 +4,10 @@ _Amended by [ADR 0019](0019-vision-tasks-may-run-on-a-serverless-gpu.md): `pb_to
 
 Previously, the annotation app only displayed the terminal command needed to download or convert a Match's video, requiring the operator to leave the app before annotating. To let an operator's workflow stay inside the annotation app, the server may now run footage downloads and 60 fps conversions as background jobs.
 
-- **Explicit start only:** download and conversion jobs are started only by an explicit operator click (**Fetch** or **Convert**). Opening a Match never triggers network traffic or encoding on its own.
+- **Explicit start only:** download and conversion jobs are started only by an explicit operator click (**Fetch** or **Convert**). Opening a Match never triggers network traffic or encoding on its own. A job suspended when its Rally Log closed is queued again when that Rally Log opens, because the operator already started it (ADR 0019).
 - **One network boundary:** `pb_tokei.footage` remains the only module in the repository that invokes `yt-dlp` or touches the network.
 - **Shared implementation, scriptable CLI:** the annotation app and the CLI (`pb-tokei download`, `pb-tokei convert`) call the same functions in `pb_tokei.footage` and `pb_tokei.convert`. The CLI remains the scriptable equivalent (including CLI-only options such as `--cookies <path>` and custom `--footage-dir`).
-- **One job at a time, in memory:** `FootageJobService` runs a single download or conversion at a time across all Matches in a first-in-first-out queue, with live progress and cancellation. Jobs are not persisted across server restarts; cancelling a download preserves `yt-dlp`'s `.part` file so a retry resumes, while cancelling a conversion removes its temporary output file.
+- **One job at a time:** `FootageJobService` runs a single download or conversion at a time across all Matches in a first-in-first-out queue, with live progress and cancellation. Jobs left when the Rally Log closes are saved to a file in the cache folder and queued again when it next opens (ADR 0019). Cancelling a download preserves `yt-dlp`'s `.part` file so a retry resumes, while cancelling a conversion removes its temporary output file.
 - **Cross-site protection:** because the server now starts local subprocesses and writes files on `POST`, every mutating API request (`POST`, `PUT`, `DELETE`, `PATCH`) must carry a same-origin `Origin` header (`http://127.0.0.1:<port>` or `http://localhost:<port>`), complementing the existing `Host` check.
 
 ## Considered Options

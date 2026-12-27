@@ -2,33 +2,26 @@ import http from "node:http";
 import { APP_HOST } from "./cli.js";
 
 const DEFAULT_JOBS_TIMEOUT_MS = 2_000;
-const DEFAULT_MATCHES_TIMEOUT_MS = 1_000;
 const MAX_JOBS_RESPONSE_BYTES = 1024 * 1024;
-const MAX_MATCHES_RESPONSE_BYTES = 5 * 1024 * 1024;
 
 export type BackgroundJobKind = "footage" | "camera_motion" | "player_tracking";
 export type BackgroundJobState = "running" | "queued";
 
 export interface BackgroundJob {
   readonly kind: BackgroundJobKind;
-  readonly matchId: string;
-  readonly label: string;
   readonly state: BackgroundJobState;
+  readonly progress: number | null;
+  readonly startsOver: boolean;
 }
 
 export type JobsCheckResult =
-  | {
-      readonly kind: "ok";
-      readonly jobs: readonly BackgroundJob[];
-      readonly matchNames: ReadonlyMap<string, string>;
-    }
+  | { readonly kind: "ok"; readonly jobs: readonly BackgroundJob[] }
   | { readonly kind: "unreachable" };
 
-export interface FetchActiveJobsOptions {
+export interface JobsRequestOptions {
   readonly port: number;
   readonly host?: string;
   readonly timeoutMs?: number;
-  readonly matchesTimeoutMs?: number;
 }
 
 type JsonFetchResult =
@@ -51,22 +44,14 @@ function parseBackgroundJob(raw: unknown): BackgroundJob | null {
   if (!isRecord(raw)) {
     return null;
   }
-  const { kind, match_id: matchId, label, state } = raw;
+  const { kind, state, progress, starts_over: startsOver } = raw;
   if (!isBackgroundJobKind(kind) || !isBackgroundJobState(state)) {
     return null;
   }
-  if (typeof matchId !== "string" || matchId.trim().length === 0) {
+  if ((progress !== null && typeof progress !== "number") || typeof startsOver !== "boolean") {
     return null;
   }
-  if (typeof label !== "string" || label.trim().length === 0) {
-    return null;
-  }
-  return {
-    kind,
-    matchId: matchId.trim(),
-    label: label.trim(),
-    state,
-  };
+  return { kind, state, progress, startsOver };
 }
 
 function parseJobsPayload(raw: unknown): readonly BackgroundJob[] | null {
@@ -83,52 +68,21 @@ function parseJobsPayload(raw: unknown): readonly BackgroundJob[] | null {
   return jobs;
 }
 
-function parseTeamNames(raw: unknown): string[] | null {
-  if (!Array.isArray(raw)) {
-    return null;
-  }
-  const names: string[] = [];
-  for (const entry of raw) {
-    if (typeof entry !== "string") {
-      return null;
-    }
-    const trimmed = entry.trim();
-    if (trimmed.length > 0) {
-      names.push(trimmed);
-    }
-  }
-  return names.length > 0 ? names : null;
-}
-
-function parseMatchNames(raw: unknown): ReadonlyMap<string, string> {
-  const names = new Map<string, string>();
-  if (!Array.isArray(raw)) {
-    return names;
-  }
-  for (const item of raw) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    const id = item.id;
-    if (typeof id !== "string" || id.trim().length === 0) {
-      continue;
-    }
-    const teamA = parseTeamNames(item.team_a);
-    const teamB = parseTeamNames(item.team_b);
-    if (teamA !== null && teamB !== null) {
-      names.set(id.trim(), `${teamA.join(" / ")} vs ${teamB.join(" / ")}`);
-    }
-  }
-  return names;
-}
-
-function fetchJson(options: {
+interface JsonRequest {
+  readonly method: "GET" | "PUT";
   readonly host: string;
   readonly port: number;
   readonly requestPath: string;
+  readonly body?: string;
   readonly timeoutMs: number;
   readonly maxBytes: number;
-}): Promise<JsonFetchResult> {
+}
+
+function sameOriginWriteHeaders({ host, port }: JsonRequest): http.OutgoingHttpHeaders {
+  return { "content-type": "application/json", origin: `http://${host}:${port}` };
+}
+
+function fetchJson(options: JsonRequest): Promise<JsonFetchResult> {
   return new Promise((resolve) => {
     let settled = false;
     let deadlineTimer: NodeJS.Timeout | undefined;
@@ -150,9 +104,12 @@ function fetchJson(options: {
         hostname: options.host,
         port: options.port,
         path: options.requestPath,
-        method: "GET",
+        method: options.method,
         agent: false,
-        headers: { connection: "close" },
+        headers: {
+          connection: "close",
+          ...(options.body === undefined ? {} : sameOriginWriteHeaders(options)),
+        },
         timeout: options.timeoutMs,
       },
       (response) => {
@@ -212,48 +169,35 @@ function fetchJson(options: {
       finish({ kind: "failed" });
     });
 
-    request.end();
+    request.end(options.body);
   });
 }
 
-export async function fetchActiveJobs(options: FetchActiveJobsOptions): Promise<JobsCheckResult> {
-  const host = options.host ?? APP_HOST;
-  const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_JOBS_TIMEOUT_MS);
-  const matchesTimeoutMs = Math.max(1, options.matchesTimeoutMs ?? DEFAULT_MATCHES_TIMEOUT_MS);
-
-  const jobsResponse = await fetchJson({
-    host,
+async function requestJobs(
+  options: JobsRequestOptions,
+  request: Pick<JsonRequest, "method" | "requestPath" | "body">,
+): Promise<JobsCheckResult> {
+  const response = await fetchJson({
+    ...request,
+    host: options.host ?? APP_HOST,
     port: options.port,
-    requestPath: "/api/jobs",
-    timeoutMs,
+    timeoutMs: Math.max(1, options.timeoutMs ?? DEFAULT_JOBS_TIMEOUT_MS),
     maxBytes: MAX_JOBS_RESPONSE_BYTES,
   });
+  const jobs = response.kind === "ok" ? parseJobsPayload(response.value) : null;
+  return jobs === null ? { kind: "unreachable" } : { kind: "ok", jobs };
+}
 
-  if (jobsResponse.kind !== "ok") {
-    return { kind: "unreachable" };
-  }
+export function fetchActiveJobs(options: JobsRequestOptions): Promise<JobsCheckResult> {
+  return requestJobs(options, { method: "GET", requestPath: "/api/jobs" });
+}
 
-  const jobs = parseJobsPayload(jobsResponse.value);
-  if (jobs === null) {
-    return { kind: "unreachable" };
-  }
-
-  if (jobs.length === 0) {
-    return { kind: "ok", jobs, matchNames: new Map() };
-  }
-
-  const matchesResponse = await fetchJson({
-    host,
-    port: options.port,
-    requestPath: "/api/matches",
-    timeoutMs: matchesTimeoutMs,
-    maxBytes: MAX_MATCHES_RESPONSE_BYTES,
+export function setJobsPaused(
+  options: JobsRequestOptions & { readonly paused: boolean },
+): Promise<JobsCheckResult> {
+  return requestJobs(options, {
+    method: "PUT",
+    requestPath: "/api/jobs/paused",
+    body: JSON.stringify({ paused: options.paused }),
   });
-
-  const matchNames =
-    matchesResponse.kind === "ok"
-      ? parseMatchNames(matchesResponse.value)
-      : new Map<string, string>();
-
-  return { kind: "ok", jobs, matchNames };
 }

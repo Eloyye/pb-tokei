@@ -309,12 +309,16 @@ def test_list_jobs_reports_running_and_queued_across_all_services(
                     "match_id": str(m1),
                     "label": "Downloading footage",
                     "state": "running",
+                    "progress": None,
+                    "starts_over": False,
                 },
                 {
                     "kind": "footage",
                     "match_id": str(m2),
                     "label": "Download footage",
                     "state": "queued",
+                    "progress": None,
+                    "starts_over": False,
                 },
             ]
 
@@ -325,18 +329,24 @@ def test_list_jobs_reports_running_and_queued_across_all_services(
                     "match_id": str(m1),
                     "label": "Camera motion (0-20)",
                     "state": "running",
+                    "progress": 0.0,
+                    "starts_over": True,
                 },
                 {
                     "kind": "camera_motion",
                     "match_id": str(m2),
                     "label": "Camera motion (25-45)",
                     "state": "queued",
+                    "progress": None,
+                    "starts_over": False,
                 },
                 {
                     "kind": "camera_motion",
                     "match_id": str(m3),
                     "label": "Camera motion (50-70)",
                     "state": "queued",
+                    "progress": None,
+                    "starts_over": False,
                 },
             ]
 
@@ -347,12 +357,16 @@ def test_list_jobs_reports_running_and_queued_across_all_services(
                     "match_id": str(m1),
                     "label": "Player tracking (0-30)",
                     "state": "running",
+                    "progress": 0.0,
+                    "starts_over": True,
                 },
                 {
                     "kind": "player_tracking",
                     "match_id": str(m1),
                     "label": "Player tracking (40-70)",
                     "state": "queued",
+                    "progress": None,
+                    "starts_over": False,
                 },
             ]
 
@@ -574,6 +588,8 @@ def test_sigterm_kills_active_download_subprocess_and_preserves_part_file(
                         "match_id": str(match_id),
                         "label": "Downloading footage",
                         "state": "running",
+                        "progress": 10.0,
+                        "starts_over": False,
                     }
                 ]
             ),
@@ -585,6 +601,10 @@ def test_sigterm_kills_active_download_subprocess_and_preserves_part_file(
         assert proc.wait(timeout=10.0) in (0, -signal.SIGTERM)
         assert _pid_is_gone(child_pid)
         assert part_file.is_file()
+        saved = next(tmp_path.rglob("suspended_jobs/rally_log.duckdb.json"))
+        assert [job["url"] for job in json.loads(saved.read_text())["footage"]] == [
+            "https://www.youtube.com/watch?v=vidSIGTERM1"
+        ]
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -712,6 +732,8 @@ def test_sigterm_kills_active_conversion_subprocess_and_removes_temp_file(
                         "match_id": str(match_id),
                         "label": "Converting footage",
                         "state": "running",
+                        "progress": 1.0,
+                        "starts_over": True,
                     }
                 ]
             ),
