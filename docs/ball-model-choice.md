@@ -159,6 +159,21 @@ Greater Zion has none, so its scores don't change. To measure the effect, we hel
 
 This uses exact ball positions. Tracks from a ball model on padded footage haven't been scored. Ball tracking and Ball Flights still read every frame.
 
+### Volleys read as bounces
+
+A near player at the kitchen line stands in front of the far court in the image, so their volley projects to a point on the far floor. The rules took five such volleys on PPA Brisbane for bounces. A ball that really lands on the far court is moving away from the camera, so it rises in the image faster than it fell. Where a ball overlaps a player, a far bounce now has to do that (`BOUNCE_FAR_OVERLAP_MIN_REBOUND_RATIO`).
+
+The rule was set on Brisbane's 7 Main View clips (27 contacts and 18 first bounces), where any ratio from 1.0 to 1.5 scores the same. Greater Zion was scored once afterwards. F1 at ±5 frames:
+
+| Ball positions | Contacts before | Contacts after | Bounces before | Bounces after |
+| --- | ---: | ---: | ---: | ---: |
+| Brisbane labels | 67.9% | 73.7% | 80.0% | 88.2% |
+| Greater Zion labels, 12 clips | 80.3% | 81.4% | 90.0% | 88.1% |
+| Greater Zion, `tracknetv3/pickleball-v1`, 63 clips | 48.2% | 49.1% | 59.3% | 57.8% |
+| Greater Zion, `tracknetv3/pickleball-v2`, 63 clips | 44.6% | 45.7% | 59.5% | 58.6% |
+
+Brisbane's gain is measured on the clips the rule was set on. On Greater Zion the changes are small and go both ways. The rule costs some real bounces that rise slowly beside a player. The other tables on this page were measured before it.
+
 ### Comparing v1 and v2
 
 v2 is registered so it can be compared end to end. On all 63 checked Main View clips, it does not clearly beat v1: contact F1 is lower, bounce F1 is about the same, and the intervals overlap ([scores](#scores-after-re-tracking)). The default model, `wasb-sbdt/pickleball-v1`, does not change.
