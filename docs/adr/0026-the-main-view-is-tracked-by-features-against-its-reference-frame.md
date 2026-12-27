@@ -1,6 +1,6 @@
 # The Main View is tracked by features against its reference frame
 
-_Extends [ADR 0006](0006-calibration-anchors-a-moving-camera.md). It narrows [ADR 0010](0010-painted-lines-outrank-clicks-in-camera-motion.md) and [ADR 0011](0011-camera-motion-carries-the-lens.md) to views other than the Main View._
+_Extends [ADR 0006](0006-calibration-anchors-a-moving-camera.md). It narrows [ADR 0010](0010-painted-lines-outrank-clicks-in-camera-motion.md) and [ADR 0011](0011-camera-motion-carries-the-lens.md) to views other than the Main View. Extended by [ADR 0033](0033-a-calibration-fits-a-lens-to-its-clicks.md): the clicked fit that stands here has a lens._
 
 The Main View camera keeps its position and lens all Match. On the `dveb3qqsnHM` Match, the operator clicked seven Main View Calibrations between frames 0 and 4517. Every Landmark landed within 0.002 of the frame width of the same spot.
 

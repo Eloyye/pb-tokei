@@ -18,9 +18,22 @@ from court_render import (
     panning_camera,
     write_synthetic_video,
 )
-from test_calibration import MAIN, SIDELINE, Camera, assert_near
+from test_calibration import (
+    MAIN,
+    SIDELINE,
+    WIDE_SIDELINE,
+    Camera,
+    assert_near,
+    bowed_clicks,
+)
 
-from pb_tokei.calibration import ERROR_WARNING_FT, CourtMapping, assess, fit_landmarks
+from pb_tokei.calibration import (
+    ERROR_WARNING_FT,
+    CourtMapping,
+    assess,
+    fit_landmarks,
+    fit_landmarks_with_lens,
+)
 from pb_tokei.camera_motion import (
     METHOD_VERSION,
     CameraMotion,
@@ -40,6 +53,37 @@ from pb_tokei.rally_log import (
     PlacedLandmark,
     PlaySegment,
 )
+
+# --- What Camera Motion tracks from -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("view", "camera"), [(CameraView.MAIN, MAIN), (CameraView.SIDELINE, WIDE_SIDELINE)]
+)
+def test_camera_motion_tracks_from_the_fit_without_a_lens(
+    tmp_path: Path, view: CameraView, camera: Camera
+) -> None:
+    # Cached spans are relative to this fit, so the lens the clicks show must not reach it.
+    clicks = bowed_clicks(camera)
+    assert len(clicks) >= 6
+    with_lens = fit_landmarks_with_lens(clicks)
+    assert with_lens is not None and with_lens.lens is not None
+    video = tmp_path / "match.60fps.mp4"
+    video.write_bytes(b"never read: no span is tracked")
+    placed = {lm: PlacedLandmark.at(p, 0) for lm, p in clicks.items()}
+    cal = Calibration(view, 0, 0, placed)
+
+    _, missing = CameraMotionCache(tmp_path / "cache").load_cached(
+        video, [PlaySegment(0, 9, view)], [cal]
+    )
+
+    ((_, base),) = missing
+    plain = fit_landmarks(clicks)
+    assert plain is not None
+    assert base.lens is None
+    assert np.array_equal(base.court_to_image, plain.court_to_image)
+    assert not np.allclose(base.court_to_image, with_lens.court_to_image, atol=1e-6)
+
 
 # --- Homography composition and CourtMapping ----------------------------------------------
 
@@ -184,7 +228,7 @@ def test_tracks_panning_and_zooming_camera_within_half_a_foot_and_flags_cuts(
     assert ref_cam is not None
     cal = Calibration(CameraView.SIDELINE, 0, ref_frame, ref_cam.placed(ref_frame))
     seg = PlaySegment(0, 39, CameraView.SIDELINE)
-    base = assess(cal).homography
+    base = assess(cal).tracking_homography
     assert base is not None
 
     span = calibration_spans([seg], [cal])[0]
@@ -226,7 +270,7 @@ def test_track_span_reports_monotonic_progress_and_aborts_on_cancel(
     assert ref_cam is not None
     cal = Calibration(view, 0, 5, ref_cam.placed(5))
     seg = PlaySegment(0, 39, view)
-    base = assess(cal).homography
+    base = assess(cal).tracking_homography
     assert base is not None
     span = calibration_spans([seg], [cal])[0]
 
@@ -290,7 +334,7 @@ def test_track_span_progress_handles_cuts_boundary_intervals_and_pass2_cancel(
     assert ref_cam is not None
     cal = Calibration(CameraView.SIDELINE, 0, 2, ref_cam.placed(2))
     seg = PlaySegment(6, 35, CameraView.SIDELINE)
-    base = assess(cal).homography
+    base = assess(cal).tracking_homography
     assert base is not None
     span = calibration_spans([seg], [cal])[0]
 
@@ -363,7 +407,7 @@ def test_tracks_segment_whose_reference_frame_is_in_an_earlier_segment(tmp_path:
     assert ref_cam is not None
     cal = Calibration(CameraView.SIDELINE, 0, 2, ref_cam.placed(2))
     seg2 = PlaySegment(12, 24, CameraView.SIDELINE)
-    base = assess(cal).homography
+    base = assess(cal).tracking_homography
     assert base is not None
 
     span = calibration_spans([seg2], [cal])[0]
@@ -401,7 +445,7 @@ def test_main_view_carries_one_calibration_across_play_segments_and_flags_cuts(
     assert ref_cam is not None
     cal = Calibration(CameraView.MAIN, 0, 5, ref_cam.placed(5))
     segments = [PlaySegment(0, 19, CameraView.MAIN), PlaySegment(30, 49, CameraView.MAIN)]
-    base = assess(cal).homography
+    base = assess(cal).tracking_homography
     assert base is not None
     motion = CameraMotion(
         [
@@ -434,7 +478,7 @@ def test_main_view_maps_nothing_when_the_reference_frame_is_unreadable(tmp_path:
     write_synthetic_video(video, cameras)
 
     cal = Calibration(CameraView.MAIN, 0, 500, MAIN.placed(500))
-    base = assess(cal).homography
+    base = assess(cal).tracking_homography
     assert base is not None
     span = calibration_spans([PlaySegment(0, 11, CameraView.MAIN)], [cal])[0]
 
@@ -461,7 +505,7 @@ def test_far_kitchen_line_stays_on_paint_beside_a_kitchen_logo_clicked_by_mistak
             placed[lm] = PlacedLandmark.at(ref_cam.image(x, 6.0), 12)
     cal = Calibration(CameraView.SIDELINE, 0, 12, placed)
     seg = PlaySegment(0, 24, CameraView.SIDELINE)
-    base = assess(cal).homography
+    base = assess(cal).tracking_homography
     assert base is not None
 
     span_motion = track_span(video, calibration_spans([seg], [cal])[0], base, keyframe_stride=5)
@@ -502,7 +546,7 @@ def test_tracks_through_a_distorting_lens_within_a_quarter_foot(tmp_path: Path) 
                 placed[lm] = PlacedLandmark.at(seen, 12)
     cal = Calibration(CameraView.SIDELINE, 0, 12, placed)
     seg = PlaySegment(0, 24, CameraView.SIDELINE)
-    base = assess(cal).homography
+    base = assess(cal).tracking_homography
     assert base is not None
 
     span = calibration_spans([seg], [cal])[0]
@@ -717,8 +761,8 @@ def test_camera_motion_cache_hits_and_invalidates_on_edits_or_version_bump(
     span_reframed = calibration_spans([seg], [cal_reframed])[0]
     span_shorter = calibration_spans([PlaySegment(0, 10, CameraView.SIDELINE)], [cal])[0]
 
-    base = assess(cal).homography
-    moved_base = assess(cal_moved).homography
+    base = assess(cal).tracking_homography
+    moved_base = assess(cal_moved).tracking_homography
     assert base is not None and moved_base is not None
     assert not np.allclose(base.court_to_image, moved_base.court_to_image)
     k_base = span_cache_key(video, span, base, method_version=METHOD_VERSION)

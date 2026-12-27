@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Calibration, CalibrationOut } from "../api/client";
+import { distort } from "../lib/calibrations";
 import { CalibrationOverlay } from "./CalibrationOverlay";
 
 afterEach(() => {
@@ -53,6 +54,7 @@ function makeFit(
     complete: true,
     image_to_court: COURT_MATRIX,
     court_to_image: COURT_MATRIX,
+    lens: null,
     errors: {
       near_kitchen_left: {
         residual_ft: 0.9,
@@ -135,6 +137,39 @@ describe("CalibrationOverlay", () => {
     expect(notVisibleGhost?.dataset.highlight).toBe("ghost");
     expect(notVisibleGhost?.style.left).toBe("50%");
     expect(notVisibleGhost?.style.top).toBe("36%");
+  });
+
+  it("bends the court template of a static fit through the fit's own lens", () => {
+    const calibration = makeCalibration();
+    const lens = { k1: 0.09, aspect: 16 / 9 };
+    const template = (fit: CalibrationOut, props: Partial<OverlayProps> = {}) => {
+      const { container, unmount } = renderOverlay({ calibration, fit, ...props });
+      const points = [...container.querySelectorAll("polyline")].flatMap((l) =>
+        l
+          .getAttribute("points")!
+          .split(" ")
+          .map((p) => p.split(",").map(Number) as [number, number]),
+      );
+      unmount();
+      expect(points.length).toBeGreaterThan(0);
+      return points;
+    };
+    const straight = template(makeFit(calibration));
+    const bent = template(makeFit(calibration, { lens }));
+    // The near left corner, then every other vertex, lies where the lens bends its straight one.
+    expect(straight).toContainEqual([expect.closeTo(0.1, 9), expect.closeTo(0.94, 9)]);
+    expect(bent).toHaveLength(straight.length);
+    for (const [i, [x, y]] of straight.entries()) {
+      const at = distort({ x, y }, lens);
+      expect(bent[i]).toEqual([expect.closeTo(at.x, 9), expect.closeTo(at.y, 9)]);
+    }
+    expect(
+      Math.hypot(bent[0]![0] - straight[0]![0], bent[0]![1] - straight[0]![1]),
+    ).toBeGreaterThan(0.01);
+    // A tracked frame brings its own lens, or none: the static fit's doesn't leak into it.
+    const tracked = { frameMatrix: COURT_MATRIX };
+    expect(template(makeFit(calibration, { lens }), tracked)).toEqual(straight);
+    expect(template(makeFit(calibration), { ...tracked, frameLens: lens })).toEqual(bent);
   });
 
   it("rings where Auto-detect expects a Landmark it left to click", () => {

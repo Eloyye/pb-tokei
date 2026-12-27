@@ -35,7 +35,7 @@ from pb_tokei.ball_events import (
     encode_ball_events,
     events_max_bytes,
 )
-from pb_tokei.calibration import CourtMapping, Matrix, calibration_at
+from pb_tokei.calibration import FIT_VERSION, CourtMapping, Matrix, calibration_at
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
 from pb_tokei.database_paths import rally_log_workspace
 from pb_tokei.rally_log import Calibration, CameraView, CourtPoint, ImagePoint, PlaySegment
@@ -608,6 +608,7 @@ def ball_layer2_cache_key(
         "layer": 2,
         "payload_version": LAYER2_PAYLOAD_VERSION,
         "method_version": method_version,
+        "calibration_fit_version": FIT_VERSION,
         "segment": {
             "start": segment.start_frame,
             "end": segment.end_frame,

@@ -52,7 +52,7 @@ export function CalibrationOverlay({
   frameMatrix?: number[][] | null;
   /**
    * The lens that bends `frameMatrix`'s image into the frame, so the template follows the bowed
-   * painted lines (ADR 0011). Only used with `frameMatrix`; a static fit is drawn straight.
+   * painted lines (ADR 0011). Only used with `frameMatrix`; a static fit brings its own lens.
    */
   frameLens?: Lens | null;
   /** Whether Camera Motion failed to register this frame (positions are Unknown). */
@@ -79,8 +79,9 @@ export function CalibrationOverlay({
   const markers = visibleLandmarkMarkers(calibration, frame, fit, drag);
 
   const tracked = !unmapped && frameMatrix !== undefined;
-  const matrix = unmapped ? null : tracked ? frameMatrix : (fit ?? lastFit)?.court_to_image;
-  const lens = tracked ? (frameLens ?? null) : null;
+  const staticFit = fit ?? lastFit;
+  const matrix = unmapped ? null : tracked ? frameMatrix : staticFit?.court_to_image;
+  const lens = (tracked ? frameLens : staticFit?.lens) ?? null;
   const staticOffRef = offRef && frameMatrix === undefined && !unmapped;
   const templateStale = !fit || staticOffRef;
   const highlight = landmarkHighlight({

@@ -240,13 +240,13 @@ function resolveFrameMapping(
     return { ok: false, reason: "Loading Camera Motion for this frame; try again in a moment" };
   }
   const tracked = cameraMotion.frameMatrix !== undefined;
-  const courtToImage = tracked
-    ? cameraMotion.frameMatrix
-    : (activeFit?.court_to_image ?? fits.get(fitKey(calibration))?.court_to_image ?? null);
+  const staticFit = activeFit?.court_to_image ? activeFit : fits.get(fitKey(calibration));
+  const courtToImage = tracked ? cameraMotion.frameMatrix : staticFit?.court_to_image;
   if (!courtToImage) {
     return { ok: false, reason: "Frame not mapped to the court; set the landing on the Court" };
   }
-  return { ok: true, courtToImage, lens: tracked ? cameraMotion.frameLens : null };
+  const lens = (tracked ? cameraMotion.frameLens : staticFit?.lens) ?? null;
+  return { ok: true, courtToImage, lens };
 }
 
 const MESSAGES: Record<WorkspaceName, string> = {

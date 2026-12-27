@@ -339,6 +339,7 @@ function unfitted(calibration: Calibration): CalibrationOut {
     complete: false,
     image_to_court: null,
     court_to_image: null,
+    lens: null,
     errors: {},
     resolved_landmarks: {},
     unmapped_landmarks: [],
@@ -1792,6 +1793,7 @@ function mappedCalibration(
     complete: courtToImage !== null,
     image_to_court: courtToImage,
     court_to_image: courtToImage,
+    lens: null,
     errors: {},
     resolved_landmarks: {},
     unmapped_landmarks: [],
@@ -1929,6 +1931,33 @@ describe("Monitor landing clicks and leaving Player placement (#94)", () => {
       unmapped: Array.from({ length: 601 }, () => false),
     });
   };
+
+  it("maps Monitor click through the Calibration's own lens before the frame is tracked", async () => {
+    mockTrackedSideline();
+    const untracked = Array.from({ length: 601 }, () => null);
+    apiMocks.getCameraMotionFrames.mockResolvedValue({
+      start_frame: 0,
+      end_frame: 600,
+      court_to_image: untracked,
+      lens: untracked,
+      unmapped: untracked.map(() => false),
+    });
+    apiMocks.getCalibrations.mockResolvedValue([
+      { ...mappedCalibration(BOUNCE_MATRIX, "sideline"), lens: BOUNCE_LENS },
+    ]);
+    const { container } = await openBounceFrame();
+    const layer = container.querySelector<HTMLElement>(".player-layer")!;
+    mockLayerRect(layer);
+
+    fireEvent.pointerDown(layer, { pointerId: 1, button: 0, clientX: 700, clientY: 150 });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalled());
+
+    const savedShot = apiMocks.replaceGames.mock.calls.at(-1)![1][0]!.rallies[0]!.entries[0]!;
+    if (savedShot.type !== "shot") throw new Error("expected Shot");
+    const expected = unproject(BOUNCE_MATRIX, { x: 0.7, y: 0.3 }, BOUNCE_LENS)!;
+    expect(savedShot.landing.value!.x).toBeCloseTo(expected.x, 5);
+    expect(savedShot.landing.value!.y).toBeCloseTo(expected.y, 5);
+  });
 
   it("maps Monitor click at the playhead frame with lens distortion, draws landing ✕, works with Players off, and undoes in one step", async () => {
     mockTrackedSideline();
