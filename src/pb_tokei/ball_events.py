@@ -12,9 +12,10 @@ import hashlib
 import json
 import math
 import statistics
-from collections.abc import Callable, Sequence, Set
+from collections.abc import Callable, Iterator, Sequence, Set
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
 
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
 BALL_EVENTS_PAYLOAD_VERSION = 1
 """Bump whenever the ball-events cache JSON layout changes, so older files are rejected."""
 
-BALL_EVENTS_METHOD_VERSION = 3
+BALL_EVENTS_METHOD_VERSION = 4
 """Bump whenever ball-event detection rules or thresholds change, so cached events rebuild."""
 
 VELOCITY_WINDOW_FRAMES = 3
@@ -51,6 +52,20 @@ VELOCITY_WINDOW_FRAMES = 3
 
 MIN_SIDE_FRAMES = 2
 """Minimum frame span required on both incoming and outgoing sides to evaluate a turning point."""
+
+GAP_EVENT_MAX_FRAMES = 12
+"""Maximum missing frames between two solid runs (`0` = adjacent `track_id` split, `12` = 200 ms at
+60 fps) bridged by space-time ray intersection to recover occluded or split contacts and bounces."""
+
+GAP_EVENT_BASE_INTERSECTION_DIST = 0.025
+"""Base 2D normalised ray-intersection tolerance for gap-bridged events."""
+
+GAP_EVENT_PER_FRAME_INTERSECTION_DIST = 0.003
+"""Additional normalised ray-intersection tolerance per frame of gap span (`f_b - f_a`)."""
+
+GAP_EVENT_TIME_MARGIN_FRAMES = 0.5
+"""Sub-frame margin outside `[f_a, f_b]` accepted for the ray intersection time `t*`, ensuring at
+least `MIN_SIDE_FRAMES` observations remain strictly on each side of `t*`."""
 
 MIN_MOTION_SPEED = 0.0025
 """Minimum normalised image speed (per frame) required for motion-based contact checks."""
@@ -175,6 +190,13 @@ CONFIDENCE_LEVEL = 0.95
 _BOUNCE_Y_LOCAL_MAX_EPS = 1e-4
 _PEAK_TIE_EPS = 1e-12
 _INTERPOLATED_CONFIDENCE_DISCOUNT = 0.8
+_GAP_EVENT_CONFIDENCE_DISCOUNT = 0.75
+_GAP_EVENT_IMAGE_BOUNDS_SLACK = 0.05
+
+# First field of every contact and bounce score. `_nms` compares it before anything else, so a
+# candidate seen inside a continuous run always beats one inferred across a gap.
+_SCORE_TIER_CONTINUOUS = 1.0
+_SCORE_TIER_GAP = 0.0
 _MAX_EVENTS_HEADER_BYTES = 4_096
 _MAX_EVENTS_BYTES_PER_FRAME = 512
 
@@ -482,11 +504,78 @@ def _ols_velocity(points: Sequence[TrackedBallPoint]) -> tuple[float, float]:
     return vx, vy
 
 
+def _ols_line(
+    window: Sequence[tuple[int, TrackedBallPoint]],
+) -> tuple[float, float, float, float, float]:
+    """Fit linear `(t_bar, x_bar, y_bar, vx, vy)` to a contiguous `(frame, pt)` slice."""
+    k = len(window)
+    t_bar = 0.5 * (window[0][0] + window[-1][0])
+    x_bar = sum(pt.x for _, pt in window) / k
+    y_bar = sum(pt.y for _, pt in window) / k
+    vx, vy = _ols_velocity([pt for _, pt in window])
+    return t_bar, x_bar, y_bar, vx, vy
+
+
 def _contact_depth_factor(court_point: CourtPoint | None) -> float:
     if court_point is None:
         return 1.0
     far_ft = max(0.0, court_point.y)
     return max(CONTACT_MIN_DEPTH_FACTOR, 1.0 / (1.0 + CONTACT_FAR_DEPTH_SCALE * far_ft))
+
+
+def _build_kinematics(
+    vx_in: float,
+    vy_in: float,
+    vx_out: float,
+    vy_out: float,
+    parabola_rms: float,
+    kink_rms: float,
+    court_point: CourtPoint | None,
+) -> _Kinematics:
+    s_in = math.hypot(vx_in, vy_in)
+    s_out = math.hypot(vx_out, vy_out)
+    dv = math.hypot(vx_out - vx_in, vy_out - vy_in)
+    vy_delta = vy_in - vy_out
+
+    depth_factor = _contact_depth_factor(court_point)
+    min_speed = MIN_MOTION_SPEED * depth_factor
+    min_speed_delta = CONTACT_MIN_SPEED_DELTA * depth_factor
+
+    if s_in >= min_speed and s_out >= min_speed:
+        cos_theta = max(-1.0, min(1.0, (vx_in * vx_out + vy_in * vy_out) / (s_in * s_out)))
+        angle_deg = math.degrees(math.acos(cos_theta))
+        angle_hit = angle_deg >= CONTACT_MIN_ANGLE_DEG
+    else:
+        angle_deg = 0.0
+        angle_hit = False
+
+    max_s = max(s_in, s_out)
+    min_s = min(s_in, s_out)
+    speed_delta = abs(s_out - s_in)
+    speed_ratio = max_s / max(min_s, 1e-9) if max_s > 0.0 else 1.0
+    speed_hit = (
+        max_s >= min_speed
+        and speed_ratio >= CONTACT_MIN_SPEED_RATIO
+        and speed_delta >= min_speed_delta
+    )
+
+    return _Kinematics(
+        vx_in=vx_in,
+        vy_in=vy_in,
+        vx_out=vx_out,
+        vy_out=vy_out,
+        s_in=s_in,
+        s_out=s_out,
+        dv=dv,
+        vy_delta=vy_delta,
+        angle_deg=angle_deg,
+        angle_hit=angle_hit,
+        speed_ratio=speed_ratio,
+        speed_delta=speed_delta,
+        speed_hit=speed_hit,
+        parabola_rms=parabola_rms,
+        kink_rms=kink_rms,
+    )
 
 
 def _compute_run_kinematics(
@@ -500,10 +589,6 @@ def _compute_run_kinematics(
         w_out = min(VELOCITY_WINDOW_FRAMES, (n - 1) - i)
         vx_in, vy_in = _ols_velocity(pts[i - w_in : i + 1])
         vx_out, vy_out = _ols_velocity(pts[i : i + w_out + 1])
-        s_in = math.hypot(vx_in, vy_in)
-        s_out = math.hypot(vx_out, vy_out)
-        dv = math.hypot(vx_out - vx_in, vy_out - vy_in)
-        vy_delta = vy_in - vy_out
 
         window_pts = pts[i - w_in : i + w_out + 1]
         xs = [p.x for p in window_pts]
@@ -512,44 +597,14 @@ def _compute_run_kinematics(
         parabola_rms = _projected_rms(quad_proj, xs, ys)
         kink_rms = min(_projected_rms(kp, xs, ys) for kp in kink_projs)
 
-        depth_factor = _contact_depth_factor(pts[i].court_point)
-        min_speed = MIN_MOTION_SPEED * depth_factor
-        min_speed_delta = CONTACT_MIN_SPEED_DELTA * depth_factor
-
-        if s_in >= min_speed and s_out >= min_speed:
-            cos_theta = max(-1.0, min(1.0, (vx_in * vx_out + vy_in * vy_out) / (s_in * s_out)))
-            angle_deg = math.degrees(math.acos(cos_theta))
-            angle_hit = angle_deg >= CONTACT_MIN_ANGLE_DEG
-        else:
-            angle_deg = 0.0
-            angle_hit = False
-
-        max_s = max(s_in, s_out)
-        min_s = min(s_in, s_out)
-        speed_delta = abs(s_out - s_in)
-        speed_ratio = max_s / max(min_s, 1e-9) if max_s > 0.0 else 1.0
-        speed_hit = (
-            max_s >= min_speed
-            and speed_ratio >= CONTACT_MIN_SPEED_RATIO
-            and speed_delta >= min_speed_delta
-        )
-
-        out[i] = _Kinematics(
-            vx_in=vx_in,
-            vy_in=vy_in,
-            vx_out=vx_out,
-            vy_out=vy_out,
-            s_in=s_in,
-            s_out=s_out,
-            dv=dv,
-            vy_delta=vy_delta,
-            angle_deg=angle_deg,
-            angle_hit=angle_hit,
-            speed_ratio=speed_ratio,
-            speed_delta=speed_delta,
-            speed_hit=speed_hit,
-            parabola_rms=parabola_rms,
-            kink_rms=kink_rms,
+        out[i] = _build_kinematics(
+            vx_in,
+            vy_in,
+            vx_out,
+            vy_out,
+            parabola_rms,
+            kink_rms,
+            pts[i].court_point,
         )
     return out
 
@@ -666,14 +721,16 @@ def _nearest_player_proximity(
     return _PlayerProximity(best_dist.d_rel, best_dist.d_center, best_pid, hitter_conf)
 
 
+def _point_det_quality(pt: TrackedBallPoint) -> float:
+    return max(0.1, pt.confidence) * (_INTERPOLATED_CONFIDENCE_DISCOUNT if pt.interpolated else 1.0)
+
+
 def _contact_confidence(
-    pt: TrackedBallPoint,
+    det_quality: float,
+    court_point: CourtPoint | None,
     kin: _Kinematics,
     prox: _PlayerProximity,
 ) -> float:
-    det_quality = max(0.1, pt.confidence) * (
-        _INTERPOLATED_CONFIDENCE_DISCOUNT if pt.interpolated else 1.0
-    )
     angle_term = (
         min(
             1.0,
@@ -683,7 +740,7 @@ def _contact_confidence(
         else 0.0
     )
     if kin.speed_hit:
-        min_speed_delta = CONTACT_MIN_SPEED_DELTA * _contact_depth_factor(pt.court_point)
+        min_speed_delta = CONTACT_MIN_SPEED_DELTA * _contact_depth_factor(court_point)
         ratio_norm = min(1.0, (kin.speed_ratio - CONTACT_MIN_SPEED_RATIO) / 4.0)
         delta_norm = min(
             1.0,
@@ -704,11 +761,8 @@ def _bounce_min_vy_delta(court_point: CourtPoint) -> float:
 
 
 def _bounce_confidence(
-    pt: TrackedBallPoint, vy_delta: float, min_vy_delta: float = BOUNCE_MIN_VY_DELTA
+    det_quality: float, vy_delta: float, min_vy_delta: float = BOUNCE_MIN_VY_DELTA
 ) -> float:
-    det_quality = max(0.1, pt.confidence) * (
-        _INTERPOLATED_CONFIDENCE_DISCOUNT if pt.interpolated else 1.0
-    )
     turn_strength = min(
         1.0,
         0.5 + 0.5 * (vy_delta - min_vy_delta) / (4.0 * min_vy_delta),
@@ -890,6 +944,53 @@ def _is_in_paddle_zone(
     return False
 
 
+def _is_contact_turn(kin: _Kinematics) -> bool:
+    """Whether the motion change is one a paddle makes rather than free flight."""
+    return (kin.angle_hit or kin.speed_hit) and not _is_smooth_gravity_arc(kin)
+
+
+def _player_in_reach(x: float, y: float, boxes: Sequence[_PlayerBox]) -> _PlayerProximity | None:
+    prox = _nearest_player_proximity(x, y, boxes)
+    return prox if prox is not None and prox.d_rel <= 1.0 else None
+
+
+def _bounce_gate(
+    kin: _Kinematics,
+    court_point: CourtPoint,
+    x: float,
+    y: float,
+    chord_y: float,
+    boxes: Callable[[], tuple[_PlayerBox, ...]],
+) -> float | None:
+    """The minimum `vy_delta` this bounce had to reach, or None when it is not a floor bounce."""
+    if kin.vy_delta <= 0.0:
+        return None
+    # Require an actual rebound (or >=80% cancellation of downward speed under strong far->near
+    # perspective drift) so a descending slowdown is never mistaken for a ground Bounce.
+    if kin.vy_out > 0.0 and (
+        kin.vy_in <= 0.0 or kin.vy_out > BOUNCE_MAX_OUT_TO_IN_RATIO * kin.vy_in
+    ):
+        return None
+    if (
+        abs(court_point.x) > BOUNCE_SURROUND_MAX_X_FT
+        or abs(court_point.y) > BOUNCE_SURROUND_MAX_Y_FT
+    ):
+        return None
+    min_vy_delta = _bounce_min_vy_delta(court_point)
+    if kin.vy_delta < min_vy_delta:
+        return None
+    if abs(kin.vx_out - kin.vx_in) > BOUNCE_MAX_VX_TO_VY_RATIO * kin.vy_delta:
+        return None
+    # Perspective-invariant upward curvature: `y` lies at or below the linear chord through the
+    # points either side (cancelling linear near->far or far->near perspective drift while
+    # rejecting smooth gravity arcs and lob apices).
+    if y < chord_y - _BOUNCE_Y_LOCAL_MAX_EPS:
+        return None
+    if _is_in_paddle_zone(x, y, kin, boxes(), court_point=court_point, min_vy_delta=min_vy_delta):
+        return None
+    return min_vy_delta
+
+
 def _contact_candidate_at(
     run: Sequence[tuple[int, TrackedBallPoint]],
     kinematics: Sequence[_Kinematics | None],
@@ -897,17 +998,15 @@ def _contact_candidate_at(
     boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
 ) -> tuple[tuple[float, ...], ContactEvent] | None:
     kin = kinematics[index]
-    if kin is None or not (kin.angle_hit or kin.speed_hit):
-        return None
-    if _is_smooth_gravity_arc(kin):
+    if kin is None or not _is_contact_turn(kin):
         return None
     if not _is_velocity_impulse_peak(kinematics, index):
         return None
     frame, pt = run[index]
-    prox = _nearest_player_proximity(pt.x, pt.y, boxes_at(frame))
-    if prox is None or prox.d_rel > 1.0:
+    prox = _player_in_reach(pt.x, pt.y, boxes_at(frame))
+    if prox is None:
         return None
-    conf = _contact_confidence(pt, kin, prox)
+    conf = _contact_confidence(_point_det_quality(pt), pt.court_point, kin, prox)
     event = ContactEvent(
         frame=frame,
         confidence=conf,
@@ -916,6 +1015,7 @@ def _contact_candidate_at(
         hitter_confidence=prox.hitter_confidence,
     )
     score = (
+        _SCORE_TIER_CONTINUOUS,
         kin.dv,
         -prox.d_rel,
         0.0 if pt.interpolated else 1.0,
@@ -953,45 +1053,19 @@ def _bounce_candidate_at(
     boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
 ) -> tuple[tuple[float, ...], BounceEvent] | None:
     kin = kinematics[index]
-    if kin is None or kin.vy_delta <= 0.0:
+    if kin is None:
         return None
-    # Require an actual rebound (or >=80% cancellation of downward speed under strong far->near
-    # perspective drift) so a descending slowdown is never mistaken for a ground Bounce.
-    if kin.vy_out > 0.0 and (
-        kin.vy_in <= 0.0 or kin.vy_out > BOUNCE_MAX_OUT_TO_IN_RATIO * kin.vy_in
-    ):
-        return None
-
     frame, pt = run[index]
     cp = pt.court_point
-    if cp is None or abs(cp.x) > BOUNCE_SURROUND_MAX_X_FT or abs(cp.y) > BOUNCE_SURROUND_MAX_Y_FT:
+    if cp is None:
         return None
-
-    min_vy_delta = _bounce_min_vy_delta(cp)
-    if kin.vy_delta < min_vy_delta:
-        return None
-    if abs(kin.vx_out - kin.vx_in) > BOUNCE_MAX_VX_TO_VY_RATIO * kin.vy_delta:
-        return None
-
-    # Perspective-invariant upward curvature: `pt.y` lies at or below the linear chord of its
-    # immediate neighbours (cancelling linear near->far or far->near perspective drift while
-    # rejecting smooth gravity arcs and lob apices).
     chord_y = 0.5 * (run[index - 1][1].y + run[index + 1][1].y)
-    if pt.y < chord_y - _BOUNCE_Y_LOCAL_MAX_EPS:
+    min_vy_delta = _bounce_gate(kin, cp, pt.x, pt.y, chord_y, lambda: boxes_at(frame))
+    if min_vy_delta is None:
         return None
 
     tied_indices = _whole_track_vertical_turn_ties(kinematics, index)
     if tied_indices is None:
-        return None
-
-    if _is_in_paddle_zone(
-        pt.x,
-        pt.y,
-        kin,
-        boxes_at(frame),
-        court_point=cp,
-        min_vy_delta=min_vy_delta,
-    ):
         return None
 
     for tied_idx in tied_indices:
@@ -1009,7 +1083,7 @@ def _bounce_candidate_at(
         ):
             return None
 
-    conf = _bounce_confidence(pt, kin.vy_delta, min_vy_delta)
+    conf = _bounce_confidence(_point_det_quality(pt), kin.vy_delta, min_vy_delta)
     bounce = BounceEvent(
         frame=frame,
         confidence=conf,
@@ -1017,6 +1091,7 @@ def _bounce_candidate_at(
         court_point=cp,
     )
     score = (
+        _SCORE_TIER_CONTINUOUS,
         kin.vy_delta,
         pt.y,
         0.0 if pt.interpolated else 1.0,
@@ -1024,6 +1099,224 @@ def _bounce_candidate_at(
         float(-frame),
     )
     return score, bounce
+
+
+@dataclass(frozen=True)
+class _GapIntersection:
+    event_frame: int
+    t_star: float
+    ix: float
+    iy: float
+    sep: float
+    max_sep: float
+    gap: int
+    chord_y: float
+    kin: _Kinematics
+    contact_cp: CourtPoint | None
+    bounce_cp: CourtPoint | None
+    det_quality: float
+
+
+def _interpolate_gap_court_point(
+    win_a: Sequence[tuple[int, TrackedBallPoint]],
+    win_b: Sequence[tuple[int, TrackedBallPoint]],
+    t_star: float,
+    *,
+    require_both: bool,
+) -> CourtPoint | None:
+    left = next(
+        ((f, pt.court_point) for f, pt in reversed(win_a) if pt.court_point is not None),
+        None,
+    )
+    right = next(
+        ((f, pt.court_point) for f, pt in win_b if pt.court_point is not None),
+        None,
+    )
+    if left is not None and right is not None:
+        f_a, cp_a = left
+        f_b, cp_b = right
+        alpha = max(0.0, min(1.0, (t_star - f_a) / max(1, f_b - f_a)))
+        return CourtPoint(
+            cp_a.x + alpha * (cp_b.x - cp_a.x),
+            cp_a.y + alpha * (cp_b.y - cp_a.y),
+        )
+    single = left if left is not None else right
+    if single is None:
+        return None
+    f_c, cp_c = single
+    if require_both and abs(t_star - f_c) > 1.0:
+        return None
+    return cp_c
+
+
+def _intersect_gap_runs(
+    run_a: Sequence[tuple[int, TrackedBallPoint]],
+    run_b: Sequence[tuple[int, TrackedBallPoint]],
+    solved_start: int,
+    solved_end: int,
+) -> _GapIntersection | None:
+    """Solve space-time ray intersection between adjacent solid runs separated by a short gap
+    or `track_id` split."""
+    f_a, p_a = run_a[-1]
+    f_b, p_b = run_b[0]
+    gap = f_b - f_a - 1
+    if gap < 0 or gap > GAP_EVENT_MAX_FRAMES:
+        return None
+
+    k_a = min(VELOCITY_WINDOW_FRAMES + 1, len(run_a))
+    k_b = min(VELOCITY_WINDOW_FRAMES + 1, len(run_b))
+    win_a = run_a[-k_a:]
+    win_b = run_b[:k_b]
+
+    t_bar_a, x_bar_a, y_bar_a, vx_in, vy_in = _ols_line(win_a)
+    t_bar_b, x_bar_b, y_bar_b, vx_out, vy_out = _ols_line(win_b)
+
+    dvx = vx_out - vx_in
+    dvy = vy_out - vy_in
+    dv_sq = dvx * dvx + dvy * dvy
+    if dv_sq <= 1e-18:
+        return None
+
+    # Shift time around the gap midpoint so large frame indices stay well-conditioned.
+    t0 = 0.5 * (f_a + f_b)
+    px_in_0 = x_bar_a + vx_in * (t0 - t_bar_a)
+    py_in_0 = y_bar_a + vy_in * (t0 - t_bar_a)
+    px_out_0 = x_bar_b + vx_out * (t0 - t_bar_b)
+    py_out_0 = y_bar_b + vy_out * (t0 - t_bar_b)
+    d0x = px_out_0 - px_in_0
+    d0y = py_out_0 - py_in_0
+    tau_star = -(d0x * dvx + d0y * dvy) / dv_sq
+    t_star = t0 + tau_star
+
+    if t_star < f_a - GAP_EVENT_TIME_MARGIN_FRAMES or t_star > f_b + GAP_EVENT_TIME_MARGIN_FRAMES:
+        return None
+
+    px_in = px_in_0 + vx_in * tau_star
+    py_in = py_in_0 + vy_in * tau_star
+    px_out = px_out_0 + vx_out * tau_star
+    py_out = py_out_0 + vy_out * tau_star
+    sep = math.hypot(px_out - px_in, py_out - py_in)
+    max_sep = GAP_EVENT_BASE_INTERSECTION_DIST + GAP_EVENT_PER_FRAME_INTERSECTION_DIST * (f_b - f_a)
+    if sep > max_sep:
+        return None
+
+    raw_x = 0.5 * (px_in + px_out)
+    raw_y = 0.5 * (py_in + py_out)
+    if (
+        raw_x < -_GAP_EVENT_IMAGE_BOUNDS_SLACK
+        or raw_x > 1.0 + _GAP_EVENT_IMAGE_BOUNDS_SLACK
+        or raw_y < -_GAP_EVENT_IMAGE_BOUNDS_SLACK
+        or raw_y > 1.0 + _GAP_EVENT_IMAGE_BOUNDS_SLACK
+    ):
+        return None
+    ix = min(1.0, max(0.0, raw_x))
+    iy = min(1.0, max(0.0, raw_y))
+    event_frame = max(solved_start, min(solved_end, round(t_star)))
+
+    combined = (*win_a, *win_b)
+    ts = [float(f) - t_star for f, _ in combined]
+    xs = [pt.x for _, pt in combined]
+    ys = [pt.y for _, pt in combined]
+    quad_proj = _residual_projector([(1.0, t, t * t) for t in ts])
+    kink_proj = _residual_projector([(1.0, min(t, 0.0), max(t, 0.0)) for t in ts])
+    parabola_rms = _projected_rms(quad_proj, xs, ys)
+    kink_rms = _projected_rms(kink_proj, xs, ys)
+
+    contact_cp = _interpolate_gap_court_point(win_a, win_b, t_star, require_both=False)
+    bounce_cp = _interpolate_gap_court_point(win_a, win_b, t_star, require_both=True)
+    kin = _build_kinematics(vx_in, vy_in, vx_out, vy_out, parabola_rms, kink_rms, contact_cp)
+
+    f_left, p_left = win_a[0]
+    f_right, p_right = win_b[-1]
+    alpha_w = (t_star - f_left) / (f_right - f_left)
+    chord_y = p_left.y + alpha_w * (p_right.y - p_left.y)
+    det_quality = max(0.1, min(p_a.confidence, p_b.confidence)) * _GAP_EVENT_CONFIDENCE_DISCOUNT
+
+    return _GapIntersection(
+        event_frame=event_frame,
+        t_star=t_star,
+        ix=ix,
+        iy=iy,
+        sep=sep,
+        max_sep=max_sep,
+        gap=gap,
+        chord_y=chord_y,
+        kin=kin,
+        contact_cp=contact_cp,
+        bounce_cp=bounce_cp,
+        det_quality=det_quality,
+    )
+
+
+def _solid_run_pairs[T](runs: Sequence[Sequence[T]]) -> Iterator[tuple[Sequence[T], Sequence[T]]]:
+    """Neighbouring runs long enough to fit a line each side, skipping stray fragments between."""
+    return pairwise(run for run in runs if len(run) >= MIN_SIDE_FRAMES + 1)
+
+
+def _gap_candidates_between(
+    run_a: Sequence[tuple[int, TrackedBallPoint]],
+    run_b: Sequence[tuple[int, TrackedBallPoint]],
+    solved_start: int,
+    solved_end: int,
+    boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
+) -> tuple[
+    tuple[tuple[float, ...], ContactEvent] | None,
+    tuple[tuple[float, ...], BounceEvent] | None,
+]:
+    hit = _intersect_gap_runs(run_a, run_b, solved_start, solved_end)
+    if hit is None:
+        return None, None
+
+    kin = hit.kin
+    boxes = boxes_at(hit.event_frame)
+
+    contact_cand: tuple[tuple[float, ...], ContactEvent] | None = None
+    min_speed = MIN_MOTION_SPEED * _contact_depth_factor(hit.contact_cp)
+    speed_has_motion = kin.angle_hit or min(kin.s_in, kin.s_out) >= 0.5 * min_speed
+    if speed_has_motion and _is_contact_turn(kin):
+        prox = _player_in_reach(hit.ix, hit.iy, boxes)
+        if prox is not None:
+            conf = _contact_confidence(hit.det_quality, hit.contact_cp, kin, prox)
+            event = ContactEvent(
+                frame=hit.event_frame,
+                confidence=conf,
+                image_point=ImagePoint(hit.ix, hit.iy),
+                hitter_id=prox.hitter_id,
+                hitter_confidence=prox.hitter_confidence,
+            )
+            score = (
+                _SCORE_TIER_GAP,
+                kin.dv,
+                -prox.d_rel,
+                -hit.sep,
+                conf,
+                float(-hit.event_frame),
+            )
+            contact_cand = (score, event)
+
+    bounce_cand: tuple[tuple[float, ...], BounceEvent] | None = None
+    cp = hit.bounce_cp
+    if cp is not None:
+        min_vy_delta = _bounce_gate(kin, cp, hit.ix, hit.iy, hit.chord_y, lambda: boxes)
+        if min_vy_delta is not None:
+            conf = _bounce_confidence(hit.det_quality, kin.vy_delta, min_vy_delta)
+            bounce = BounceEvent(
+                frame=hit.event_frame,
+                confidence=conf,
+                image_point=ImagePoint(hit.ix, hit.iy),
+                court_point=cp,
+            )
+            score = (
+                _SCORE_TIER_GAP,
+                kin.vy_delta,
+                hit.iy,
+                -hit.sep,
+                conf,
+                float(-hit.event_frame),
+            )
+            bounce_cand = (score, bounce)
+
+    return contact_cand, bounce_cand
 
 
 def detect_ball_events(
@@ -1049,7 +1342,8 @@ def detect_ball_events(
     bounce_candidates: list[tuple[tuple[float, ...], BounceEvent]] = []
     net_candidates: list[tuple[tuple[float, ...], NetCrossingEvent]] = []
 
-    for run in _contiguous_runs(solved):
+    runs = _contiguous_runs(solved)
+    for run in runs:
         net_candidates.extend(_detect_net_crossings_in_run(run))
 
         n = len(run)
@@ -1064,6 +1358,15 @@ def detect_ball_events(
             bounce = _bounce_candidate_at(run, kinematics, i, boxes_at)
             if bounce is not None:
                 bounce_candidates.append(bounce)
+
+    for run_a, run_b in _solid_run_pairs(runs):
+        gap_contact, gap_bounce = _gap_candidates_between(
+            run_a, run_b, solved.start_frame, solved.end_frame, boxes_at
+        )
+        if gap_contact is not None:
+            contact_candidates.append(gap_contact)
+        if gap_bounce is not None:
+            bounce_candidates.append(gap_bounce)
 
     bounces = _nms(bounce_candidates, BOUNCE_MIN_SEPARATION_FRAMES)
     bounce_frames = [b.frame for b in bounces]
@@ -1927,6 +2230,39 @@ def format_evaluation(
     return "\n".join(lines)
 
 
+def _describe_gap_at(
+    runs: Sequence[Sequence[tuple[int, TrackedBallPoint]]],
+    solved_start: int,
+    solved_end: int,
+    frame: int,
+    boxes: Sequence[_PlayerBox],
+) -> str | None:
+    for run_a, run_b in _solid_run_pairs(runs):
+        f_a = run_a[-1][0]
+        f_b = run_b[0][0]
+        if not (f_a - 1 <= frame <= f_b + 1):
+            continue
+        gap = f_b - f_a - 1
+        hit = _intersect_gap_runs(run_a, run_b, solved_start, solved_end)
+        if hit is None:
+            return f"gap={gap} ({f_a}..{f_b}) no-intersection"
+        kin = hit.kin
+        prox = _nearest_player_proximity(hit.ix, hit.iy, boxes)
+        d_rel = f"{prox.d_rel:.2f}" if prox is not None else "n/a"
+        cp = hit.bounce_cp or hit.contact_cp
+        court_str = f"({cp.x:.1f},{cp.y:.1f})" if cp is not None else "none"
+        vx_delta = abs(kin.vx_out - kin.vx_in)
+        return (
+            f"gap={hit.gap} ({f_a}..{f_b}) t*={hit.t_star:.1f} sep={hit.sep:.4f}/{hit.max_sep:.4f} "
+            f"vy={kin.vy_in:+.4f}->{kin.vy_out:+.4f} vy_d={kin.vy_delta:+.4f} "
+            f"vx_d={vx_delta:.4f} dv={kin.dv:.4f} ang={kin.angle_deg:.1f} "
+            f"s_rat={kin.speed_ratio:.2f} q_rms={kin.parabola_rms:.5f} "
+            f"k_rms={kin.kink_rms:.5f} d_rel={d_rel} img=({hit.ix:.3f},{hit.iy:.3f}) "
+            f"court={court_str}"
+        )
+    return None
+
+
 def describe_frame_kinematics(
     solved_segments: Sequence[SolvedBallSegment],
     frame: int,
@@ -1936,7 +2272,13 @@ def describe_frame_kinematics(
     for solved in solved_segments:
         if not (solved.start_frame <= frame <= solved.end_frame):
             continue
-        for run in _contiguous_runs(solved):
+        runs = _contiguous_runs(solved)
+        boxes = (
+            _collect_frame_boxes(player_tracking.frame_state(frame))
+            if player_tracking is not None
+            else ()
+        )
+        for run in runs:
             if not (run[0][0] <= frame <= run[-1][0]):
                 continue
             idx = frame - run[0][0]
@@ -1945,11 +2287,6 @@ def describe_frame_kinematics(
             pt = run[idx][1]
             kin_list = _compute_run_kinematics(run) if len(run) >= 2 * MIN_SIDE_FRAMES + 1 else []
             kin = kin_list[idx] if idx < len(kin_list) else None
-            boxes = (
-                _collect_frame_boxes(player_tracking.frame_state(frame))
-                if player_tracking is not None
-                else ()
-            )
             prox = _nearest_player_proximity(pt.x, pt.y, boxes)
             d_rel = f"{prox.d_rel:.2f}" if prox is not None else "n/a"
             court_str = (
@@ -1958,7 +2295,14 @@ def describe_frame_kinematics(
                 else "none"
             )
             if kin is None:
-                return f"edge-of-run img=({pt.x:.3f},{pt.y:.3f}) court={court_str} d_rel={d_rel}"
+                gap_detail = _describe_gap_at(
+                    runs, solved.start_frame, solved.end_frame, frame, boxes
+                )
+                suffix = f" | {gap_detail}" if gap_detail is not None else ""
+                return (
+                    f"edge-of-run img=({pt.x:.3f},{pt.y:.3f}) court={court_str} "
+                    f"d_rel={d_rel}{suffix}"
+                )
             chord_diff = pt.y - 0.5 * (run[idx - 1][1].y + run[idx + 1][1].y)
             vx_delta = abs(kin.vx_out - kin.vx_in)
             min_vy = (
@@ -1981,6 +2325,9 @@ def describe_frame_kinematics(
                 f"k_rms={kin.kink_rms:.5f} chord={chord_diff:+.4f} "
                 f"d_rel={d_rel} paddle={int(paddle)} img=({pt.x:.3f},{pt.y:.3f}) court={court_str}"
             )
+        gap_detail = _describe_gap_at(runs, solved.start_frame, solved.end_frame, frame, boxes)
+        if gap_detail is not None:
+            return gap_detail
     return "untracked"
 
 
@@ -1989,16 +2336,18 @@ def format_miss_diagnostics(
     solved_segments: Sequence[SolvedBallSegment],
     player_tracking: FramePlayerLookup | None = None,
 ) -> str:
-    """Formats per-frame kinematics for every `rule missed` mark and false positive."""
+    """Formats per-frame kinematics for `rule missed` / `track broken` marks and false positives."""
     lines: list[str] = []
     for unit in evaluation.units:
         for kind, timing in (("contact", unit.contacts), ("bounce", unit.bounces)):
             for miss in timing.misses:
-                if miss.reason != "rule missed":
+                if miss.reason not in ("rule missed", "track broken"):
                     continue
                 detail = describe_frame_kinematics(solved_segments, miss.frame, player_tracking)
+                suffix = f" ({miss.reason})" if miss.reason != "rule missed" else ""
                 lines.append(
-                    f"  [MISS {kind} {miss.certainty.value}] {unit.where} f={miss.frame}: {detail}"
+                    f"  [MISS {kind} {miss.certainty.value}]{suffix} "
+                    f"{unit.where} f={miss.frame}: {detail}"
                 )
             for fp_frame in timing.false_positive_frames:
                 detail = describe_frame_kinematics(solved_segments, fp_frame, player_tracking)
