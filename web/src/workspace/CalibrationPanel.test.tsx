@@ -132,6 +132,7 @@ function renderPanel(props: Partial<PanelProps> = {}) {
     complete: false,
     image_to_court: null,
     court_to_image: null,
+    lens: null,
     errors: {},
     resolved_landmarks: {
       near_kitchen_left: { x: 0.2, y: 0.6 },
@@ -828,6 +829,7 @@ describe("CalibrationPanel", () => {
           [0, 1, 0],
           [0, 0, 1],
         ],
+        lens: null,
         court_to_image: [
           [1, 0, 0],
           [0, 1, 0],
@@ -941,6 +943,7 @@ describe("CalibrationPanel", () => {
         [0, 1, 0],
         [0, 0, 1],
       ],
+      lens: null,
       court_to_image: [
         [1, 0, 0],
         [0, 1, 0],

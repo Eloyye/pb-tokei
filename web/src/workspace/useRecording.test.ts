@@ -54,6 +54,7 @@ function calibrationOut(view: "main" | "sideline", from: number): CalibrationOut
     complete: false,
     image_to_court: null,
     court_to_image: null,
+    lens: null,
     errors: {},
     resolved_landmarks: {},
     unmapped_landmarks: [],

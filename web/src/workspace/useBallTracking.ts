@@ -50,7 +50,7 @@ const EMPTY_TRAIL: readonly BallTrackingFrameOut[] = [];
 const EMPTY_EVENTS: readonly BallEventOut[] = [];
 const EMPTY_BALL_EVENTS_STATE: BallEventsState = { events: EMPTY_EVENTS, model: null };
 
-function trackedSpansKey(
+export function trackedSpansKey(
   spans: readonly (PlaySegment & { tracked: boolean })[] | undefined,
 ): string {
   if (!spans) return "";

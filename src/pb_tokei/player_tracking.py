@@ -37,7 +37,7 @@ from typing import Any
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from pb_tokei.calibration import CourtMapping, Homography, Matrix
+from pb_tokei.calibration import FIT_VERSION, CourtMapping, Homography, Matrix
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME, CameraMotion, CameraMotionCache
 from pb_tokei.convert import TARGET_FPS
 from pb_tokei.database_paths import rally_log_workspace
@@ -524,6 +524,7 @@ def layer2_cache_key(
     payload = {
         "layer": 2,
         "method_version": method_version,
+        "calibration_fit_version": FIT_VERSION,
         "roster": {
             "match_id": str(roster.match_id),
             "team_a_id": str(roster.team_a_id),

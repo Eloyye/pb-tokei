@@ -1362,6 +1362,10 @@ def test_layer2_cache_round_trip_corruption_rejection_and_key_invalidation(
     assert off_ref_span_ref0 != off_ref_key
     assert off_ref_span_ref40 != off_ref_span_ref0
 
+    with monkeypatch.context() as patched:
+        patched.setattr(ball_tracking, "FIT_VERSION", ball_tracking.FIT_VERSION + 1)
+        assert cache.layer2_key(sha, seg, (cal_a,), None) != key_a
+
     monkeypatch.setattr(
         ball_tracking, "LAYER2_PAYLOAD_VERSION", ball_tracking.LAYER2_PAYLOAD_VERSION + 1
     )
