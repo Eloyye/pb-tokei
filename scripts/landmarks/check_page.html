@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Landmark label check</title>
+<style>
+:root{color-scheme:light dark;--line:#8885}
+body{font:15px/1.45 system-ui;margin:0 auto;max-width:1320px;padding:16px}
+header{position:sticky;top:0;background:Canvas;padding:10px 0;border-bottom:1px solid var(--line);display:flex;gap:16px;align-items:center;flex-wrap:wrap;z-index:1}
+h1{font-size:18px;margin:0}h2{font-size:16px;margin:28px 0 8px}
+figure{margin:0 0 22px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+figure img{width:100%;display:block}
+figcaption{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;gap:12px}
+figure.wrong{outline:4px solid #d33}
+button{font:inherit;padding:6px 14px;border-radius:6px;border:1px solid var(--line);cursor:pointer}
+</style>
+<header><h1>Landmark label check</h1><span id="count"></span><button id="copy">Copy the wrong ones</button></header>
+<p>Each cross should sit in the middle of the tape where two court lines meet. Mark a frame wrong if any cross in shot is off. Points behind a Player or the net are fine if they are where the lines would meet.</p>
+BODY
+<script>
+const wrong=new Set(JSON.parse(localStorage.getItem('wrong-landmarks')||'[]'));
+const show=()=>{document.querySelectorAll('figure').forEach(f=>{const w=wrong.has(f.id);f.classList.toggle('wrong',w);f.querySelector('button').textContent=w?'Marked wrong (undo)':'Mark wrong'});
+document.getElementById('count').textContent=document.querySelectorAll('figure').length+' frames, '+wrong.size+' marked wrong';localStorage.setItem('wrong-landmarks',JSON.stringify([...wrong]))};
+document.querySelectorAll('figure button').forEach(b=>b.onclick=()=>{const i=b.closest('figure').id;wrong.has(i)?wrong.delete(i):wrong.add(i);show()});
+document.getElementById('copy').onclick=async e=>{await navigator.clipboard.writeText([...wrong].join('\n')||'none wrong');e.target.textContent='Copied'};
+show();
+</script>

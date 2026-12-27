@@ -15,7 +15,7 @@ import numpy as np
 from test_calibration import Camera
 
 from pb_tokei.calibration import fit_landmarks
-from pb_tokei.rally_log import ImagePoint
+from pb_tokei.rally_log import ImagePoint, Landmark
 
 SYN_W, SYN_H = 640, 360
 
@@ -186,6 +186,31 @@ def write_synthetic_video(
                 writer.write(lens_distort_frame(img, lens_k1) if lens_k1 else img)
     finally:
         writer.release()
+
+
+def court_peaks(
+    camera: Camera, *, k1: float = 0.0, score: float = 0.9, off_px: float = 3.0
+) -> np.ndarray:
+    """What the Landmark network gives for a `camera` frame: each Landmark in shot, `off_px` pixels
+    of a 1920-wide frame off, and stray low peaks for the rest."""
+    rng = np.random.default_rng(3)
+    peaks = np.dstack([rng.uniform(0, 1, (12, 3, 2)), np.full((12, 3), 0.02)])
+    for i, landmark in enumerate(Landmark):
+        court = landmark.court_point
+        if camera.in_frame(court.x, court.y):
+            at, turn = lens_image(camera, court.x, court.y, k1), rng.uniform(0, 2 * math.pi)
+            peaks[i, 0] = (
+                at.x + off_px * math.cos(turn) / 1920,
+                at.y + off_px * math.sin(turn) / 1080,
+                score,
+            )
+    return peaks
+
+
+def no_peaks() -> np.ndarray:
+    """What the Landmark network gives for a frame with no court: weak peaks anywhere."""
+    rng = np.random.default_rng(4)
+    return np.dstack([rng.uniform(0, 1, (12, 3, 2)), rng.uniform(0, 0.3, (12, 3))])
 
 
 def panning_camera(t: float) -> Camera:

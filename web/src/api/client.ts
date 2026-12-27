@@ -668,7 +668,7 @@ export async function replaceCalibrations(
 export type DetectLandmarksOut = Schemas["DetectLandmarksOut"];
 
 /**
- * Finds the court's painted lines on one frame and says where each Landmark is. `hints` are the
+ * Finds the court on one frame and says where each Landmark is. `hints` are the
  * Landmarks already clicked on that frame. Saves nothing.
  */
 export async function detectLandmarks(

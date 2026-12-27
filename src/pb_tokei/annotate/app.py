@@ -109,7 +109,7 @@ from pb_tokei.annotate.players import (
 )
 from pb_tokei.ball_labels import default_ball_labels_path
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, default_ball_cache_dir
-from pb_tokei.calibration import Matrix, assess, calibration_at
+from pb_tokei.calibration import Matrix, assess, calibration_at, fit_landmarks
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
 from pb_tokei.cloud.cost import CloudBatchEstimate, CloudBatchRefusedError, CloudGuardrailsError
 from pb_tokei.convert import (
@@ -161,8 +161,9 @@ from pb_tokei.footage import (
 from pb_tokei.frame_reader import FrameReader
 from pb_tokei.franchise_match import swept_by
 from pb_tokei.landmark_detection import detect_landmarks
+from pb_tokei.landmark_model import LandmarkPeaks, landmark_peaks
 from pb_tokei.player_tracking import default_player_cache_dir, prioritise_segments
-from pb_tokei.player_vision import DevicePreference, VisionBackend
+from pb_tokei.player_vision import DevicePreference, PlayerTrackingError, VisionBackend
 from pb_tokei.rally_log import (
     ASSISTED_RATIO_BUDGET,
     AnnotationMode,
@@ -1426,6 +1427,7 @@ def create_app(
     player_backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
     ball_backend_factory: Callable[[DevicePreference], BallBackend] | None = None,
     cloud_factory: Callable[[], CloudServices] = default_cloud_services,
+    peaks_of: LandmarkPeaks = landmark_peaks,
 ) -> FastAPI:
     """Builds the app, serving the Rally Log at `db_path`, or none until one is chosen in the app.
 
@@ -2141,7 +2143,8 @@ def create_app(
     def detect_calibration_landmarks(
         match_id: UUID, camera_view: CameraView, body: DetectLandmarksIn, rally_log: OpenLog
     ) -> DetectLandmarksOut:
-        """Finds the court's painted lines on a frame and says where each Landmark is.
+        """Finds the court on a frame and says where each Landmark is. 503 if the Landmark model's
+        weights can't be fetched and the hints don't place the court without it.
 
         Writes nothing: the operator's Calibration is saved by `replaceCalibrations`. An earlier
         Calibration of the view decides which way round the court is when no hints do.
@@ -2161,11 +2164,19 @@ def create_app(
             bgr = reader.read() if reader.is_open else None
         if bgr is None:
             raise HTTPException(status_code=422, detail=f"frame {body.frame} can't be read")
+        hints = {lm: ImagePoint(p.x, p.y) for lm, p in body.hints.items()}
+        try:
+            peaks = peaks_of(bgr)
+        except PlayerTrackingError as exc:
+            if fit_landmarks(hints) is None:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            peaks = None
         calibrations = rally_log.run(lambda log: log.get_calibrations(mid))
         detection = detect_landmarks(
             bgr,
+            peaks=peaks,
             view=camera_view,
-            hints={lm: ImagePoint(p.x, p.y) for lm, p in body.hints.items()},
+            hints=hints,
             prior=_prior_landmarks(calibrations, camera_view, body.frame),
         )
         if detection is None:

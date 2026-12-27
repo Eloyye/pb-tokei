@@ -4105,6 +4105,7 @@ svg.stroke-icon {
   color: var(--text);
   font-size: 0.6875rem;
   line-height: 1.375;
+  overflow-wrap: anywhere;
 }
 
 .auto-detect-status.hint {
