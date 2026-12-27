@@ -612,9 +612,9 @@ def heatmap_loss(
     return (loss * weight).sum() / weight.sum().clamp_min(1)
 
 
-def _inputs(batch: Sequence[WindowLike]) -> torch.Tensor:
+def _inputs(batch: Sequence[WindowLike], device: torch.device | str = "cuda") -> torch.Tensor:
     images = torch.from_numpy(np.stack([w.images for w in batch]))
-    return images.to("cuda", memory_format=torch.channels_last)
+    return images.to(device, memory_format=torch.channels_last)
 
 
 def batch_windows(data: Sequence[WindowLike]) -> int:
@@ -634,10 +634,8 @@ def _lr_factor(step: int, total_steps: int, warmup_steps: int) -> float:
 def _epochs(
     net: torch.nn.Module,
     data: Sequence[WindowLike],
-    epochs: int,
-    seed: int,
-    *,
     options: RoundOptions = DEFAULT_OPTIONS,
+    *,
     event_zone_frames: Mapping[str, frozenset[int]] | None = None,
 ) -> Iterator[float]:
     """Trains `net` one epoch at a time and yields each epoch's mean heatmap loss."""
@@ -648,7 +646,8 @@ def _epochs(
     ]
     if not supervised:
         raise ValueError("No supervised training frames")
-    rng = random.Random(seed)
+    epochs = options.epochs
+    rng = random.Random(options.seed)
     optimizer = torch.optim.AdamW(net.parameters(), lr=_LEARNING_RATE)
     size = batch_windows(supervised)
     steps = math.ceil(len(supervised) / size)
@@ -663,20 +662,20 @@ def _epochs(
     )
     unit_scale = ARCHITECTURES[options.architecture].background
     loss_label = options.loss.upper()
+    device = next(net.parameters()).device
+    use_cuda = device.type == "cuda"
     for epoch in range(1, epochs + 1):
         net.train()
         rng.shuffle(supervised)
         total = 0.0
         for step, batch in enumerate(batched(supervised, size, strict=False), 1):
             optimizer.zero_grad(set_to_none=True)
-            images = _inputs(batch)
-            params = _target_params(batch, images.device)
+            images = _inputs(batch, device=device)
+            params = _target_params(batch, device)
             if options.augment:
                 images, params = augment_batch(images, params, unit_scale=unit_scale, rng=rng)
-            weights = _frame_weights(
-                batch, event_zone_frames, options.event_zone_weight, images.device
-            )
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            weights = _frame_weights(batch, event_zone_frames, options.event_zone_weight, device)
+            with torch.autocast("cuda", dtype=torch.bfloat16) if use_cuda else nullcontext():
                 logits = net(images)
             loss = heatmap_loss(
                 logits,
@@ -700,7 +699,8 @@ def _epochs(
                     f"Epoch {epoch}/{epochs}, step {step}/{steps}, {loss_label} {total / step:.3f}",
                     flush=True,
                 )
-        torch.cuda.synchronize()
+        if use_cuda:
+            torch.cuda.synchronize()
         yield total / steps
 
 
@@ -915,16 +915,14 @@ def _rectified(store: R2ObjectStore, clips: list[TrainingClip], predictions: Pre
 
 
 def run_round(
-    clips: list[TrainingClip], max_epochs: int, options: RoundOptions
+    clips: list[TrainingClip], options: RoundOptions = DEFAULT_OPTIONS
 ) -> tuple[bytes, dict]:
     """Fine-tunes the round's architecture from its published checkpoint for up to
-    `max_epochs`, keeps the epoch and threshold with the best raw F1 on the `val` clips, and
+    `options.epochs`, keeps the epoch and threshold with the best raw F1 on the `val` clips, and
     scores it, its starting checkpoint and the shipped `wasb-sbdt/pickleball-v1` on the `test`
     clips once, at 60 and 30 fps. Returns the checkpoint and its report."""
     if not torch.cuda.is_available():
         raise RuntimeError("Ball training requires a CUDA GPU on Modal")
-    if max_epochs < 1:
-        raise ValueError("Training requires at least one epoch")
     started = time.monotonic()
     torch.manual_seed(options.seed)
     arch = ARCHITECTURES[options.architecture]
@@ -977,9 +975,7 @@ def run_round(
             _epochs(
                 net,
                 train,
-                max_epochs,
-                options.seed,
-                options=options,
+                options,
                 event_zone_frames=train_event_zones,
             ),
             1,
@@ -1086,7 +1082,7 @@ def run_round(
             "gpu": torch.cuda.get_device_name(),
             "seed": options.seed,
             "decoy_windows": augmented,
-            "max_epochs": max_epochs,
+            "max_epochs": options.epochs,
             "thresholds": list(THRESHOLDS),
             "optimizer": "AdamW",
             "learning_rate": _LEARNING_RATE,
@@ -1097,7 +1093,7 @@ def run_round(
             "batch_windows": arch.batch_windows,
             "sigma_px": options.sigma_px,
             "positive_weight": _POSITIVE_WEIGHT,
-            "epoch_bce": losses,
+            "epoch_loss": losses,
             "fit_seconds": fit_seconds,
             "trained_inference_seconds": trained_seconds,
             "baseline_inference_seconds": baseline_seconds,

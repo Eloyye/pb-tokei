@@ -64,7 +64,7 @@ def train(clips: list[TrainingClip], tournament: str, options: RoundOptions) -> 
     from pb_tokei.cloud.r2 import R2Config
     from pb_tokei.cloud.wasb_training import run_round
 
-    weights, results = run_round(clips, options.epochs, options)
+    weights, results = run_round(clips, options)
     digest = hashlib.sha256(weights).hexdigest()
     key = round_weights_key(digest)
     store = R2ObjectStore.from_config(R2Config.from_env())
@@ -306,14 +306,16 @@ def compare_rounds(db_path: Path, sha256s: list[str]) -> None:
     print(f"{len(reports)} rounds share the same clips {clips} and {shared}")
     for sha, r in zip(sha256s, reports, strict=True):
         s = r["settings"]
-        losses = " / ".join(f"{x:.2f}" for x in s["epoch_bce"])
+        loss_values = s.get("epoch_loss", s.get("epoch_bce", ()))
+        loss_label = str(s.get("loss", "bce")).upper()
+        losses = " / ".join(f"{x:.2f}" for x in loss_values)
         scores = ", ".join(
             f"{view} raw {v['raw']['f1']:.2%} tracked {v['tracked']['f1']:.2%}"
             for view, v in r["trained"].items()
         )
         print(
             f"{sha[:8]} seed {s.get('seed', '?')}, {s.get('decoy_windows', 0)} decoy windows: "
-            f"BCE {losses}; F1 {scores}"
+            f"{loss_label} {losses}; F1 {scores}"
         )
     try:
         with modal.enable_output(), app.run():
@@ -334,6 +336,7 @@ def _shared_setup(report: dict) -> dict:
     varies = (
         "seed",
         "decoy_windows",
+        "epoch_loss",
         "epoch_bce",
         "gpu",
         "trained_inference_gpu_seconds_per_frame",

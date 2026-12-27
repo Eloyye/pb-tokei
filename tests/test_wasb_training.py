@@ -178,8 +178,8 @@ def _fake_gpu(monkeypatch, store) -> None:
     monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: store)
 
 
-def _epochs(net, data, epochs, seed, **_kwargs):
-    for epoch in range(1, epochs + 1):
+def _epochs(net, data, options=wasb_training.DEFAULT_OPTIONS, **_kwargs):
+    for epoch in range(1, options.epochs + 1):
         net.epoch = epoch
         yield 1 / epoch
 
@@ -206,9 +206,9 @@ def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
                     peaks.setdefault(w.clip_id, []).append(BallPoint(0.5, 0.5, 0.9))
         return peaks
 
-    def fit(net, data, epochs, seed, **_kwargs):
+    def fit(net, data, options=wasb_training.DEFAULT_OPTIONS, **_kwargs):
         see(net, data)
-        yield from _epochs(net, data, epochs, seed)
+        yield from _epochs(net, data, options)
 
     frames = [np.full((288, 512, 3), 200, np.uint8)] * 3
     _fake_gpu(monkeypatch, Store())
@@ -218,7 +218,7 @@ def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
     monkeypatch.setattr(wasb_training, "_epochs", fit)
     monkeypatch.setattr(wasb_training, "_peaks", see)
 
-    run_round(clips, 1, RoundOptions(scoreboards=videos))
+    run_round(clips, RoundOptions(scoreboards=videos, epochs=1))
     for clip in ("train", "val"):
         for images in seen[clip]:
             assert not images[:, :72, :128].any()
@@ -236,7 +236,7 @@ def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
     assert not any(images[:, :72, 384:].any() for images in seen["test"])
 
     seen.clear()
-    run_round(clips, 1, RoundOptions())
+    run_round(clips, RoundOptions(epochs=1))
     assert all(images.all() for group in seen.values() for images in group)
 
 
@@ -275,7 +275,7 @@ def test_round_keeps_the_best_validation_epoch_and_scores_the_test_clips_at_its_
     monkeypatch.setattr(wasb_training, "_epochs", _epochs)
     monkeypatch.setattr(wasb_training, "_peaks", peaks)
 
-    weights, report = run_round(clips, 4, RoundOptions())
+    weights, report = run_round(clips, RoundOptions(epochs=4))
 
     assert int(torch.load(io.BytesIO(weights))["model_state_dict"]["epoch"]) == 3
     assert report["selected"] == {"epoch": 3, "threshold": 0.4}
@@ -283,7 +283,7 @@ def test_round_keeps_the_best_validation_epoch_and_scores_the_test_clips_at_its_
     assert [max(epoch.values()) for epoch in report["val_f1"]["trained"]] == [0, 0, 1, 0]
     assert report["val_f1"]["trained"][2]["0.40"] == 1
     assert report["val_f1"]["trained"][2]["0.45"] == 0
-    assert report["settings"]["epoch_bce"] == [1, 1 / 2, 1 / 3, 1 / 4]
+    assert report["settings"]["epoch_loss"] == [1, 1 / 2, 1 / 3, 1 / 4]
     for model in ("trained", "baseline"):
         assert report[model]["all"]["raw"]["f1"] == 1
         assert report["30fps"][model]["all"]["raw"]["f1"] == 1
@@ -296,7 +296,7 @@ def test_round_keeps_the_best_validation_epoch_and_scores_the_test_clips_at_its_
 def test_no_local_fallback(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(RuntimeError, match="CUDA"):
-        run_round([], 3, wasb_training.RoundOptions())
+        run_round([], wasb_training.RoundOptions(epochs=3))
     with pytest.raises(RuntimeError, match="CUDA"):
         replay_checkpoints([], "a" * 64, None)
 
@@ -489,7 +489,7 @@ def test_a_tracknet_round_starts_from_its_base_and_scores_v1_on_wasb_windows(mon
     monkeypatch.setattr(wasb_training, "_peaks", peaks)
     monkeypatch.setattr(wasb_training, "_rectified", lambda store, items, found: len(items))
 
-    _, report = run_round(clips, 2, RoundOptions(architecture="tracknetv3"))
+    _, report = run_round(clips, RoundOptions(architecture="tracknetv3", epochs=2))
 
     assert bases == ["TrackNet_best.pt"] * 2
     assert report["architecture"] == report["settings"]["architecture"] == "tracknetv3"
@@ -615,7 +615,7 @@ def test_run_round_selects_epoch_by_macro_val_f1_across_tournaments(monkeypatch)
     monkeypatch.setattr(wasb_training, "_epochs", _epochs)
     monkeypatch.setattr(wasb_training, "_peaks", peaks)
 
-    _, report = run_round(clips, 2, RoundOptions(val_tournaments=("Arizona", "Brisbane")))
+    _, report = run_round(clips, RoundOptions(val_tournaments=("Arizona", "Brisbane"), epochs=2))
     assert report["selected"]["epoch"] == 2
     assert set(report["val_f1"]["by_tournament"]["trained"]) == {"Arizona", "Brisbane"}
     assert report["val_f1"]["by_tournament"]["trained"]["Brisbane"] == pytest.approx(1.0)
@@ -826,3 +826,149 @@ def test_cosine_lr_schedule_and_event_zone_frame_weighting() -> None:
     unweighted = heatmap_loss(logits, [w]).item()
     weighted = heatmap_loss(logits, [w], frame_weights=weights).item()
     assert weighted > unweighted
+
+
+def test_run_round_wires_v2_options_and_epochs_runs_cosine_wbce_augment_on_cpu(
+    monkeypatch,
+) -> None:
+    from pb_tokei.ball_labels import BallMark
+
+    def marked_clip(cid: str, split: Split, *, checked: bool) -> TrainingClip:
+        labels = tuple(
+            BallLabel(
+                i,
+                LabelState.VISIBLE,
+                ImagePoint(0.5, 0.5),
+                LabelSource.CHANGED,
+                None,
+                None,
+                BallMark.CONTACT if i == 1 else None,
+            )
+            for i in range(3)
+        )
+        return TrainingClip(
+            cid,
+            "footage/x/0.mp4",
+            0,
+            LabelledClip(LabelClip(0, 2), labels, events_checked=checked),
+            split,
+        )
+
+    clips = [
+        marked_clip("train_checked", Split.TRAIN, checked=True),
+        marked_clip("train_unchecked", Split.TRAIN, checked=False),
+        marked_clip("val_checked", Split.VAL, checked=True),
+        marked_clip("test_checked", Split.TEST, checked=True),
+    ]
+    recorded: list[tuple[RoundOptions, object]] = []
+
+    def rec_epochs(net, data, options=wasb_training.DEFAULT_OPTIONS, *, event_zone_frames=None):
+        recorded.append((options, event_zone_frames))
+        yield from _epochs(net, data, options)
+
+    def peaks(net, data):
+        return {
+            item.id: [BallPoint(0.5, 0.5, 0.9)] * len(item.labelled.labels[::step])
+            for item, step in data
+        }
+
+    _fake_gpu(monkeypatch, None)
+    monkeypatch.setattr(
+        wasb_training, "_load", lambda _, items, __, step=1, arch=None: [(c, step) for c in items]
+    )
+    monkeypatch.setattr(wasb_training, "_epochs", rec_epochs)
+    monkeypatch.setattr(wasb_training, "_peaks", peaks)
+
+    opts = RoundOptions(
+        epochs=2,
+        loss="wbce",
+        sigma_px=2.5,
+        augment=True,
+        lr_schedule="cosine",
+        event_zone_weight=2.0,
+    )
+    _, report = run_round(clips, opts)
+    assert len(recorded) == 1
+    assert recorded[0][0] == opts
+    assert recorded[0][1] == {"train_checked": frozenset(range(-2, 5))}
+    assert report["settings"]["loss"] == "wbce"
+    assert report["settings"]["max_epochs"] == 2
+    assert report["settings"]["epoch_loss"] == [1.0, 0.5]
+
+    recorded.clear()
+    run_round(clips, RoundOptions(epochs=1, event_zone_weight=1.0))
+    assert recorded[0][1] is None
+
+    # Exercise the real _epochs loop on CPU and verify augment, WBCE/sigma/weights, and LR curve.
+    monkeypatch.undo()
+    real_augment = wasb_training.augment_batch
+    real_loss = wasb_training.heatmap_loss
+    aug_calls = 0
+    loss_calls: list[tuple[str, float, bool]] = []
+    lrs: list[float] = []
+
+    def spy_augment(*args, **kwargs):
+        nonlocal aug_calls
+        aug_calls += 1
+        return real_augment(*args, **kwargs)
+
+    def spy_loss(*args, **kwargs):
+        loss_calls.append(
+            (kwargs["loss_name"], kwargs["sigma_px"], kwargs["frame_weights"] is not None)
+        )
+        return real_loss(*args, **kwargs)
+
+    real_step = torch.optim.AdamW.step
+
+    def spy_step(self, *args, **kwargs):
+        lrs.append(self.param_groups[0]["lr"])
+        return real_step(self, *args, **kwargs)
+
+    monkeypatch.setattr(wasb_training, "augment_batch", spy_augment)
+    monkeypatch.setattr(wasb_training, "heatmap_loss", spy_loss)
+    monkeypatch.setattr(torch.optim.AdamW, "step", spy_step)
+
+    net = torch.nn.Conv2d(9, 3, kernel_size=1)
+    # 10 windows -> 2 steps per epoch at batch_windows=8; 3 epochs -> 6 total steps.
+    labels = tuple(_label(i) for i in range(3))
+    windows = [
+        Window("train_checked", np.zeros((9, 16, 16), np.float32), 16, 16, labels)
+        for _ in range(10)
+    ]
+    epoch_losses = list(
+        wasb_training._epochs(
+            net,
+            windows,
+            RoundOptions(
+                epochs=3,
+                loss="wbce",
+                sigma_px=2.5,
+                augment=True,
+                lr_schedule="cosine",
+                event_zone_weight=2.0,
+            ),
+            event_zone_frames={"train_checked": frozenset({0, 1})},
+        )
+    )
+    assert len(epoch_losses) == 3 and all(math.isfinite(x) for x in epoch_losses)
+    assert aug_calls == 6
+    assert loss_calls == [("wbce", 2.5, True)] * 6
+    # Warmup starts at 0.1x, peaks at 1.0x after epoch 1 (step 2), and decays toward 0.05x.
+    assert lrs[0] == pytest.approx(wasb_training._LEARNING_RATE * 0.1)
+    assert max(lrs) == pytest.approx(wasb_training._LEARNING_RATE)
+    assert lrs[-1] < max(lrs)
+
+    # Constant schedule with augment=False skips augment_batch and keeps LR flat.
+    aug_calls = 0
+    loss_calls.clear()
+    lrs.clear()
+    list(
+        wasb_training._epochs(
+            net,
+            windows,
+            RoundOptions(epochs=2, loss="bce", sigma_px=1.5, augment=False, lr_schedule="constant"),
+        )
+    )
+    assert aug_calls == 0
+    assert loss_calls == [("bce", 1.5, False)] * 4
+    assert all(lr == pytest.approx(wasb_training._LEARNING_RATE) for lr in lrs)

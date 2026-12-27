@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 BALL_EVENTS_PAYLOAD_VERSION = 1
 """Bump whenever the ball-events cache JSON layout changes, so older files are rejected."""
 
-BALL_EVENTS_METHOD_VERSION = 2
+BALL_EVENTS_METHOD_VERSION = 3
 """Bump whenever ball-event detection rules or thresholds change, so cached events rebuild."""
 
 VELOCITY_WINDOW_FRAMES = 3
@@ -63,6 +63,21 @@ CONTACT_MIN_SPEED_RATIO = 2.0
 
 CONTACT_MIN_SPEED_DELTA = 0.004
 """Minimum speed magnitude jump `|s_out - s_in|` (normalised/frame) for a speed-change Contact."""
+
+CONTACT_FAR_DEPTH_SCALE = 0.06
+"""Perspective attenuation per foot past the net (`y > 0`) for far-court contact thresholds."""
+
+CONTACT_MIN_DEPTH_FACTOR = 0.30
+"""Floor on far-court perspective scaling so very high baseline hits stay noise-bounded."""
+
+CONTACT_GRAVITY_MAX_VX_TO_VY_RATIO = 0.45
+"""Maximum `|vx_out - vx_in| / (-vy_delta)` treated as gravity-consistent downward curvature."""
+
+CONTACT_GRAVITY_KINK_RATIO = 1.25
+"""Minimum `parabola_rms / kink_rms` margin to accept a gravity-consistent downward Contact."""
+
+CONTACT_GRAVITY_MIN_PARABOLA_RMS = 0.0015
+"""Minimum smooth-parabola fit residual needed to accept a gravity-consistent downward Contact."""
 
 CONTACT_MIN_SEPARATION_FRAMES = 8
 """Minimum frame separation enforced by non-maximum suppression between Contact events."""
@@ -85,6 +100,10 @@ BOUNCE_FAR_DEPTH_SCALE = 0.035
 """Perspective attenuation per foot past the net (`y > 0`), scaling `BOUNCE_MIN_VY_DELTA` down
 toward `~0.0020` at the far baseline (+22 ft)."""
 
+BOUNCE_MAX_OUT_TO_IN_RATIO = 0.20
+"""When perspective drift leaves `vy_out > 0`, require at least 80% of incoming downward speed to
+be cancelled (`vy_out <= 0.20 * vy_in`), rejecting descending slowdowns."""
+
 BOUNCE_MAX_VX_TO_VY_RATIO = 1.0
 """Maximum `|vx_out - vx_in| / vy_delta` ratio accepted for a ground Bounce."""
 
@@ -93,6 +112,29 @@ BOUNCE_FOOT_BAND_SCALE = 0.12
 
 BOUNCE_FOOT_MAX_VX_TO_VY_RATIO = 0.6
 """Tighter vertical-dominance guard when accepting a floor-level Bounce beside a player's feet."""
+
+BOUNCE_OVERLAP_MAX_X_FT = 12.5
+"""Maximum court `|x|` (ft) where a pure-vertical floor bounce may override a 2D player overlap."""
+
+BOUNCE_OVERLAP_MAX_Y_FT = 24.0
+"""Maximum court `|y|` (ft) where a pure-vertical floor bounce may override a 2D player overlap,
+excluding elevated far-baseline contacts whose `z = 0` projection lands behind +25 ft."""
+
+BOUNCE_OVERLAP_MAX_VX_TO_VY_RATIO = 0.25
+"""Maximum `|vx_out - vx_in| / vy_delta` for a normal-force bounce overlapping a player's 2D box."""
+
+BOUNCE_OVERLAP_MIN_VY_SCALE = 1.5
+"""Extra vertical-impulse factor required when a bounce overlaps a player's 2D box."""
+
+BOUNCE_NEAR_OVERLAP_MIN_VY_IN = 0.004
+"""Minimum incoming downward image speed for a near-court bounce overlapping a player's 2D box."""
+
+BOUNCE_NEAR_OVERLAP_MAX_REBOUND_RATIO = 0.85
+"""Near-court restitution cap (`-vy_out <= 0.85 * vy_in`) separating floor bounces from upward
+near-court paddle hits directed back across the net."""
+
+BOUNCE_FAR_OVERLAP_MIN_UP_SPEED = 0.002
+"""Minimum upward image speed (`-vy_out >= 0.002`) for a far-court bounce overlapping a 2D box."""
 
 BOUNCE_CONTACT_SUPPRESS_FRAMES = 2
 """A confirmed ground Bounce suppresses a duplicate Contact candidate within ±N frames."""
@@ -362,18 +404,22 @@ def _residual_projector(
     )
 
 
-def _build_window_projectors() -> dict[
-    tuple[int, int], tuple[tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]]
-]:
-    table: dict[
-        tuple[int, int], tuple[tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]]
-    ] = {}
+_KINK_SHIFTS = (-0.5, 0.0, 0.5)
+
+type _Projector = tuple[tuple[float, ...], ...]
+
+
+def _build_window_projectors() -> dict[tuple[int, int], tuple[_Projector, tuple[_Projector, ...]]]:
+    table: dict[tuple[int, int], tuple[_Projector, tuple[_Projector, ...]]] = {}
     for w_in in range(MIN_SIDE_FRAMES, VELOCITY_WINDOW_FRAMES + 1):
         for w_out in range(MIN_SIDE_FRAMES, VELOCITY_WINDOW_FRAMES + 1):
             ts = [float(t) for t in range(-w_in, w_out + 1)]
             quad_basis = [(1.0, t, t * t) for t in ts]
-            kink_basis = [(1.0, min(t, 0.0), max(t, 0.0)) for t in ts]
-            table[w_in, w_out] = (_residual_projector(quad_basis), _residual_projector(kink_basis))
+            kink_projs = tuple(
+                _residual_projector([(1.0, min(t - s, 0.0), max(t - s, 0.0)) for t in ts])
+                for s in _KINK_SHIFTS
+            )
+            table[w_in, w_out] = (_residual_projector(quad_basis), kink_projs)
     return table
 
 
@@ -381,7 +427,7 @@ _WINDOW_PROJECTORS = _build_window_projectors()
 
 
 def _projected_rms(
-    projector: tuple[tuple[float, ...], ...],
+    projector: _Projector,
     xs: Sequence[float],
     ys: Sequence[float],
 ) -> float:
@@ -436,6 +482,13 @@ def _ols_velocity(points: Sequence[TrackedBallPoint]) -> tuple[float, float]:
     return vx, vy
 
 
+def _contact_depth_factor(court_point: CourtPoint | None) -> float:
+    if court_point is None:
+        return 1.0
+    far_ft = max(0.0, court_point.y)
+    return max(CONTACT_MIN_DEPTH_FACTOR, 1.0 / (1.0 + CONTACT_FAR_DEPTH_SCALE * far_ft))
+
+
 def _compute_run_kinematics(
     run: Sequence[tuple[int, TrackedBallPoint]],
 ) -> list[_Kinematics | None]:
@@ -455,11 +508,15 @@ def _compute_run_kinematics(
         window_pts = pts[i - w_in : i + w_out + 1]
         xs = [p.x for p in window_pts]
         ys = [p.y for p in window_pts]
-        quad_proj, kink_proj = _WINDOW_PROJECTORS[w_in, w_out]
+        quad_proj, kink_projs = _WINDOW_PROJECTORS[w_in, w_out]
         parabola_rms = _projected_rms(quad_proj, xs, ys)
-        kink_rms = _projected_rms(kink_proj, xs, ys)
+        kink_rms = min(_projected_rms(kp, xs, ys) for kp in kink_projs)
 
-        if s_in >= MIN_MOTION_SPEED and s_out >= MIN_MOTION_SPEED:
+        depth_factor = _contact_depth_factor(pts[i].court_point)
+        min_speed = MIN_MOTION_SPEED * depth_factor
+        min_speed_delta = CONTACT_MIN_SPEED_DELTA * depth_factor
+
+        if s_in >= min_speed and s_out >= min_speed:
             cos_theta = max(-1.0, min(1.0, (vx_in * vx_out + vy_in * vy_out) / (s_in * s_out)))
             angle_deg = math.degrees(math.acos(cos_theta))
             angle_hit = angle_deg >= CONTACT_MIN_ANGLE_DEG
@@ -472,9 +529,9 @@ def _compute_run_kinematics(
         speed_delta = abs(s_out - s_in)
         speed_ratio = max_s / max(min_s, 1e-9) if max_s > 0.0 else 1.0
         speed_hit = (
-            max_s >= MIN_MOTION_SPEED
+            max_s >= min_speed
             and speed_ratio >= CONTACT_MIN_SPEED_RATIO
-            and speed_delta >= CONTACT_MIN_SPEED_DELTA
+            and speed_delta >= min_speed_delta
         )
 
         out[i] = _Kinematics(
@@ -626,10 +683,11 @@ def _contact_confidence(
         else 0.0
     )
     if kin.speed_hit:
+        min_speed_delta = CONTACT_MIN_SPEED_DELTA * _contact_depth_factor(pt.court_point)
         ratio_norm = min(1.0, (kin.speed_ratio - CONTACT_MIN_SPEED_RATIO) / 4.0)
         delta_norm = min(
             1.0,
-            (kin.speed_delta - CONTACT_MIN_SPEED_DELTA) / (4.0 * CONTACT_MIN_SPEED_DELTA),
+            max(0.0, kin.speed_delta - min_speed_delta) / (4.0 * min_speed_delta),
         )
         speed_term = 0.5 + 0.5 * max(ratio_norm, delta_norm)
     else:
@@ -767,15 +825,57 @@ def _is_velocity_impulse_peak(kinematics: Sequence[_Kinematics | None], index: i
     return True
 
 
+def _is_smooth_gravity_arc(kin: _Kinematics) -> bool:
+    """Whether a downward-accelerating turn is consistent with smooth free-flight gravity."""
+    if kin.vy_delta >= 0.0:
+        return False
+    vx_delta = abs(kin.vx_out - kin.vx_in)
+    if vx_delta > CONTACT_GRAVITY_MAX_VX_TO_VY_RATIO * (-kin.vy_delta):
+        return False
+    return (
+        kin.parabola_rms <= CONTACT_GRAVITY_KINK_RATIO * kin.kink_rms
+        or kin.parabola_rms <= CONTACT_GRAVITY_MIN_PARABOLA_RMS
+    )
+
+
+def _is_pure_floor_bounce(
+    kin: _Kinematics,
+    court_point: CourtPoint | None,
+    min_vy_delta: float,
+) -> bool:
+    """Whether a vertical bounce candidate satisfies pure court-normal bounce physics even when
+    its 2D floor projection overlaps a player's bounding box."""
+    if court_point is None:
+        return False
+    if abs(court_point.x) > BOUNCE_OVERLAP_MAX_X_FT or abs(court_point.y) > BOUNCE_OVERLAP_MAX_Y_FT:
+        return False
+    if kin.vy_delta < BOUNCE_OVERLAP_MIN_VY_SCALE * min_vy_delta:
+        return False
+    vx_delta = abs(kin.vx_out - kin.vx_in)
+    if vx_delta > BOUNCE_OVERLAP_MAX_VX_TO_VY_RATIO * kin.vy_delta:
+        return False
+    if court_point.y < 0.0:
+        return (
+            kin.vy_in >= BOUNCE_NEAR_OVERLAP_MIN_VY_IN
+            and -kin.vy_out <= BOUNCE_NEAR_OVERLAP_MAX_REBOUND_RATIO * kin.vy_in
+        )
+    return kin.vy_out <= -BOUNCE_FAR_OVERLAP_MIN_UP_SPEED
+
+
 def _is_in_paddle_zone(
     bx: float,
     by: float,
     kin: _Kinematics,
     boxes: Sequence[_PlayerBox],
+    *,
+    court_point: CourtPoint | None = None,
+    min_vy_delta: float = BOUNCE_MIN_VY_DELTA,
 ) -> bool:
     """Whether a vertical bounce candidate falls inside a player's paddle reach rather than on the
-    floor beside their feet."""
+    court floor (pure normal-force bounce or beside their feet)."""
     if not boxes:
+        return False
+    if _is_pure_floor_bounce(kin, court_point, min_vy_delta):
         return False
     vx_delta = abs(kin.vx_out - kin.vx_in)
     pure_vertical = kin.vy_delta > 0.0 and vx_delta <= BOUNCE_FOOT_MAX_VX_TO_VY_RATIO * kin.vy_delta
@@ -799,7 +899,7 @@ def _contact_candidate_at(
     kin = kinematics[index]
     if kin is None or not (kin.angle_hit or kin.speed_hit):
         return None
-    if kin.parabola_rms <= kin.kink_rms:
+    if _is_smooth_gravity_arc(kin):
         return None
     if not _is_velocity_impulse_peak(kinematics, index):
         return None
@@ -853,7 +953,13 @@ def _bounce_candidate_at(
     boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
 ) -> tuple[tuple[float, ...], BounceEvent] | None:
     kin = kinematics[index]
-    if kin is None or kin.vy_delta <= 0.0 or kin.parabola_rms <= kin.kink_rms:
+    if kin is None or kin.vy_delta <= 0.0:
+        return None
+    # Require an actual rebound (or >=80% cancellation of downward speed under strong far->near
+    # perspective drift) so a descending slowdown is never mistaken for a ground Bounce.
+    if kin.vy_out > 0.0 and (
+        kin.vy_in <= 0.0 or kin.vy_out > BOUNCE_MAX_OUT_TO_IN_RATIO * kin.vy_in
+    ):
         return None
 
     frame, pt = run[index]
@@ -878,14 +984,28 @@ def _bounce_candidate_at(
     if tied_indices is None:
         return None
 
-    if _is_in_paddle_zone(pt.x, pt.y, kin, boxes_at(frame)):
+    if _is_in_paddle_zone(
+        pt.x,
+        pt.y,
+        kin,
+        boxes_at(frame),
+        court_point=cp,
+        min_vy_delta=min_vy_delta,
+    ):
         return None
 
     for tied_idx in tied_indices:
         tied_kin = kinematics[tied_idx]
         tied_frame, tied_pt = run[tied_idx]
+        tied_cp = tied_pt.court_point
+        tied_min = _bounce_min_vy_delta(tied_cp) if tied_cp is not None else min_vy_delta
         if tied_kin is not None and _is_in_paddle_zone(
-            tied_pt.x, tied_pt.y, tied_kin, boxes_at(tied_frame)
+            tied_pt.x,
+            tied_pt.y,
+            tied_kin,
+            boxes_at(tied_frame),
+            court_point=tied_cp,
+            min_vy_delta=tied_min,
         ):
             return None
 
@@ -1841,7 +1961,19 @@ def describe_frame_kinematics(
                 return f"edge-of-run img=({pt.x:.3f},{pt.y:.3f}) court={court_str} d_rel={d_rel}"
             chord_diff = pt.y - 0.5 * (run[idx - 1][1].y + run[idx + 1][1].y)
             vx_delta = abs(kin.vx_out - kin.vx_in)
-            paddle = _is_in_paddle_zone(pt.x, pt.y, kin, boxes)
+            min_vy = (
+                _bounce_min_vy_delta(pt.court_point)
+                if pt.court_point is not None
+                else BOUNCE_MIN_VY_DELTA
+            )
+            paddle = _is_in_paddle_zone(
+                pt.x,
+                pt.y,
+                kin,
+                boxes,
+                court_point=pt.court_point,
+                min_vy_delta=min_vy,
+            )
             return (
                 f"vy={kin.vy_in:+.4f}->{kin.vy_out:+.4f} vy_d={kin.vy_delta:+.4f} "
                 f"vx_d={vx_delta:.4f} dv={kin.dv:.4f} ang={kin.angle_deg:.1f} "

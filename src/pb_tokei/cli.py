@@ -314,15 +314,18 @@ def build_parser() -> argparse.ArgumentParser:
             "with one hand-drawn box per video."
         ),
     )
+    from pb_tokei.cloud.ball_round import LOSSES, LR_SCHEDULES, RoundOptions
+
     training.add_argument(
         "--epochs",
         type=int,
-        help="Maximum fine-tuning epochs (default: 8).",
+        default=RoundOptions.epochs,
+        help=f"Maximum fine-tuning epochs (default: {RoundOptions.epochs}).",
     )
     training.add_argument(
         "--loss",
-        choices=("bce", "wbce"),
-        default="bce",
+        choices=LOSSES,
+        default=RoundOptions.loss,
         help=(
             "Heatmap training loss: bce (weighted BCE, default) or wbce (TrackNetV3's "
             "focal-style weighted BCE)."
@@ -331,7 +334,11 @@ def build_parser() -> argparse.ArgumentParser:
     training.add_argument(
         "--sigma",
         type=float,
-        help="Gaussian target standard deviation in 512x288 input pixels (default: 1.5).",
+        default=RoundOptions.sigma_px,
+        help=(
+            "Gaussian target standard deviation in 512x288 input pixels "
+            f"(default: {RoundOptions.sigma_px})."
+        ),
     )
     training.add_argument(
         "--augment",
@@ -343,8 +350,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     training.add_argument(
         "--lr-schedule",
-        choices=("constant", "cosine"),
-        default="constant",
+        choices=LR_SCHEDULES,
+        default=RoundOptions.lr_schedule,
         help=(
             "Learning-rate schedule: constant (default) or cosine (1-epoch linear warmup with "
             "cosine decay)."
@@ -353,10 +360,10 @@ def build_parser() -> argparse.ArgumentParser:
     training.add_argument(
         "--event-zone-weight",
         type=float,
-        default=1.0,
+        default=RoundOptions.event_zone_weight,
         help=(
             "Loss multiplier (>= 1.0) for supervised frames within ±3f of checked contact/bounce "
-            "marks (default: 1.0)."
+            f"marks (default: {RoundOptions.event_zone_weight})."
         ),
     )
     mode = training.add_mutually_exclusive_group()
@@ -1038,9 +1045,9 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
             score_decoys=args.score_decoys,
             scoreboards=None if boxes is None else load_scoreboards(boxes),
             architecture=args.architecture,
-            epochs=RoundOptions.epochs if args.epochs is None else args.epochs,
+            epochs=args.epochs,
             loss=args.loss,
-            sigma_px=RoundOptions.sigma_px if args.sigma is None else args.sigma,
+            sigma_px=args.sigma,
             augment=args.augment,
             lr_schedule=args.lr_schedule,
             event_zone_weight=args.event_zone_weight,
