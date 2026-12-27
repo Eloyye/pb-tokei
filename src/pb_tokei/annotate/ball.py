@@ -111,6 +111,43 @@ class BallTrackingEventsOut(BaseModel):
     )
 
 
+class BallFlightFrameOut(BaseModel):
+    """The ball on one frame: the court point directly below it, and its height."""
+
+    frame: int
+    x: float = Field(description="Court feet from the centreline, directly below the ball.")
+    y: float = Field(description="Court feet from the net, directly below the ball.")
+    height: float = Field(description="Feet above the court.")
+    error_ft: float = Field(description="The likely error of the court point, in feet.")
+
+
+class BallFlightEventOut(BaseModel):
+    """A contact or bounce that starts or ends a flight."""
+
+    kind: Literal["contact", "bounce"]
+    frame: int
+    x: float
+    y: float
+    height: float
+    error_ft: float
+    hitter_id: UUID | None = Field(description="The Player who made a contact, when known.")
+    recorded: bool = Field(description="Whether a recorded Shot fixes this event's frame.")
+
+
+class BallFlightsOut(BaseModel):
+    """The ball's fitted 3D path through one Main View Play Segment. Frames the fit can't support
+    are left out."""
+
+    start_frame: int
+    end_frame: int
+    frames: list[BallFlightFrameOut]
+    events: list[BallFlightEventOut]
+    player_solve: Layer2SolveState
+    model: str | None = Field(
+        description="The ball model whose detections were fitted, or null when none are cached."
+    )
+
+
 def _event_out(event: BallEvent) -> BallEventOut:
     match event:
         case ContactEvent():

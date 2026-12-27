@@ -32,6 +32,7 @@ from pydantic import AwareDatetime, BaseModel, Field, JsonValue, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from pb_tokei.annotate.ball import (
+    BallFlightsOut,
     BallTrackingEventsOut,
     BallTrackingFramesOut,
     BallTrackingService,
@@ -2595,6 +2596,16 @@ def create_app(
             player_layer2_key=player_key,
             player_solve=player_solve,
         )
+
+    @app.get("/api/matches/{match_id}/ball-tracking/flights", operation_id="getBallFlights")
+    def get_ball_flights(
+        match_id: UUID,
+        rally_log: OpenLog,
+        start_frame: int = Query(ge=0),
+    ) -> BallFlightsOut:
+        """The ball's fitted 3D path in the Main View Play Segment that starts at `start_frame`.
+        404 when there is none."""
+        raise HTTPException(status_code=404, detail="No Main View Play Segment starts there")
 
     # --- Ball labels ---------------------------------------------------------------------
 
