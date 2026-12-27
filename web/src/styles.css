@@ -2535,7 +2535,7 @@ button.panel-tab {
 
 /* Reserve the wider playback group's width on both sides of Annotate's seven buttons.
    Below that minimum the controls need their own row, including in the side panel. */
-@container (width < 39rem) {
+@container (width < 43rem) {
   .transport {
     display: flex;
     flex-wrap: wrap;
@@ -2543,45 +2543,173 @@ button.panel-tab {
   }
 
   .transport-controls {
-    order: -1;
+    order: 1;
     flex-basis: 100%;
   }
 }
 
 .playback-group {
-  gap: 0.375rem;
-  min-width: 0;
+  gap: 0.75rem;
+  padding-inline-start: 0.25rem;
 }
-
-.volume-slider {
-  width: 4rem;
+.speed-stepper,
+.volume-control,
+.volume-level {
+  display: flex;
+  align-items: center;
+}
+.speed-stepper {
+  gap: 0.25rem;
+  border-radius: 2rem;
+  --highlight: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  --mark: color-mix(in srgb, var(--accent) 65%, var(--text));
+}
+.speed-stepper:has(.speed-scale:hover, .speed-scale:focus-within) {
+  background: var(--highlight);
+  box-shadow: 0 0 0 0.2rem var(--highlight);
+}
+.speed-stepper:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 0.2rem;
+}
+.speed-stepper .speed-step {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--raised);
+  color: var(--text);
+}
+.speed-stepper .speed-step:enabled:hover {
+  background: var(--hover);
+}
+.speed-step svg {
+  width: 1rem;
   height: 1rem;
+}
+.speed-scale {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.25rem;
+  width: 3.5rem;
+  height: 2rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.speed-scale input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+}
+.speed-scale:has(:disabled) {
+  opacity: 0.45;
+}
+.speed-scale input:disabled {
+  cursor: default;
+}
+.speed-marks {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 0.3125rem;
+}
+.speed-marks i {
+  width: 0.375rem;
+  height: 0.1875rem;
+  border-radius: 0.125rem;
+  background: var(--faint);
+}
+.speed-marks .current {
+  height: 100%;
+  background: var(--mark);
+}
+.speed-scale:is(:hover, :focus-within) .current {
+  box-shadow: 0 0 0.4rem var(--accent);
+}
+.volume-control {
+  position: relative;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 1px solid var(--line-2);
+}
+.volume-control .speaker {
+  width: 2rem;
+  height: 2rem;
+  color: var(--text);
+}
+.speaker svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.speaker[aria-pressed="true"] {
+  color: var(--fail);
+}
+.volume-expand {
+  display: none;
+}
+.volume-level {
+  position: absolute;
+  z-index: 2;
+  left: 100%;
+  gap: 0.375rem;
+  padding: 0.25rem;
+  font-size: 0.75rem;
+}
+.volume-level .mono {
+  width: 4ch;
+  text-align: right;
+}
+.volume-slider {
+  width: 5.625rem;
+  height: 1.75rem;
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
 }
-
-.volume-slider:disabled,
-.speed-select:disabled {
-  opacity: 0.45;
-  cursor: default;
+.volume-level[inert] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-0.375rem);
 }
-
-.speed-select {
-  width: 4.5rem;
-  height: 1.5rem;
-  padding-inline: 0.25rem;
-  border: 0;
-  border-radius: 0.25rem;
-  background: var(--raised);
-  color: var(--text);
-  font-size: 0.75rem;
-  text-align: center;
-  cursor: pointer;
+@media (prefers-reduced-motion: no-preference) {
+  .speed-stepper {
+    transition:
+      background-color 150ms,
+      box-shadow 150ms;
+  }
+  .speaker {
+    transition: color 160ms;
+  }
+  .volume-level {
+    transition:
+      opacity 160ms,
+      transform 180ms ease-out;
+  }
 }
-
-.speed-select:enabled:hover {
-  background: var(--hover);
+@media (any-pointer: coarse) {
+  .volume-control .volume-expand {
+    display: inline-flex;
+    height: 2rem;
+  }
+}
+@container (width < 60rem) {
+  /* Keep the slider clear of the centered navigation buttons. */
+  .volume-level {
+    left: -5rem;
+    bottom: 100%;
+    background: var(--raised);
+    padding: 0.5rem;
+    border-radius: 0.5rem;
+    box-shadow: 0 2px 8px #0004;
+  }
+  .volume-level[inert] {
+    transform: translateY(0.375rem);
+  }
 }
 
 .transport-group.end {
@@ -2637,17 +2765,16 @@ button.panel-tab {
 }
 
 [data-panel="monitor"].area-side .transport {
-  justify-content: center;
   padding-inline: 0.25rem;
   white-space: nowrap;
 }
 
-[data-panel="monitor"].area-side .transport-group.end {
+[data-panel="monitor"].area-side .transport-group.end:not(.rally-actions) {
   display: none;
 }
 
-[data-panel="monitor"].area-side .volume-slider {
-  width: 3rem;
+.rally-actions {
+  margin-inline-start: auto;
 }
 
 .fix {

@@ -1,8 +1,17 @@
-import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { CameraView, MatchDetail } from "../api/client";
 import { formatTimecode } from "../lib/frames";
 import { parseGoto } from "../lib/goto";
-import { SPEEDS } from "../lib/keymap";
+import { changeSpeed, SPEEDS } from "../lib/keymap";
 import { VIEW_LABELS } from "../lib/segments";
 import { isEffectivelyMuted, setVolume, toggleMuted, useSettings } from "../lib/settings";
 import type { PlayerControls, PlayerState } from "../player/usePlayer";
@@ -151,29 +160,7 @@ function Transport({
   if (annotate) {
     return (
       <div className="transport">
-        <div className="transport-group">
-          <TransportButton
-            icon="markIn"
-            label="Rally start at playhead (⇧I)"
-            disabled={disabled}
-            onClick={annotate.onRallyStart}
-          />
-          <TransportButton
-            icon="markOut"
-            label="Rally end at playhead (⇧O)"
-            disabled={disabled}
-            onClick={annotate.onRallyEnd}
-          />
-          <button
-            type="button"
-            className="icon-button mono"
-            disabled={disabled}
-            title="Add a Shot at the playhead (M)"
-            onClick={annotate.onAddShot}
-          >
-            + Shot
-          </button>
-        </div>
+        <PlaybackGroup state={state} controls={controls} disabled={disabled} />
         <div className="transport-group transport-controls">
           <TransportButton
             icon="prevRally"
@@ -222,8 +209,28 @@ function Transport({
             onClick={() => annotate.onRally(1)}
           />
         </div>
-        <div className="transport-group end">
-          <PlaybackGroup state={state} controls={controls} disabled={disabled} />
+        <div className="transport-group end rally-actions">
+          <TransportButton
+            icon="markIn"
+            label="Rally start at playhead (⇧I)"
+            disabled={disabled}
+            onClick={annotate.onRallyStart}
+          />
+          <TransportButton
+            icon="markOut"
+            label="Rally end at playhead (⇧O)"
+            disabled={disabled}
+            onClick={annotate.onRallyEnd}
+          />
+          <button
+            type="button"
+            className="icon-button mono"
+            disabled={disabled}
+            title="Add a Shot at the playhead (M)"
+            onClick={annotate.onAddShot}
+          >
+            + Shot
+          </button>
         </div>
       </div>
     );
@@ -276,6 +283,31 @@ function Transport({
   );
 }
 
+// Let native controls handle their keys before workspace playback shortcuts.
+function playbackKey(event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) {
+  if (
+    event.currentTarget instanceof HTMLInputElement
+      ? [
+          "ArrowLeft",
+          "ArrowRight",
+          "ArrowUp",
+          "ArrowDown",
+          "PageUp",
+          "PageDown",
+          "Home",
+          "End",
+        ].includes(event.key)
+      : event.key === " " || event.key === "Enter"
+  )
+    event.stopPropagation();
+}
+
+const playbackButton = {
+  onKeyDown: playbackKey,
+  // Mouse users should retain workspace shortcuts after a click.
+  onMouseDown: (event: MouseEvent<HTMLButtonElement>) => event.preventDefault(),
+};
+
 function PlaybackGroup({
   state,
   controls,
@@ -285,62 +317,174 @@ function PlaybackGroup({
   controls: PlayerControls;
   disabled: boolean;
 }) {
-  const speedOpenedByPointer = useRef(false);
-  const { audio } = useSettings();
-  const effectiveMuted = isEffectivelyMuted(audio);
-  const displayedVolume = audio.muted ? 0 : audio.volume;
-  const volumePercent = Math.round(displayedVolume * 100);
-  const muteLabel = effectiveMuted ? "Unmute" : "Mute";
+  const index = SPEEDS.indexOf(state.speed);
+  function stepButton(direction: -1 | 1) {
+    const next = changeSpeed(state.speed, direction);
+    const label = direction < 0 ? "Slower" : "Faster";
+    return (
+      <button
+        type="button"
+        className="icon-button speed-step"
+        {...playbackButton}
+        aria-label={label}
+        title={label}
+        disabled={disabled || next === state.speed}
+        onClick={() => controls.setSpeed(next)}
+      >
+        <svg
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+        >
+          <path d={direction < 0 ? "M3 8H13" : "M3 8H13 M8 3V13"} />
+        </svg>
+      </button>
+    );
+  }
 
   return (
     <div className="transport-group playback-group">
-      <select
-        className="speed-select mono"
-        aria-label="Playback speed"
-        title="Playback speed"
-        disabled={disabled}
-        value={state.speed}
-        onPointerDown={() => {
-          speedOpenedByPointer.current = true;
-        }}
-        onBlur={() => {
-          speedOpenedByPointer.current = false;
-        }}
-        onChange={(event) => {
-          const speed = SPEEDS[event.currentTarget.selectedIndex];
-          if (speed !== undefined) controls.setSpeed(speed);
-          if (speedOpenedByPointer.current) event.currentTarget.blur();
-        }}
-      >
-        {SPEEDS.map((speed) => (
-          <option key={speed} value={speed}>
-            {speed}×
-          </option>
-        ))}
-      </select>
+      <div className="speed-stepper">
+        {stepButton(-1)}
+        <label className="speed-scale mono">
+          {state.speed}×
+          <span className="speed-marks" aria-hidden="true">
+            {SPEEDS.map((speed) => (
+              <i key={speed} className={speed === state.speed ? "current" : undefined} />
+            ))}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={SPEEDS.length - 1}
+            value={index}
+            disabled={disabled}
+            aria-label="Playback speed"
+            onKeyDown={playbackKey}
+            aria-valuetext={state.speed + "×"}
+            onPointerUp={(event) => event.currentTarget.blur()}
+            onChange={(event) => {
+              const speed = SPEEDS[event.currentTarget.valueAsNumber];
+              if (speed !== undefined) controls.setSpeed(speed);
+            }}
+          />
+        </label>
+        {stepButton(1)}
+      </div>
+      <VolumeControl disabled={disabled} />
+    </div>
+  );
+}
+
+function VolumeControl({ disabled }: { disabled: boolean }) {
+  const { audio } = useSettings();
+  const effectiveMuted = isEffectivelyMuted(audio);
+  const muteLabel = effectiveMuted ? "Unmute" : "Mute";
+  const [open, setOpen] = useState(false);
+  const group = useRef<HTMLDivElement>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const dragging = useRef(false);
+  function audioKey(event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) {
+    if (event.key === "Escape" && visible) {
+      event.stopPropagation();
+      group.current?.querySelector("button")?.focus();
+      setOpen(false);
+    } else playbackKey(event);
+  }
+  const visible = open && !audio.muted && !disabled;
+
+  function reveal() {
+    window.clearTimeout(timer.current);
+    setOpen(true);
+  }
+  function scheduleClose() {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      if (!dragging.current && !group.current?.matches(":hover, :focus-within")) setOpen(false);
+    }, 550);
+  }
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    if (!visible) return;
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Node && !group.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [visible]);
+
+  return (
+    <div
+      className="volume-control"
+      ref={group}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== "touch") reveal();
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType !== "touch") scheduleClose();
+      }}
+      onFocus={(event) => {
+        if (event.target.matches(":focus-visible")) reveal();
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) scheduleClose();
+      }}
+    >
       <button
         type="button"
-        className="icon-button"
+        className="icon-button speaker"
+        onMouseDown={playbackButton.onMouseDown}
+        onKeyDown={audioKey}
         disabled={disabled}
         aria-pressed={effectiveMuted}
         aria-label={muteLabel}
         title={muteLabel}
-        onClick={toggleMuted}
+        onClick={() => {
+          toggleMuted();
+          setOpen(effectiveMuted);
+        }}
       >
         <Icon name={effectiveMuted ? "muted" : "volume"} />
       </button>
-      <input
-        type="range"
-        className="volume-slider"
-        min={0}
-        max={1}
-        step={0.05}
-        value={displayedVolume}
-        disabled={disabled}
-        aria-label="Volume"
-        aria-valuetext={effectiveMuted ? "Muted" : `${volumePercent}%`}
-        onChange={(event) => setVolume(Number(event.target.value))}
-      />
+      <button
+        type="button"
+        className="icon-button volume-expand"
+        onMouseDown={playbackButton.onMouseDown}
+        onKeyDown={audioKey}
+        aria-label="Adjust volume"
+        aria-expanded={visible}
+        disabled={disabled || audio.muted}
+        onClick={() => setOpen(!open)}
+      >
+        ⌃
+      </button>
+      <div className="volume-level" inert={!visible}>
+        <input
+          type="range"
+          className="volume-slider"
+          onKeyDown={audioKey}
+          min={0}
+          max={1}
+          step={0.01}
+          value={audio.muted ? 0 : audio.volume}
+          disabled={disabled}
+          aria-label="Volume"
+          aria-valuetext={effectiveMuted ? "Muted" : Math.round(audio.volume * 100) + "%"}
+          onPointerDown={(event) => {
+            dragging.current = true;
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onLostPointerCapture={(event) => {
+            dragging.current = false;
+            event.currentTarget.blur();
+            if (event.pointerType !== "touch") scheduleClose();
+          }}
+          onChange={(event) => setVolume(event.currentTarget.valueAsNumber)}
+        />
+        <span className="mono">{Math.round(audio.volume * 100)}%</span>
+      </div>
     </div>
   );
 }

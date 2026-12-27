@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MatchDetail } from "../api/client";
@@ -65,47 +65,66 @@ describe("Monitor PlaybackGroup", () => {
   it.each([
     { label: "standard (Calibrate/Review)", annotate: undefined },
     { label: "Annotate", annotate: makeAnnotate() },
-  ])("renders a speed menu, mute toggle, and volume slider in $label transport", ({ annotate }) => {
-    const controls = makeControls();
-    render(
-      <Monitor
-        match={MATCH}
-        src="/video.mp4"
-        title="Monitor"
-        videoRef={createRef()}
-        state={makeState({ speed: 0.5 })}
-        controls={controls}
-        gotoOpen={false}
-        onCloseGoto={vi.fn<() => void>()}
-        focused={false}
-        cameraView={null}
-        annotate={annotate}
-      />,
-    );
+  ])(
+    "renders a speed stepper, mute toggle, and volume slider in $label transport",
+    ({ annotate }) => {
+      const controls = makeControls();
+      render(
+        <Monitor
+          match={MATCH}
+          src="/video.mp4"
+          title="Monitor"
+          videoRef={createRef()}
+          state={makeState({ speed: 0.5 })}
+          controls={controls}
+          gotoOpen={false}
+          onCloseGoto={vi.fn<() => void>()}
+          focused={false}
+          cameraView={null}
+          annotate={annotate}
+        />,
+      );
 
-    const menu = screen.getByRole("combobox", { name: "Playback speed" }) as HTMLSelectElement;
-    expect(menu.value).toBe("0.5");
-    expect(Array.from(menu.options, (option) => option.text)).toEqual(
-      SPEEDS.map((speed) => `${speed}×`),
-    );
+      const rate = screen.getByRole("slider", { name: "Playback speed" }) as HTMLInputElement;
+      expect(rate.getAttribute("aria-valuetext")).toBe("0.5×");
+      expect(rate.closest(".transport")?.firstElementChild).toBe(rate.closest(".playback-group"));
+      fireEvent.click(screen.getByRole("button", { name: "Faster" }));
+      expect(controls.setSpeed).toHaveBeenCalledWith(1);
+      fireEvent.click(screen.getByRole("button", { name: "Slower" }));
+      expect(controls.setSpeed).toHaveBeenCalledWith(0.25);
+      SPEEDS.forEach((speed, index) => {
+        if (speed === 0.5) return;
+        fireEvent.change(rate, { target: { value: String(index) } });
+        expect(controls.setSpeed).toHaveBeenLastCalledWith(speed);
+      });
 
-    menu.focus();
-    fireEvent.change(menu, { target: { value: "2" } });
-    expect(document.activeElement).toBe(menu);
+      const muteButton = screen.getByRole("button", { name: "Mute" });
+      expect(muteButton.getAttribute("aria-pressed")).toBe("false");
+      expect(muteButton.getAttribute("title")).toBe("Mute");
 
-    fireEvent.pointerDown(menu);
-    fireEvent.change(menu, { target: { value: "0.25" } });
-    expect(document.activeElement).not.toBe(menu);
-    expect(controls.setSpeed).toHaveBeenCalledWith(0.25);
-
-    const muteButton = screen.getByRole("button", { name: "Mute" });
-    expect(muteButton.getAttribute("aria-pressed")).toBe("false");
-    expect(muteButton.getAttribute("title")).toBe("Mute");
-
-    const slider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
-    expect(slider.value).toBe("1");
-    expect(slider.getAttribute("aria-valuetext")).toBe("100%");
-  });
+      const slider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
+      const level = slider.parentElement!;
+      expect(level.hasAttribute("inert")).toBe(true);
+      vi.useFakeTimers();
+      try {
+        fireEvent.pointerOver(muteButton, { pointerType: "mouse" });
+        expect(level.hasAttribute("inert")).toBe(false);
+        fireEvent.pointerOut(muteButton, { pointerType: "mouse" });
+        act(() => vi.advanceTimersByTime(400));
+        expect(level.hasAttribute("inert")).toBe(false);
+        fireEvent.pointerOver(slider, { pointerType: "mouse" });
+        act(() => vi.advanceTimersByTime(600));
+        expect(level.hasAttribute("inert")).toBe(false);
+        fireEvent.pointerOut(slider, { pointerType: "mouse" });
+        act(() => vi.advanceTimersByTime(600));
+        expect(level.hasAttribute("inert")).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(slider.value).toBe("1");
+      expect(slider.getAttribute("aria-valuetext")).toBe("100%");
+    },
+  );
 
   it("updates and persists volume and mute state from the transport controls", () => {
     render(
@@ -142,7 +161,10 @@ describe("Monitor PlaybackGroup", () => {
       muted: true,
     });
 
-    // Moving the slider above 0 unmutes and persists.
+    expect(slider.parentElement?.hasAttribute("inert")).toBe(true);
+    fireEvent.click(unmuteButton);
+    expect(slider.value).toBe("0.4");
+    expect(slider.parentElement?.hasAttribute("inert")).toBe(false);
     fireEvent.change(slider, { target: { value: "0.75" } });
     expect(screen.getByRole("button", { name: "Mute" }).getAttribute("aria-pressed")).toBe("false");
     expect(slider.getAttribute("aria-valuetext")).toBe("75%");
@@ -181,8 +203,8 @@ describe("Monitor PlaybackGroup", () => {
       </QueryClientProvider>,
     );
 
-    const menu = screen.getByRole("combobox", { name: "Playback speed" }) as HTMLSelectElement;
-    expect(menu.disabled).toBe(true);
+    const rate = screen.getByRole("slider", { name: "Playback speed" }) as HTMLInputElement;
+    expect(rate.disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Mute" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement).disabled).toBe(
       true,
