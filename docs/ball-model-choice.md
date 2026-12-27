@@ -143,7 +143,7 @@ Event rules read sharp turns, so jitter becomes false contacts. These scores use
 
 Noise is the standard deviation on each axis. At ±2 frames the gain is smaller: contact F1 goes from 38.7% to 40.0% for v1 and from 35.8% to 36.6% for v2.
 
-v2 is registered so it can be compared end to end. On all 63 checked Main View clips, it does not beat v1 ([scores](#scores-after-re-tracking)). The default model, `wasb-sbdt/pickleball-v1`, does not change.
+v2 is registered so it can be compared end to end. On all 63 checked Main View clips, it does not clearly beat v1: contact F1 is lower, bounce F1 is about the same, and the intervals overlap ([scores](#scores-after-re-tracking)). The default model, `wasb-sbdt/pickleball-v1`, does not change.
 
 ## BlurBall
 
@@ -175,7 +175,7 @@ At ±2 frames, WASB-SBDT missed 181 of 211 contacts, 133 of them with no nearby 
 
 ### Scores after re-tracking
 
-On 27 December 2026, we re-tracked all 54 Main View and Sideline View Play Segments of Greater Zion with both TrackNetV3 models. The tracks use five sub-pixel peaks. The 33,319 frames took 754 GPU-seconds for the two models together, about $0.17. The scorer read the same 63 clips and marks as the baseline. "Old tracks" are the baseline's TrackNetV3 v1 detections, scored with the same event rules as the new ones, so those rows differ only in the tracking. `wasb-sbdt/pickleball-v1` was not re-tracked.
+On 27 December 2026, we re-tracked all 54 Main View and Sideline View Play Segments of Greater Zion with both TrackNetV3 models. The tracks use five sub-pixel peaks. The 33,319 frames took 754 GPU-seconds for the two models together, about $0.17. The scorer read the same 63 clips and marks as the baseline. "Old tracks" are the baseline's TrackNetV3 v1 detections, scored with the same event rules as the new ones. They score higher here than in the baseline because #381 and #384 changed the event rules after it. `wasb-sbdt/pickleball-v1` was not re-tracked.
 
 | Tracks | Window | Contact precision | Contact recall | Contact F1 | Bounce precision | Bounce recall | Bounce F1 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -186,7 +186,7 @@ On 27 December 2026, we re-tracked all 54 Main View and Sideline View Play Segme
 | TrackNetV3 v1, new tracks | ±5 | 51.9% | 45.0% | 48.2% (42.4% to 53.6%) | 75.7% | 48.7% | 59.3% (50.5% to 67.4%) |
 | TrackNetV3 v2, new tracks | ±5 | 42.2% | 47.4% | 44.6% (38.9% to 49.7%) | 64.0% | 55.7% | 59.5% (52.8% to 66.0%) |
 
-The new tracks help v1 mostly through precision. At ±5 frames, its false contacts fall from 40 to 28 per minute, while it finds three fewer contacts. v2 raises 43 per minute and finds five more contacts than v1. The F1 intervals of the two models overlap, so this does not rank them.
+The new tracks help v1 mostly through precision. At ±5 frames, its false contacts fall from 40 to 28 per minute, while it finds three fewer contacts. v2 raises 43 false contacts per minute and finds five more contacts than v1. The F1 intervals of the two models overlap, so this does not rank them.
 
 At ±5 frames, most missed contacts still come from tracking:
 
