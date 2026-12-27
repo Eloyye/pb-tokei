@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -23,9 +23,25 @@ from pb_tokei.ball_events import (
     SolvedBallEvents,
     detect_ball_events,
 )
+from pb_tokei.ball_flight import (
+    BallFlightEvent,
+    RecordedShot,
+    SolvedBallFlights,
+    solve_ball_flights,
+)
 from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment
-from pb_tokei.camera_motion import CameraMotionCache
-from pb_tokei.rally_log import Calibration, PlaySegment
+from pb_tokei.calibration import CourtMapping, Matrix
+from pb_tokei.camera_motion import CameraMotion, CameraMotionCache
+from pb_tokei.rally_log import (
+    Calibration,
+    CameraView,
+    Certainty,
+    ContactKind,
+    Fact,
+    Game,
+    PlaySegment,
+    Shot,
+)
 
 MAX_BALL_FRAME_WINDOW = 2_000
 
@@ -111,6 +127,43 @@ class BallTrackingEventsOut(BaseModel):
     )
 
 
+class BallFlightFrameOut(BaseModel):
+    """The ball on one frame: the court point directly below it, and its height."""
+
+    frame: int
+    x: float = Field(description="Court feet from the centreline, directly below the ball.")
+    y: float = Field(description="Court feet from the net, directly below the ball.")
+    height: float = Field(description="Feet above the court.")
+    error_ft: float = Field(description="The likely error of the court point, in feet.")
+
+
+class BallFlightEventOut(BaseModel):
+    """A contact or bounce that starts or ends a flight."""
+
+    kind: Literal["contact", "bounce"]
+    frame: int
+    x: float
+    y: float
+    height: float
+    error_ft: float
+    hitter_id: UUID | None = Field(description="The Player who made a contact, when known.")
+    recorded: bool = Field(description="Whether a recorded Shot fixes this event's frame.")
+
+
+class BallFlightsOut(BaseModel):
+    """The ball's fitted 3D path through one Main View Play Segment. Frames the fit can't support
+    are left out."""
+
+    start_frame: int
+    end_frame: int
+    frames: list[BallFlightFrameOut]
+    events: list[BallFlightEventOut]
+    player_solve: Layer2SolveState
+    model: str | None = Field(
+        description="The ball model whose detections were fitted, or null when none are cached."
+    )
+
+
 def _event_out(event: BallEvent) -> BallEventOut:
     match event:
         case ContactEvent():
@@ -141,8 +194,87 @@ def _event_out(event: BallEvent) -> BallEventOut:
             )
 
 
+def _flight_event_out(event: BallFlightEvent) -> BallFlightEventOut:
+    return BallFlightEventOut(
+        kind=event.kind.value,
+        frame=event.frame,
+        x=event.point.x,
+        y=event.point.y,
+        height=event.point.height,
+        error_ft=event.point.error_ft,
+        hitter_id=event.hitter_id,
+        recorded=event.recorded,
+    )
+
+
+def _observed[T](fact: Fact[T]) -> T | None:
+    return fact.value if fact.certainty is Certainty.OBSERVED else None
+
+
+def recorded_shots(games: Sequence[Game], segment: PlaySegment) -> tuple[RecordedShot, ...]:
+    """What the operator observed of the Shots hit in `segment`, for the Flights to pass through."""
+    recorded: list[RecordedShot] = []
+    for rally in (rally for game in games for rally in game.rallies):
+        for entry, following in zip(rally.entries, (*rally.entries[1:], None), strict=False):
+            if not isinstance(entry, Shot):
+                continue
+            contact_frame = _observed(entry.contact_frame)
+            if contact_frame is None or not segment.contains(contact_frame):
+                continue
+            # A volleyed Shot's landing is only where it would have bounced. Even an uncertain
+            # Volley makes the landing too doubtful to fix a bounce.
+            volleyed = (
+                isinstance(following, Shot) and following.contact_kind.value is ContactKind.VOLLEY
+            )
+            recorded.append(
+                RecordedShot(
+                    contact_frame=contact_frame,
+                    hitter_id=_observed(entry.hitter_id),
+                    bounce_frame=_observed(entry.bounce_frame),
+                    landing=None if volleyed else _observed(entry.landing),
+                )
+            )
+    return tuple(sorted(recorded, key=lambda shot: shot.contact_frame))
+
+
+def _can_cache(
+    player_solve: Layer2SolveState,
+    player_tracking: FramePlayerLookup | None,
+    player_layer2_key: str | None,
+) -> bool:
+    """Whether a result that used `player_tracking` may be kept under its key. While a Player solve
+    is running or failed, the tracking can be older than the key says."""
+    return player_solve is Layer2SolveState.IDLE and (
+        player_tracking is None or player_layer2_key is not None
+    )
+
+
+class _Lru[V]:
+    """A bounded in-memory cache, safe to share between request threads."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self._lock = threading.Lock()
+        self._items: OrderedDict[str, V] = OrderedDict()
+
+    def get(self, key: str) -> V | None:
+        with self._lock:
+            hit = self._items.get(key)
+            if hit is not None:
+                self._items.move_to_end(key)
+            return hit
+
+    def put(self, key: str, value: V) -> None:
+        with self._lock:
+            self._items[key] = value
+            self._items.move_to_end(key)
+            while len(self._items) > self._size:
+                self._items.popitem(last=False)
+
+
 class BallTrackingService:
-    """Serves windowed Layer 2 ball tracks and detected ball events with bounded in-memory LRUs."""
+    """Serves windowed Layer 2 ball tracks, detected ball events and the ball's Flights with bounded
+    in-memory LRUs."""
 
     def __init__(
         self,
@@ -153,42 +285,13 @@ class BallTrackingService:
     ) -> None:
         self._ball_cache = ball_cache
         self._motion_cache = motion_cache
-        self._max_cached_segments = max(0, max_cached_segments)
-        self._lock = threading.Lock()
-        self._lru: OrderedDict[str, SolvedBallSegment] = OrderedDict()
-        self._events_lru: OrderedDict[str, SolvedBallEvents] = OrderedDict()
-
-    def _get_cached(self, key: str) -> SolvedBallSegment | None:
-        with self._lock:
-            hit = self._lru.get(key)
-            if hit is not None:
-                self._lru.move_to_end(key)
-            return hit
-
-    def _put_cached(self, key: str, solved: SolvedBallSegment) -> None:
-        if self._max_cached_segments <= 0:
-            return
-        with self._lock:
-            self._lru[key] = solved
-            self._lru.move_to_end(key)
-            while len(self._lru) > self._max_cached_segments:
-                self._lru.popitem(last=False)
-
-    def _get_cached_events(self, key: str) -> SolvedBallEvents | None:
-        with self._lock:
-            hit = self._events_lru.get(key)
-            if hit is not None:
-                self._events_lru.move_to_end(key)
-            return hit
-
-    def _put_cached_events(self, key: str, solved: SolvedBallEvents) -> None:
-        if self._max_cached_segments <= 0:
-            return
-        with self._lock:
-            self._events_lru[key] = solved
-            self._events_lru.move_to_end(key)
-            while len(self._events_lru) > self._max_cached_segments:
-                self._events_lru.popitem(last=False)
+        size = max(0, max_cached_segments)
+        self._segments_lru: _Lru[SolvedBallSegment] = _Lru(size)
+        self._events_lru: _Lru[SolvedBallEvents] = _Lru(size)
+        self._flights_lru: _Lru[SolvedBallFlights] = _Lru(size)
+        # Flights fitted while Players are being solved, with the older tracking they used.
+        self._provisional_lru: _Lru[tuple[FramePlayerLookup | None, SolvedBallFlights]] = _Lru(size)
+        self._flights_lock = threading.Lock()
 
     def has_tracked_segments(
         self, video_sha256: str | None, segments: Sequence[PlaySegment]
@@ -196,6 +299,26 @@ class BallTrackingService:
         """Whether any Main View Play Segment has Layer 1 ball tracking cached."""
         cache = self._ball_cache()
         return bool(cache.tracked_main_segments(video_sha256, segments))
+
+    def _solved_ball(
+        self,
+        cache: BallTrackingCache,
+        video_sha256: str,
+        segment: PlaySegment,
+        calibrations: Sequence[Calibration],
+        motion: CameraMotion | None,
+        reg_map: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None,
+        key: str,
+    ) -> SolvedBallSegment | None:
+        """The segment's Layer 2 ball track under `key`, or None when the ball isn't tracked."""
+        solved = self._segments_lru.get(key)
+        if solved is None:
+            solved = cache.load_or_solve_segment(
+                video_sha256, segment, calibrations, motion, reg_map
+            )
+            if solved is not None:
+                self._segments_lru.put(key, solved)
+        return solved
 
     def frames(
         self,
@@ -232,18 +355,11 @@ class BallTrackingService:
         loaded_any = False
         for seg in tracked:
             l2_key = cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
-            solved = self._get_cached(l2_key)
+            solved = self._solved_ball(
+                cache, video_sha256, seg, calibrations, motion, reg_map, l2_key
+            )
             if solved is None:
-                solved = cache.load_or_solve_segment(
-                    video_sha256,
-                    seg,
-                    calibrations,
-                    motion,
-                    reg_map,
-                )
-                if solved is None:
-                    continue
-                self._put_cached(l2_key, solved)
+                continue
             loaded_any = True
 
             lo = max(start_frame, seg.start_frame)
@@ -297,9 +413,7 @@ class BallTrackingService:
         reg_map, motion = self._motion_cache.load_cached_with_registrations(
             video_path, segments, calibrations
         )
-        can_cache = player_solve is Layer2SolveState.IDLE and (
-            player_tracking is None or player_layer2_key is not None
-        )
+        can_cache = _can_cache(player_solve, player_tracking, player_layer2_key)
 
         events_out: list[BallEventOut] = []
         loaded_any = False
@@ -307,7 +421,7 @@ class BallTrackingService:
             l2_key = cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
             if can_cache:
                 ev_key = cache.events_key(seg, l2_key, player_layer2_key)
-                solved_events = self._get_cached_events(ev_key)
+                solved_events = self._events_lru.get(ev_key)
                 if solved_events is None:
                     solved_events = cache.load_or_detect_events(
                         video_sha256,
@@ -317,25 +431,18 @@ class BallTrackingService:
                         reg_map,
                         player_tracking=player_tracking,
                         player_layer2_key=player_layer2_key,
-                        solved_ball=self._get_cached(l2_key),
+                        solved_ball=self._segments_lru.get(l2_key),
                         ball_layer2_key=l2_key,
                     )
                     if solved_events is None:
                         continue
-                    self._put_cached_events(ev_key, solved_events)
+                    self._events_lru.put(ev_key, solved_events)
             else:
-                solved_ball = self._get_cached(l2_key)
+                solved_ball = self._solved_ball(
+                    cache, video_sha256, seg, calibrations, motion, reg_map, l2_key
+                )
                 if solved_ball is None:
-                    solved_ball = cache.load_or_solve_segment(
-                        video_sha256,
-                        seg,
-                        calibrations,
-                        motion,
-                        reg_map,
-                    )
-                    if solved_ball is None:
-                        continue
-                    self._put_cached(l2_key, solved_ball)
+                    continue
                 solved_events = detect_ball_events(solved_ball, player_tracking)
             loaded_any = True
 
@@ -345,4 +452,80 @@ class BallTrackingService:
             events=events_out,
             player_solve=player_solve,
             model=cache.model if loaded_any else None,
+        )
+
+    def flights(
+        self,
+        video_path: Path | None,
+        video_sha256: str | None,
+        segment: PlaySegment,
+        segments: Sequence[PlaySegment],
+        calibrations: Sequence[Calibration],
+        recorded: Sequence[RecordedShot],
+        *,
+        player_tracking: FramePlayerLookup | None = None,
+        player_layer2_key: str | None = None,
+        player_solve: Layer2SolveState = Layer2SolveState.IDLE,
+    ) -> BallFlightsOut:
+        """The ball's Flights on the Main View Play Segment `segment`, one of `segments`.
+
+        Caches like `events`: on disk only when `player_solve` is `IDLE`. Until then the same
+        Player tracking gives the same Flights, so a client that polls doesn't fit them again.
+        """
+        cache = self._ball_cache()
+        ball = ball_key = None
+        if video_sha256 is not None and cache.has(video_sha256, segment):
+            reg_map, motion = self._motion_cache.load_cached_with_registrations(
+                video_path, segments, calibrations
+            )
+            ball_key = cache.layer2_key(video_sha256, segment, calibrations, motion, reg_map)
+            ball = self._solved_ball(
+                cache, video_sha256, segment, calibrations, motion, reg_map, ball_key
+            )
+        if ball is None or ball_key is None:
+            return BallFlightsOut(
+                start_frame=segment.start_frame,
+                end_frame=segment.end_frame,
+                frames=[],
+                events=[],
+                player_solve=player_solve,
+                model=None,
+            )
+
+        def solve() -> SolvedBallFlights:
+            mapping = CourtMapping(
+                (segment,), calibrations, camera_motion=motion, landmark_frame_to_ref=reg_map
+            )
+            return solve_ball_flights(ball, mapping, player_tracking, recorded)
+
+        # One solve at a time, so that a request for Flights already being solved waits for them.
+        with self._flights_lock:
+            key = cache.flights_key(segment, ball_key, player_layer2_key, recorded)
+            if _can_cache(player_solve, player_tracking, player_layer2_key):
+                flights = self._flights_lru.get(key)
+                if flights is None:
+                    flights = cache.get_flights(key, segment)
+                    if flights is None:
+                        flights = solve()
+                        cache.put_flights(key, flights)
+                    self._flights_lru.put(key, flights)
+            else:
+                provisional = self._provisional_lru.get(key)
+                if provisional is None or provisional[0] is not player_tracking:
+                    provisional = (player_tracking, solve())
+                    self._provisional_lru.put(key, provisional)
+                flights = provisional[1]
+
+        return BallFlightsOut(
+            start_frame=flights.start_frame,
+            end_frame=flights.end_frame,
+            frames=[
+                BallFlightFrameOut(
+                    frame=p.frame, x=p.x, y=p.y, height=p.height, error_ft=p.error_ft
+                )
+                for p in flights.points
+            ],
+            events=[_flight_event_out(event) for event in flights.events],
+            player_solve=player_solve,
+            model=cache.model,
         )

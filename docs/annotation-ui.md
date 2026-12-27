@@ -87,7 +87,7 @@ The workspace tabs are how the operator switches jobs. Calibrate, Annotate and R
 
 Each key's meaning is set by the workspace. If a binding conflicts with another action in the same workspace, Settings offers **Replace** to unbind the other action or **Cancel** to keep the existing bindings.
 
-In Calibrate, **Auto-detect** (`A`) finds the painted court lines on the frame at the playhead and fills only the remaining Landmarks of the Calibration in effect, making one first as `N` would. Landmarks it finds are placed on this frame. Landmarks outside the frame are marked not visible. The rest read "click on video" in amber, and the selected one gets a dashed amber ring where the court fit expects it. Clicks already on this frame steer the search. Drag any marker that looks off. The line under the button says what it placed, and its undo icon puts the Calibration back as it was. When no court is found, nothing is saved. See [ADR 0031](adr/0031-landmarks-are-detected-from-painted-lines-on-the-cpu.md).
+In Calibrate, **Auto-detect** (`A`) finds the court on the frame at the playhead and fills only the remaining Landmarks of the Calibration in effect, making one first as `N` would. Landmarks it finds are placed on this frame. Landmarks outside the frame are marked not visible. The rest read "click on video" in amber, and the selected one gets a dashed amber ring where the court fit expects it. Four or more clicks already on this frame say where the court is, and any click says which way round. Drag any marker that looks off. The line under the button says what it placed, and its undo icon puts the Calibration back as it was. When no court is found, nothing is saved. The first use downloads the Landmark model. See [ADR 0032](adr/0032-landmarks-are-found-by-a-network-and-refitted-to-the-tape.md).
 
 In Calibrate, **Split Play Segment at playhead** (`⌘K` or `Ctrl+K`) ends the first Play Segment on the previous frame and starts the second on the playhead frame. Both keep the original Camera View. The edit autosaves and `⌘Z` undoes it in one step. Calibrate automatically rebuilds missing Camera Motion. Tick either half and press **Track selected (n)**, or press **Track all untracked**, in the Players tab. If a Calibration fit fails to reload, select **Retry Calibration fits** in the status bar. A split works from the frame after the start through the last frame. If the command is unavailable, the status bar explains why.
 
@@ -166,9 +166,10 @@ Follows Premiere's Program Monitor:
 - Frame number bottom-left, large and monospace, with HH:MM:SS:FF timecode under it in the accent color.
 - Bottom-right: playback speed (amber when below 1×), the Rally's frame range, and the play state.
 - A transport row under the viewer:
-  - left: Rally start, Rally end, add Shot
+  - left in Calibrate, Annotate and Review: step through speeds with −/+ or drag across the five marks. Hover or focus the speaker for volume, or use the arrow on touchscreens. Click the speaker to mute and click again to restore the volume.
   - center: previous Rally, previous Shot, frame back, play, frame forward, next Shot, next Rally
-  - right: a hint for `Enter`
+  - right in Annotate: Rally start, Rally end, add Shot
+  - right in Calibrate and Review: `/` go to hint
 
 Playback pauses at the selected Rally's end frame when playback started at or before it, unless the Rally is Done. `Space` there replays the Rally from its start; once it is Done, `Space` plays on. Seeking outside the Rally is always allowed so its bounds can be moved.
 
@@ -187,6 +188,13 @@ A top-down Court with an orientation toggle in its header. Settings stores the o
   - Dragging any dot (parked Unknown ones included) sets that Shot's position only, as Observed, with no Calibration needed. A Player dragged out of the Frontcourt becomes not Settled, and the hitter's Contact Zone follows their dot. Clicking a dot without dragging selects it (clicking it again deselects it).
 - **Previous Shot.** Its positions are drawn as faint ghosts for context.
 - **Landing.** Clicking the court — or clicking where the ball bounces on the **Monitor** video on any calibrated, mapped frame — sets the landing (Observed, clamped to the court and surround), shown as a ✕ in the hitter's Team color on both the Court (with a dashed arc from the hitter) and the Monitor. Monitor clicks map through the playhead frame's Calibration and Camera Motion (including lens distortion, ADR 0011), so scrub to the bounce before clicking. Plain clicks on the Monitor give way to Player foot dots, detection-box binding, and Player placement; `Alt`+click always sets the landing even over a Player. Because the mapping is for the ground plane, click the bounce spot on the court surface and keep using the Court diagram for a Volley's "would land" point. Clicking an unmapped frame, outside a Play Segment, or off the court plane does nothing and explains why in the status bar.
+- **Ball.** On a calibrated Main View Play Segment whose ball is tracked, the diagram draws the ball's [Flight](../GLOSSARY.md) ([ADR 0034](adr/0034-the-ball-flight-is-fitted-between-events-from-one-camera.md)). It doesn't depend on the Monitor's **Ball** toggle.
+  - A dark spot marks the court point directly below the ball. The ball floats above the spot by its height, joined by a thin stem. On the ground the two meet.
+  - With no Shot selected, a trail of about 0.5 s follows both the spot and the ball. With a Shot selected, the diagram draws the whole path from that Shot's contact to the next contact.
+  - A contact shows a white burst, and a ring around the hitter when the hitter is known. A bounce shows a green ripple, then a ring that fades.
+  - A dashed circle shows how far off the spot is likely to be. A doubtful ball fades. The ball disappears where the fit can't support it.
+  - A Shot's recorded contact, bounce and landing fix those events, so the path improves as you annotate.
+- **Track now.** When the playhead's Play Segment has no Player or ball tracks, a banner names what is missing. Its one **Track now** button queues whatever is missing, Players first. In the Sideline View it covers Players only.
 - **Header.** Shows what the diagram is drawing: `Shot <N|?> · contact HH:MM:SS:FF` (or `contact Unknown`) with a **Live** button that deselects the Shot when a Shot is selected, or `Live · HH:MM:SS:FF` at the playhead otherwise.
 - **No Shot selected.** The diagram shows live Player Tracking at the playhead with #11's anchor fixes (below). Deselecting a Shot (clicking its selected pin, clicking **Live**, or pressing `Esc`) returns the diagram to live tracking and switches the Inspector to the Rally tab.
 

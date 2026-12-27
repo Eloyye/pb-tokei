@@ -1,6 +1,6 @@
 # Camera Motion carries the lens into the court mapping
 
-_Extends [ADR 0010](0010-painted-lines-outrank-clicks-in-camera-motion.md)._
+_Extends [ADR 0010](0010-painted-lines-outrank-clicks-in-camera-motion.md). Extended by [ADR 0033](0033-a-calibration-fits-a-lens-to-its-clicks.md): a Calibration fits a lens to its own clicks too, though Camera Motion still tracks from the fit without one._
 
 A broadcast lens bows straight court lines near the frame edges: on the demo Match's Sideline View the bottom sideline bends 16–18 px across a 1080p frame. No homography can follow that. Fitted to the whole frame, a homography is about 0.65 ft off at the baselines. Fitted to the middle, it is 1.5 ft off there.
 

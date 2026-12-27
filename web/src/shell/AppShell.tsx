@@ -22,7 +22,7 @@ import { listenForRallyLogSwitch, OpenRallyLogPickerContext, rallyLogFileName } 
 import { RallyLogPicker } from "./RallyLogPicker";
 import { type OpenSettings, OpenSettingsContext, type SettingsSectionId } from "./settings";
 import { SettingsDialog } from "./SettingsDialog";
-import { TopBarIcon } from "./TopBarIcon";
+import { TabBall, TabLabel, TopBarIcon } from "./TopBarIcon";
 import { ShortcutSheet } from "./ShortcutSheet";
 
 /** The frame around every page, with keyboard shortcuts, Settings, and the Rally Log picker. */
@@ -210,9 +210,10 @@ function TopBar({
               activeOptions={{ exact: to === "/" }}
               inactiveProps={to === "/" && isNewMatch ? { "aria-current": "page" } : undefined}
             >
-              <TopBarIcon name={label} />
+              <TabLabel name={label} label={label} />
             </Link>
           ))}
+          <TabBall />
         </nav>
       ) : (
         <nav className="workspace-tabs" aria-label="Workspaces">
@@ -225,9 +226,10 @@ function TopBar({
               aria-label={WORKSPACE_LABELS[w]}
               aria-current={w === workspace ? "page" : undefined}
             >
-              <TopBarIcon name={w} />
+              <TabLabel name={w} label={WORKSPACE_LABELS[w]} />
             </Link>
           ))}
+          <TabBall />
         </nav>
       )}
       <div className="topbar-right">

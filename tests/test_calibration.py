@@ -6,14 +6,17 @@ import numpy as np
 import pytest
 
 from pb_tokei.calibration import (
+    ERROR_WARNING_FT,
     CourtMapping,
     Homography,
     Lens,
     assess,
     calibration_at,
     fit_landmarks,
+    fit_landmarks_with_lens,
     resolve_landmarks,
 )
+from pb_tokei.camera_motion import CameraMotion, SpanMotion
 from pb_tokei.rally_log import (
     Calibration,
     CameraView,
@@ -260,6 +263,194 @@ def test_image_points_above_the_horizon_are_not_on_the_court() -> None:
     assert homography.to_court(ImagePoint(0.5, 0.0)) is None
 
 
+# --- Fitting a lens to the clicks (ADR 0033) ------------------------------------------------
+
+# Beside the left sideline and further back, with the far side and both kitchens in shot.
+WIDE_SIDELINE = Camera(position=(-34, -3, 14), target=(0, 0, 0), fov=62)
+BROADCAST_LENS = Lens(k1=0.09, aspect=WIDTH / HEIGHT)
+
+
+def bowed(point: ImagePoint, lens: Lens = BROADCAST_LENS) -> ImagePoint:
+    """Where a lens-free camera's image point appears through a lens."""
+    x, y = lens.distort(np.array([[point.x, point.y]]))[0]
+    return ImagePoint(float(x), float(y))
+
+
+def bowed_clicks(
+    camera: Camera, noise_px: float = 0, seed: int = 0, lens: Lens = BROADCAST_LENS
+) -> dict[Landmark, ImagePoint]:
+    clicks = {lm: bowed(p, lens) for lm, p in camera.clicks(noise_px=noise_px, seed=seed).items()}
+    return {lm: p for lm, p in clicks.items() if 0 <= p.x <= 1 and 0 <= p.y <= 1}
+
+
+def court_error(homography: Homography, camera: Camera, lens: Lens | None = None) -> float:
+    """The worst error in feet over the court points in the camera's shot."""
+    worst = 0.0
+    for x in np.linspace(-10, 10, 9):
+        for y in np.linspace(-22, 22, 12):
+            if not camera.in_frame(x, y):
+                continue
+            at = camera.image(x, y)
+            got = homography.to_court(at if lens is None else bowed(at, lens))
+            assert got is not None
+            worst = max(worst, math.hypot(got.x - x, got.y - y))
+    return worst
+
+
+@pytest.mark.parametrize("k1", [-0.06, 0.09])
+@pytest.mark.parametrize("camera", [MAIN, WIDE_SIDELINE])
+def test_clicks_through_a_broadcast_lens_recover_the_lens(camera: Camera, k1: float) -> None:
+    lens = Lens(k1, WIDTH / HEIGHT)
+    clicks = bowed_clicks(camera, lens=lens)
+    assert len(clicks) >= 8
+    plain, fit = fit_landmarks(clicks), fit_landmarks_with_lens(clicks)
+    assert plain is not None and plain.lens is None
+    assert fit is not None and fit.lens is not None
+
+    assert fit.lens.k1 == pytest.approx(k1, abs=0.01)
+    assert court_error(fit, camera, lens) < 0.05
+    assert court_error(plain, camera, lens) > 0.15
+
+
+@pytest.mark.parametrize("camera", [MAIN, WIDE_SIDELINE])
+def test_clicks_through_no_lens_get_none(camera: Camera) -> None:
+    fit = fit_landmarks_with_lens(camera.clicks())
+    assert fit is not None
+    assert fit.lens is None or abs(fit.lens.k1) < 1e-3
+    assert court_error(fit, camera) < 0.01
+
+
+def test_a_lens_beyond_any_broadcast_lens_is_held_to_the_limit() -> None:
+    fit = fit_landmarks_with_lens(bowed_clicks(MAIN, lens=Lens(0.6, WIDTH / HEIGHT)))
+    assert fit is not None and fit.lens is not None
+    assert fit.lens.k1 == pytest.approx(0.3, abs=1e-3)
+    assert fit.lens.k1 <= 0.3
+
+
+def test_four_landmarks_fit_without_a_lens() -> None:
+    corners = [lm for lm in Landmark if "baseline" in lm.value and "centre" not in lm.value]
+    clicks = {lm: p for lm, p in bowed_clicks(MAIN, noise_px=2).items() if lm in corners}
+    plain, fit = fit_landmarks(clicks), fit_landmarks_with_lens(clicks)
+    assert plain is not None and fit is not None and len(clicks) == 4
+
+    assert fit.lens is None
+    assert np.array_equal(fit.court_to_image, plain.court_to_image)
+
+
+@pytest.mark.parametrize("count", [5, 6])
+def test_few_noisy_landmarks_are_not_overfitted_with_a_lens(count: int) -> None:
+    # A camera with no lens: whatever `k1` is found is noise.
+    before, after = [], []
+    for seed in range(60):
+        rng = np.random.default_rng(seed)
+        chosen = [list(Landmark)[i] for i in rng.permutation(12)[:count]]
+        clicks = MAIN.clicks(chosen, noise_px=1.5, seed=seed)
+        plain, fit = fit_landmarks(clicks), fit_landmarks_with_lens(clicks)
+        assert (plain is None) == (fit is None)
+        if plain is None or fit is None:
+            continue
+        assert fit.lens is None or abs(fit.lens.k1) < 0.1
+        before.append(court_error(plain, MAIN))
+        after.append(court_error(fit, MAIN))
+    assert len(before) >= 30
+    assert np.median(after) < 1.15 * np.median(before)
+
+
+def test_landmarks_that_determine_no_homography_get_no_lens_fit() -> None:
+    line = [lm for lm in Landmark if lm.value.startswith("near_baseline")]
+    assert fit_landmarks_with_lens({}) is None
+    assert fit_landmarks_with_lens(MAIN.clicks(line)) is None
+
+
+def test_errors_are_measured_through_the_lens() -> None:
+    clicks = bowed_clicks(WIDE_SIDELINE)
+    plain_errors = []
+    for landmark, point in clicks.items():
+        others = fit_landmarks({lm: p for lm, p in clicks.items() if lm is not landmark})
+        assert others is not None
+        got = others.to_court(point)
+        assert got is not None
+        target = landmark.court_point
+        plain_errors.append(math.hypot(got.x - target.x, got.y - target.y))
+    # Without a lens, correct clicks were flagged.
+    assert max(plain_errors) > ERROR_WARNING_FT
+
+    placed = {lm: PlacedLandmark.at(p, 0) for lm, p in clicks.items()}
+    fit = assess(Calibration(CameraView.SIDELINE, 0, 0, placed))
+    # Not zero: leaving a Landmark out weakens the evidence for the lens a little.
+    assert fit.worst_error_ft is not None and fit.worst_error_ft < ERROR_WARNING_FT / 2
+    assert not fit.needs_attention
+
+
+def test_a_misclick_through_a_lens_is_still_flagged() -> None:
+    placed = {lm: PlacedLandmark.at(p, 0) for lm, p in bowed_clicks(MAIN).items()}
+    wrong = Landmark.FAR_BASELINE_RIGHT
+    placed[wrong] = PlacedLandmark(placed[wrong].x + 0.02, placed[wrong].y, 0)
+
+    fit = assess(Calibration(CameraView.MAIN, 0, 0, placed))
+
+    assert fit.errors[wrong].needs_attention
+    assert max(fit.errors, key=lambda lm: fit.errors[lm].worst_ft) is wrong
+
+
+def _span(view: CameraView, matrix: np.ndarray, lens: Lens | None) -> CameraMotion:
+    """Camera Motion over frames 0 to 9, all with one matrix."""
+    return CameraMotion(
+        [
+            SpanMotion(
+                start_frame=0,
+                end_frame=9,
+                camera_view=view,
+                calibration_effective_from=0,
+                calibration_reference_frame=0,
+                mapped=np.ones(10, dtype=np.bool_),
+                matrices=np.repeat(matrix[None], 10, axis=0),
+                line_error_ft=np.zeros(10, dtype=np.float32),
+                lens=lens,
+            )
+        ]
+    )
+
+
+def test_the_main_view_maps_through_the_clicked_lens_tracked_or_not() -> None:
+    placed = {lm: PlacedLandmark.at(p, 0) for lm, p in bowed_clicks(MAIN).items()}
+    cal = Calibration(CameraView.MAIN, 0, 0, placed)
+    segment = PlaySegment(0, 9, CameraView.MAIN)
+    # The camera drifted by 3 px: `frame -> reference`.
+    drift = np.array([[1.0, 0.0, 3 / WIDTH], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+
+    untracked = CourtMapping([segment], [cal]).at(5)
+    still = CourtMapping([segment], [cal], _span(CameraView.MAIN, np.eye(3), None)).at(5)
+    drifted = CourtMapping([segment], [cal], _span(CameraView.MAIN, drift, None)).at(5)
+
+    assert untracked is not None and still is not None and drifted is not None
+    assert court_error(untracked, MAIN, BROADCAST_LENS) < 0.05
+    assert court_error(still, MAIN, BROADCAST_LENS) < 0.05
+    for landmark in Landmark:
+        court = landmark.court_point
+        seen = bowed(MAIN.image(court.x, court.y))
+        assert_near(drifted.to_court(ImagePoint(seen.x - 3 / WIDTH, seen.y)), court, 0.1)
+
+
+@pytest.mark.parametrize("lens", [BROADCAST_LENS, None])
+def test_a_tracked_sideline_frame_does_not_depend_on_the_clicked_lens(lens: Lens | None) -> None:
+    # Camera Motion stores `frame -> reference` relative to `fit_landmarks`, so mapping a cached
+    # frame must compose with that very fit for it to cancel out, whatever lens the clicks have.
+    placed = {
+        lm: PlacedLandmark.at(p, 0) for lm, p in bowed_clicks(WIDE_SIDELINE, noise_px=3).items()
+    }
+    cal = Calibration(CameraView.SIDELINE, 0, 0, placed)
+    base = fit_landmarks({lm: p.point for lm, p in placed.items()})
+    truth = fit_landmarks(WIDE_SIDELINE.clicks())
+    assert base is not None and truth is not None
+    motion = _span(CameraView.SIDELINE, base.court_to_image @ truth.image_to_court, lens)
+
+    tracked = CourtMapping([PlaySegment(0, 9, CameraView.SIDELINE)], [cal], motion).at(5)
+
+    assert tracked is not None and tracked.lens == lens
+    assert court_error(tracked, WIDE_SIDELINE, lens) < 0.001
+
+
 # --- Errors -------------------------------------------------------------------------------
 
 
@@ -371,14 +562,14 @@ def test_multi_frame_landmarks_mapped_through_frame_to_ref_recover_exact_homogra
     # With pan_to_ref, all 5 resolve into reference-frame coordinates and fit exactly.
     fit = assess(cal, frame_to_ref={150: pan_to_ref})
     assert fit.complete
-    assert fit.homography is not None
+    assert fit.court_homography is not None
     assert fit.unmapped_landmarks == frozenset()
     assert fit.worst_error_ft == pytest.approx(0, abs=1e-5)
     assert not fit.needs_attention
 
     for x, y in [(0.0, -7.0), (5.0, 7.0), (10.0, 12.0)]:
         if cam_ref.in_frame(x, y):
-            assert_near(fit.homography.to_court(cam_ref.image(x, y)), CourtPoint(x, y), 1e-5)
+            assert_near(fit.court_homography.to_court(cam_ref.image(x, y)), CourtPoint(x, y), 1e-5)
 
 
 def test_off_reference_clicks_are_undistorted_before_a_camera_motion_warp() -> None:
