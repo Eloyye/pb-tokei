@@ -12,7 +12,7 @@ import hashlib
 import json
 import math
 import statistics
-from collections.abc import Callable, Iterator, Sequence, Set
+from collections.abc import Callable, Collection, Iterator, Sequence, Set
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import pairwise
@@ -462,19 +462,25 @@ def _projected_rms(
     return math.sqrt(sq_sum / k)
 
 
-def _contiguous_runs(solved: SolvedBallSegment) -> list[list[tuple[int, TrackedBallPoint]]]:
+def _contiguous_runs(
+    solved: SolvedBallSegment, repeated_frames: Collection[int]
+) -> list[list[tuple[int, TrackedBallPoint]]]:
+    """Unbroken stretches of one track. `repeated_frames` show the picture before them again, so
+    they are left out without breaking a run."""
     runs: list[list[tuple[int, TrackedBallPoint]]] = []
     current: list[tuple[int, TrackedBallPoint]] = []
     current_tid: int | None = None
 
     for offset, pt in enumerate(solved.points):
+        frame = solved.start_frame + offset
+        if frame in repeated_frames:
+            continue
         if pt is None:
             if current:
                 runs.append(current)
                 current = []
                 current_tid = None
             continue
-        frame = solved.start_frame + offset
         if current_tid is None or pt.track_id != current_tid:
             if current:
                 runs.append(current)
@@ -486,6 +492,18 @@ def _contiguous_runs(solved: SolvedBallSegment) -> list[list[tuple[int, TrackedB
     if current:
         runs.append(current)
     return runs
+
+
+def _frames_per_picture(solved: SolvedBallSegment, repeated_frames: Collection[int]) -> float:
+    """How many 60 fps frames pass between neighbouring points of a run: 1.2 in 50 fps footage and
+    2.4 in 25 fps.
+
+    It is one average for the segment, and the right one to scale speeds by. A 25 fps picture stays
+    on screen for 2 or 3 frames in turn, but the broadcast took its pictures evenly, 2.4 apart.
+    """
+    n = len(solved.points)
+    repeats = sum(solved.start_frame <= f <= solved.end_frame for f in repeated_frames)
+    return n / (n - repeats) if repeats < n else 1.0
 
 
 def _ols_velocity(points: Sequence[TrackedBallPoint]) -> tuple[float, float]:
@@ -505,15 +523,15 @@ def _ols_velocity(points: Sequence[TrackedBallPoint]) -> tuple[float, float]:
 
 
 def _ols_line(
-    window: Sequence[tuple[int, TrackedBallPoint]],
+    window: Sequence[tuple[int, TrackedBallPoint]], frames_per_picture: float
 ) -> tuple[float, float, float, float, float]:
-    """Fit linear `(t_bar, x_bar, y_bar, vx, vy)` to a contiguous `(frame, pt)` slice."""
+    """Fit linear `(t_bar, x_bar, y_bar, vx, vy)` to a slice of a run, in 60 fps frames."""
     k = len(window)
     t_bar = 0.5 * (window[0][0] + window[-1][0])
     x_bar = sum(pt.x for _, pt in window) / k
     y_bar = sum(pt.y for _, pt in window) / k
     vx, vy = _ols_velocity([pt for _, pt in window])
-    return t_bar, x_bar, y_bar, vx, vy
+    return t_bar, x_bar, y_bar, vx / frames_per_picture, vy / frames_per_picture
 
 
 def _contact_depth_factor(court_point: CourtPoint | None) -> float:
@@ -579,7 +597,7 @@ def _build_kinematics(
 
 
 def _compute_run_kinematics(
-    run: Sequence[tuple[int, TrackedBallPoint]],
+    run: Sequence[tuple[int, TrackedBallPoint]], frames_per_picture: float
 ) -> list[_Kinematics | None]:
     n = len(run)
     pts = [pt for _, pt in run]
@@ -598,10 +616,10 @@ def _compute_run_kinematics(
         kink_rms = min(_projected_rms(kp, xs, ys) for kp in kink_projs)
 
         out[i] = _build_kinematics(
-            vx_in,
-            vy_in,
-            vx_out,
-            vy_out,
+            vx_in / frames_per_picture,
+            vy_in / frames_per_picture,
+            vx_out / frames_per_picture,
+            vy_out / frames_per_picture,
             parabola_rms,
             kink_rms,
             pts[i].court_point,
@@ -1154,6 +1172,7 @@ def _intersect_gap_runs(
     run_b: Sequence[tuple[int, TrackedBallPoint]],
     solved_start: int,
     solved_end: int,
+    frames_per_picture: float,
 ) -> _GapIntersection | None:
     """Solve space-time ray intersection between adjacent solid runs separated by a short gap
     or `track_id` split."""
@@ -1168,8 +1187,8 @@ def _intersect_gap_runs(
     win_a = run_a[-k_a:]
     win_b = run_b[:k_b]
 
-    t_bar_a, x_bar_a, y_bar_a, vx_in, vy_in = _ols_line(win_a)
-    t_bar_b, x_bar_b, y_bar_b, vx_out, vy_out = _ols_line(win_b)
+    t_bar_a, x_bar_a, y_bar_a, vx_in, vy_in = _ols_line(win_a, frames_per_picture)
+    t_bar_b, x_bar_b, y_bar_b, vx_out, vy_out = _ols_line(win_b, frames_per_picture)
 
     dvx = vx_out - vx_in
     dvy = vy_out - vy_in
@@ -1259,11 +1278,12 @@ def _gap_candidates_between(
     solved_start: int,
     solved_end: int,
     boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
+    frames_per_picture: float,
 ) -> tuple[
     tuple[tuple[float, ...], ContactEvent] | None,
     tuple[tuple[float, ...], BounceEvent] | None,
 ]:
-    hit = _intersect_gap_runs(run_a, run_b, solved_start, solved_end)
+    hit = _intersect_gap_runs(run_a, run_b, solved_start, solved_end, frames_per_picture)
     if hit is None:
         return None, None
 
@@ -1322,8 +1342,13 @@ def _gap_candidates_between(
 def detect_ball_events(
     solved: SolvedBallSegment,
     player_tracking: FramePlayerLookup | None = None,
+    repeated_frames: Collection[int] = (),
 ) -> SolvedBallEvents:
-    """Detects contacts, bounces, and net crossings on one solved Layer 2 ball segment."""
+    """Detects contacts, bounces, and net crossings on one solved Layer 2 ball segment.
+
+    `repeated_frames` show the picture before them again. The ball seems to stop there, so its
+    motion is measured over the other frames.
+    """
     if solved.end_frame < solved.start_frame or not solved.points:
         return SolvedBallEvents(solved.start_frame, solved.end_frame, ())
 
@@ -1342,14 +1367,15 @@ def detect_ball_events(
     bounce_candidates: list[tuple[tuple[float, ...], BounceEvent]] = []
     net_candidates: list[tuple[tuple[float, ...], NetCrossingEvent]] = []
 
-    runs = _contiguous_runs(solved)
+    frames_per_picture = _frames_per_picture(solved, repeated_frames)
+    runs = _contiguous_runs(solved, repeated_frames)
     for run in runs:
         net_candidates.extend(_detect_net_crossings_in_run(run))
 
         n = len(run)
         if n < 2 * MIN_SIDE_FRAMES + 1:
             continue
-        kinematics = _compute_run_kinematics(run)
+        kinematics = _compute_run_kinematics(run, frames_per_picture)
 
         for i in range(MIN_SIDE_FRAMES, n - MIN_SIDE_FRAMES):
             contact = _contact_candidate_at(run, kinematics, i, boxes_at)
@@ -1361,7 +1387,7 @@ def detect_ball_events(
 
     for run_a, run_b in _solid_run_pairs(runs):
         gap_contact, gap_bounce = _gap_candidates_between(
-            run_a, run_b, solved.start_frame, solved.end_frame, boxes_at
+            run_a, run_b, solved.start_frame, solved.end_frame, boxes_at, frames_per_picture
         )
         if gap_contact is not None:
             contact_candidates.append(gap_contact)
@@ -1394,10 +1420,12 @@ def ball_events_cache_key(
     ball_layer2_key: str,
     player_layer2_key: str | None,
     *,
+    repeated_frames: Collection[int] = (),
     method_version: int = BALL_EVENTS_METHOD_VERSION,
 ) -> str:
-    """Stable 32-char lowercase sha256 hex keying ball events to Ball L2 and Player L2."""
-    payload = {
+    """Stable 32-char lowercase sha256 hex keying ball events to Ball L2, Player L2 and the
+    footage's repeated frames. Footage without any keeps the key it had before they counted."""
+    payload: dict[str, Any] = {
         "kind": "ball_events",
         "payload_version": BALL_EVENTS_PAYLOAD_VERSION,
         "method_version": method_version,
@@ -1409,6 +1437,8 @@ def ball_events_cache_key(
         "ball_l2": ball_layer2_key,
         "player_l2": player_layer2_key,
     }
+    if repeated_frames:
+        payload["repeated_frames"] = sorted(repeated_frames)
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:32]
 
@@ -1591,16 +1621,22 @@ _EVAL_VIDEO_FPS = 60.0
 """Frame rate of converted `.60fps.mp4` videos used for checked-clip FP/min reporting."""
 
 
-def evaluable_track_frames(solved: SolvedBallSegment) -> set[int]:
+def evaluable_track_frames(
+    solved: SolvedBallSegment, repeated_frames: Collection[int] = ()
+) -> set[int]:
     """Frames where `detect_ball_events` has enough contiguous track on both sides to score
-    contacts and bounces (`MIN_SIDE_FRAMES` on each side within the same `track_id`)."""
+    contacts and bounces (`MIN_SIDE_FRAMES` on each side within the same `track_id`). A repeated
+    frame counts when the frame it repeats does."""
     evaluable: set[int] = set()
-    for run in _contiguous_runs(solved):
+    for run in _contiguous_runs(solved, repeated_frames):
         n = len(run)
         if n < 2 * MIN_SIDE_FRAMES + 1:
             continue
         for i in range(MIN_SIDE_FRAMES, n - MIN_SIDE_FRAMES):
             evaluable.add(run[i][0])
+    for frame in sorted(repeated_frames):
+        if frame - 1 in evaluable:
+            evaluable.add(frame)
     return evaluable
 
 
@@ -2236,6 +2272,7 @@ def _describe_gap_at(
     solved_end: int,
     frame: int,
     boxes: Sequence[_PlayerBox],
+    frames_per_picture: float,
 ) -> str | None:
     for run_a, run_b in _solid_run_pairs(runs):
         f_a = run_a[-1][0]
@@ -2243,7 +2280,7 @@ def _describe_gap_at(
         if not (f_a - 1 <= frame <= f_b + 1):
             continue
         gap = f_b - f_a - 1
-        hit = _intersect_gap_runs(run_a, run_b, solved_start, solved_end)
+        hit = _intersect_gap_runs(run_a, run_b, solved_start, solved_end, frames_per_picture)
         if hit is None:
             return f"gap={gap} ({f_a}..{f_b}) no-intersection"
         kin = hit.kin
@@ -2267,12 +2304,17 @@ def describe_frame_kinematics(
     solved_segments: Sequence[SolvedBallSegment],
     frame: int,
     player_tracking: FramePlayerLookup | None = None,
+    repeated_frames: Collection[int] = (),
 ) -> str:
-    """One-line kinematics and player-proximity snapshot at `frame` for debugging event rules."""
+    """One-line kinematics and player-proximity snapshot at `frame` for debugging event rules. A
+    repeated frame reads as the frame it repeats."""
+    while frame in repeated_frames:
+        frame -= 1
     for solved in solved_segments:
         if not (solved.start_frame <= frame <= solved.end_frame):
             continue
-        runs = _contiguous_runs(solved)
+        frames_per_picture = _frames_per_picture(solved, repeated_frames)
+        runs = _contiguous_runs(solved, repeated_frames)
         boxes = (
             _collect_frame_boxes(player_tracking.frame_state(frame))
             if player_tracking is not None
@@ -2281,11 +2323,15 @@ def describe_frame_kinematics(
         for run in runs:
             if not (run[0][0] <= frame <= run[-1][0]):
                 continue
-            idx = frame - run[0][0]
-            if not (0 <= idx < len(run)) or run[idx][0] != frame:
+            idx = next((i for i, (f, _) in enumerate(run) if f == frame), None)
+            if idx is None:
                 continue
             pt = run[idx][1]
-            kin_list = _compute_run_kinematics(run) if len(run) >= 2 * MIN_SIDE_FRAMES + 1 else []
+            kin_list = (
+                _compute_run_kinematics(run, frames_per_picture)
+                if len(run) >= 2 * MIN_SIDE_FRAMES + 1
+                else []
+            )
             kin = kin_list[idx] if idx < len(kin_list) else None
             prox = _nearest_player_proximity(pt.x, pt.y, boxes)
             d_rel = f"{prox.d_rel:.2f}" if prox is not None else "n/a"
@@ -2296,7 +2342,7 @@ def describe_frame_kinematics(
             )
             if kin is None:
                 gap_detail = _describe_gap_at(
-                    runs, solved.start_frame, solved.end_frame, frame, boxes
+                    runs, solved.start_frame, solved.end_frame, frame, boxes, frames_per_picture
                 )
                 suffix = f" | {gap_detail}" if gap_detail is not None else ""
                 return (
@@ -2325,7 +2371,9 @@ def describe_frame_kinematics(
                 f"k_rms={kin.kink_rms:.5f} chord={chord_diff:+.4f} "
                 f"d_rel={d_rel} paddle={int(paddle)} img=({pt.x:.3f},{pt.y:.3f}) court={court_str}"
             )
-        gap_detail = _describe_gap_at(runs, solved.start_frame, solved.end_frame, frame, boxes)
+        gap_detail = _describe_gap_at(
+            runs, solved.start_frame, solved.end_frame, frame, boxes, frames_per_picture
+        )
         if gap_detail is not None:
             return gap_detail
     return "untracked"
@@ -2335,6 +2383,7 @@ def format_miss_diagnostics(
     evaluation: BallEventsEvaluation,
     solved_segments: Sequence[SolvedBallSegment],
     player_tracking: FramePlayerLookup | None = None,
+    repeated_frames: Collection[int] = (),
 ) -> str:
     """Formats per-frame kinematics for `rule missed` / `track broken` marks and false positives."""
     lines: list[str] = []
@@ -2343,13 +2392,17 @@ def format_miss_diagnostics(
             for miss in timing.misses:
                 if miss.reason not in ("rule missed", "track broken"):
                     continue
-                detail = describe_frame_kinematics(solved_segments, miss.frame, player_tracking)
+                detail = describe_frame_kinematics(
+                    solved_segments, miss.frame, player_tracking, repeated_frames
+                )
                 suffix = f" ({miss.reason})" if miss.reason != "rule missed" else ""
                 lines.append(
                     f"  [MISS {kind} {miss.certainty.value}]{suffix} "
                     f"{unit.where} f={miss.frame}: {detail}"
                 )
             for fp_frame in timing.false_positive_frames:
-                detail = describe_frame_kinematics(solved_segments, fp_frame, player_tracking)
+                detail = describe_frame_kinematics(
+                    solved_segments, fp_frame, player_tracking, repeated_frames
+                )
                 lines.append(f"  [FP {kind}] {unit.where} f={fp_frame}: {detail}")
     return "\n".join(lines)

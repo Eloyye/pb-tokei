@@ -1382,6 +1382,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
     )
     from pb_tokei.player_vision import PlayerTrackingError
     from pb_tokei.rally_log import resolve_video_path
+    from pb_tokei.repeated_frames import RepeatedFramesCache, default_repeated_frames_dir
 
     def resolve_converted_path(summary: MatchSummary) -> Path | None:
         if summary.source_video is None:
@@ -1530,6 +1531,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
 
     motion_cache = CameraMotionCache(default_cache_dir(db_path))
     player_cache = PlayerTrackingCache(default_player_cache_dir(db_path))
+    repeated_cache = RepeatedFramesCache(default_repeated_frames_dir(db_path))
     model: str | None = None
     ball_cache: BallTrackingCache | None = None
     if not args.oracle_tracks:
@@ -1605,6 +1607,9 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 )
                 player_layer2_key = inputs.key
 
+            repeats = repeated_cache.in_segments(item.video_path, item.sha256, segments)
+            repeated_frames = frozenset[int]().union(*repeats.values())
+
             tracked_frames: set[int] = set()
             evaluable_frames: set[int] = set()
             match_events: list[BallEvent] = []
@@ -1621,8 +1626,10 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                         for frame, point in enumerate(solved.points, solved.start_frame)
                         if point is not None
                     )
-                    evaluable_frames.update(evaluable_track_frames(solved))
-                    solved_events = detect_ball_events(solved, player_tracking=player_tracking)
+                    evaluable_frames.update(evaluable_track_frames(solved, repeated_frames))
+                    solved_events = detect_ball_events(
+                        solved, player_tracking=player_tracking, repeated_frames=repeated_frames
+                    )
                     match_events.extend(solved_events.events)
             else:
                 assert ball_cache is not None
@@ -1643,7 +1650,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                         for frame, point in enumerate(solved.points, solved.start_frame)
                         if point is not None
                     )
-                    evaluable_frames.update(evaluable_track_frames(solved))
+                    evaluable_frames.update(evaluable_track_frames(solved, repeated_frames))
                     solved_events = ball_cache.load_or_detect_events(
                         item.sha256,
                         seg,
@@ -1653,6 +1660,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                         player_tracking=player_tracking,
                         player_layer2_key=player_layer2_key,
                         solved_ball=solved,
+                        repeated_frames=repeats[seg],
                     )
                     if solved_events is None:
                         raise ValueError(
@@ -1667,7 +1675,9 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 )
                 results.append(ev)
                 if args.debug_misses and tolerance == tolerances[0]:
-                    diag = format_miss_diagnostics(ev, match_solved, player_tracking)
+                    diag = format_miss_diagnostics(
+                        ev, match_solved, player_tracking, repeated_frames
+                    )
                     if diag:
                         debug_sections.append(diag)
     except (PlayerTrackingError, OSError, ValueError) as exc:
