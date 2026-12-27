@@ -1,4 +1,4 @@
-# A narrow preload bridge for native file dialogs
+# A narrow preload bridge for the desktop app
 
 ADR 0019 shipped the desktop app with no preload script, so `web/` stayed free of Electron-specific code. The Rally Log picker then made desktop operators type file paths. A browser page can't show a native file dialog that returns a path, so the desktop app now has a preload bridge. It's limited to native needs the page can't meet any other way.
 

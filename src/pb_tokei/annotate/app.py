@@ -914,14 +914,16 @@ class _OpenRallyLog:
         self._hasher = _VideoHasher(self._record_video_sha256)
         self._suspended = SuspendedJobsFile(db_file)
         self._io_cond = threading.Condition()
+        self._closing = False
         self._closed = False
         self._active_io = 0
 
     def close(self) -> None:
         with self._io_cond:
-            if self._closed:
-                return
-        self._save_running_and_queued_jobs()
+            already_closing, self._closing = self._closing, True
+        # Closing the services cancels their jobs, so only the first close still sees them.
+        if not already_closing:
+            self._save_running_and_queued_jobs()
         self.motion.close()
         self.footage.close()
         self.players.close()
@@ -988,21 +990,30 @@ class _OpenRallyLog:
                         )
             for job in jobs.footage:
                 with _skip_job_that_cannot_resume():
-                    if job.convert_source is not None and not job.convert_source.is_file():
-                        continue
                     matches = [
                         MatchId(match_id)
                         for match_id in (job.match_id, *job.shared_with)
                         if has_match(match_id)
                     ]
-                    if matches:
-                        self.footage.enqueue(
-                            matches[0],
-                            url=job.url,
-                            convert_source=job.convert_source,
-                            cookies_from_browser=job.cookies_from_browser,
-                            shared_with=matches[1:],
-                        )
+                    if not matches:
+                        continue
+                    original: Path | None = None
+                    if job.url is None:
+                        _summary, video = self.lookup(matches[0])
+                        if not video.original_present:
+                            continue
+                        original = video.source_path
+                    else:
+                        validate_url(job.url)
+                    if job.cookies_from_browser is not None:
+                        validate_cookies_from_browser(job.cookies_from_browser)
+                    self.footage.enqueue(
+                        matches[0],
+                        url=job.url,
+                        convert_source=original,
+                        cookies_from_browser=job.cookies_from_browser,
+                        shared_with=matches[1:],
+                    )
 
     def video(self, summary: MatchSummary) -> _VideoState:
         """The Match's video on disk. A converted video this process has not hashed yet gets

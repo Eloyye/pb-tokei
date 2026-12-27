@@ -16,7 +16,7 @@ Electron is the parent process and owns the annotation server's lifetime. `uv ru
 - **Follow the macOS "stay in the Dock" convention on window close:** rejected. Keeping the app alive without a window keeps the backend running and holds the Rally Log's DuckDB lock. That lock blocks CLI commands such as `match add` and `track`.
 - **Pick a random free port on each launch:** rejected. A changing port changes the origin (`http://127.0.0.1:<port>`) and discards `localStorage` state such as panel sizes and settings on every launch.
 - **Attach to an already-running server on port 8765:** rejected. The desktop app would not own that server's process group or stdin pipe, so quitting could neither stop it cleanly nor guarantee that the Rally Log lock is released.
-- **Add a preload IPC API for quit coordination:** rejected for v1. A preload bridge would couple `web/` to Electron, while the standard `beforeunload` and `will-prevent-unload` path already reports unsaved state for both Chrome and Electron.
+- **Add a preload IPC API for quit coordination:** rejected for v1. A preload bridge would couple `web/` to Electron, while the standard `beforeunload` and `will-prevent-unload` path already reports unsaved state for both Chrome and Electron. This was later superseded for the quit bar, which needs live progress and answers and uses ADR 0020's bridge. Unsaved state still goes through `beforeunload`.
 - **List every active job in the native dialog:** replaced. With 25 queued Play Segments the dialog outgrew the screen, and its only choices were to lose the work or stay.
 - **Keep tracking in the background after the window closes:** rejected. It would hold the Rally Log's DuckDB lock, as staying in the Dock would.
 

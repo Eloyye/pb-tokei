@@ -31,7 +31,7 @@ from pb_tokei.cloud.cost import (
     CloudRunRecord,
     save_cloud_guardrails,
 )
-from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog, new_id
+from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog, SourceVideo, new_id
 from pb_tokei.roster import delete_match
 from pb_tokei.state import write_last_rally_log
 from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
@@ -399,7 +399,7 @@ def test_a_rally_log_opened_while_paused_queues_its_suspended_jobs_and_starts_no
 
 @pytest.mark.parametrize("saved", [b"{", b"\xff\xfe", b'{"tracking": [{"match_id": "x"}]}'])
 def test_an_unreadable_suspended_file_does_not_stop_the_rally_log_opening(
-    tmp_path: Path, saved: bytes
+    tmp_path: Path, saved: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
     db, _match, _other = two_matches(tmp_path)
     suspended_file(db).parent.mkdir(parents=True)
@@ -407,6 +407,60 @@ def test_an_unreadable_suspended_file_does_not_stop_the_rally_log_opening(
     with serve(db) as client:
         assert len(client.get("/api/matches").json()) == 2
         assert client.get("/api/jobs").json() == []
+    assert "Couldn't read the suspended jobs" in caplog.text
+
+
+def test_a_failed_save_does_not_stop_a_switch(
+    tmp_path: Path,
+    work: GatedWork,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def full_disk(_self: SuspendedJobsFile, _jobs: SuspendedJobs) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(SuspendedJobsFile, "save", full_disk)
+    db, match, _other = two_matches(tmp_path)
+    with serve(db) as client:
+        track(client, match, "camera-motion", [0, 6])
+        track(client, match, "player-tracking", [0])
+        wait_for(lambda: work.started == [0, 0])
+        assert isinstance(client.app, FastAPI)
+        old = client.app.state.rally_logs.current
+
+        body = {"path": str(tmp_path / "other.duckdb"), "create": True}
+        assert client.post("/api/rally-log", json=body).status_code == 200
+        assert [s.active_jobs() for s in (old.motion, old.players, old.footage)] == [[], [], []]
+        assert work.started == [0, 0]
+    assert "Couldn't save the background jobs" in caplog.text
+
+
+def test_closing_again_while_the_first_close_waits_keeps_the_saved_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match, _other = two_matches(tmp_path)
+    started, release = threading.Event(), threading.Event()
+
+    def ignores_cancel(*_args: object, **_kwargs: object) -> SpanMotion:
+        started.set()
+        assert release.wait(timeout=5)
+        raise TrackingCancelledError("cancelled")
+
+    monkeypatch.setattr(camera_motion, "track_span", ignores_cancel)
+    with serve(db) as client:
+        track(client, match, "camera-motion", [0])
+        assert started.wait(timeout=5)
+        assert isinstance(client.app, FastAPI)
+        rally_log = client.app.state.rally_logs.current
+        closes = [threading.Thread(target=rally_log.close) for _ in range(2)]
+        closes[0].start()
+        wait_for(lambda: rally_log.motion.active_jobs() == [])
+        closes[1].start()
+        release.set()
+        for close in closes:
+            close.join(timeout=5)
+            assert not close.is_alive()
+    assert suspended_file(db).is_file()
 
 
 @pytest.mark.parametrize("is_open", [True, False])
@@ -451,9 +505,12 @@ def test_a_rally_log_that_could_not_be_deleted_gets_its_jobs_back(
 
 def test_footage_jobs_come_back_in_order_for_the_matches_that_are_left(tmp_path: Path) -> None:
     db = tmp_path / "log.duckdb"
-    first, gone, shared, last = (add_footage_match(db) for _ in range(4))
-    source = tmp_path / "original.mkv"
-    source.write_bytes(b"video")
+    first, gone, shared, no_original, last = (add_footage_match(db) for _ in range(5))
+    deleted_source, source = tmp_path / "deleted.mkv", tmp_path / "original.mkv"
+    with RallyLog.open(db) as log:
+        for match, path in ((no_original, deleted_source), (last, source)):
+            path.write_bytes(b"video")
+            log.set_match_source_video(match, SourceVideo(URL_A, path.stem, path))
     downloading = threading.Event()
 
     def hold(_vid: str, _part: Path, cancel: threading.Event | None) -> None:
@@ -466,8 +523,10 @@ def test_footage_jobs_come_back_in_order_for_the_matches_that_are_left(tmp_path:
         assert isinstance(client.app, FastAPI)
         footage = client.app.state.rally_logs.current.footage
         footage.enqueue(gone, url=URL_B, shared_with=[shared])
+        footage.enqueue(no_original, convert_source=deleted_source)
         footage.enqueue(last, convert_source=source)
 
+    deleted_source.unlink()
     with RallyLog.open(db) as log:
         delete_match(log, gone)
     runner = FakeStreamRunner()
@@ -476,7 +535,9 @@ def test_footage_jobs_come_back_in_order_for_the_matches_that_are_left(tmp_path:
         ready = {m["id"]: m["video_status"] for m in client.get("/api/matches").json()}
         assert (ready[str(first)], ready[str(shared)]) == ("ready", "ready")
     assert [call[-1] for call in runner.download_calls] == [URL_A, URL_B]
-    assert Path(runner.convert_calls[-1][runner.convert_calls[-1].index("-i") + 1]) == source
+    converted = [Path(call[call.index("-i") + 1]) for call in runner.convert_calls]
+    assert converted[-1] == source
+    assert deleted_source not in converted
 
 
 def test_a_submitted_cloud_job_is_resumed_once_beside_the_unsubmitted_one(

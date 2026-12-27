@@ -601,6 +601,10 @@ def test_sigterm_kills_active_download_subprocess_and_preserves_part_file(
         assert proc.wait(timeout=10.0) in (0, -signal.SIGTERM)
         assert _pid_is_gone(child_pid)
         assert part_file.is_file()
+        saved = next(tmp_path.rglob("suspended_jobs/rally_log.duckdb.json"))
+        assert [job["url"] for job in json.loads(saved.read_text())["footage"]] == [
+            "https://www.youtube.com/watch?v=vidSIGTERM1"
+        ]
     finally:
         if proc.poll() is None:
             proc.kill()

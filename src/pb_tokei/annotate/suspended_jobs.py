@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from uuid import UUID
 
@@ -14,6 +15,8 @@ from pb_tokei.player_vision import DevicePreference
 from pb_tokei.state import atomic_write_text
 from pb_tokei.vision_tasks.platform import ComputeBackend
 from pb_tokei.vision_tasks.request import TaskKind
+
+_logger = logging.getLogger(__name__)
 
 
 class SuspendedCameraMotion(TrackingSegment):
@@ -30,7 +33,7 @@ class SuspendedTracking(TrackingSegment):
 class SuspendedFootage(BaseModel):
     match_id: UUID
     url: str | None
-    convert_source: Path | None
+    """None converts the Match's original video, which is already on disk."""
     cookies_from_browser: str | None
     shared_with: tuple[UUID, ...]
 
@@ -61,7 +64,10 @@ class SuspendedJobsFile:
             raw = self._path.read_bytes()
             self.discard()
             return SuspendedJobs.model_validate_json(raw)
+        except FileNotFoundError:
+            return SuspendedJobs()
         except OSError, ValueError:
+            _logger.warning("Couldn't read the suspended jobs in %s", self._path, exc_info=True)
             return SuspendedJobs()
 
     def discard(self) -> None:

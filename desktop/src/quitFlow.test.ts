@@ -260,14 +260,17 @@ describe("QuitFlowController", () => {
   });
 
   it("doesn't wait when the server can't be reached or no running job would start over", async () => {
-    for (const result of [{ kind: "unreachable" } as const, jobsResult(DOWNLOAD, QUEUED, QUEUED)]) {
+    for (const { result, pauseCalls } of [
+      { result: { kind: "unreachable" } as const, pauseCalls: [true, true, true] },
+      { result: jobsResult(DOWNLOAD, QUEUED, QUEUED), pauseCalls: [true] },
+    ]) {
       const harness = createHarness({ setJobsPaused: () => Promise.resolve(result) });
 
       await harness.controller.requestQuit("interactive");
 
       expect(harness.jobsDialogs).toEqual([]);
       expect(harness.mainWindow?.bar).toBeNull();
-      expect(harness.pauseCalls).not.toContain(false);
+      expect(harness.pauseCalls).toEqual(pauseCalls);
       expect(harness.exitCodes).toEqual([0]);
     }
   });
@@ -932,5 +935,19 @@ describe("winding down", () => {
     harness.controller.handleQuitAnswer("keep_open");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(harness.pauseCalls).toEqual([true, false, false, true, false]);
+  });
+
+  it("gives up unpausing after five tries", async () => {
+    const harness = await startWindDown({
+      setJobsPaused: (paused) =>
+        Promise.resolve(paused ? jobsResult(TRACKING) : { kind: "unreachable" as const }),
+    });
+
+    harness.controller.handleQuitAnswer("keep_open");
+    await harness.quit;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(harness.pauseCalls).toEqual([true, false, false, false, false, false]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

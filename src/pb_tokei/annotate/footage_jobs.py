@@ -246,7 +246,6 @@ class FootageJobService:
                 SuspendedFootage(
                     match_id=served[0],
                     url=job.url,
-                    convert_source=job.convert_source,
                     cookies_from_browser=job.cookies_from_browser,
                     shared_with=tuple(served[1:]),
                 )
