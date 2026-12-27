@@ -56,7 +56,16 @@ TURN_SPAN_FRAMES = 3
 TURN_MIN_DEGREES = 60
 TURN_MIN_TRAVEL_PX = 3
 LAGS = range(-4, 5)
-COUNTERS = ("outcomes", "rule", "tracked", "off_label", "ball_peak", "lag")
+COUNTERS = (
+    "outcomes",
+    "rule",
+    "tracked",
+    "off_label",
+    "ball_peak",
+    "below_threshold",
+    "hysteresis_vs_jump",
+    "lag",
+)
 """What each clip counts, summed and printed per model and Camera View."""
 
 
@@ -298,6 +307,7 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
     previous = c.solve(detections, without_jump_rule(params))
     current = c.solve(detections, params)
     topk_only = c.solve_candidates(replace(params, hysteresis_min_confidence=math.inf))
+    hysteresis_bridge = c.solve_candidates(replace(params, hysteresis_max_tail_steps=0))
     hysteresis = c.solve_candidates(params)
 
     def off_spots(p: BallPoint | None) -> bool:
@@ -311,23 +321,41 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
         "previous_solver": previous,
         "jump_rule_solver": current,
         "topk_solver": topk_only,
+        "hysteresis_bridge_solver": hysteresis_bridge,
         "hysteresis_topk_solver": hysteresis,
         "spots_dropped_then_solved": c.solve(no_decoys, params),
         "spots_masked_raw": next_peaks,
         "spots_masked_then_solved": c.solve(next_peaks, params),
     }
+    n_frames = len(labels)
+    prev_tracked: list[int | None] = [None] * n_frames
+    last_seen: int | None = None
+    for i in range(n_frames):
+        prev_tracked[i] = last_seen
+        if current[i] is not None:
+            last_seen = i
+    next_tracked: list[int | None] = [None] * n_frames
+    next_seen: int | None = None
+    for i in range(n_frames - 1, -1, -1):
+        next_tracked[i] = next_seen
+        if current[i] is not None:
+            next_seen = i
+
     outcomes: Counter[str] = Counter()
     rule: Counter[str] = Counter()
     tracked: Counter[str] = Counter()
     off_label: Counter[str] = Counter()
     ball_peak: Counter[str] = Counter()
+    below_threshold: Counter[str] = Counter()
+    hysteresis_vs_jump: Counter[str] = Counter()
     contests: list[_Contest] = []
     lag: Counter[str] = Counter()
     frames: list[dict] = []
     for i, label in enumerate(labels):
         if label.state is LabelState.OCCLUDED:
             continue
-        point, old, new, hyst = detections[i], previous[i], current[i], hysteresis[i]
+        point, old, new = detections[i], previous[i], current[i]
+        bridge, hyst = hysteresis_bridge[i], hysteresis[i]
         result = outcome(label, point, spots)
         outcomes[result] += 1
         turn = any(is_turn(labels, j) for j in range(max(0, i - 3), min(len(labels), i + 4)))
@@ -352,6 +380,17 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
             key = f"{source}_{'repeated' if c.repeated[i] else 'new'}_frame"
             off_label[key] += 1
             off_label[f"{key}_off"] += result is Outcome.MISPLACED
+        new_hit, bridge_hit = is_hit(label, new), is_hit(label, bridge)
+        if bridge_hit and not new_hit:
+            hysteresis_vs_jump["gained_hits"] += 1
+        elif new_hit and not bridge_hit:
+            hysteresis_vs_jump["lost_hits"] += 1
+        new_fp = new is not None and not new_hit
+        bridge_fp = bridge is not None and not bridge_hit
+        if bridge_fp and not new_fp:
+            hysteresis_vs_jump["added_fp"] += 1
+        elif new_fp and not bridge_fp:
+            hysteresis_vs_jump["removed_fp"] += 1
         rank = next((n for n, p in enumerate(c.peaks[i], 1) if is_hit(label, p)), None)
         ball = c.peaks[i][rank - 1] if rank else None
         if result not in (Outcome.HIT, Outcome.QUIET, Outcome.FALSE_ALARM):
@@ -365,6 +404,27 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
                 else "ball_below_threshold"
             )
             ball_peak[f"{result}_{where}"] += 1
+            if where == "ball_below_threshold" and ball is not None:
+                bucket = (
+                    "conf_0.05_0.08"
+                    if ball.confidence < 0.08
+                    else "conf_0.08_0.12"
+                    if ball.confidence < 0.12
+                    else "conf_0.12_plus"
+                )
+                below_threshold[bucket] += 1
+                p_idx, n_idx = prev_tracked[i], next_tracked[i]
+                if new is not None:
+                    ctx = "already_tracked"
+                elif p_idx is not None and n_idx is not None and n_idx - p_idx - 1 <= 25:
+                    ctx = "short_gap" if n_idx - p_idx - 1 <= 5 else "long_gap"
+                elif (p_idx is not None and i - p_idx <= 6) or (
+                    n_idx is not None and n_idx - i <= 6
+                ):
+                    ctx = "near_end"
+                else:
+                    ctx = "isolated"
+                below_threshold[ctx] += 1
         if ball:
             rivals: dict[BallPoint, float] = {}
             for p in c.peaks[i]:
@@ -389,6 +449,7 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
                     "detection": _pixels(point),
                     "previous_solver": _pixels(old),
                     "jump_rule_solver": _pixels(new),
+                    "hysteresis_bridge_solver": _pixels(bridge),
                     "hysteresis_topk_solver": _pixels(hyst),
                 }
             )
@@ -408,6 +469,8 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
         "tracked": tracked,
         "off_label": off_label,
         "ball_peak": ball_peak,
+        "below_threshold": below_threshold,
+        "hysteresis_vs_jump": hysteresis_vs_jump,
         "lag": lag,
         "spots": [_pixels(s) for s in spots],
     }
@@ -420,7 +483,13 @@ def _pixels(point: Point | None) -> list[float] | None:
     return [round(point.x * INPUT_WIDTH, 1), round(point.y * INPUT_HEIGHT, 1)]
 
 
-_DIAGNOSIS_SUMMARY_SERIES = ("raw", "jump_rule_solver", "topk_solver", "hysteresis_topk_solver")
+_DIAGNOSIS_SUMMARY_SERIES = (
+    "raw",
+    "jump_rule_solver",
+    "topk_solver",
+    "hysteresis_bridge_solver",
+    "hysteresis_topk_solver",
+)
 
 
 def print_diagnosis(report: dict) -> None:

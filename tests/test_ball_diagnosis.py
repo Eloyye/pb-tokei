@@ -550,13 +550,19 @@ def test_diagnose_scores_topk_and_hysteresis_with_event_zone_and_absent(capsys):
     report = diagnose([item], _replay(peaks), {"trained": 0.20})
     view = report["views"]["main"]["trained"]
     assert view["scores"]["jump_rule_solver"]["hits"] == 7
+    assert view["scores"]["hysteresis_bridge_solver"]["hits"] == 14
     assert view["scores"]["hysteresis_topk_solver"]["hits"] == 14
     assert view["event_zone"]["jump_rule_solver"]["hits"] == 0
+    assert view["event_zone"]["hysteresis_bridge_solver"]["hits"] == 7
     assert view["event_zone"]["hysteresis_topk_solver"]["hits"] == 7
+    assert view["absent"]["hysteresis_bridge_solver"] == {"frames": 2, "fp": 0, "fp_rate": 0.0}
     assert view["absent"]["hysteresis_topk_solver"] == {"frames": 2, "fp": 0, "fp_rate": 0.0}
+    assert view["below_threshold"] == {"conf_0.12_plus": 7, "long_gap": 7}
+    assert view["hysteresis_vs_jump"] == {"gained_hits": 7}
 
     print_diagnosis(report)
     out = capsys.readouterr().out
+    assert "hysteresis_bridge_solver" in out
     assert "hysteresis_topk_solver" in out
     assert "event_zone (±3f):" in out
     assert "absent (2f):" in out

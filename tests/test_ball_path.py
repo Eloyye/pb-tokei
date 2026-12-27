@@ -223,12 +223,21 @@ def test_hysteresis_trims_dangling_gap_tip_caps_tail_and_ignores_weak_static_spo
     assert solved_gap.point_at(5) is None
     assert solved_gap.point_at(6) is None
 
-    # 2) Unanchored weak tail is capped at hysteresis_max_tail_steps (6).
+    # 2) Unanchored weak tail is capped at hysteresis_max_tail_steps (2) and disabled at 0.
     cands_tail = [[BallPoint(0.10 + i * 0.02, 0.50, 0.80 if i < 4 else 0.12)] for i in range(16)]
     seg_tail = _segment_from_candidates(cands_tail, threshold)
     solved_tail = solve_segment_ball(seg_tail, candidates=cands_tail, high_threshold=threshold)
-    assert solved_tail.point_at(9) is not None
-    assert solved_tail.point_at(10) is None
+    assert solved_tail.point_at(5) is not None
+    assert solved_tail.point_at(6) is None
+
+    no_tail = solve_segment_ball(
+        seg_tail,
+        params=replace(SOLVER_PARAMS[CameraView.MAIN], hysteresis_max_tail_steps=0),
+        candidates=cands_tail,
+        high_threshold=threshold,
+    )
+    assert no_tail.point_at(3) is not None
+    assert no_tail.point_at(4) is None
 
     # 3) Weak recurring static spot (0.30, 0.50) across 20 frames must not capture a weak tail.
     static_pt = BallPoint(0.30, 0.50, 0.08)
@@ -240,6 +249,62 @@ def test_hysteresis_trims_dangling_gap_tip_caps_tail_and_ignores_weak_static_spo
         seg_static, candidates=cands_static, high_threshold=threshold
     )
     assert solved_static.point_at(4) is None
+
+
+def test_secondary_background_track_never_wipes_out_split_primary_ball() -> None:
+    threshold = 0.20
+    # Real foreground ball (peak #1, conf=0.85) is occluded for 7 frames (6..12), splitting it
+    # into two 6-frame halves (0..5 and 13..18). Meanwhile a moving background object sits as
+    # peak #2 (conf=0.30) on all 19 frames — it must NEVER spawn a longer rival track that
+    # deletes the real primary ball in overlap resolution.
+    candidates: list[list[BallPoint]] = []
+    for i in range(19):
+        bg = BallPoint(0.75 + i * 0.005, 0.25, 0.30)
+        if 6 <= i <= 12:
+            candidates.append([BallPoint(0.90, 0.90, 0.10), bg])
+        else:
+            ball = BallPoint(0.15 + i * 0.02, 0.50, 0.85)
+            candidates.append([ball, bg])
+    seg = _segment_from_candidates(candidates, threshold)
+
+    for params in (
+        replace(SOLVER_PARAMS[CameraView.SIDELINE], hysteresis_min_confidence=math.inf),
+        SOLVER_PARAMS[CameraView.SIDELINE],
+    ):
+        solved = solve_segment_ball(
+            seg,
+            camera_view=CameraView.SIDELINE,
+            params=params,
+            candidates=candidates,
+            high_threshold=threshold,
+        )
+        for i in (*range(6), *range(13, 19)):
+            pt = solved.point_at(i)
+            assert pt is not None
+            assert (pt.x, pt.y) == pytest.approx((0.15 + i * 0.02, 0.50))
+
+
+def test_secondary_ghost_peak_does_not_hijack_primary_ball_at_sharp_turn() -> None:
+    threshold = 0.20
+    # Primary ball turns sharply down at frame 3 (hit/bounce), while a weaker peak #2 ghost
+    # continues straight ahead. Primary-first linking must follow peak #1 around the turn.
+    ball_coords = [
+        (0.20, 0.50),
+        (0.22, 0.50),
+        (0.24, 0.50),
+        (0.26, 0.55),
+        (0.28, 0.60),
+        (0.30, 0.65),
+    ]
+    candidates: list[list[BallPoint]] = [[BallPoint(x, y, 0.85)] for x, y in ball_coords]
+    candidates[3].append(BallPoint(0.26, 0.50, 0.30))
+    seg = _segment_from_candidates(candidates, threshold)
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    for i, (x, y) in enumerate(ball_coords):
+        pt = solved.point_at(i)
+        assert pt is not None and not pt.interpolated
+        assert (pt.x, pt.y) == pytest.approx((x, y))
 
 
 def test_hysteresis_replaces_misplaced_strong_spike_with_on_path_weak_ball() -> None:
