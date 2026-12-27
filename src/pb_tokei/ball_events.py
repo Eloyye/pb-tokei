@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 BALL_EVENTS_PAYLOAD_VERSION = 1
 """Bump whenever the ball-events cache JSON layout changes, so older files are rejected."""
 
-BALL_EVENTS_METHOD_VERSION = 4
+BALL_EVENTS_METHOD_VERSION = 5
 """Bump whenever ball-event detection rules or thresholds change, so cached events rebuild."""
 
 VELOCITY_WINDOW_FRAMES = 3
@@ -150,6 +150,12 @@ near-court paddle hits directed back across the net."""
 
 BOUNCE_FAR_OVERLAP_MIN_UP_SPEED = 0.002
 """Minimum upward image speed (`-vy_out >= 0.002`) for a far-court bounce overlapping a 2D box."""
+
+BOUNCE_FAR_OVERLAP_MIN_REBOUND_RATIO = 1.0
+"""Minimum image rebound (`-vy_out >= 1.0 * vy_in`) for a far-court bounce overlapping a 2D box. A
+ball landing on the far court is moving away from the camera, which slows its fall in the image and
+speeds up its rise. A ball that rises slower than it fell came toward the camera and was hit back by
+a player in front of the far court, such as a near player volleying at the kitchen line."""
 
 BOUNCE_CONTACT_SUPPRESS_FRAMES = 2
 """A confirmed ground Bounce suppresses a duplicate Contact candidate within ±N frames."""
@@ -931,7 +937,10 @@ def _is_pure_floor_bounce(
             kin.vy_in >= BOUNCE_NEAR_OVERLAP_MIN_VY_IN
             and -kin.vy_out <= BOUNCE_NEAR_OVERLAP_MAX_REBOUND_RATIO * kin.vy_in
         )
-    return kin.vy_out <= -BOUNCE_FAR_OVERLAP_MIN_UP_SPEED
+    return (
+        kin.vy_out <= -BOUNCE_FAR_OVERLAP_MIN_UP_SPEED
+        and -kin.vy_out >= BOUNCE_FAR_OVERLAP_MIN_REBOUND_RATIO * kin.vy_in
+    )
 
 
 def _is_in_paddle_zone(

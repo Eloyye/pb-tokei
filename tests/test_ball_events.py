@@ -2586,3 +2586,31 @@ def test_contact_in_a_gap_reads_the_same_speed_in_padded_footage() -> None:
     speeds = "vy=+0.0000->-0.0080 vy_d=+0.0080 vx_d=0.0200"
     assert speeds in gap_at(plain, 12, frozenset())
     assert speeds in gap_at(padded, 13, repeats)
+
+
+@pytest.mark.parametrize(
+    ("vy_in", "vy_out", "kind"),
+    [
+        (0.012, -0.008, ContactEvent),
+        (0.012, -0.0115, ContactEvent),
+        (0.008, -0.0085, BounceEvent),
+        (0.004, -0.010, BounceEvent),
+    ],
+)
+def test_a_ball_that_rises_slower_than_it_fell_before_the_far_court_is_a_volley(
+    vy_in: float, vy_out: float, kind: type[ContactEvent | BounceEvent]
+) -> None:
+    """A near player at the kitchen line overlaps the far court in the image, so a volley and a
+    bounce behind the player project to the same court point."""
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.46, 0.36, 0.54, 0.61))})
+    coords = [
+        (0.50 + 0.001 * (f - 10), 0.43 + (vy_in if f <= 10 else vy_out) * (f - 10))
+        for f in range(21)
+    ]
+    solved = _solved_segment(0, coords, court_points=[CourtPoint(1.0, 8.0)] * len(coords))
+
+    (event,) = detect_ball_events(solved, lookup).events
+
+    assert isinstance(event, kind)
+    assert event.frame == 10
