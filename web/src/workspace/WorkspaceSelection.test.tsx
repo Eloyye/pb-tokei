@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  type BallFlightsOut,
   type BallTrackingEventsOut,
   type BallTrackingFramesOut,
   type Calibration,
@@ -79,6 +80,7 @@ const apiMocks = vi.hoisted(() => ({
   getBallTrackingFrames:
     vi.fn<(id: string, start: number, end: number) => Promise<BallTrackingFramesOut>>(),
   getBallTrackingEvents: vi.fn<(id: string) => Promise<BallTrackingEventsOut>>(),
+  getBallFlights: vi.fn<(id: string, startFrame: number) => Promise<BallFlightsOut>>(),
   estimateCloudPlayerTracking:
     vi.fn<
       (
@@ -118,6 +120,7 @@ vi.mock("../api/client", async (importOriginal) => {
     getPlayerTrackingFrames: apiMocks.getPlayerTrackingFrames,
     getBallTrackingFrames: apiMocks.getBallTrackingFrames,
     getBallTrackingEvents: apiMocks.getBallTrackingEvents,
+    getBallFlights: apiMocks.getBallFlights,
     estimateCloudPlayerTracking: apiMocks.estimateCloudPlayerTracking,
     trackPlayers: apiMocks.trackPlayers,
     cancelPlayerTracking: apiMocks.cancelPlayerTracking,
@@ -413,6 +416,14 @@ beforeEach(() => {
     model: null,
     player_solve: "idle",
   });
+  apiMocks.getBallFlights.mockImplementation(async (_id, start_frame) => ({
+    start_frame,
+    end_frame: start_frame,
+    model: null,
+    player_solve: "idle",
+    frames: [],
+    events: [],
+  }));
 });
 
 afterEach(() => {
@@ -575,6 +586,8 @@ it("scales panel limits and uses rem lengths at 150% UI scale without losing bas
     else localStorage.setItem(SETTINGS_KEY, original);
   }
 });
+
+const requests = () => apiMocks.trackPlayers.mock.calls.map(([, options]) => options);
 
 describe("Court Player Tracking banner", () => {
   const segment = { start_frame: 0, end_frame: 600, camera_view: "main" } as const;
@@ -819,6 +832,114 @@ describe("Court Player Tracking banner", () => {
     );
     expect(apiMocks.getCameraMotion).toHaveBeenCalledWith(MATCH.id);
     expect(apiMocks.trackCameraMotion).not.toHaveBeenCalled();
+  });
+
+  describe("with a ball to track", () => {
+    const { mapped: _mapped, ...ballSpan } = span;
+    const untracked: PlayerTrackingOut = { ...pending, ball_spans: [ballSpan] };
+    const players = { segments: [segment], front: true };
+    const ball = { ...players, task_kind: "ball" };
+    const running = { ...span, status: "running", item_id: "p", backend: "local" } as const;
+    beforeEach(() => apiMocks.getPlayerTracking.mockResolvedValue(untracked));
+
+    it("queues the Players, then the ball, with one Track now", async () => {
+      apiMocks.trackPlayers.mockResolvedValue({ ...untracked, spans: [running] });
+      renderWorkspace("annotate");
+      await screen.findByText("Players and ball not tracked for this Play Segment");
+      fireEvent.click(screen.getByRole("button", { name: "Track now" }));
+      await waitFor(() => expect(requests()).toEqual([players, ball]));
+      expect(await screen.findByText("Players: Tracking 0% · Ball: Not tracked")).toBeTruthy();
+    });
+
+    it("keeps waiting Players ahead of the ball", async () => {
+      apiMocks.trackPlayers.mockResolvedValue({ ...nextUp, ball_spans: [ballSpan] });
+      renderWorkspace("annotate");
+      fireEvent.click(await screen.findByRole("button", { name: "Track now" }));
+      await waitFor(() => expect(requests()).toEqual([players, ball, players]));
+    });
+
+    it("stops and shows the error when the Players can't be queued", async () => {
+      apiMocks.trackPlayers.mockRejectedValue(new Error("Tracking queue is closed"));
+      renderWorkspace("annotate");
+      fireEvent.click(await screen.findByRole("button", { name: "Track now" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Tracking queue is closed");
+      expect(requests()).toEqual([players]);
+    });
+
+    it("cancels both, the waiting ball before the running Players", async () => {
+      apiMocks.getPlayerTracking.mockResolvedValue({
+        ...untracked,
+        status: "tracking",
+        spans: [running],
+        ball_spans: [{ ...ballSpan, status: "queued", item_id: "b", backend: "local" }],
+      });
+      apiMocks.cancelPlayerTracking.mockResolvedValue(untracked);
+      const { container } = renderWorkspace("annotate");
+      const court = within(container.querySelector<HTMLElement>('[data-panel="court"]')!);
+      fireEvent.click(await court.findByRole("button", { name: "Cancel" }));
+      await court.findByText("Players and ball not tracked for this Play Segment");
+      expect(apiMocks.cancelPlayerTracking.mock.calls.map(([, id]) => id)).toEqual(["b", "p"]);
+    });
+
+    it("asks only for the ball once the Players are tracked, and keeps the anchoring hint", async () => {
+      apiMocks.getPlayerTracking.mockResolvedValue({
+        ...untracked,
+        status: "ready",
+        tracked_segments: 1,
+        spans: [{ ...span, status: "done", tracked: true }],
+      });
+      renderWorkspace("annotate", []);
+      expect(await screen.findByText("Ball not tracked for this Play Segment")).toBeTruthy();
+      expect(screen.getByText(/^Anchor Players in Calibrate/)).toBeTruthy();
+    });
+
+    it("asks only for the Players in the Sideline View", async () => {
+      const sideline = { ...segment, camera_view: "sideline" } as const;
+      apiMocks.getPlaySegments.mockResolvedValue([sideline]);
+      apiMocks.getPlayerTracking.mockResolvedValue({
+        ...untracked,
+        spans: [{ ...span, ...sideline }],
+        ball_spans: [{ ...ballSpan, ...sideline }],
+      });
+      renderWorkspace("annotate");
+      expect(await screen.findByText("Players not tracked for this Play Segment")).toBeTruthy();
+    });
+  });
+
+  it("draws the ball at the playhead on the Court, whether or not the Monitor shows it", async () => {
+    const tracked = { ...span, status: "done", tracked: true } as const;
+    apiMocks.getPlayerTracking.mockResolvedValue({
+      ...pending,
+      status: "ready",
+      tracked_segments: 1,
+      spans: [tracked],
+      ball_spans: [tracked],
+    });
+    apiMocks.getBallFlights.mockResolvedValue({
+      start_frame: 0,
+      end_frame: 600,
+      model: "m",
+      player_solve: "idle",
+      frames: [
+        { frame: 0, x: 5, y: -10, height: 4, error_ft: 0.5 },
+        { frame: 1, x: 5, y: -9, height: 4.2, error_ft: 0.5 },
+      ],
+      events: [],
+    });
+    act(() => setShowBallOverlay(false));
+    try {
+      renderWorkspace("annotate", []);
+      expect(await screen.findByLabelText("Ball 4.0 ft up · ±0.5 ft (5.0, -10.0 ft)")).toBeTruthy();
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      expect(await screen.findByLabelText("Ball 4.2 ft up · ±0.5 ft (5.0, -9.0 ft)")).toBeTruthy();
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      await waitFor(() => expect(screen.queryByLabelText(/^Ball \d/)).toBeNull());
+      expect(apiMocks.getBallFlights).toHaveBeenCalledOnce();
+      expect(apiMocks.getBallFlights.mock.calls[0]!.slice(0, 2)).toEqual([MATCH.id, 0]);
+    } finally {
+      act(() => setShowBallOverlay(true));
+      localStorage.clear();
+    }
   });
 
   it("offers anchoring guidance when a tracked Play Segment has no known positions", async () => {

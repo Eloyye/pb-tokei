@@ -34,6 +34,8 @@
   --court-label: #b1c2cc;
   --court-dot-edge: #121212;
   --court-hitter: #ffffff;
+  --court-ball-line: var(--media-warn);
+  --court-bounce-line: var(--media-ok);
   --surround: #1d2f38;
   --seg-main: #4b5d73;
   --seg-side: #6b5a3f;
@@ -117,6 +119,8 @@
   --court-label: #304958;
   --court-dot-edge: #ffffff;
   --court-hitter: #202b3b;
+  --court-ball-line: var(--warn);
+  --court-bounce-line: var(--ok);
   --surround: #eff5f7;
   --seg-main: #526b84;
   --seg-side: #73552b;
@@ -2837,6 +2841,13 @@ button.panel-tab {
   row-gap: 0;
 }
 
+/* Room for the ball's height and error whether or not the ball shows on this frame, so the header
+   keeps its height while the video plays. */
+[data-panel="court"].area-side .court-mode.with-ball {
+  flex: 0 1 17.5rem;
+  text-align: right;
+}
+
 .court-wrap {
   flex: 1;
   min-height: 0;
@@ -3049,6 +3060,98 @@ button.panel-tab {
 
 .court-player.draggable {
   cursor: grab;
+}
+
+.court-ball-path line,
+.court-ball .stem {
+  stroke-linecap: round;
+}
+
+.court-ball-path .ground {
+  stroke: var(--media-halo);
+  stroke-width: 2.4;
+}
+
+.court-ball-path .lifted {
+  stroke: var(--court-ball-line);
+  stroke-width: 1.8;
+}
+
+.court-ball .error {
+  fill: var(--court-ball-line);
+  fill-opacity: 0.1;
+  stroke: var(--court-ball-line);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.8;
+}
+
+.court-ball .shadow {
+  fill: var(--media-halo);
+  stroke: var(--media-box-border);
+  stroke-width: 0.7;
+}
+
+.court-ball .stem {
+  stroke: var(--court-ball-line);
+  stroke-width: 1;
+  opacity: 0.7;
+}
+
+.court-ball .dot {
+  fill: var(--media-warn);
+  stroke: var(--media-dot-ink);
+  stroke-width: 1.5;
+}
+
+.court-ball.faint .dot {
+  opacity: 0.55;
+}
+
+.court-contact path {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.court-contact .halo {
+  stroke: var(--media-halo);
+  stroke-width: 4;
+}
+
+.court-contact .burst {
+  stroke: var(--media-text);
+  stroke-width: 2;
+}
+
+.court-contact .hitter-ring,
+.court-bounce circle {
+  fill: none;
+}
+
+.court-contact .ring-a {
+  stroke: var(--team-a);
+}
+
+.court-contact .ring-b {
+  stroke: var(--team-b);
+}
+
+.court-bounce .ripple {
+  stroke: var(--court-bounce-line);
+}
+
+.court-bounce .halo {
+  stroke: var(--media-halo);
+  stroke-width: 3.4;
+}
+
+.court-bounce .ring {
+  stroke: var(--media-ok);
+  stroke-width: 1.8;
+}
+
+.court-bounce .center {
+  fill: var(--media-ok);
 }
 
 /* --- Player Tracking overlay & panel ------------------------------------------------------- */
