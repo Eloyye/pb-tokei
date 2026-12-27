@@ -84,6 +84,24 @@ STATIC_MIN_SPAN_FRAMES = 15
 STATIC_MIN_DETECTIONS = 10
 """Minimum detections in a static run or repeated static spot to drop it."""
 
+HYSTERESIS_MIN_CONFIDENCE = 0.05
+"""Minimum confidence for a sub-threshold candidate peak attached by kinematic hysteresis."""
+
+HYSTERESIS_PRED_TOLERANCE = 0.022
+"""Base normalised prediction error tolerated when attaching a sub-threshold peak (dt = 1)."""
+
+HYSTERESIS_SPEED_FACTOR = 0.15
+"""Additional prediction tolerance per unit of normalised frame-to-frame speed."""
+
+HYSTERESIS_MAX_STEP = 2
+"""Maximum frame step during hysteresis extension (allows skipping at most one blank frame)."""
+
+HYSTERESIS_MAX_TAIL_STEPS = 6
+"""Maximum sub-threshold detections kept on an unanchored track end that does not merge."""
+
+HYSTERESIS_MAX_BRIDGE_STEPS = 20
+"""Maximum sub-threshold detections chained while bridging between two strong tracks."""
+
 
 @dataclass(frozen=True)
 class BallSolverParams:
@@ -99,6 +117,12 @@ class BallSolverParams:
     path_min_confidence: float = 0.8
     path_tolerance: float = 0.015
     path_reject_factor: float = 2.0
+    hysteresis_min_confidence: float = HYSTERESIS_MIN_CONFIDENCE
+    hysteresis_pred_tolerance: float = HYSTERESIS_PRED_TOLERANCE
+    hysteresis_speed_factor: float = HYSTERESIS_SPEED_FACTOR
+    hysteresis_max_step: int = HYSTERESIS_MAX_STEP
+    hysteresis_max_tail_steps: int = HYSTERESIS_MAX_TAIL_STEPS
+    hysteresis_max_bridge_steps: int = HYSTERESIS_MAX_BRIDGE_STEPS
 
     def max_jump(self, dt: int) -> float:
         return min(self.max_step_per_frame * dt, self.max_gap_jump)
@@ -322,18 +346,11 @@ def _strip_static_sub_slices(track: _Track, params: BallSolverParams) -> list[_T
     return sub_tracks
 
 
-def _drop_recurring_static_spots(tracks: list[_Track], params: BallSolverParams) -> list[_Track]:
-    stationary: list[tuple[int, float, float]] = []
-    for idx, track in enumerate(tracks):
-        xs = [p.x for _, p in track]
-        ys = [p.y for _, p in track]
-        if math.hypot(max(xs) - min(xs), max(ys) - min(ys)) <= params.static_max_diameter:
-            stationary.append((idx, sum(xs) / len(xs), sum(ys) / len(ys)))
-
-    if not stationary:
-        return tracks
-
-    k = len(stationary)
+def _cluster_within_radius(coords: Sequence[tuple[float, float]], radius: float) -> list[list[int]]:
+    """Connected components of indices whose `(x, y)` points lie within `radius` of each other."""
+    k = len(coords)
+    if k == 0:
+        return []
     parent = list(range(k))
 
     def find(a: int) -> int:
@@ -347,10 +364,9 @@ def _drop_recurring_static_spots(tracks: list[_Track], params: BallSolverParams)
         if ra != rb:
             parent[rb] = ra
 
-    cell_size = params.static_max_diameter
     cells: dict[tuple[int, int], list[int]] = {}
-    for pos, (_, cx, cy) in enumerate(stationary):
-        key = (math.floor(cx / cell_size), math.floor(cy / cell_size))
+    for pos, (cx, cy) in enumerate(coords):
+        key = (math.floor(cx / radius), math.floor(cy / radius))
         cells.setdefault(key, []).append(pos)
 
     half_plane_offsets = ((0, 0), (0, 1), (1, -1), (1, 0), (1, 1))
@@ -361,24 +377,37 @@ def _drop_recurring_static_spots(tracks: list[_Track], params: BallSolverParams)
                 continue
             same_cell = dx == 0 and dy == 0
             for a in bucket:
-                ax, ay = stationary[a][1], stationary[a][2]
+                ax, ay = coords[a]
                 for b in other:
                     if same_cell and a >= b:
                         continue
                     if find(a) == find(b):
                         continue
-                    if (
-                        math.hypot(ax - stationary[b][1], ay - stationary[b][2])
-                        <= params.static_max_diameter
-                    ):
+                    if math.hypot(ax - coords[b][0], ay - coords[b][1]) <= radius:
                         union(a, b)
 
     groups: dict[int, list[int]] = {}
     for pos in range(k):
-        groups.setdefault(find(pos), []).append(stationary[pos][0])
+        groups.setdefault(find(pos), []).append(pos)
+    return list(groups.values())
+
+
+def _drop_recurring_static_spots(tracks: list[_Track], params: BallSolverParams) -> list[_Track]:
+    stationary: list[tuple[int, float, float]] = []
+    for idx, track in enumerate(tracks):
+        xs = [p.x for _, p in track]
+        ys = [p.y for _, p in track]
+        if math.hypot(max(xs) - min(xs), max(ys) - min(ys)) <= params.static_max_diameter:
+            stationary.append((idx, sum(xs) / len(xs), sum(ys) / len(ys)))
+
+    if not stationary:
+        return tracks
 
     dropped: set[int] = set()
-    for member_indices in groups.values():
+    for component in _cluster_within_radius(
+        [(cx, cy) for _, cx, cy in stationary], params.static_max_diameter
+    ):
+        member_indices = [stationary[pos][0] for pos in component]
         total_dets = sum(len(tracks[i]) for i in member_indices)
         min_frame = min(tracks[i][0][0] for i in member_indices)
         max_frame = max(tracks[i][-1][0] for i in member_indices)
@@ -393,10 +422,793 @@ def _drop_recurring_static_spots(tracks: list[_Track], params: BallSolverParams)
     return [track for idx, track in enumerate(tracks) if idx not in dropped]
 
 
-def _resolve_overlaps(tracks: list[_Track], params: BallSolverParams) -> list[_Track]:
+def _predict_position(
+    track: _Track, frame: int, params: BallSolverParams, *, reverse: bool = False
+) -> tuple[float, float, float]:
+    """Predicts `(x, y, speed)` at `frame` from the end (`reverse=False`) or start
+    (`reverse=True`) of `track`, smoothing velocity across three points when motion is steady."""
+    if reverse:
+        f1, p1 = track[0]
+        f2, p2 = track[1]
+        vx = (p2.x - p1.x) / (f2 - f1)
+        vy = (p2.y - p1.y) / (f2 - f1)
+        if len(track) >= 3:
+            f3, p3 = track[2]
+            vx1 = (p3.x - p2.x) / (f3 - f2)
+            vy1 = (p3.y - p2.y) / (f3 - f2)
+            if math.hypot(vx1 - vx, vy1 - vy) <= params.path_tolerance:
+                vx = (p3.x - p1.x) / (f3 - f1)
+                vy = (p3.y - p1.y) / (f3 - f1)
+        dt = frame - f1
+        return p1.x + vx * dt, p1.y + vy * dt, math.hypot(vx, vy)
+
+    f1, p1 = track[-2]
+    f2, p2 = track[-1]
+    vx = (p2.x - p1.x) / (f2 - f1)
+    vy = (p2.y - p1.y) / (f2 - f1)
+    if len(track) >= 3:
+        f0, p0 = track[-3]
+        vx0 = (p1.x - p0.x) / (f1 - f0)
+        vy0 = (p1.y - p0.y) / (f1 - f0)
+        if math.hypot(vx - vx0, vy - vy0) <= params.path_tolerance:
+            vx = (p2.x - p0.x) / (f2 - f0)
+            vy = (p2.y - p0.y) / (f2 - f0)
+    dt = frame - f2
+    return p2.x + vx * dt, p2.y + vy * dt, math.hypot(vx, vy)
+
+
+def _hysteresis_gate(speed: float, dt: int, params: BallSolverParams) -> float:
+    dt_scale = 1.0 + 0.5 * (dt - 1)
+    return min(
+        params.max_jump(dt),
+        (params.hysteresis_pred_tolerance + params.hysteresis_speed_factor * speed) * dt_scale,
+    )
+
+
+def _is_static_spot(point: BallPoint, spots: Sequence[tuple[float, float]], radius: float) -> bool:
+    return any(math.hypot(point.x - sx, point.y - sy) <= radius for sx, sy in spots)
+
+
+def _candidate_static_spots(
+    candidates: Sequence[Sequence[BallPoint]], params: BallSolverParams
+) -> list[tuple[float, float]]:
+    """Centers of stationary clusters recurring across candidate peaks above the hysteresis floor.
+
+    Only clusters with at least two nearby-frame detections at the same pixel contribute, so a
+    moving ball crossing the same court pixel multiple times during a rally is never flagged.
+    """
+    max_dt = params.max_gap_frames + 1
+    diam = params.static_max_diameter
+    # Active stationary runs: [sum_x, sum_y, count, first_offset, last_offset]
+    active: list[list[float]] = []
+    runs: list[tuple[float, float, int, int, int]] = []
+
+    for offset, frame_cands in enumerate(candidates):
+        still_active: list[list[float]] = []
+        for run in active:
+            if offset - int(run[4]) <= max_dt:
+                still_active.append(run)
+            elif int(run[2]) >= 2:
+                cnt = int(run[2])
+                runs.append((run[0] / cnt, run[1] / cnt, cnt, int(run[3]), int(run[4])))
+        active = still_active
+
+        used: set[int] = set()
+        for cand in frame_cands:
+            if cand.confidence <= params.hysteresis_min_confidence:
+                continue
+            best_idx = -1
+            best_dist = diam + 1.0
+            for idx, run in enumerate(active):
+                if idx in used:
+                    continue
+                cnt = run[2]
+                dist = math.hypot(cand.x - run[0] / cnt, cand.y - run[1] / cnt)
+                if dist <= diam and dist < best_dist:
+                    best_dist = dist
+                    best_idx = idx
+            if best_idx >= 0:
+                run = active[best_idx]
+                run[0] += cand.x
+                run[1] += cand.y
+                run[2] += 1.0
+                run[4] = float(offset)
+                used.add(best_idx)
+            else:
+                active.append([cand.x, cand.y, 1.0, float(offset), float(offset)])
+
+    for run in active:
+        if int(run[2]) >= 2:
+            cnt = int(run[2])
+            runs.append((run[0] / cnt, run[1] / cnt, cnt, int(run[3]), int(run[4])))
+
+    if not runs:
+        return []
+
+    spots: list[tuple[float, float]] = []
+    for members in _cluster_within_radius([(r[0], r[1]) for r in runs], diam):
+        total_dets = sum(runs[m][2] for m in members)
+        min_offset = min(runs[m][3] for m in members)
+        max_offset = max(runs[m][4] for m in members)
+        if (
+            total_dets >= params.static_min_detections
+            and max_offset - min_offset + 1 >= params.static_min_span_frames
+        ):
+            sx = sum(runs[m][0] * runs[m][2] for m in members) / total_dets
+            sy = sum(runs[m][1] * runs[m][2] for m in members) / total_dets
+            spots.append((sx, sy))
+    return spots
+
+
+def _returns_to_path_candidates(
+    strong: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    track: _Track,
+    frame: int,
+    params: BallSolverParams,
+) -> bool:
+    """Multi-peak counterpart to `_returns_to_path`: checks the first subsequent frame carrying a
+    reachable strong candidate for a confident return to the incoming trajectory."""
+    last_frame, last = track[-1]
+    if min(last.confidence, track[-2][1].confidence) < params.path_min_confidence:
+        return False
+    end_frame = start_frame + len(strong) - 1
+    end = min(end_frame, last_frame + params.max_gap_frames + 1)
+    for future in range(frame + 1, end + 1):
+        dt = future - last_frame
+        jump = params.max_jump(dt)
+        reachable = [
+            pt
+            for pt in strong[future - start_frame]
+            if math.hypot(pt.x - last.x, pt.y - last.y) <= jump
+        ]
+        if reachable:
+            return any(
+                pt.confidence >= params.path_min_confidence
+                and _prediction_error(track, future, pt) <= params.path_tolerance
+                for pt in reachable
+            )
+    return False
+
+
+def _has_on_path_weak_and_strong_return(
+    candidates: Sequence[Sequence[BallPoint]],
+    strong: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    track: _Track,
+    frame: int,
+    high_threshold: float,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+) -> bool:
+    """Rejects an off-path strong spike when a non-static sub-threshold peak sits directly on the
+    incoming path on `frame` and a strong peak returns to the path shortly after."""
+    last_frame, last = track[-1]
+    jump_now = params.max_jump(frame - last_frame)
+    has_weak = any(
+        params.hysteresis_min_confidence < pt.confidence <= high_threshold
+        and not _is_static_spot(pt, static_spots, params.static_max_diameter)
+        and math.hypot(pt.x - last.x, pt.y - last.y) <= jump_now
+        and _prediction_error(track, frame, pt) <= params.path_tolerance
+        for pt in candidates[frame - start_frame]
+    )
+    if not has_weak:
+        return False
+    end_frame = start_frame + len(strong) - 1
+    end = min(end_frame, last_frame + params.max_gap_frames + 1)
+    for future in range(frame + 1, end + 1):
+        jump = params.max_jump(future - last_frame)
+        if any(
+            math.hypot(pt.x - last.x, pt.y - last.y) <= jump
+            and _prediction_error(track, future, pt) <= params.path_tolerance
+            for pt in strong[future - start_frame]
+        ):
+            return True
+    return False
+
+
+def _link_strong_candidates(
+    start_frame: int,
+    candidates: Sequence[Sequence[BallPoint]],
+    high_threshold: float,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+) -> list[_Track]:
+    strong: list[list[BallPoint]] = [
+        [pt for pt in frame_cands if pt.confidence > high_threshold] for frame_cands in candidates
+    ]
+    hysteresis_enabled = params.hysteresis_min_confidence < high_threshold
+    active: list[_Track] = []
+    finished: list[_Track] = []
+    max_dt = params.max_gap_frames + 1
+
+    for offset, frame_strong in enumerate(strong):
+        if not frame_strong:
+            continue
+        frame = start_frame + offset
+        still_active: list[_Track] = []
+        for track in active:
+            if frame - track[-1][0] <= max_dt:
+                still_active.append(track)
+            else:
+                finished.append(track)
+        active = still_active
+
+        edges: list[tuple[tuple[float, int, int, float], int, int]] = []
+        for t_idx, track in enumerate(active):
+            last_frame, last_pt = track[-1]
+            dt = frame - last_frame
+            if dt < 1 or dt > max_dt:
+                continue
+            jump = params.max_jump(dt)
+            for c_idx, cand in enumerate(frame_strong):
+                dist = math.hypot(cand.x - last_pt.x, cand.y - last_pt.y)
+                if dist > jump:
+                    continue
+                if len(track) >= 2:
+                    pred_dist = _prediction_error(track, frame, cand)
+                    if pred_dist > params.path_reject_factor * params.path_tolerance and (
+                        _returns_to_path_candidates(strong, start_frame, track, frame, params)
+                        or (
+                            hysteresis_enabled
+                            and _has_on_path_weak_and_strong_return(
+                                candidates,
+                                strong,
+                                start_frame,
+                                track,
+                                frame,
+                                high_threshold,
+                                params,
+                                static_spots,
+                            )
+                        )
+                    ):
+                        continue
+                else:
+                    pred_dist = dist
+                edges.append(((pred_dist, dt, -len(track), -cand.confidence), t_idx, c_idx))
+
+        edges.sort(key=lambda item: item[0])
+        used_tracks: set[int] = set()
+        used_cands: set[int] = set()
+        for _, t_idx, c_idx in edges:
+            if t_idx in used_tracks or c_idx in used_cands:
+                continue
+            active[t_idx].append((frame, frame_strong[c_idx]))
+            used_tracks.add(t_idx)
+            used_cands.add(c_idx)
+
+        for c_idx, cand in enumerate(frame_strong):
+            if c_idx not in used_cands:
+                active.append([(frame, cand)])
+
+    finished.extend(active)
+    return finished
+
+
+def _walk_hysteresis(
+    seed: _Track,
+    candidates: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    high_threshold: float,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+    *,
+    reverse: bool,
+    max_weak_steps: int,
+    stop_frame: int | None = None,
+    boundary_point: tuple[int, BallPoint] | None = None,
+    target_anchors: Mapping[int, list[tuple[int, BallPoint]]] | None = None,
+    own_idx: int | None = None,
+) -> tuple[list[tuple[int, BallPoint, float]], int | None]:
+    """Steps outward from `seed` along its predicted trajectory, attaching kinematically gated
+    candidate peaks above `hysteresis_min_confidence`.
+
+    Returns `(added_steps, hit_anchor_idx)`, where each step is `(frame, point, pred_dist)` in
+    chronological order (`frame` ascending). When `target_anchors` is provided and a chosen peak
+    matches another anchor track's detection, walking stops and returns that anchor index.
+    """
+    if len(seed) < 2 or max_weak_steps <= 0:
+        return [], None
+
+    end_frame = start_frame + len(candidates) - 1
+    buf: _Track = list(seed)
+    steps: list[tuple[int, BallPoint, float]] = []
+    weak_run = 0
+    direction = -1 if reverse else 1
+    max_step = max(1, params.hysteresis_max_step)
+
+    while weak_run < max_weak_steps:
+        anchor_frame, anchor_pt = buf[0] if reverse else buf[-1]
+        chosen: tuple[int, BallPoint, float] | None = None
+        for dt in range(1, max_step + 1):
+            frame = anchor_frame + direction * dt
+            if frame < start_frame or frame > end_frame:
+                break
+            if stop_frame is not None and (
+                (reverse and frame < stop_frame) or (not reverse and frame > stop_frame)
+            ):
+                break
+            x_pred, y_pred, speed = _predict_position(buf, frame, params, reverse=reverse)
+            gate = _hysteresis_gate(speed, dt, params)
+            jump = params.max_jump(dt)
+            best_key: tuple[float, float] | None = None
+            best_pt: BallPoint | None = None
+            best_err = 0.0
+            for cand in candidates[frame - start_frame]:
+                if cand.confidence <= params.hysteresis_min_confidence:
+                    continue
+                if cand.confidence <= high_threshold and _is_static_spot(
+                    cand, static_spots, params.static_max_diameter
+                ):
+                    continue
+                if math.hypot(cand.x - anchor_pt.x, cand.y - anchor_pt.y) > jump:
+                    continue
+                if boundary_point is not None:
+                    b_frame, b_pt = boundary_point
+                    b_dt = abs(b_frame - frame)
+                    if b_dt == 0 or math.hypot(cand.x - b_pt.x, cand.y - b_pt.y) > params.max_jump(
+                        b_dt
+                    ):
+                        continue
+                pred_err = math.hypot(cand.x - x_pred, cand.y - y_pred)
+                if pred_err > gate:
+                    continue
+                key = (pred_err, -cand.confidence)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_pt = cand
+                    best_err = pred_err
+            if best_pt is not None:
+                chosen = (frame, best_pt, best_err)
+                break
+
+        if chosen is None:
+            break
+
+        frame, pt, err = chosen
+        if target_anchors is not None:
+            for other_idx, other_pt in target_anchors.get(frame, ()):
+                if other_idx != own_idx and other_pt == pt:
+                    if reverse:
+                        steps.reverse()
+                    return steps, other_idx
+
+        steps.append((frame, pt, err))
+        if reverse:
+            buf.insert(0, (frame, pt))
+        else:
+            buf.append((frame, pt))
+        if pt.confidence > high_threshold:
+            weak_run = 0
+        else:
+            weak_run += 1
+
+    if reverse:
+        steps.reverse()
+    return steps, None
+
+
+def _fill_interior_gaps(
+    track: _Track,
+    candidates: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    high_threshold: float,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+) -> _Track:
+    """Replaces interpolated interior gaps inside a linked strong track with kinematically
+    consistent sub-threshold peaks when present, preserving curved arcs and impact corners."""
+    if len(track) < 2:
+        return track
+    filled: _Track = [track[0]]
+    for idx in range(len(track) - 1):
+        f_a, p_a = track[idx]
+        f_b, p_b = track[idx + 1]
+        gap = f_b - f_a - 1
+        if gap >= 1:
+            left_steps, _ = _walk_hysteresis(
+                filled,
+                candidates,
+                start_frame,
+                high_threshold,
+                params,
+                static_spots,
+                reverse=False,
+                max_weak_steps=gap,
+                stop_frame=f_b - 1,
+                boundary_point=(f_b, p_b),
+            )
+            right_steps, _ = _walk_hysteresis(
+                track[idx + 1 :],
+                candidates,
+                start_frame,
+                high_threshold,
+                params,
+                static_spots,
+                reverse=True,
+                max_weak_steps=gap,
+                stop_frame=f_a + 1,
+                boundary_point=(f_a, p_a),
+            )
+            combined: dict[int, tuple[BallPoint, float]] = {}
+            for frame, pt, err in left_steps:
+                combined[frame] = (pt, err)
+            for frame, pt, err in right_steps:
+                existing = combined.get(frame)
+                if existing is None or (err, -pt.confidence) < (
+                    existing[1],
+                    -existing[0].confidence,
+                ):
+                    combined[frame] = (pt, err)
+            if not combined and len(filled) == 1 and len(track) - idx - 1 == 1:
+                span = f_b - f_a
+                for frame in range(f_a + 1, f_b):
+                    alpha = (frame - f_a) / span
+                    xi = p_a.x + alpha * (p_b.x - p_a.x)
+                    yi = p_a.y + alpha * (p_b.y - p_a.y)
+                    best_pt: BallPoint | None = None
+                    best_key: tuple[float, float] | None = None
+                    for cand in candidates[frame - start_frame]:
+                        if cand.confidence <= params.hysteresis_min_confidence:
+                            continue
+                        if cand.confidence <= high_threshold and _is_static_spot(
+                            cand, static_spots, params.static_max_diameter
+                        ):
+                            continue
+                        err = math.hypot(cand.x - xi, cand.y - yi)
+                        if err > params.hysteresis_pred_tolerance:
+                            continue
+                        if math.hypot(cand.x - p_a.x, cand.y - p_a.y) > params.max_jump(
+                            frame - f_a
+                        ) or math.hypot(cand.x - p_b.x, cand.y - p_b.y) > params.max_jump(
+                            f_b - frame
+                        ):
+                            continue
+                        key = (err, -cand.confidence)
+                        if best_key is None or key < best_key:
+                            best_key = key
+                            best_pt = cand
+                    if best_pt is not None and best_key is not None:
+                        combined[frame] = (best_pt, best_key[0])
+            for frame in sorted(combined):
+                filled.append((frame, combined[frame][0]))
+        filled.append((f_b, p_b))
+    return filled
+
+
+def _trim_unanchored_tail(
+    tail: Sequence[tuple[int, BallPoint]],
+    anchor_frame: int,
+    high_threshold: float,
+    params: BallSolverParams,
+    *,
+    reverse: bool,
+) -> _Track:
+    """Caps the unanchored weak suffix (`reverse=False`) or prefix (`reverse=True`) of an
+    unmerged extension and drops any dangling weak tip separated by a blank frame (`dt > 1`)."""
+    items = list(tail)
+    if not items:
+        return []
+    if reverse:
+        strong_pos = next(
+            (i for i, (_, p) in enumerate(items) if p.confidence > high_threshold), None
+        )
+        if strong_pos is not None:
+            anchored = items[strong_pos:]
+            weak_part = items[:strong_pos]
+            base_frame = anchored[0][0]
+        else:
+            anchored = []
+            weak_part = items
+            base_frame = anchor_frame
+        if len(weak_part) > params.hysteresis_max_tail_steps:
+            weak_part = weak_part[-params.hysteresis_max_tail_steps :]
+        while weak_part:
+            next_frame = weak_part[1][0] if len(weak_part) > 1 else base_frame
+            if next_frame - weak_part[0][0] > 1:
+                weak_part.pop(0)
+            else:
+                break
+        return weak_part + anchored
+
+    strong_pos = next(
+        (i for i in range(len(items) - 1, -1, -1) if items[i][1].confidence > high_threshold),
+        None,
+    )
+    if strong_pos is not None:
+        anchored = items[: strong_pos + 1]
+        weak_part = items[strong_pos + 1 :]
+        base_frame = anchored[-1][0]
+    else:
+        anchored = []
+        weak_part = items
+        base_frame = anchor_frame
+    if len(weak_part) > params.hysteresis_max_tail_steps:
+        weak_part = weak_part[: params.hysteresis_max_tail_steps]
+    while weak_part:
+        prev_frame = weak_part[-2][0] if len(weak_part) > 1 else base_frame
+        if weak_part[-1][0] - prev_frame > 1:
+            weak_part.pop()
+        else:
+            break
+    return anchored + weak_part
+
+
+def _trim_subtrack_weak_ends(
+    track: _Track, high_threshold: float, params: BallSolverParams
+) -> _Track:
+    """Applies `_trim_unanchored_tail` to the leading and trailing weak runs of a track."""
+    first_strong = next(
+        (i for i, (_, p) in enumerate(track) if p.confidence > high_threshold), None
+    )
+    if first_strong is None:
+        return []
+    last_strong = next(
+        i for i in range(len(track) - 1, -1, -1) if track[i][1].confidence > high_threshold
+    )
+    prefix = _trim_unanchored_tail(
+        track[:first_strong], track[first_strong][0], high_threshold, params, reverse=True
+    )
+    suffix = _trim_unanchored_tail(
+        track[last_strong + 1 :], track[last_strong][0], high_threshold, params, reverse=False
+    )
+    return prefix + track[first_strong : last_strong + 1] + suffix
+
+
+def _bridge_between(
+    core_i: _Track,
+    fwd_i: Sequence[tuple[int, BallPoint, float]],
+    fwd_hit_i: int | None,
+    core_j: _Track,
+    bwd_j: Sequence[tuple[int, BallPoint, float]],
+    bwd_hit_j: int | None,
+    i: int,
+    j: int,
+    params: BallSolverParams,
+) -> tuple[tuple[int, int, float], _Track] | None:
+    """Computes a verified hysteresis bridge strictly between `core_i[-1]` and `core_j[0]`,
+    returning `(priority_key, bridge_points)` or None if the tracks should not merge."""
+    end_i = core_i[-1][0]
+    start_j = core_j[0][0]
+    if end_i >= start_j:
+        return None
+
+    left_ext = [(f, p, e) for f, p, e in fwd_i if end_i < f < start_j]
+    right_ext = [(f, p, e) for f, p, e in bwd_j if end_i < f < start_j]
+
+    # Case 1: one side's extension directly reached the other core's strong anchor.
+    if fwd_hit_i == j or bwd_hit_j == i:
+        combined: dict[int, tuple[BallPoint, float]] = {}
+        if fwd_hit_i == j:
+            for f, p, e in left_ext:
+                combined[f] = (p, e)
+        if bwd_hit_j == i:
+            for f, p, e in right_ext:
+                existing = combined.get(f)
+                if existing is None or (e, -p.confidence) < (existing[1], -existing[0].confidence):
+                    combined[f] = (p, e)
+        bridge = [(f, combined[f][0]) for f in sorted(combined)]
+        if bridge or start_j - end_i > params.max_gap_frames + 1:
+            return (0, start_j - end_i, 0.0), bridge
+
+    # Case 2a: forward and backward extensions meet on a shared apex frame (e.g. bounce/contact).
+    if left_ext and right_ext:
+        right_by_frame = {f: (p, e) for f, p, e in right_ext}
+        shared: list[tuple[float, float, int, BallPoint]] = []
+        for f, p_l, e_l in left_ext:
+            hit = right_by_frame.get(f)
+            if hit is None:
+                continue
+            p_r, e_r = hit
+            dist = math.hypot(p_l.x - p_r.x, p_l.y - p_r.y)
+            if dist <= params.hysteresis_pred_tolerance:
+                best_p = p_l if (e_l, -p_l.confidence) <= (e_r, -p_r.confidence) else p_r
+                shared.append((dist, min(e_l, e_r), f, best_p))
+        if shared:
+            shared.sort(key=lambda item: (item[0], item[1]))
+            dist, _, f_star, p_star = shared[0]
+            bridge = (
+                [(f, p) for f, p, _ in left_ext if f < f_star]
+                + [(f_star, p_star)]
+                + [(f, p) for f, p, _ in right_ext if f > f_star]
+            )
+            return (1, 0, dist), bridge
+
+    # Case 2b: endpoints touch or meet across a 1-frame impact gap (dt in {1, 2}).
+    left_seq: _Track = core_i + [(f, p) for f, p, _ in left_ext]
+    right_seq: _Track = [(f, p) for f, p, _ in right_ext] + core_j
+    best_pair: tuple[int, float, int, int] | None = None
+    for f_a, p_a in left_seq:
+        if f_a < end_i:
+            continue
+        for f_b, p_b in right_seq:
+            if f_b > start_j:
+                break
+            dt = f_b - f_a
+            if not (1 <= dt <= 2):
+                continue
+            dist = math.hypot(p_a.x - p_b.x, p_a.y - p_b.y)
+            if dist > params.max_jump(dt):
+                continue
+            cand_pair = (dt, dist, f_a, f_b)
+            if best_pair is None or cand_pair < best_pair:
+                best_pair = cand_pair
+    if best_pair is not None:
+        dt, dist, f_a, f_b = best_pair
+        bridge = [(f, p) for f, p, _ in left_ext if f <= f_a] + [
+            (f, p) for f, p, _ in right_ext if f >= f_b
+        ]
+        if bridge or start_j - end_i > params.max_gap_frames + 1:
+            return (2, dt, dist), bridge
+
+    # Case 2c: smooth flight gap across a short occlusion (3 <= dt <= max_gap_frames + 1).
+    f_a, p_a = left_seq[-1]
+    f_b, p_b = right_seq[0]
+    dt = f_b - f_a
+    if 3 <= dt <= params.max_gap_frames + 1:
+        dist = math.hypot(p_a.x - p_b.x, p_a.y - p_b.y)
+        if dist <= params.max_jump(dt):
+            err_fwd = math.inf
+            if len(left_seq) >= 2:
+                x_p, y_p, _ = _predict_position(left_seq, f_b, params, reverse=False)
+                err_fwd = math.hypot(p_b.x - x_p, p_b.y - y_p)
+            err_bwd = math.inf
+            if len(right_seq) >= 2:
+                x_p, y_p, _ = _predict_position(right_seq, f_a, params, reverse=True)
+                err_bwd = math.hypot(p_a.x - x_p, p_a.y - y_p)
+            min_err = min(err_fwd, err_bwd)
+            if min_err <= 2.0 * params.hysteresis_pred_tolerance:
+                bridge = [(f, p) for f, p, _ in left_ext] + [(f, p) for f, p, _ in right_ext]
+                if bridge or start_j - end_i > params.max_gap_frames + 1:
+                    return (3, dt, min_err), bridge
+
+    return None
+
+
+def _merge_and_extend_tracks(
+    tracks: Sequence[_Track],
+    candidates: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    high_threshold: float,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+) -> list[_Track]:
+    """Fills interior gaps, extends strong tracks forward/backward over sub-threshold peaks,
+    stitches bridged and corner-meeting tracks, and trims unanchored tails."""
+    cores = sorted(
+        (
+            _fill_interior_gaps(t, candidates, start_frame, high_threshold, params, static_spots)
+            for t in tracks
+            if len(t) >= 2
+        ),
+        key=lambda t: t[0][0],
+    )
+    if not cores:
+        return []
+
+    target_anchors: dict[int, list[tuple[int, BallPoint]]] = {}
+    for idx, core in enumerate(cores):
+        for frame, pt in core:
+            if pt.confidence > high_threshold:
+                target_anchors.setdefault(frame, []).append((idx, pt))
+
+    fwd_ext: list[list[tuple[int, BallPoint, float]]] = []
+    fwd_hit: list[int | None] = []
+    bwd_ext: list[list[tuple[int, BallPoint, float]]] = []
+    bwd_hit: list[int | None] = []
+    for idx, core in enumerate(cores):
+        f_steps, f_target = _walk_hysteresis(
+            core,
+            candidates,
+            start_frame,
+            high_threshold,
+            params,
+            static_spots,
+            reverse=False,
+            max_weak_steps=params.hysteresis_max_bridge_steps,
+            target_anchors=target_anchors,
+            own_idx=idx,
+        )
+        b_steps, b_target = _walk_hysteresis(
+            core,
+            candidates,
+            start_frame,
+            high_threshold,
+            params,
+            static_spots,
+            reverse=True,
+            max_weak_steps=params.hysteresis_max_bridge_steps,
+            target_anchors=target_anchors,
+            own_idx=idx,
+        )
+        fwd_ext.append(f_steps)
+        fwd_hit.append(f_target)
+        bwd_ext.append(b_steps)
+        bwd_hit.append(b_target)
+
+    merge_edges: list[tuple[tuple[int, int, float], int, int, _Track]] = []
+    n_cores = len(cores)
+    for i in range(n_cores):
+        for j in range(n_cores):
+            if i == j or cores[i][-1][0] >= cores[j][0][0]:
+                continue
+            found = _bridge_between(
+                cores[i],
+                fwd_ext[i],
+                fwd_hit[i],
+                cores[j],
+                bwd_ext[j],
+                bwd_hit[j],
+                i,
+                j,
+                params,
+            )
+            if found is not None:
+                priority, bridge = found
+                merge_edges.append((priority, i, j, bridge))
+
+    merge_edges.sort(key=lambda item: item[0])
+    next_of: dict[int, int] = {}
+    prev_of: dict[int, int] = {}
+    bridges: dict[tuple[int, int], _Track] = {}
+    for _, i, j, bridge in merge_edges:
+        if i in next_of or j in prev_of:
+            continue
+        next_of[i] = j
+        prev_of[j] = i
+        bridges[(i, j)] = bridge
+
+    stitched: list[_Track] = []
+    for head in range(n_cores):
+        if head in prev_of:
+            continue
+        prefix = _trim_unanchored_tail(
+            [(f, p) for f, p, _ in bwd_ext[head]],
+            cores[head][0][0],
+            high_threshold,
+            params,
+            reverse=True,
+        )
+        merged: _Track = prefix + list(cores[head])
+        cur = head
+        while cur in next_of:
+            nxt = next_of[cur]
+            merged.extend(bridges[(cur, nxt)])
+            merged.extend(cores[nxt])
+            cur = nxt
+        suffix = _trim_unanchored_tail(
+            [(f, p) for f, p, _ in fwd_ext[cur]],
+            cores[cur][-1][0],
+            high_threshold,
+            params,
+            reverse=False,
+        )
+        merged.extend(suffix)
+        stitched.append(merged)
+    return stitched
+
+
+def _strong_count(track: _Track, high_threshold: float | None) -> int:
+    if high_threshold is None:
+        return len(track)
+    return sum(p.confidence > high_threshold for _, p in track)
+
+
+def _resolve_overlaps(
+    tracks: list[_Track],
+    params: BallSolverParams,
+    *,
+    high_threshold: float | None = None,
+) -> list[_Track]:
     ordered = sorted(
         tracks,
-        key=lambda t: (len(t), sum(p.confidence for _, p in t), -t[0][0]),
+        key=lambda t: (
+            _strong_count(t, high_threshold),
+            len(t),
+            sum(p.confidence for _, p in t),
+            -t[0][0],
+        ),
         reverse=True,
     )
     accepted: list[_Track] = []
@@ -409,7 +1221,7 @@ def _resolve_overlaps(tracks: list[_Track], params: BallSolverParams) -> list[_T
             for item in track
             if not any(start <= item[0] <= end for start, end in accepted_spans)
         ]
-        if len(remaining) < params.min_track_detections:
+        if _strong_count(remaining, high_threshold) < params.min_track_detections:
             continue
 
         sub_tracks: list[_Track] = [[remaining[0]]]
@@ -424,7 +1236,9 @@ def _resolve_overlaps(tracks: list[_Track], params: BallSolverParams) -> list[_T
                 sub_tracks[-1].append(item)
 
         for sub in sub_tracks:
-            if len(sub) >= params.min_track_detections:
+            if high_threshold is not None:
+                sub = _trim_subtrack_weak_ends(sub, high_threshold, params)
+            if _strong_count(sub, high_threshold) >= params.min_track_detections:
                 accepted.append(sub)
                 accepted_spans.append((sub[0][0], sub[-1][0]))
 
@@ -452,25 +1266,63 @@ def solve_segment_ball(
     *,
     camera_view: CameraView = CameraView.MAIN,
     params: BallSolverParams | None = None,
+    candidates: Sequence[Sequence[BallPoint]] | None = None,
+    high_threshold: float | None = None,
 ) -> SolvedBallSegment:
     """Builds Layer 2 ball tracks for one Play Segment from its Layer 1 detections. `params`
-    replaces the Camera View's own thresholds, to compare solvers on the same detections."""
+    replaces the Camera View's own thresholds, to compare solvers on the same detections.
+
+    When `candidates` (per-frame top-K heatmap peaks) and `high_threshold` are provided, linking
+    uses all strong peaks above `high_threshold` and bridges/extends tracks over sub-threshold
+    peaks above `params.hysteresis_min_confidence` while still requiring at least
+    `params.min_track_detections` strong detections per surviving track.
+    """
     params = params or SOLVER_PARAMS.get(camera_view)
     if params is None:
         raise ValueError(f"Ball tracking is not supported for Camera View {camera_view.value!r}")
     n = segment.end_frame - segment.start_frame + 1
     if n <= 0:
         return SolvedBallSegment(segment.start_frame, segment.end_frame, ())
-    if not segment.points:
-        return SolvedBallSegment(segment.start_frame, segment.end_frame, (None,) * n)
 
-    linked = _link_detections(segment, params)
-    split: list[_Track] = []
-    for track in linked:
-        split.extend(_strip_static_sub_slices(track, params))
-    non_static = _drop_recurring_static_spots(split, params)
-    surviving = [track for track in non_static if len(track) >= params.min_track_detections]
-    accepted = _resolve_overlaps(surviving, params)
+    if candidates is not None:
+        if high_threshold is None:
+            raise ValueError("high_threshold is required when candidates are supplied")
+        if len(candidates) != n:
+            raise ValueError(
+                f"candidates length {len(candidates)} does not match segment length {n}"
+            )
+        static_spots = _candidate_static_spots(candidates, params)
+        linked = _link_strong_candidates(
+            segment.start_frame, candidates, high_threshold, params, static_spots
+        )
+        split: list[_Track] = []
+        for track in linked:
+            split.extend(_strip_static_sub_slices(track, params))
+        non_static = _drop_recurring_static_spots(split, params)
+        if params.hysteresis_min_confidence < high_threshold:
+            extended = _merge_and_extend_tracks(
+                non_static, candidates, segment.start_frame, high_threshold, params, static_spots
+            )
+            cleaned: list[_Track] = []
+            for track in extended:
+                cleaned.extend(_strip_static_sub_slices(track, params))
+            non_static = _drop_recurring_static_spots(cleaned, params)
+        surviving = [
+            track
+            for track in non_static
+            if _strong_count(track, high_threshold) >= params.min_track_detections
+        ]
+        accepted = _resolve_overlaps(surviving, params, high_threshold=high_threshold)
+    else:
+        if not segment.points:
+            return SolvedBallSegment(segment.start_frame, segment.end_frame, (None,) * n)
+        linked = _link_detections(segment, params)
+        split = []
+        for track in linked:
+            split.extend(_strip_static_sub_slices(track, params))
+        non_static = _drop_recurring_static_spots(split, params)
+        surviving = [track for track in non_static if len(track) >= params.min_track_detections]
+        accepted = _resolve_overlaps(surviving, params)
 
     out: list[TrackedBallPoint | None] = [None] * n
     for track_id, track in enumerate(accepted, start=1):
