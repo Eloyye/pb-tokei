@@ -710,9 +710,7 @@ def _fetch(source: WeightsSource, dest: Path) -> None:
             try:
                 dest.write_bytes(R2ObjectStore.from_settings().get(key))
             except (KeyError, R2ConfigError, R2SettingsError, BotoCoreError, ClientError) as exc:
-                raise PlayerTrackingError(
-                    f"Could not fetch ball weights {key} from R2: {exc}"
-                ) from exc
+                raise PlayerTrackingError(f"Could not fetch weights {key} from R2: {exc}") from exc
 
 
 def ensure_weights(
@@ -721,25 +719,32 @@ def ensure_weights(
     *,
     fetch: Callable[[WeightsSource, Path], None] = _fetch,
 ) -> Path:
-    """The checkpoint's path in `cache_dir`, fetched first unless a file with its sha256 is there
-    already. A public URL downloads directly; a private R2 key reads through the saved R2
-    credentials, or the `PB_TOKEI_R2_*` variables on the worker. The file lands under a temporary
-    name and is renamed only once its sha256 matches, so a failed or tampered fetch never reaches
-    the cache."""
-    target = weights_path(weights, cache_dir)
-    if target.is_file() and _file_sha256(target) == weights.sha256:
+    """The checkpoint's path in `cache_dir`, fetched first if it isn't there (`ensure_file`)."""
+    return ensure_file(weights.source, weights.sha256, weights_path(weights, cache_dir), fetch)
+
+
+def ensure_file(
+    source: WeightsSource,
+    sha256: str,
+    target: Path,
+    fetch: Callable[[WeightsSource, Path], None] = _fetch,
+) -> Path:
+    """`target`, fetched first unless a file with this sha256 is there already. A public URL
+    downloads directly; a private R2 key reads through the saved R2 credentials, or the
+    `PB_TOKEI_R2_*` variables on the worker. The file lands under a temporary name and is renamed
+    only once its sha256 matches, so a failed or tampered fetch never reaches the cache."""
+    if target.is_file() and _file_sha256(target) == sha256:
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, raw_tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{weights.filename}.")
+    fd, raw_tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
     os.close(fd)
     tmp = Path(raw_tmp)
     try:
-        fetch(weights.source, tmp)
+        fetch(source, tmp)
         digest = _file_sha256(tmp)
-        if digest != weights.sha256:
+        if digest != sha256:
             raise PlayerTrackingError(
-                f"Fetched ball weights {weights.filename} have sha256 {digest}, "
-                f"expected {weights.sha256}"
+                f"Fetched weights {target.name} have sha256 {digest}, expected {sha256}"
             )
         tmp.replace(target)
     finally:

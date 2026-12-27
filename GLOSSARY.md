@@ -303,21 +303,25 @@ A stretch of broadcast showing live play from the Main View or Sideline View, wi
 _Avoid_: clip
 
 **Landmark**:
-One of 12 court-line intersections clicked on the video to calibrate a Camera View: where the centreline and each sideline meet each baseline and each kitchen line, named near or far and left or right as seen from the Main View camera. Auto-detect can place the remaining Landmarks on one frame from its painted lines, for the operator to adjust (ADR 0031).
+One of 12 court-line intersections clicked on the video to calibrate a Camera View: where the centreline and each sideline meet each baseline and each kitchen line, named near or far and left or right as seen from the Main View camera. Auto-detect can place the remaining Landmarks on one frame, for the operator to adjust (ADR 0032).
 _Avoid_: keypoint, corner (only some Landmarks are corners)
 
 **Calibration**:
-The Landmarks clicked in one Camera View (each recording the frame it was clicked on, or marked not visible), mapped back to the Calibration's reference frame via Camera Motion and fitted to map points on the court surface between the video and the court; it is in effect from a given frame until the next Calibration of that view, and its mapping follows the camera's movement via Camera Motion.
+The Landmarks clicked in one Camera View (each recording the frame it was clicked on, or marked not visible), mapped back to the Calibration's reference frame via Camera Motion and fitted, with the camera lens's distortion when enough are placed, to map points on the court surface between the video and the court; it is in effect from a given frame until the next Calibration of that view, and its mapping follows the camera's movement via Camera Motion.
 
 **Camera Motion**:
 The derived frame-by-frame homography tracking how a Camera View pans and zooms relative to its Calibration's reference frame within a Play Segment, with the camera lens's distortion; combined with the Calibration's Landmark fit, it maps each frame to the court, or maps to nothing when a frame cannot be registered. The Main View is a fixed camera, so each of its frames is matched straight to the reference frame, and one Calibration covers every Main View Play Segment.
+
+**Flight**:
+The ball's fitted 3D path from one contact or bounce to the next, in a Main View Play Segment. It gives the court point directly below the ball, the ball's height, and how far off that point is likely to be. Worked out from the ball's track, the Calibration, Player positions and any recorded Shots; it is part of Tracking and is never stored in the Rally Log.
+_Avoid_: trajectory, arc
 
 **Vision Task**:
 One run of a neural model over one Play Segment's frames, producing a cached output that does not depend on Calibration, such as Player Tracking Layer 1.
 _Avoid_: job, inference run
 
 **Task Kind**:
-Which Vision Task it is (`player_layer1` or `ball`), each with its own versioned output schema and cache key. Landmarks are detected from the painted lines on the CPU, not by a Vision Task (ADR 0031).
+Which Vision Task it is (`player_layer1` or `ball`), each with its own versioned output schema and cache key. Landmarks are detected on the CPU, one frame per click, not by a Vision Task (ADR 0032).
 _Avoid_: model, task type
 
 **Compute Backend**:

@@ -1,10 +1,12 @@
 import { type ReactNode, useMemo } from "react";
 import type { MatchDetail, PlayerTrackingFrameOut, Shot, TeamEnd } from "../api/client";
 import type { Point } from "../lib/calibrations";
+import { type BallFlights, liveBall, shotBall, shotFlights } from "../lib/courtBall";
 import { formatTimecode } from "../lib/frames";
 import type { CourtSlot } from "../lib/layout";
 import { nearTeamKeyFor, playerInitialsMap } from "../lib/players";
 import { teamKey, type Roster } from "../lib/rallyLog";
+import { ballReading } from "./CourtBall";
 import {
   type CourtGhost,
   CourtDiagram,
@@ -19,7 +21,8 @@ import { Panel, PanelTitle } from "./Panel";
  * The Court diagram. With a Shot selected it shows that Shot's recorded positions (the hitter
  * ringed, the previous Shot's as ghosts, the landing as a ✕): clicking the court sets the
  * landing and dragging a dot edits that Shot only. Otherwise it shows live tracked Players at the
- * playhead, with drag-to-place anchor fixes.
+ * playhead, with drag-to-place anchor fixes. Both draw the ball where its Flights are fitted: the
+ * selected Shot's whole path, or the live ball with a short trail.
  */
 export function CourtPanel({
   match,
@@ -42,6 +45,8 @@ export function CourtPanel({
   navigation,
   swapButton,
   trackingBanner,
+  playersPending = Boolean(trackingBanner),
+  ballFlights = null,
 }: {
   match: MatchDetail;
   focused: boolean;
@@ -65,6 +70,10 @@ export function CourtPanel({
   navigation?: CourtNavigation;
   swapButton?: ReactNode;
   trackingBanner?: ReactNode;
+  /** The banner still has work for Players, so the hint to anchor or drag them waits. */
+  playersPending?: boolean;
+  /** The ball's Flights on the playhead's Play Segment. */
+  ballFlights?: BallFlights | null;
 }) {
   // Kept: without it the compiler treats these Maps as mutable up to their last read and merges
   // the JSX below into one cache block, so every frame rebuilds all of it.
@@ -73,6 +82,16 @@ export function CourtPanel({
     () => new Map((frameData?.players ?? []).map((p) => [p.player_id, p])),
     [frameData],
   );
+  const contactFrame = shot?.contact_frame.value ?? null;
+  const flights = useMemo(
+    () => (ballFlights && contactFrame !== null ? shotFlights(ballFlights, contactFrame) : null),
+    [ballFlights, contactFrame],
+  );
+  const courtBall = !ballFlights
+    ? null
+    : !shot
+      ? liveBall(ballFlights, frame)
+      : flights && shotBall(ballFlights, flights, frame);
   const nearKey = nearTeamKeyFor(match, teamEnds, frame, frameData?.near_team_id);
   const nearLabel = nearKey === "a" ? match.team_a.join(" / ") : match.team_b.join(" / ");
   const farLabel = nearKey === "a" ? match.team_b.join(" / ") : match.team_a.join(" / ");
@@ -120,7 +139,8 @@ export function CourtPanel({
           team: roster
             ? teamKey(roster, match.players.find((p) => p.id === hitter)?.team_id ?? null)
             : null,
-          from: (hitter !== null && shot.positions[hitter]?.position.value) || null,
+          // The dashed arc only stands in for a fitted path.
+          from: (!flights && hitter !== null && shot.positions[hitter]?.position.value) || null,
         }
       : null;
 
@@ -132,7 +152,10 @@ export function CourtPanel({
       tabs={<PanelTitle>Court</PanelTitle>}
       tools={
         <>
-          <span className={`court-mode ${shot ? "" : "live"}`} title="Near end = Main View camera">
+          <span
+            className={`court-mode ${shot ? "" : ballFlights ? "live with-ball" : "live"}`}
+            title="Near end = Main View camera"
+          >
             {shot ? (
               <>
                 Shot {shot.shot_number.value ?? "?"} ·{" "}
@@ -147,6 +170,7 @@ export function CourtPanel({
             ) : (
               <>
                 Live · <span className="mono">{formatTimecode(frame)}</span>
+                {courtBall?.ball && <span className="mono"> · {ballReading(courtBall.ball)}</span>}
               </>
             )}
           </span>
@@ -183,11 +207,12 @@ export function CourtPanel({
           onPlaceOnCourt={shot ? undefined : onPlaceOnCourt}
           ghosts={ghosts}
           landing={landing}
+          ball={courtBall}
           onClickCourt={shot ? onSetLanding : undefined}
           navigation={navigation}
           placementTarget={shot}
         />
-        {(shot || anyKnown || !trackingBanner) && (
+        {(shot || anyKnown || !playersPending) && (
           <div className="court-note">
             {shot
               ? "Click the court or Monitor to set the landing; drag a dot to fix this Shot's position"

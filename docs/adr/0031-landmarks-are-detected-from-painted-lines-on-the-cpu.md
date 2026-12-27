@@ -2,6 +2,8 @@
 
 _Amends [ADR 0019 (Vision Tasks may run on a serverless GPU)](0019-vision-tasks-may-run-on-a-serverless-gpu.md), which planned a `landmarks` Task Kind. Builds on [ADR 0010](0010-painted-lines-outrank-clicks-in-camera-motion.md) and [ADR 0011](0011-camera-motion-carries-the-lens.md)._
 
+_Partly superseded by [ADR 0032](0032-landmarks-are-found-by-a-network-and-refitted-to-the-tape.md): a network finds the court, not a search over lines._
+
 Calibrating a Camera View means clicking up to 12 Landmarks, and the operator does it again for every new camera angle. Most Landmarks sit where painted court lines cross, and Camera Motion already registers frames to those lines. It needs a starting guess, though, and a Calibration is that guess.
 
 **Auto-detect** finds the court on one frame with no guess and fills the remaining Landmarks of the Calibration in effect. The operator then drags any that look off (`pb_tokei.landmark_detection`, `POST …/calibrations/{view}/detect-landmarks`).
