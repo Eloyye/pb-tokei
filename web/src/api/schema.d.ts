@@ -493,6 +493,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/ball-tracking/flights": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Ball Flights
+     * @description The ball's fitted 3D path in the Main View Play Segment that starts at `start_frame`.
+     *     404 when there is none.
+     */
+    get: operations["getBallFlights"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/ball-tracking/frames": {
     parameters: {
       query?: never;
@@ -1355,6 +1376,86 @@ export interface components {
      * @enum {string}
      */
     BackgroundJobState: "running" | "queued";
+    /**
+     * BallFlightEventOut
+     * @description A contact or bounce that starts or ends a flight.
+     */
+    BallFlightEventOut: {
+      /** Error Ft */
+      error_ft: number;
+      /** Frame */
+      frame: number;
+      /** Height */
+      height: number;
+      /**
+       * Hitter Id
+       * @description The Player who made a contact, when known.
+       */
+      hitter_id: string | null;
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "contact" | "bounce";
+      /**
+       * Recorded
+       * @description Whether a recorded Shot fixes this event's frame.
+       */
+      recorded: boolean;
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
+    };
+    /**
+     * BallFlightFrameOut
+     * @description The ball on one frame: the court point directly below it, and its height.
+     */
+    BallFlightFrameOut: {
+      /**
+       * Error Ft
+       * @description The likely error of the court point, in feet.
+       */
+      error_ft: number;
+      /** Frame */
+      frame: number;
+      /**
+       * Height
+       * @description Feet above the court.
+       */
+      height: number;
+      /**
+       * X
+       * @description Court feet from the centreline, directly below the ball.
+       */
+      x: number;
+      /**
+       * Y
+       * @description Court feet from the net, directly below the ball.
+       */
+      y: number;
+    };
+    /**
+     * BallFlightsOut
+     * @description The ball's fitted 3D path through one Main View Play Segment. Frames the fit can't support
+     *     are left out.
+     */
+    BallFlightsOut: {
+      /** End Frame */
+      end_frame: number;
+      /** Events */
+      events: components["schemas"]["BallFlightEventOut"][];
+      /** Frames */
+      frames: components["schemas"]["BallFlightFrameOut"][];
+      /**
+       * Model
+       * @description The ball model whose detections were fitted, or null when none are cached.
+       */
+      model: string | null;
+      player_solve: components["schemas"]["Layer2SolveState"];
+      /** Start Frame */
+      start_frame: number;
+    };
     /**
      * BallLabelIn
      * @description `visible` needs a point, `occluded` may have an estimated one, `absent` has none. Only a
@@ -5307,6 +5408,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BallTrackingEventsOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  getBallFlights: {
+    parameters: {
+      query: {
+        start_frame: number;
+      };
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BallFlightsOut"];
         };
       };
       /** @description Validation Error */

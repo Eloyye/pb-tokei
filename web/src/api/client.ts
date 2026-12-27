@@ -559,6 +559,9 @@ export type NetCrossingBallEventOut = Schemas["NetCrossingBallEventOut"];
 export type NetCrossingDirection = Schemas["NetCrossingDirection"];
 export type BallEventOut = ContactBallEventOut | BounceBallEventOut | NetCrossingBallEventOut;
 export type BallTrackingEventsOut = Schemas["BallTrackingEventsOut"];
+export type BallFlightFrameOut = Schemas["BallFlightFrameOut"];
+export type BallFlightEventOut = Schemas["BallFlightEventOut"];
+export type BallFlightsOut = Schemas["BallFlightsOut"];
 export type Game = Schemas["GameIO"];
 export type RuleCheckFlag = Schemas["RuleCheckFlagOut"];
 export type GameProgress = Schemas["GameProgress"];
@@ -1123,6 +1126,20 @@ export async function getBallTrackingFrames(
 export async function getBallTrackingEvents(matchId: string): Promise<BallTrackingEventsOut> {
   const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-tracking/events", {
     params: { path: { match_id: matchId } },
+  });
+  if (data === undefined) throw apiError(response, error);
+  return data;
+}
+
+/** The ball's fitted path through the Main View Play Segment that starts at `startFrame`. */
+export async function getBallFlights(
+  matchId: string,
+  startFrame: number,
+  signal?: AbortSignal,
+): Promise<BallFlightsOut> {
+  const { data, error, response } = await api.GET("/api/matches/{match_id}/ball-tracking/flights", {
+    params: { path: { match_id: matchId }, query: { start_frame: startFrame } },
+    signal,
   });
   if (data === undefined) throw apiError(response, error);
   return data;

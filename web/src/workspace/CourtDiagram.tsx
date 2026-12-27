@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { Certainty } from "../api/client";
 import type { Point } from "../lib/calibrations";
+import type { CourtBall } from "../lib/courtBall";
 import {
   clampCourtPoint,
   COURT_BOUNDS,
@@ -25,6 +26,7 @@ import {
   zoomCourtView,
 } from "../lib/courtView";
 import { wheelPixels, wheelZoomFactor } from "../lib/wheel";
+import { CourtBallMarks, CourtBallPath } from "./CourtBall";
 
 /** Feet from the net to SVG `y`: the far end is up. */
 function Y(feet: number): number {
@@ -115,6 +117,7 @@ export function CourtDiagram({
   onPlaceOnCourt,
   ghosts = [],
   landing = null,
+  ball = null,
   onClickCourt,
   navigation,
   placementTarget,
@@ -135,6 +138,8 @@ export function CourtDiagram({
   onPlaceOnCourt?: (courtPoint: Point) => void;
   ghosts?: readonly CourtGhost[];
   landing?: CourtLanding | null;
+  /** The ball above its court point, with its path, contacts and bounces. */
+  ball?: CourtBall | null;
   /** Fired when the court (not a dot) is clicked, e.g. to set a Shot's landing. */
   onClickCourt?: (courtPoint: Point) => void;
   navigation?: CourtNavigation;
@@ -406,6 +411,7 @@ export function CourtDiagram({
       ))}
       {teamName(nearTeam, nearTeamKey, -1)}
       {teamName(farTeam, nearTeamKey === "a" ? "b" : "a", 1)}
+      {ball && <CourtBallPath path={ball.path} toSvg={transform.toSvg} zoom={view.zoom} />}
       {ghosts.map((g) => {
         const { x, y } = transform.toSvg(clampCourtPoint(g, DOT_INSET_FT));
         return (
@@ -463,6 +469,15 @@ export function CourtDiagram({
           </g>
         );
       })}
+      {ball && (
+        <CourtBallMarks
+          marks={ball.marks}
+          ball={ball.ball}
+          dots={dots}
+          toSvg={transform.toSvg}
+          zoom={view.zoom}
+        />
+      )}
     </svg>
   );
 }

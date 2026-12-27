@@ -14,6 +14,7 @@ import {
   type ReorderTrackingIn,
   retryLayer2Solve,
   subscribeBallModelChange,
+  type TaskKind,
   type TeamEnd,
   trackPlayers,
   type TrackPlayersIn,
@@ -25,6 +26,8 @@ const POLL_MS = 1000;
 export const PLAYER_WINDOW_SIZE = 300;
 
 type QueueActionTarget = { segments: PlaySegment[] } | { itemId: string } | null;
+/** What Track now queues for one Play Segment. */
+export type TrackKinds = TaskKind | "both";
 type WindowScope = { key: string; pending: Set<string> };
 
 export interface PlayerTrackingState {
@@ -37,7 +40,11 @@ export interface PlayerTrackingState {
   };
   frameData: PlayerTrackingFrameOut | undefined;
   startTracking: (options: Partial<TrackPlayersIn>) => Promise<string | null>;
+  /** Puts one Play Segment first in the queue as one action, its Players ahead of its ball. */
+  trackSegment: (segment: PlaySegment, kinds: TrackKinds) => void;
   cancelTracking: (itemId: string) => void;
+  /** Cancels a Play Segment's items in order as one action. */
+  cancelSegment: (segment: PlaySegment, itemIds: readonly [string, ...string[]]) => void;
   reorderTracking: (itemId: string, order: ReorderTrackingIn) => void;
   /** The loaded window's Layer 2 solve, or null before a window loads. */
   windowSolve: PlayerTrackingFramesOut["solve"] | null;
@@ -337,8 +344,27 @@ export function usePlayerTracking(
     mutateQueue(options.segments ? { segments: options.segments } : null, () =>
       trackPlayers(matchId, options),
     );
+  const trackSegment = (segment: PlaySegment, kinds: TrackKinds) => {
+    const request = { segments: [segment], front: true };
+    void mutateQueue({ segments: [segment] }, async () => {
+      if (kinds !== "ball") {
+        const queued = await trackPlayers(matchId, request);
+        if (kinds !== "both") return queued;
+      }
+      const next = await trackPlayers(matchId, { ...request, task_kind: "ball" });
+      // Each front request goes ahead of the last one, so move waiting Players ahead of the ball.
+      const players = next.spans.find((span) => sameSegment(span, segment));
+      return players?.status === "queued" ? trackPlayers(matchId, request) : next;
+    });
+  };
   const cancelTracking = (itemId: string) =>
     void mutateQueue({ itemId }, () => cancelPlayerTracking(matchId, itemId));
+  const cancelSegment = (segment: PlaySegment, [first, ...rest]: readonly [string, ...string[]]) =>
+    void mutateQueue({ segments: [segment] }, async () => {
+      let next = await cancelPlayerTracking(matchId, first);
+      for (const itemId of rest) next = await cancelPlayerTracking(matchId, itemId);
+      return next;
+    });
   const reorderTracking = (itemId: string, order: ReorderTrackingIn) =>
     void mutateQueue({ itemId }, () => reorderPlayerTracking(matchId, itemId, order));
   const retrySolve = () =>
@@ -420,7 +446,9 @@ export function usePlayerTracking(
     },
     frameData,
     startTracking,
+    trackSegment,
     cancelTracking,
+    cancelSegment,
     reorderTracking,
     windowSolve,
     retrySolve,

@@ -185,7 +185,7 @@ import {
   type OpenContextMenu,
 } from "./contextMenuItems";
 import type { CourtNavigation } from "./CourtDiagram";
-import { CourtTrackingBanner } from "./CourtTrackingBanner";
+import { CourtSegmentBanner, CourtTrackingBanner } from "./CourtTrackingBanner";
 import { type MonitorLanding, PlayerOverlay } from "./PlayerOverlay";
 import { PlayersPanel } from "./PlayersPanel";
 import { InspectorPanel, type InspectorTab, type RallyEditor } from "./Inspector";
@@ -194,6 +194,7 @@ import { CourtPanel } from "./SidePanels";
 import { Splitter } from "./Splitter";
 import { StatusBar } from "./StatusBar";
 import { Timeline } from "./Timeline";
+import { useBallFlights } from "./useBallFlights";
 import { BALL_TRAIL_FRAMES, useBallEvents, useBallTracking } from "./useBallTracking";
 import { type CameraMotionState, useCameraMotion } from "./useCameraMotion";
 import { usePlayerTracking } from "./usePlayerTracking";
@@ -519,6 +520,22 @@ export function Workspace({
     playerTracking.status?.ball_spans,
     playerTracking.status?.ball_model,
   );
+  const ballFlights = useBallFlights({
+    matchId: match.id,
+    enabled: videoReady && !calibrating,
+    saveStatus: recordingState.saveStatus,
+    segments,
+    calibrations,
+    anchors,
+    teamEnds,
+    games,
+    trackedMotionSpans: cameraMotion.motion?.tracked_spans ?? 0,
+    playerSpans: playerTracking.status?.spans,
+    playerSolveState: playerTracking.windowSolve ?? playerTracking.status?.solve.state ?? null,
+    ballSpans: playerTracking.status?.ball_spans,
+    ballModel: playerTracking.status?.ball_model,
+    frame,
+  });
   const {
     status: playheadTracking,
     span: playheadSpan,
@@ -529,6 +546,11 @@ export function Workspace({
     segments !== null &&
     playheadTracking?.status !== "no_video" &&
     !(playheadSpan?.status === "done" && playheadSpan.mapped);
+  const openLandmarks = () => {
+    setCalibrateTab("landmarks");
+    setFocused("calibration");
+    if (!calibrating) onOpenCalibrate();
+  };
   const trackingBanner = showTrackingBanner ? (
     <CourtTrackingBanner
       segment={segment}
@@ -540,11 +562,7 @@ export function Workspace({
         void playerTracking.startTracking({ segments: [playSegment], front: true })
       }
       onCancel={playerTracking.cancelTracking}
-      onCalibrate={() => {
-        setCalibrateTab("landmarks");
-        setFocused("calibration");
-        if (!calibrating) onOpenCalibrate();
-      }}
+      onCalibrate={openLandmarks}
     />
   ) : null;
   const playheadBallSpan =
@@ -566,6 +584,23 @@ export function Workspace({
           })
         }
         onCancel={playerTracking.cancelTracking}
+      />
+    ) : null;
+  const courtBallSpan = segment?.camera_view === "main" ? playheadBallSpan : undefined;
+  const courtBallMissing = videoReady && courtBallSpan?.tracked === false;
+  const courtSpanErrors = [playheadSpan, courtBallSpan].flatMap((span) => span?.error ?? []);
+  const courtBanner =
+    showTrackingBanner || courtBallMissing ? (
+      <CourtSegmentBanner
+        segment={segment}
+        tracking={playheadTracking}
+        players={playheadSpan}
+        ball={courtBallSpan}
+        busy={playerTracking.status === null || playerTracking.queueBusy}
+        error={playheadTrackingError ?? (courtSpanErrors.join(" · ") || null)}
+        onTrackNow={playerTracking.trackSegment}
+        onCancel={playerTracking.cancelSegment}
+        onCalibrate={openLandmarks}
       />
     ) : null;
   /** Queues the target and runs `onQueued` once it is queued; resolves to the error, if any. */
@@ -2008,7 +2043,9 @@ export function Workspace({
                 slot={courtSlot}
                 navigation={courtNavigation}
                 swapButton={swapButton}
-                trackingBanner={trackingBanner}
+                trackingBanner={courtBanner}
+                playersPending={showTrackingBanner}
+                ballFlights={ballFlights}
                 frame={frame}
                 frameData={playerTracking.frameData}
                 teamEnds={teamEnds}

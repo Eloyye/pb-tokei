@@ -102,6 +102,12 @@ const READY_STATUS: PlayerTrackingOut = {
   spans: [{ ...SPAN, tracked: true, status: "done" }],
 };
 
+/** A status whose Players are waiting, running or not queued. */
+function playersAre(status: "pending" | "queued" | "running"): PlayerTrackingOut {
+  const item_id = status === "pending" ? null : "item-1";
+  return { ...TRACKING_STATUS, spans: [{ ...SPAN, item_id, status }] };
+}
+
 function makeFramesWindow(start: number, end: number): PlayerTrackingFramesOut {
   const frames: PlayerTrackingFrameOut[] = [];
   for (let f = start; f <= end; f++) {
@@ -326,6 +332,51 @@ describe("usePlayerTracking", () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(getPlayerTracking).toHaveBeenCalledTimes(callsOutsidePlay);
+  });
+
+  describe("Track now and Cancel for a whole Play Segment", () => {
+    const front = { segments: [SEGMENT], front: true };
+    const ball = { ...front, task_kind: "ball" };
+
+    it.each([
+      ["both, with its Players waiting", "both", "queued", [front, ball, front]],
+      ["both, with its Players running", "both", "running", [front, ball]],
+      ["only its Players", "player_layer1", "queued", [front]],
+      ["only its ball", "ball", "pending", [ball]],
+      ["its ball, behind its waiting Players", "ball", "queued", [ball, front]],
+    ] as const)("queues %s at the front", async (_name, kinds, status, requests) => {
+      vi.mocked(trackPlayers).mockResolvedValue(playersAre(status));
+      const { result } = renderAt();
+      await waitFor(() => expect(result.current.status).not.toBeNull());
+
+      act(() => result.current.trackSegment(SEGMENT, kinds));
+      await waitFor(() => expect(result.current.queueBusy).toBe(false));
+      expect(vi.mocked(trackPlayers).mock.calls).toEqual(
+        requests.map((request) => ["match-1", request]),
+      );
+    });
+
+    it("doesn't queue the ball when its Players can't be queued", async () => {
+      vi.mocked(trackPlayers).mockRejectedValue(new Error("Queue is closed"));
+      const { result } = renderAt();
+      await waitFor(() => expect(result.current.status).not.toBeNull());
+
+      act(() => result.current.trackSegment(SEGMENT, "both"));
+      await waitFor(() => expect(result.current.playhead.error).toBe("Queue is closed"));
+      expect(trackPlayers).toHaveBeenCalledTimes(1);
+    });
+
+    it("cancels its items in the order given", async () => {
+      const { result } = renderAt();
+      await waitFor(() => expect(result.current.status).not.toBeNull());
+
+      act(() => result.current.cancelSegment(SEGMENT, ["waiting", "running"]));
+      await waitFor(() => expect(result.current.queueBusy).toBe(false));
+      expect(vi.mocked(cancelPlayerTracking).mock.calls).toEqual([
+        ["match-1", "waiting"],
+        ["match-1", "running"],
+      ]);
+    });
   });
 
   it("fetches once on entering each tracked Play Segment and keeps its banner status during a save", async () => {
