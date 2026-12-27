@@ -40,6 +40,7 @@ from pb_tokei.vision_tasks.ball import (
     INPUT_HEIGHT,
     INPUT_WIDTH,
     MAX_CANDIDATES,
+    PEAK_RADIUS_PX,
     WASB_THRESHOLD,
     BallPoint,
     SegmentBall,
@@ -48,7 +49,13 @@ from pb_tokei.vision_tasks.ball import (
 
 REPEATED_FRAME_STEP = 0.0026
 """Mean change per normalised channel below which a frame repeats the last: 0.15 of 255 levels."""
-REPLAY_SETTINGS = (MAX_CANDIDATES, CANDIDATE_FLOOR, CANDIDATE_SEPARATION_PX, REPEATED_FRAME_STEP)
+REPLAY_SETTINGS = (
+    MAX_CANDIDATES,
+    CANDIDATE_FLOOR,
+    CANDIDATE_SEPARATION_PX,
+    PEAK_RADIUS_PX,
+    REPEATED_FRAME_STEP,
+)
 """Everything that shapes a replay besides its clips and checkpoints, so it keys the cache."""
 
 SPOT_RADIUS_PX = 2 * RADIUS_PX
@@ -276,8 +283,9 @@ def _spot_vs_ball(contests: Sequence[_Contest]) -> dict:
 
 
 def report_differences(diagnosis: dict, published: dict) -> list[str]:
-    """Where the replay's counts differ from the round's own report, whose clips, views, labels or
-    scoring must then have changed. Tracked counts compare only under the same solver version."""
+    """Where the replay's counts differ from the round's own report, whose clips, views, labels,
+    scoring or peak positions must then have changed. Tracked counts compare only under the same
+    solver version."""
     series = {"raw": "raw"}
     if published["layer2_version"] == LAYER2_METHOD_VERSION:
         series["tracked"] = PRODUCTION_SERIES

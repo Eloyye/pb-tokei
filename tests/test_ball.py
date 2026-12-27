@@ -538,6 +538,41 @@ def test_heatmap_candidates_are_the_highest_separate_peaks_above_the_floor() -> 
     assert len(heatmap_candidates(heatmap, 512, 288)) == ball.MAX_CANDIDATES
 
 
+def _blob(x: float, y: float, height: float = 0.9) -> np.ndarray:
+    """A smooth heatmap peak centred on heatmap position (x, y)."""
+    rows, cols = np.mgrid[0:288, 0:512]
+    return (height * np.exp(-((cols - x) ** 2 + (rows - y) ** 2) / (2 * 2.5**2))).astype(np.float32)
+
+
+@pytest.mark.parametrize(("x", "y"), [(200.0, 100.0), (200.4, 99.7), (199.75, 100.25)])
+def test_a_smooth_peak_is_placed_to_a_fraction_of_a_pixel(x: float, y: float) -> None:
+    (point,) = heatmap_candidates(_blob(x, y), 512, 288)
+
+    assert (point.x * 512 - 0.5, point.y * 288 - 0.5) == pytest.approx((x, y), abs=0.1)
+
+
+def test_a_flat_topped_peak_is_placed_at_its_middle() -> None:
+    heatmap = np.zeros((288, 512), np.float32)
+    heatmap[100:103, 200:204] = 0.9
+
+    (point,) = heatmap_candidates(heatmap, 512, 288)
+
+    assert (point.x * 512 - 0.5, point.y * 288 - 0.5) == pytest.approx((201.5, 101))
+
+
+def test_a_nearby_peak_does_not_pull_another_off_its_place() -> None:
+    peaks = heatmap_candidates(np.maximum(_blob(200, 100), _blob(212, 100, 0.5)), 512, 288)
+
+    assert [p.x * 512 - 0.5 for p in peaks[:2]] == pytest.approx([200, 212], abs=0.1)
+
+
+def test_a_peak_in_the_corner_stays_in_the_frame() -> None:
+    (point,) = heatmap_candidates(_blob(0, 287), 512, 288)
+
+    assert 0 <= point.x * 512 - 0.5 <= 1.5
+    assert 285.5 <= point.y * 288 - 0.5 <= 287
+
+
 def test_preprocessing_stacks_three_normalised_rgb_frames_oldest_first() -> None:
     frames = [np.zeros((1080, 1920, 3), np.uint8) for _ in range(3)]
     frames[0][..., 2] = 255  # Red in BGR.

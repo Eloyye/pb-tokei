@@ -234,7 +234,7 @@ Pass the same `--db` options as the round.
 
 The first run replays the round's starting checkpoint and fine-tuned checkpoint (WASB-SBDT, BlurBall, or TrackNetV3, read from the round report) on the held-out clips with one Modal L4. The worker checks both hashes before it predicts. If the round blanked scoreboards, the replay blanks the boxes in its report. The command caches the heatmap peaks as `replay-<clips>.json` beside the round report, so later runs need no GPU, even after you correct a label.
 
-The command compares the replay with the round's own report, which it fetches from R2 if this computer has no copy. It names each count that differs. A difference means that the clips, Camera Views, labels or scoring changed since the round, so explain it before you read the rest.
+The command compares the replay with the round's own report, which it fetches from R2 if this computer has no copy. It names each count that differs. A difference means that the clips, Camera Views, labels or scoring changed since the round, so explain it before you read the rest. Rounds before 27 December 2026 scored whole-pixel peaks, so their raw counts differ slightly.
 
 The command prints counts for each checkpoint and Camera View. It scores the raw detections, the solver without the isolated-jump rule, and the current solver. It also counts hits from interpolation, points off filled-in labels, hits at each frame lag, and wrong points that share a spot at least ten times. The `spots_` rows ignore those spots. They use the test labels to find the spots, so treat the rows as a limit and not as a score.
 

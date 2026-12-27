@@ -102,26 +102,46 @@ An earlier round (`ball-training/94eea4a0…/`) sampled the background from only
 
 `tracknetv3/pickleball-v2` retrains v1's architecture on the same split with `--loss wbce --sigma 2.5 --augment --lr-schedule cosine --epochs 12`. The round kept epoch 6 at threshold 0.20 and took 1,842 GPU-seconds, about $0.41. Its private report is under `ball-training/ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8/`.
 
-Ball tracking now reads each frame's five highest heatmap peaks, not only the detection. This Layer 2 change applies to every model. Tracked F1 on Greater Zion at 60 fps:
+Ball tracking now reads each frame's five highest heatmap peaks, not only the detection, and places each peak to a fraction of a pixel. Both changes apply to every model. Tracked F1 on Greater Zion at 60 fps:
 
-| View | TrackNetV3 v1, detections only | TrackNetV3 v1, all peaks | TrackNetV3 v2, detections only | TrackNetV3 v2, all peaks |
-| --- | ---: | ---: | ---: | ---: |
-| Main | 79.5% | 80.1% | 80.6% | 81.7% |
-| Sideline | 86.0% | 86.7% | 87.9% | 88.7% |
-| Both | 82.2% | 82.9% | 83.7% | 84.6% |
+| Model | View | Detections only | Five peaks | Five sub-pixel peaks |
+| --- | --- | ---: | ---: | ---: |
+| TrackNetV3 v1 | Main | 79.5% | 80.1% | 80.9% |
+| TrackNetV3 v1 | Sideline | 86.0% | 86.7% | 87.3% |
+| TrackNetV3 v1 | Both | 82.2% | 82.9% | 83.6% |
+| TrackNetV3 v2 | Main | 80.6% | 81.7% | 82.6% |
+| TrackNetV3 v2 | Sideline | 87.9% | 88.7% | 89.1% |
+| TrackNetV3 v2 | Both | 83.7% | 84.6% | 85.3% |
 
-**v2 does not improve ball events yet.** Its extra recall comes with noisier positions. These scores use the 12 Main View test clips with full ball labels (59 contacts), which is too few to rank the two models, at ±5 frames:
+### Sub-pixel peaks
 
-| Ball positions | Contact recall | Contact precision | Contact F1 | False contacts per minute |
-| --- | ---: | ---: | ---: | ---: |
-| TrackNetV3 v1, all peaks | 52.5% | 47.7% | 50.0% | 39 |
-| TrackNetV3 v2, all peaks | 61.0% | 39.1% | 47.7% | 64 |
-| Labels | 79.7% | 81.0% | 80.3% | 12 |
-| Labels rounded to the 512 × 288 grid | 81.4% | 66.7% | 73.3% | 27 |
-| Labels with 0.5 px of noise | 83.1% | 48.5% | 61.3% | 59 |
-| Labels with 1 px of noise | 83.1% | 33.3% | 47.6% | 111 |
+A peak's position is the weighted mean of the pixels within 4 px that are at least half as high as the peak. Its confidence is still the highest pixel's, so detections and thresholds don't change. We compared centroids and quadratic fits on the 21 validation clips and then checked this one on Greater Zion. The better methods were within 0.01 px of each other, so we kept a simple one.
 
-Noise is the standard deviation on each axis, in 512 × 288 pixels. On Main View hits, v1's error is 0.8 px on each axis and v2's is 0.9. The median second difference of consecutive hits, which event rules are sensitive to, is 1.0 px for v1, 1.4 for v2 and 0.2 for the labels. So event precision depends on where the detector puts the ball, more than on how often it finds it. A heatmap peak is a whole pixel. v2's wider training targets may also flatten its peaks, which is untested.
+| Model | Clips | Mean error, whole pixels | Mean error, sub-pixel | Jitter, whole pixels | Jitter, sub-pixel |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TrackNetV3 v1 | Validation | 0.74 px | 0.56 px | 1.41 px | 0.88 px |
+| TrackNetV3 v1 | Greater Zion | 1.05 px | 0.94 px | 1.00 px | 0.56 px |
+| TrackNetV3 v2 | Validation | 0.91 px | 0.71 px | 1.41 px | 0.89 px |
+| TrackNetV3 v2 | Greater Zion | 1.14 px | 0.93 px | 1.41 px | 0.57 px |
+
+Pixels are those of the 512 × 288 input. Errors cover detections within 4 px of a visible label. Jitter is the median second difference over three consecutive hits. The labels' own jitter is 0.2 px on Greater Zion.
+
+### Effect on ball events
+
+Event rules read sharp turns, so jitter becomes false contacts. These scores use the 12 Main View test clips with full ball labels (59 contacts and 30 first bounces), at ±5 frames. That is too few to rank the two models:
+
+| Ball positions | Contact recall | Contact precision | Contact F1 | False contacts per minute | Bounce F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TrackNetV3 v1, five peaks | 52.5% | 47.7% | 50.0% | 39 | 64.0% |
+| TrackNetV3 v1, five sub-pixel peaks | 54.2% | 57.1% | 55.7% | 27 | 62.5% |
+| TrackNetV3 v2, five peaks | 61.0% | 39.1% | 47.7% | 64 | 62.1% |
+| TrackNetV3 v2, five sub-pixel peaks | 61.0% | 50.0% | 55.0% | 41 | 69.2% |
+| Labels | 79.7% | 81.0% | 80.3% | 12 | 90.0% |
+| Labels rounded to whole pixels | 81.4% | 66.7% | 73.3% | 27 | 88.5% |
+| Labels with 0.5 px of noise | 83.1% | 48.5% | 61.3% | 59 | 79.4% |
+| Labels with 1 px of noise | 83.1% | 33.3% | 47.6% | 111 | 54.3% |
+
+Noise is the standard deviation on each axis. At ±2 frames the gain is smaller: contact F1 goes from 38.7% to 40.0% for v1 and from 35.8% to 36.6% for v2.
 
 v2 is registered so it can be compared end to end. The default does not change.
 

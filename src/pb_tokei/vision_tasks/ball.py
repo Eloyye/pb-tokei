@@ -97,6 +97,8 @@ CANDIDATE_FLOOR = 0.05
 CANDIDATE_SEPARATION_PX = 8
 """Input pixels around a kept peak that no other peak may come from, far enough that two never
 describe the same object: twice the 4 px a hit may miss by."""
+PEAK_RADIUS_PX = 4
+"""Input pixels around a peak that place its centre."""
 
 BALL_MODEL_FILE = "ball_model.json"
 """The saved choice of ball model in `state_dir()`."""
@@ -725,21 +727,36 @@ def heatmap_candidates(heatmap: np.ndarray, width: int, height: int) -> Candidat
         score = float(rest[row, col])
         if score <= CANDIDATE_FLOOR:
             break
-        peaks.append(_heatmap_point(row, col, score, width, height))
+        peaks.append(_heatmap_point(*_peak_centre(rest, row, col), score, width, height))
         r = CANDIDATE_SEPARATION_PX
         rest[max(0, row - r) : row + r + 1, max(0, col - r) : col + r + 1] = 0
     return tuple(peaks)
 
 
-def _heatmap_point(row: int, col: int, score: float, width: int, height: int) -> BallPoint:
-    """A heatmap pixel mapped back through the inverse of the input affine.
+def _peak_centre(heatmap: np.ndarray, row: int, col: int) -> tuple[float, float]:
+    """The peak's row and column to a fraction of a pixel: the weighted mean of the pixels within
+    `PEAK_RADIUS_PX` that are at least half as high as `heatmap[row, col]`. Whole pixels make a
+    smooth flight jitter, which ball events read as contacts."""
+    top, left = max(0, row - PEAK_RADIUS_PX), max(0, col - PEAK_RADIUS_PX)
+    near = heatmap[top : row + PEAK_RADIUS_PX + 1, left : col + PEAK_RADIUS_PX + 1]
+    weights = np.where(near >= heatmap[row, col] / 2, near, 0).astype(np.float64)
+    total = weights.sum()
+    rows, cols = np.arange(near.shape[0]), np.arange(near.shape[1])
+    return (
+        top + float(weights.sum(axis=1) @ rows / total),
+        left + float(weights.sum(axis=0) @ cols / total),
+    )
 
-    Heatmap pixel `(col, row)` maps to frame pixel `(x, y)`, and its centre to `(x + 0.5) /
+
+def _heatmap_point(row: float, col: float, score: float, width: int, height: int) -> BallPoint:
+    """A heatmap position mapped back through the inverse of the input affine.
+
+    Heatmap position `(col, row)` maps to frame pixel `(x, y)`, and its centre to `(x + 0.5) /
     width, (y + 0.5) / height` in normalised coordinates.
     """
     k = _scale(width, height)
-    x = (float(col) - INPUT_WIDTH / 2) / k + width / 2
-    y = (float(row) - INPUT_HEIGHT / 2) / k + height / 2
+    x = (col - INPUT_WIDTH / 2) / k + width / 2
+    y = (row - INPUT_HEIGHT / 2) / k + height / 2
     return BallPoint(
         x=min(1.0, max(0.0, (x + 0.5) / width)),
         y=min(1.0, max(0.0, (y + 0.5) / height)),
