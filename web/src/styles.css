@@ -2635,7 +2635,7 @@ button.panel-tab {
 .volume-control {
   position: relative;
   padding-inline-start: 0.5rem;
-  border-inline-start: 1px solid var(--line-2);
+  border-inline-start: 0.0625rem solid var(--line-2);
 }
 .volume-control .speaker {
   width: 2rem;
@@ -2705,7 +2705,7 @@ button.panel-tab {
     background: var(--raised);
     padding: 0.5rem;
     border-radius: 0.5rem;
-    box-shadow: 0 2px 8px #0004;
+    box-shadow: 0 0.125rem 0.5rem #0004;
   }
   .volume-level[inert] {
     transform: translateY(0.375rem);

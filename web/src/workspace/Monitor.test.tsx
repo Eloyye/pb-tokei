@@ -61,6 +61,27 @@ afterEach(() => {
   localStorage.clear();
 });
 
+function renderPlayback(speed: PlayerState["speed"] = 1, annotate?: AnnotateTransport) {
+  const controls = makeControls();
+  render(
+    <Monitor
+      match={MATCH}
+      src="/video.mp4"
+      title="Monitor"
+      videoRef={createRef()}
+      state={makeState({ speed })}
+      controls={controls}
+      gotoOpen={false}
+      onCloseGoto={vi.fn<() => void>()}
+      focused={false}
+      cameraView={null}
+      annotate={annotate}
+    />,
+  );
+
+  return controls;
+}
+
 describe("Monitor PlaybackGroup", () => {
   it.each([
     { label: "standard (Calibrate/Review)", annotate: undefined },
@@ -68,23 +89,7 @@ describe("Monitor PlaybackGroup", () => {
   ])(
     "renders a speed stepper, mute toggle, and volume slider in $label transport",
     ({ annotate }) => {
-      const controls = makeControls();
-      render(
-        <Monitor
-          match={MATCH}
-          src="/video.mp4"
-          title="Monitor"
-          videoRef={createRef()}
-          state={makeState({ speed: 0.5 })}
-          controls={controls}
-          gotoOpen={false}
-          onCloseGoto={vi.fn<() => void>()}
-          focused={false}
-          cameraView={null}
-          annotate={annotate}
-        />,
-      );
-
+      const controls = renderPlayback(0.5, annotate);
       const rate = screen.getByRole("slider", { name: "Playback speed" }) as HTMLInputElement;
       expect(rate.getAttribute("aria-valuetext")).toBe("0.5×");
       expect(rate.closest(".transport")?.firstElementChild).toBe(rate.closest(".playback-group"));
@@ -103,45 +108,86 @@ describe("Monitor PlaybackGroup", () => {
       expect(muteButton.getAttribute("title")).toBe("Mute");
 
       const slider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
-      const level = slider.parentElement!;
-      expect(level.hasAttribute("inert")).toBe(true);
-      vi.useFakeTimers();
-      try {
-        fireEvent.pointerOver(muteButton, { pointerType: "mouse" });
-        expect(level.hasAttribute("inert")).toBe(false);
-        fireEvent.pointerOut(muteButton, { pointerType: "mouse" });
-        act(() => vi.advanceTimersByTime(400));
-        expect(level.hasAttribute("inert")).toBe(false);
-        fireEvent.pointerOver(slider, { pointerType: "mouse" });
-        act(() => vi.advanceTimersByTime(600));
-        expect(level.hasAttribute("inert")).toBe(false);
-        fireEvent.pointerOut(slider, { pointerType: "mouse" });
-        act(() => vi.advanceTimersByTime(600));
-        expect(level.hasAttribute("inert")).toBe(true);
-      } finally {
-        vi.useRealTimers();
-      }
       expect(slider.value).toBe("1");
       expect(slider.getAttribute("aria-valuetext")).toBe("100%");
     },
   );
 
-  it("updates and persists volume and mute state from the transport controls", () => {
-    render(
-      <Monitor
-        match={MATCH}
-        src="/video.mp4"
-        title="Monitor"
-        videoRef={createRef()}
-        state={makeState()}
-        controls={makeControls()}
-        gotoOpen={false}
-        onCloseGoto={vi.fn<() => void>()}
-        focused={false}
-        cameraView={null}
-      />,
-    );
+  it("keeps volume available while moving from the speaker to the slider", () => {
+    renderPlayback();
+    const muteButton = screen.getByRole("button", { name: "Mute" });
+    const slider = screen.getByRole("slider", { name: "Volume" });
+    const level = slider.parentElement!;
+    expect(level.hasAttribute("inert")).toBe(true);
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerOver(muteButton, { pointerType: "mouse" });
+      expect(level.hasAttribute("inert")).toBe(false);
+      fireEvent.pointerOut(muteButton, { pointerType: "mouse" });
+      act(() => vi.advanceTimersByTime(400));
+      expect(level.hasAttribute("inert")).toBe(false);
+      fireEvent.pointerOver(slider, { pointerType: "mouse" });
+      act(() => vi.advanceTimersByTime(600));
+      expect(level.hasAttribute("inert")).toBe(false);
+      fireEvent.pointerOut(slider, { pointerType: "mouse" });
+      act(() => vi.advanceTimersByTime(600));
+      expect(level.hasAttribute("inert")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
+  it.each([SPEEDS[0], SPEEDS[SPEEDS.length - 1]])("disables only the step beyond %s×", (speed) => {
+    renderPlayback(speed);
+    expect(screen.getByRole("button", { name: "Slower" }).hasAttribute("disabled")).toBe(
+      speed === SPEEDS[0],
+    );
+    expect(screen.getByRole("button", { name: "Faster" }).hasAttribute("disabled")).toBe(
+      speed === SPEEDS.at(-1),
+    );
+  });
+
+  it("reserves native control keys while passing workspace shortcuts through", () => {
+    renderPlayback();
+    const keydown = vi.fn<(event: KeyboardEvent) => void>();
+    window.addEventListener("keydown", keydown);
+    try {
+      const mute = screen.getByRole("button", { name: "Mute" });
+      fireEvent.pointerOver(mute);
+      for (const slider of screen.getAllByRole("slider")) {
+        for (const key of ["ArrowLeft", "Home", "PageUp"]) fireEvent.keyDown(slider, { key });
+      }
+      for (const name of ["Slower", "Faster", "Mute"]) {
+        const button = screen.getByRole("button", { name });
+        for (const key of [" ", "Enter"]) fireEvent.keyDown(button, { key });
+      }
+      expect(keydown).not.toHaveBeenCalled();
+      fireEvent.keyDown(mute, { key: "ArrowLeft" });
+      fireEvent.keyDown(screen.getByRole("slider", { name: "Volume" }), { key: "m" });
+      expect(keydown).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener("keydown", keydown);
+    }
+  });
+
+  it("returns focus on Escape and dismisses a touch disclosure on outside taps", () => {
+    renderPlayback();
+    const speaker = screen.getByRole("button", { name: "Mute" });
+    const slider = screen.getByRole("slider", { name: "Volume" });
+    fireEvent.pointerOver(speaker);
+    act(() => slider.focus());
+    fireEvent.keyDown(slider, { key: "Escape" });
+    expect(document.activeElement).toBe(speaker);
+    expect(slider.parentElement?.hasAttribute("inert")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Adjust volume" }));
+    expect(slider.parentElement?.hasAttribute("inert")).toBe(false);
+    fireEvent.pointerDown(document.body, { pointerType: "touch" });
+    expect(slider.parentElement?.hasAttribute("inert")).toBe(true);
+  });
+
+  it("updates and persists volume and mute state from the transport controls", () => {
+    renderPlayback();
+    fireEvent.pointerOver(screen.getByRole("button", { name: "Mute" }));
     const slider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
     fireEvent.change(slider, { target: { value: "0.4" } });
     expect(slider.value).toBe("0.4");

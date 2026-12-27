@@ -378,6 +378,8 @@ function PlaybackGroup({
   );
 }
 
+const VOLUME_CLOSE_DELAY_MS = 550;
+
 function VolumeControl({ disabled }: { disabled: boolean }) {
   const { audio } = useSettings();
   const effectiveMuted = isEffectivelyMuted(audio);
@@ -386,14 +388,16 @@ function VolumeControl({ disabled }: { disabled: boolean }) {
   const group = useRef<HTMLDivElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const dragging = useRef(false);
+  const speaker = useRef<HTMLButtonElement>(null);
+  const visible = open && !audio.muted && !disabled;
+
   function audioKey(event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) {
     if (event.key === "Escape" && visible) {
       event.stopPropagation();
-      group.current?.querySelector("button")?.focus();
+      speaker.current?.focus();
       setOpen(false);
     } else playbackKey(event);
   }
-  const visible = open && !audio.muted && !disabled;
 
   function reveal() {
     window.clearTimeout(timer.current);
@@ -403,7 +407,7 @@ function VolumeControl({ disabled }: { disabled: boolean }) {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       if (!dragging.current && !group.current?.matches(":hover, :focus-within")) setOpen(false);
-    }, 550);
+    }, VOLUME_CLOSE_DELAY_MS);
   }
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => {
@@ -434,6 +438,7 @@ function VolumeControl({ disabled }: { disabled: boolean }) {
     >
       <button
         type="button"
+        ref={speaker}
         className="icon-button speaker"
         onMouseDown={playbackButton.onMouseDown}
         onKeyDown={audioKey}
