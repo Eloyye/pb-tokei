@@ -165,7 +165,11 @@ from pb_tokei.frame_reader import FrameReader
 from pb_tokei.franchise_match import swept_by
 from pb_tokei.landmark_detection import detect_landmarks
 from pb_tokei.landmark_model import LandmarkPeaks, landmark_peaks
-from pb_tokei.player_tracking import default_player_cache_dir, prioritise_segments
+from pb_tokei.player_tracking import (
+    MatchPlayerTracking,
+    default_player_cache_dir,
+    prioritise_segments,
+)
 from pb_tokei.player_vision import DevicePreference, PlayerTrackingError, VisionBackend
 from pb_tokei.rally_log import (
     ASSISTED_RATIO_BUDGET,
@@ -1103,6 +1107,21 @@ class _OpenRallyLog:
         video_path = video.converted_path if video.status is VideoStatus.READY else None
         return _PlayerTrackingInputs(
             mid, video_path, video.sha256, roster, segments, calibrations, anchors, team_ends
+        )
+
+    def latest_player_layer2(
+        self, inputs: _PlayerTrackingInputs
+    ) -> tuple[MatchPlayerTracking | None, str | None, Layer2SolveState]:
+        """See `PlayerTrackingService.latest_layer2`."""
+        return self.players.latest_layer2(
+            inputs.match_id,
+            inputs.video_path,
+            inputs.video_sha256,
+            inputs.roster,
+            inputs.segments,
+            inputs.calibrations,
+            inputs.anchors,
+            inputs.team_ends,
         )
 
     @contextmanager
@@ -2578,16 +2597,7 @@ def create_app(
         i = rally_log.player_tracking_inputs(match_id)
         if not rally_log.ball.has_tracked_segments(i.video_sha256, i.segments):
             return BallTrackingEventsOut(events=[], player_solve=Layer2SolveState.IDLE, model=None)
-        player_tracking, player_key, player_solve = rally_log.players.latest_layer2(
-            i.match_id,
-            i.video_path,
-            i.video_sha256,
-            i.roster,
-            i.segments,
-            i.calibrations,
-            i.anchors,
-            i.team_ends,
-        )
+        player_tracking, player_key, player_solve = rally_log.latest_player_layer2(i)
         return rally_log.ball.events(
             i.video_path,
             i.video_sha256,
@@ -2619,16 +2629,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="No Main View Play Segment starts there")
         player_tracking, player_key, player_solve = None, None, Layer2SolveState.IDLE
         if rally_log.ball.has_tracked_segments(i.video_sha256, (segment,)):
-            player_tracking, player_key, player_solve = rally_log.players.latest_layer2(
-                i.match_id,
-                i.video_path,
-                i.video_sha256,
-                i.roster,
-                i.segments,
-                i.calibrations,
-                i.anchors,
-                i.team_ends,
-            )
+            player_tracking, player_key, player_solve = rally_log.latest_player_layer2(i)
         games = rally_log.run(lambda log: log.get_games(i.match_id))
         return rally_log.ball.flights(
             i.video_path,

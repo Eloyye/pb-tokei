@@ -28,12 +28,14 @@ from pb_tokei.annotate.ball import recorded_shots
 from pb_tokei.annotate.games import games_from_domain
 from pb_tokei.ball_flight import (
     BALL_FLIGHTS_METHOD_VERSION,
+    BALL_FLIGHTS_PAYLOAD_VERSION,
     BallFlightEvent,
     BallFlightEventKind,
     BallFlightPoint,
     RecordedShot,
     SolvedBallFlights,
     camera_centre,
+    encode_ball_flights,
     solve_ball_flights,
 )
 from pb_tokei.ball_tracking import (
@@ -483,8 +485,8 @@ def test_recorded_shots_the_detections_cannot_explain_leave_the_rest_of_the_rall
 def test_only_observed_shots_in_the_segment_are_recorded() -> None:
     landing = CourtPoint(2, 10)
 
-    def shot(frame: Any, **facts: Any) -> Shot:
-        return Shot(contact_frame=frame, hitter_id=inferred(NEAR), **facts)
+    def shot(frame: Any, hitter_id: Any = observed(NEAR), **facts: Any) -> Shot:  # noqa: B008
+        return Shot(contact_frame=frame, hitter_id=hitter_id, **facts)
 
     entries = (
         shot(observed(110), landing=observed(landing), bounce_frame=observed(140)),
@@ -493,6 +495,10 @@ def test_only_observed_shots_in_the_segment_are_recorded() -> None:
         shot(observed(190), landing=observed(landing), contact_kind=observed(ContactKind.BOUNCE)),
         shot(inferred(210), contact_kind=observed(ContactKind.VOLLEY)),
         shot(observed(230), landing=inferred(landing)),
+        shot(observed(250), hitter_id=inferred(NEAR)),
+        # Perhaps volleyed by the next Shot, so its landing is too doubtful to use.
+        shot(observed(270), landing=observed(landing)),
+        shot(observed(290), contact_kind=inferred(ContactKind.VOLLEY)),
         shot(observed(400)),
     )
     games = (Game(1, (Rally(1), Rally(2, entries=entries))),)
@@ -502,6 +508,9 @@ def test_only_observed_shots_in_the_segment_are_recorded() -> None:
         RecordedShot(160, NEAR, None, landing),
         RecordedShot(190, NEAR, None, None),
         RecordedShot(230, NEAR, None, None),
+        RecordedShot(250, None, None, None),
+        RecordedShot(270, NEAR, None, None),
+        RecordedShot(290, NEAR, None, None),
     )
 
 
@@ -544,7 +553,13 @@ def test_cached_flights_round_trip_and_reject_what_is_not_theirs(tmp_path: Path)
     )
     assert newer.get_flights(key, segment) is None
     assert cache.get_flights(key, PlaySegment(100, 104, CameraView.MAIN)) is None
+    other_key = cache.flights_key(segment, "ball 2", "players", (shot,))
+    version = b'"payload_version":%d'
     for corrupt in (
+        encode_ball_flights(other_key, flights),
+        written.replace(
+            version % BALL_FLIGHTS_PAYLOAD_VERSION, version % (BALL_FLIGHTS_PAYLOAD_VERSION + 1)
+        ),
         b"",
         b"[]",
         written[:-20],
@@ -680,6 +695,20 @@ def test_flights_route_serves_the_path_and_follows_edits_to_shots(
         assert again.json() == body
     assert len(solves) == 2
 
+    with RallyLog.open(db) as log:
+        match_id = log.list_matches()[0].id
+        moved = Calibration(
+            CameraView.MAIN,
+            0,
+            0,
+            Camera(position=(1, -45, 16), target=(0, -11, 0), fov=60).placed(0),
+        )
+        log.replace_calibrations(match_id, CameraView.MAIN, (moved,))
+    with TestClient(create_app(db, static_dir=static), base_url=LOCAL) as client:
+        moved_body = client.get(f"{match}/ball-tracking/flights", params={"start_frame": 0}).json()
+        assert moved_body["frames"] != body["frames"]
+    assert len(solves) == 3
+
 
 def test_flights_route_does_not_cache_while_players_are_being_solved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -687,6 +716,13 @@ def test_flights_route_does_not_cache_while_players_are_being_solved(
     app, match, db, roster = _app_with_rally(tmp_path)
     release = threading.Event()
     real_solve = annotate_layer2.solve_and_encode
+    solves: list[int] = []
+
+    def counted(*args: Any, **kwargs: Any) -> SolvedBallFlights:
+        solves.append(1)
+        return solve_ball_flights(*args, **kwargs)
+
+    monkeypatch.setattr(annotate_ball, "solve_ball_flights", counted)
 
     def gated_solve(cache: Any, inputs: Any, **_kwargs: Any) -> Any:
         assert release.wait(timeout=10)
@@ -711,6 +747,8 @@ def test_flights_route_does_not_cache_while_players_are_being_solved(
         solving = client.get(f"{match}/ball-tracking/flights", params=params).json()
         assert solving["player_solve"] == "solving"
         assert solving["frames"]
+        assert client.get(f"{match}/ball-tracking/flights", params=params).json() == solving
+        assert len(solves) == 1
         assert cached() == 0
 
         release.set()

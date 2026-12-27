@@ -18,8 +18,12 @@ import type { SaveStatus } from "../lib/saveQueue";
 import { sameSegment, segmentAt } from "../lib/segments";
 import { BALL_RETRY_MS, trackedSpansKey } from "./useBallTracking";
 
-/** The facts of the Shots recorded on a Play Segment that the server fits Flights to. */
-function recordedShots(games: readonly Game[], segment: PlaySegment) {
+/**
+ * Every Shot fact that could change a Play Segment's Flights. It takes more Shots than the server's
+ * `recorded_shots` does, whatever their certainty: an extra one costs a refetch, and a missing one
+ * would leave old Flights on the Court.
+ */
+function recordedShotInputs(games: readonly Game[], segment: PlaySegment) {
   const onSegment = (frame: number | null | undefined) =>
     frame != null && frame >= segment.start_frame && frame <= segment.end_frame;
   return games
@@ -92,7 +96,7 @@ export function useBallFlights({
             calibrations,
             anchors,
             teamEnds,
-            shots: recordedShots(games, activeSegment),
+            shots: recordedShotInputs(games, activeSegment),
             ballModel,
             trackedMotionSpans,
             ball: trackedSpansKey(ballSpans),
