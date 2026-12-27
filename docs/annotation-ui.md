@@ -166,9 +166,10 @@ Follows Premiere's Program Monitor:
 - Frame number bottom-left, large and monospace, with HH:MM:SS:FF timecode under it in the accent color.
 - Bottom-right: playback speed (amber when below 1×), the Rally's frame range, and the play state.
 - A transport row under the viewer:
-  - left: Rally start, Rally end, add Shot
+  - left in Calibrate, Annotate and Review: step through speeds with −/+ or drag across the five marks. Hover or focus the speaker for volume, or use the arrow on touchscreens. Click the speaker to mute and click again to restore the volume.
   - center: previous Rally, previous Shot, frame back, play, frame forward, next Shot, next Rally
-  - right: a hint for `Enter`
+  - right in Annotate: Rally start, Rally end, add Shot
+  - right in Calibrate and Review: `/` go to hint
 
 Playback pauses at the selected Rally's end frame when playback started at or before it, unless the Rally is Done. `Space` there replays the Rally from its start; once it is Done, `Space` plays on. Seeking outside the Rally is always allowed so its bounds can be moved.
 
