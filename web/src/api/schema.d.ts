@@ -238,6 +238,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/jobs/paused": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set Jobs Paused
+     * @description Pauses or unpauses every job queue. While paused, running jobs carry on, and queued and
+     *     newly queued ones wait.
+     */
+    put: operations["setJobsPaused"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/leaderboard": {
     parameters: {
       query?: never;
@@ -1369,6 +1390,16 @@ export interface components {
        * Format: uuid
        */
       match_id: string;
+      /**
+       * Progress
+       * @description Percent done, or null when queued or unknown.
+       */
+      progress: number | null;
+      /**
+       * Starts Over
+       * @description Running work on this machine whose progress is lost if the server stops now. False for a download, which keeps its partial file, and for a cloud item.
+       */
+      starts_over: boolean;
       state: components["schemas"]["BackgroundJobState"];
     };
     /**
@@ -2588,6 +2619,11 @@ export interface components {
       x: number;
       /** Y */
       y: number;
+    };
+    /** JobsPausedIn */
+    JobsPausedIn: {
+      /** Paused */
+      paused: boolean;
     };
     JsonValue: unknown;
     /** LabelClipCreateIn */
@@ -4890,6 +4926,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BackgroundJobOut"][];
+        };
+      };
+    };
+  };
+  setJobsPaused: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["JobsPausedIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BackgroundJobOut"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
         };
       };
     };

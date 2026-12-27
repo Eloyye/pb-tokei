@@ -43,6 +43,7 @@ from pb_tokei.annotate.jobs import (
     TrackingSegment as TrackingSegment,
 )
 from pb_tokei.annotate.layer2 import Layer2SolveOut, Layer2Solver, Layer2SolveState
+from pb_tokei.annotate.suspended_jobs import SuspendedTracking
 from pb_tokei.ball_tracking import BALL_CACHE_DIR_NAME, BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cloud.cost import (
@@ -463,6 +464,7 @@ class PlayerTrackingService:
         self._worker: threading.Thread | None = None
         self._cloud_threads: set[threading.Thread] = set()
         self._default_device: DeviceKind | None = None
+        self._paused = False
         self._closed = False
         self._resume_saved_jobs()
 
@@ -516,30 +518,52 @@ class PlayerTrackingService:
             return 0
         return sum(self._cache.has(video_sha256, segment) for segment in segments)
 
+    def _active_locked(self) -> list[_TrackingItem]:
+        running = [] if self._running is None else [self._running]
+        waiting = [item for backend in ComputeBackend for item in self._waiting[backend]]
+        return [
+            item for item in running + self._cloud_running + waiting if not item.cancel.is_set()
+        ]
+
     def active_jobs(self) -> list[ActiveJob]:
         jobs: list[ActiveJob] = []
         with self._lock:
-            running = [] if self._running is None else [self._running]
-            for item in running + self._cloud_running:
-                if not item.cancel.is_set():
-                    jobs.append(
-                        ActiveJob(
-                            match_id=item.match_id,
-                            label=item.label,
-                            state=BackgroundJobState.RUNNING,
-                        )
+            for item in self._active_locked():
+                running = item.status is TrackingItemState.RUNNING
+                on_this_machine = running and item.backend is ComputeBackend.LOCAL
+                jobs.append(
+                    ActiveJob(
+                        match_id=item.match_id,
+                        label=item.label,
+                        state=(
+                            BackgroundJobState.RUNNING if running else BackgroundJobState.QUEUED
+                        ),
+                        progress=round(item.progress, 1) if on_this_machine else None,
+                        starts_over=on_this_machine,
                     )
-            for backend in ComputeBackend:
-                for item in self._waiting[backend]:
-                    if not item.cancel.is_set():
-                        jobs.append(
-                            ActiveJob(
-                                match_id=item.match_id,
-                                label=item.label,
-                                state=BackgroundJobState.QUEUED,
-                            )
-                        )
+                )
         return jobs
+
+    def suspended_jobs(self) -> list[SuspendedTracking]:
+        with self._lock:
+            return [
+                SuspendedTracking(
+                    match_id=item.match_id,
+                    start_frame=item.segment.start_frame,
+                    end_frame=item.segment.end_frame,
+                    camera_view=item.segment.camera_view,
+                    task_kind=item.task_kind,
+                    backend=item.backend,
+                    device=item.preference,
+                )
+                for item in self._active_locked()
+                if item.job is None
+            ]
+
+    def set_paused(self, paused: bool) -> None:
+        with self._lock:
+            self._paused = paused
+            self._start_workers()
 
     def close(self) -> None:
         """Stops all work before a Rally Log switch and waits for it.
@@ -851,7 +875,7 @@ class PlayerTrackingService:
             return done
 
     def _start_workers(self) -> None:
-        if self._closed:
+        if self._closed or self._paused:
             return
         if self._waiting[ComputeBackend.LOCAL] and self._worker is None:
             self._worker = threading.Thread(target=self._run_queue, daemon=True)
@@ -976,7 +1000,7 @@ class PlayerTrackingService:
         while True:
             with self._lock:
                 waiting = self._waiting[ComputeBackend.LOCAL]
-                if not waiting:
+                if not waiting or self._paused:
                     self._worker = None
                     return
                 item = waiting.pop(0)
