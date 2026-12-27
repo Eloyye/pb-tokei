@@ -55,6 +55,13 @@ BUDGET_FRACTION = 0.75
 WARPED_FRAME_BYTES = INPUT_HEIGHT * INPUT_WIDTH * 3
 SCOREBOARD_MARGIN_PX = 4
 """Keeps the blanked pixels off a labelled ball: a ball's radius plus the box's rounding."""
+LOSS_BCE = "bce"
+LOSS_WBCE = "wbce"
+LOSSES = (LOSS_BCE, LOSS_WBCE)
+LR_CONSTANT = "constant"
+LR_COSINE = "cosine"
+LR_SCHEDULES = (LR_CONSTANT, LR_COSINE)
+DEFAULT_SIGMA_PX = 1.5
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,18 @@ class RoundOptions:
     """Where to blank every frame, in training and in scoring. None leaves the frames as filmed."""
     architecture: str = WASB
     """Which `ball_architectures.ARCHITECTURES` entry to fine-tune from its own checkpoint."""
+    epochs: int = MAX_EPOCHS
+    """Maximum fine-tuning epochs; validation picks the best epoch up to this limit."""
+    loss: str = LOSS_BCE
+    """Heatmap training loss: `bce` (weighted BCE) or `wbce` (TrackNetV3 focal-style WBCE)."""
+    sigma_px: float = DEFAULT_SIGMA_PX
+    """Gaussian target standard deviation in 512x288 input pixels."""
+    augment: bool = False
+    """Apply window-consistent flip, crop/scale, and photometric jitter during training."""
+    lr_schedule: str = LR_CONSTANT
+    """Learning-rate schedule: `constant` or `cosine` (1-epoch linear warmup + cosine decay)."""
+    event_zone_weight: float = 1.0
+    """Loss multiplier for supervised frames within ±3f of checked contact/bounce marks."""
 
     def __post_init__(self) -> None:
         unique = tuple(sorted(dict.fromkeys(self.val_tournaments)))
@@ -104,6 +123,20 @@ class RoundOptions:
             raise ValueError(
                 f"Unknown architecture {self.architecture!r}: choose from "
                 f"{', '.join(ARCHITECTURES)}"
+            )
+        if self.epochs < 1:
+            raise ValueError(f"--epochs must be at least 1, got {self.epochs}")
+        if self.loss not in LOSSES:
+            raise ValueError(f"Unknown loss {self.loss!r}: choose from {', '.join(LOSSES)}")
+        if not (math.isfinite(self.sigma_px) and self.sigma_px > 0):
+            raise ValueError(f"--sigma must be positive and finite, got {self.sigma_px}")
+        if self.lr_schedule not in LR_SCHEDULES:
+            raise ValueError(
+                f"Unknown LR schedule {self.lr_schedule!r}: choose from {', '.join(LR_SCHEDULES)}"
+            )
+        if not (math.isfinite(self.event_zone_weight) and self.event_zone_weight >= 1.0):
+            raise ValueError(
+                f"--event-zone-weight must be finite and >= 1.0, got {self.event_zone_weight}"
             )
         if self.scoreboards is not None and (self.decoys or self.score_decoys):
             raise ValueError(
@@ -348,11 +381,12 @@ def check_budget(
     *,
     cost_factor: float = 1.0,
     reference: int = 0,
+    epochs: int = MAX_EPOCHS,
 ) -> float:
     """The round's estimated GPU cost. `train` and `val` count frames; `test` counts the frames
     each of the two checkpoints scores once, and `reference` those `wasb-sbdt/pickleball-v1`
     scores. `cost_factor` is the architecture's GPU time per frame relative to WASB-SBDT."""
-    forward_equivalents = 3 * MAX_EPOCHS * train + (MAX_EPOCHS + 1) * val + 2 * test
+    forward_equivalents = 3 * epochs * train + (epochs + 1) * val + 2 * test
     seconds = DEFAULT_COLD_START_SECONDS + FIXED_GPU_SECONDS_PER_FRAME[TaskKind.BALL] * (
         cost_factor * forward_equivalents + reference
     )
@@ -440,6 +474,7 @@ def prepare_round(
         load_cloud_guardrails().max_batch_cost_usd,
         cost_factor=arch.cost_factor,
         reference=frames[Split.TEST] + sum(halved),
+        epochs=options.epochs,
     )
     print(
         f"Estimated {DEFAULT_GPU} GPU cost for {arch.name} from {arch.base_model}: ${estimate:.2f}",

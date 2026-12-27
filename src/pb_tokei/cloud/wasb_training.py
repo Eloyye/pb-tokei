@@ -20,7 +20,7 @@ from typing import Protocol
 
 import numpy as np
 import torch
-from torch.nn.functional import binary_cross_entropy_with_logits
+from torch.nn.functional import binary_cross_entropy_with_logits, interpolate
 
 from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelState, Split
 from pb_tokei.cloud.ball_architectures import (
@@ -42,6 +42,11 @@ from pb_tokei.cloud.ball_diagnosis import (
     REPLAY_SEPARATION_PX,
 )
 from pb_tokei.cloud.ball_round import (
+    DEFAULT_OPTIONS,
+    DEFAULT_SIGMA_PX,
+    LOSS_BCE,
+    LOSS_WBCE,
+    LR_COSINE,
     SCOREBOARD_MARGIN_PX,
     THRESHOLDS,
     RoundOptions,
@@ -64,7 +69,7 @@ from pb_tokei.vision_tasks.frames import read_frames
 from pb_tokei.vision_tasks.tracknet import rectify
 
 _WASB = ARCHITECTURES[WASB]
-_SIGMA = 1.5
+_SIGMA = DEFAULT_SIGMA_PX
 _POSITIVE_WEIGHT = 2.0
 _LEARNING_RATE = 1e-4
 _BN_EPS = 1e-5
@@ -428,26 +433,188 @@ def _target(window: WindowLike, label: BallLabel | None) -> tuple[float, float, 
     return x, y, True, True
 
 
-def heatmap_loss(logits: torch.Tensor, batch: Sequence[WindowLike]) -> torch.Tensor:
-    """Mean weighted BCE per supervised frame. Absent frames teach an empty heatmap."""
-    params = torch.tensor(
+def _target_params(batch: Sequence[WindowLike], device: torch.device | str) -> torch.Tensor:
+    return torch.tensor(
         [[_target(w, label) for label in w.labels] for w in batch],
-        device=logits.device,
+        device=device,
         dtype=torch.float32,
     )
+
+
+def _event_zone_frames(clips: Sequence[TrainingClip]) -> dict[str, frozenset[int]]:
+    """Per-clip frame numbers within ±EVENT_ZONE_RADIUS_FRAMES of checked contact/bounce marks."""
+    zones: dict[str, frozenset[int]] = {}
+    for item in clips:
+        if not item.labelled.events_checked:
+            continue
+        mark_frames = [label.frame for label in item.labelled.labels if label.mark is not None]
+        if not mark_frames:
+            continue
+        zones[item.id] = frozenset(
+            f
+            for mf in mark_frames
+            for f in range(mf - EVENT_ZONE_RADIUS_FRAMES, mf + EVENT_ZONE_RADIUS_FRAMES + 1)
+        )
+    return zones
+
+
+def _frame_weights(
+    batch: Sequence[WindowLike],
+    event_zone_frames: Mapping[str, frozenset[int]] | None,
+    event_zone_weight: float,
+    device: torch.device | str,
+) -> torch.Tensor | None:
+    if event_zone_weight <= 1.0 or not event_zone_frames:
+        return None
+    rows: list[list[float]] = []
+    any_boosted = False
+    for w in batch:
+        zone = event_zone_frames.get(w.clip_id)
+        if not zone:
+            rows.append([1.0] * len(w.labels))
+            continue
+        row: list[float] = []
+        for label in w.labels:
+            if label is not None and label.frame in zone:
+                row.append(event_zone_weight)
+                any_boosted = True
+            else:
+                row.append(1.0)
+        rows.append(row)
+    if not any_boosted:
+        return None
+    return torch.tensor(rows, device=device, dtype=torch.float32)
+
+
+def augment_batch(
+    images: torch.Tensor,
+    target_params: torch.Tensor,
+    *,
+    unit_scale: bool,
+    rng: random.Random,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Window-consistent spatial and photometric augmentation for training batches.
+
+    Every transform applies identically across all frames in a window and (for TrackNetV3) its
+    median background, while keeping all visible ball targets inside the cropped frame.
+    """
+    out_images = images.clone()
+    out_params = target_params.clone()
+    batch_size, channels, height, width = out_images.shape
+    mean_rgb: torch.Tensor | None = None
+    std_rgb: torch.Tensor | None = None
+    if not unit_scale and channels % 3 == 0:
+        mean_rgb = torch.tensor(ball._MEAN, device=out_images.device, dtype=out_images.dtype).view(
+            1, 3, 1, 1
+        )
+        std_rgb = torch.tensor(ball._STD, device=out_images.device, dtype=out_images.dtype).view(
+            1, 3, 1, 1
+        )
+
+    for b in range(batch_size):
+        img = out_images[b]
+        vis = out_params[b, :, 2] > 0.5
+
+        if rng.random() < 0.5:
+            img = torch.flip(img, dims=[-1])
+            if vis.any():
+                out_params[b, vis, 0] = (width - 1.0) - out_params[b, vis, 0]
+
+        if rng.random() < 0.5:
+            scale = rng.uniform(0.85, 1.0)
+            crop_w = max(8, min(width, round(width * scale)))
+            crop_h = max(8, min(height, round(height * scale)))
+            if crop_w < width or crop_h < height:
+                x0_lo, x0_hi = 0, width - crop_w
+                y0_lo, y0_hi = 0, height - crop_h
+                if vis.any():
+                    xs = out_params[b, vis, 0]
+                    ys = out_params[b, vis, 1]
+                    margin = 4.0
+                    x0_lo = max(0, math.ceil(float(xs.max()) + margin - (crop_w - 1)))
+                    x0_hi = min(width - crop_w, math.floor(float(xs.min()) - margin))
+                    y0_lo = max(0, math.ceil(float(ys.max()) + margin - (crop_h - 1)))
+                    y0_hi = min(height - crop_h, math.floor(float(ys.min()) - margin))
+                if x0_lo <= x0_hi and y0_lo <= y0_hi:
+                    x0 = rng.randint(x0_lo, x0_hi)
+                    y0 = rng.randint(y0_lo, y0_hi)
+                    cropped = img[:, y0 : y0 + crop_h, x0 : x0 + crop_w]
+                    img = interpolate(
+                        cropped.unsqueeze(0),
+                        size=(height, width),
+                        mode="bilinear",
+                        align_corners=False,
+                    ).squeeze(0)
+                    if vis.any():
+                        out_params[b, vis, 0] = (out_params[b, vis, 0] - x0 + 0.5) * (
+                            width / crop_w
+                        ) - 0.5
+                        out_params[b, vis, 1] = (out_params[b, vis, 1] - y0 + 0.5) * (
+                            height / crop_h
+                        ) - 0.5
+
+        if channels % 3 == 0 and rng.random() < 0.8:
+            rgb = img.reshape(channels // 3, 3, height, width)
+            if mean_rgb is not None and std_rgb is not None:
+                rgb = rgb * std_rgb + mean_rgb
+            gain = torch.tensor(
+                [rng.uniform(0.85, 1.15) for _ in range(3)],
+                device=img.device,
+                dtype=img.dtype,
+            ).view(1, 3, 1, 1)
+            contrast = rng.uniform(0.85, 1.15)
+            brightness = rng.uniform(-0.08, 0.08)
+            rgb = rgb * gain
+            # One affine map across all frames and the background preserves their median relation.
+            win_mean = rgb.mean(dim=(0, 2, 3), keepdim=True)
+            rgb = ((rgb - win_mean) * contrast + win_mean + brightness).clamp(0.0, 1.0)
+            if mean_rgb is not None and std_rgb is not None:
+                rgb = (rgb - mean_rgb) / std_rgb
+            img = rgb.reshape(channels, height, width)
+
+        out_images[b] = img
+
+    return out_images, out_params
+
+
+def heatmap_loss(
+    logits: torch.Tensor,
+    batch: Sequence[WindowLike],
+    *,
+    loss_name: str = LOSS_BCE,
+    sigma_px: float = _SIGMA,
+    target_params: torch.Tensor | None = None,
+    frame_weights: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Mean heatmap loss per supervised frame. Absent frames teach an empty heatmap.
+
+    Supports `bce` (weighted BCE with `pos_weight=2.0`) and `wbce` (Quality Focal / TrackNetV3
+    weighted BCE `(y - p)^2 * BCE(z, y)`, which equals TrackNetV3's focal WBCE on 0/1 pixels
+    and has an unbiased optimum at `p = y` on soft Gaussian targets).
+    """
+    params = _target_params(batch, logits.device) if target_params is None else target_params
     x, y, visible, supervised = params[..., None, None].unbind(2)
     dx = torch.arange(logits.shape[-1], device=logits.device) - x
     dy = torch.arange(logits.shape[-2], device=logits.device)[:, None] - y
-    targets = visible * torch.exp(-(dx.square() + dy.square()) / (2 * _SIGMA**2))
-    loss = binary_cross_entropy_with_logits(
-        logits.float(), targets, pos_weight=targets.new_tensor(_POSITIVE_WEIGHT), reduction="none"
-    )
-    return (loss * supervised).sum() / supervised.sum().clamp_min(1)
+    targets = visible * torch.exp(-(dx.square() + dy.square()) / (2 * sigma_px**2))
+    z = logits.float()
+    if loss_name == LOSS_WBCE:
+        p = torch.sigmoid(z)
+        bce = binary_cross_entropy_with_logits(z, targets, reduction="none")
+        loss = (targets - p).square() * bce
+    elif loss_name == LOSS_BCE:
+        loss = binary_cross_entropy_with_logits(
+            z, targets, pos_weight=targets.new_tensor(_POSITIVE_WEIGHT), reduction="none"
+        )
+    else:
+        raise ValueError(f"Unknown heatmap loss {loss_name!r}")
+    weight = supervised if frame_weights is None else supervised * frame_weights[..., None, None]
+    return (loss * weight).sum() / weight.sum().clamp_min(1)
 
 
-def _inputs(batch: Sequence[WindowLike]) -> torch.Tensor:
+def _inputs(batch: Sequence[WindowLike], device: torch.device | str = "cuda") -> torch.Tensor:
     images = torch.from_numpy(np.stack([w.images for w in batch]))
-    return images.to("cuda", memory_format=torch.channels_last)
+    return images.to(device, memory_format=torch.channels_last)
 
 
 def batch_windows(data: Sequence[WindowLike]) -> int:
@@ -455,10 +622,23 @@ def batch_windows(data: Sequence[WindowLike]) -> int:
     return windows_per_batch(len(data[0].labels)) if data else 1
 
 
+def _lr_factor(step: int, total_steps: int, warmup_steps: int) -> float:
+    """Linear warmup from 0.1x to 1.0x over `warmup_steps`, then cosine decay to 0.05x."""
+    if warmup_steps > 0 and step < warmup_steps:
+        return 0.1 + 0.9 * (step / warmup_steps)
+    decay_steps = max(1, total_steps - warmup_steps)
+    progress = min(1.0, max(0.0, (step - warmup_steps) / decay_steps))
+    return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
 def _epochs(
-    net: torch.nn.Module, data: Sequence[WindowLike], epochs: int, seed: int
+    net: torch.nn.Module,
+    data: Sequence[WindowLike],
+    options: RoundOptions = DEFAULT_OPTIONS,
+    *,
+    event_zone_frames: Mapping[str, frozenset[int]] | None = None,
 ) -> Iterator[float]:
-    """Trains `net` one epoch at a time and yields each epoch's mean BCE."""
+    """Trains `net` one epoch at a time and yields each epoch's mean heatmap loss."""
     supervised = [
         w
         for w in data
@@ -466,32 +646,61 @@ def _epochs(
     ]
     if not supervised:
         raise ValueError("No supervised training frames")
-    rng = random.Random(seed)
+    epochs = options.epochs
+    rng = random.Random(options.seed)
     optimizer = torch.optim.AdamW(net.parameters(), lr=_LEARNING_RATE)
+    size = batch_windows(supervised)
+    steps = math.ceil(len(supervised) / size)
+    total_steps = max(1, epochs * steps)
+    warmup_steps = steps if epochs > 1 else 0
+    scheduler = (
+        torch.optim.lr_scheduler.LambdaLR(
+            optimizer, lambda step: _lr_factor(step, total_steps, warmup_steps)
+        )
+        if options.lr_schedule == LR_COSINE
+        else None
+    )
+    unit_scale = ARCHITECTURES[options.architecture].background
+    loss_label = options.loss.upper()
+    device = next(net.parameters()).device
+    use_cuda = device.type == "cuda"
     for epoch in range(1, epochs + 1):
         net.train()
         rng.shuffle(supervised)
         total = 0.0
-        size = batch_windows(supervised)
-        steps = math.ceil(len(supervised) / size)
         for step, batch in enumerate(batched(supervised, size, strict=False), 1):
             optimizer.zero_grad(set_to_none=True)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                logits = net(_inputs(batch))
-            loss = heatmap_loss(logits, batch)
+            images = _inputs(batch, device=device)
+            params = _target_params(batch, device)
+            if options.augment:
+                images, params = augment_batch(images, params, unit_scale=unit_scale, rng=rng)
+            weights = _frame_weights(batch, event_zone_frames, options.event_zone_weight, device)
+            with torch.autocast("cuda", dtype=torch.bfloat16) if use_cuda else nullcontext():
+                logits = net(images)
+            loss = heatmap_loss(
+                logits,
+                batch,
+                loss_name=options.loss,
+                sigma_px=options.sigma_px,
+                target_params=params,
+                frame_weights=weights,
+            )
             value = loss.item()
             if not math.isfinite(value):
                 raise ValueError(f"Non-finite training loss on epoch {epoch}, step {step}")
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0, error_if_nonfinite=True)
             optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
             total += value
             if step % 100 == 0 or step == steps:
                 print(
-                    f"Epoch {epoch}/{epochs}, step {step}/{steps}, BCE {total / step:.3f}",
+                    f"Epoch {epoch}/{epochs}, step {step}/{steps}, {loss_label} {total / step:.3f}",
                     flush=True,
                 )
-        torch.cuda.synchronize()
+        if use_cuda:
+            torch.cuda.synchronize()
         yield total / steps
 
 
@@ -706,16 +915,14 @@ def _rectified(store: R2ObjectStore, clips: list[TrainingClip], predictions: Pre
 
 
 def run_round(
-    clips: list[TrainingClip], max_epochs: int, options: RoundOptions
+    clips: list[TrainingClip], options: RoundOptions = DEFAULT_OPTIONS
 ) -> tuple[bytes, dict]:
     """Fine-tunes the round's architecture from its published checkpoint for up to
-    `max_epochs`, keeps the epoch and threshold with the best raw F1 on the `val` clips, and
+    `options.epochs`, keeps the epoch and threshold with the best raw F1 on the `val` clips, and
     scores it, its starting checkpoint and the shipped `wasb-sbdt/pickleball-v1` on the `test`
     clips once, at 60 and 30 fps. Returns the checkpoint and its report."""
     if not torch.cuda.is_available():
         raise RuntimeError("Ball training requires a CUDA GPU on Modal")
-    if max_epochs < 1:
-        raise ValueError("Training requires at least one epoch")
     started = time.monotonic()
     torch.manual_seed(options.seed)
     arch = ARCHITECTURES[options.architecture]
@@ -755,13 +962,24 @@ def run_round(
                 by_t[t] = per_tournament
             return scores, by_t
 
+        train_event_zones = (
+            _event_zone_frames(by_split[Split.TRAIN]) if options.event_zone_weight > 1.0 else None
+        )
         baseline_val, baseline_val_by_t = val_f1(_peaks(baseline_net, val))
         fit_start = time.monotonic()
         losses: list[float] = []
         history: list[dict[float, float]] = []
         history_by_t: list[dict[float, dict[str, float]]] = []
         best: State = {}
-        for epoch, loss in enumerate(_epochs(net, train, max_epochs, options.seed), 1):
+        for epoch, loss in enumerate(
+            _epochs(
+                net,
+                train,
+                options,
+                event_zone_frames=train_event_zones,
+            ),
+            1,
+        ):
             losses.append(loss)
             epoch_scores, epoch_by_t = val_f1(_peaks(net, val))
             history.append(epoch_scores)
@@ -864,14 +1082,18 @@ def run_round(
             "gpu": torch.cuda.get_device_name(),
             "seed": options.seed,
             "decoy_windows": augmented,
-            "max_epochs": max_epochs,
+            "max_epochs": options.epochs,
             "thresholds": list(THRESHOLDS),
             "optimizer": "AdamW",
             "learning_rate": _LEARNING_RATE,
+            "lr_schedule": options.lr_schedule,
+            "loss": options.loss,
+            "augment": options.augment,
+            "event_zone_weight": options.event_zone_weight,
             "batch_windows": arch.batch_windows,
-            "sigma_px": _SIGMA,
+            "sigma_px": options.sigma_px,
             "positive_weight": _POSITIVE_WEIGHT,
-            "epoch_bce": losses,
+            "epoch_loss": losses,
             "fit_seconds": fit_seconds,
             "trained_inference_seconds": trained_seconds,
             "baseline_inference_seconds": baseline_seconds,

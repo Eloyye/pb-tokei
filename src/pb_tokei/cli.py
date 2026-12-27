@@ -314,6 +314,58 @@ def build_parser() -> argparse.ArgumentParser:
             "with one hand-drawn box per video."
         ),
     )
+    from pb_tokei.cloud.ball_round import LOSSES, LR_SCHEDULES, RoundOptions
+
+    training.add_argument(
+        "--epochs",
+        type=int,
+        default=RoundOptions.epochs,
+        help=f"Maximum fine-tuning epochs (default: {RoundOptions.epochs}).",
+    )
+    training.add_argument(
+        "--loss",
+        choices=LOSSES,
+        default=RoundOptions.loss,
+        help=(
+            "Heatmap training loss: bce (weighted BCE, default) or wbce (TrackNetV3's "
+            "focal-style weighted BCE)."
+        ),
+    )
+    training.add_argument(
+        "--sigma",
+        type=float,
+        default=RoundOptions.sigma_px,
+        help=(
+            "Gaussian target standard deviation in 512x288 input pixels "
+            f"(default: {RoundOptions.sigma_px})."
+        ),
+    )
+    training.add_argument(
+        "--augment",
+        action="store_true",
+        help=(
+            "Apply window-consistent horizontal flip, random crop/zoom, and photometric jitter "
+            "during training."
+        ),
+    )
+    training.add_argument(
+        "--lr-schedule",
+        choices=LR_SCHEDULES,
+        default=RoundOptions.lr_schedule,
+        help=(
+            "Learning-rate schedule: constant (default) or cosine (1-epoch linear warmup with "
+            "cosine decay)."
+        ),
+    )
+    training.add_argument(
+        "--event-zone-weight",
+        type=float,
+        default=RoundOptions.event_zone_weight,
+        help=(
+            "Loss multiplier (>= 1.0) for supervised frames within ±3f of checked contact/bounce "
+            f"marks (default: {RoundOptions.event_zone_weight})."
+        ),
+    )
     mode = training.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Show frame counts and GPU estimate.")
     mode.add_argument("--resume", action="store_true", help="Fetch the last submitted round.")
@@ -430,6 +482,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Run event detection on ground-truth visible ball positions from finished checked "
             "Label Clips instead of a ball model's cached tracks."
+        ),
+    )
+    eval_cmd.add_argument(
+        "--debug-misses",
+        action="store_true",
+        help=(
+            "Print per-frame ball kinematics and player proximity for every rule-missed event "
+            "and unmatched false positive."
         ),
     )
     eval_cmd.set_defaults(handler=_ball_events_eval)
@@ -985,6 +1045,12 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
             score_decoys=args.score_decoys,
             scoreboards=None if boxes is None else load_scoreboards(boxes),
             architecture=args.architecture,
+            epochs=args.epochs,
+            loss=args.loss,
+            sigma_px=args.sigma,
+            augment=args.augment,
+            lr_schedule=args.lr_schedule,
+            event_zone_weight=args.event_zone_weight,
         )
         run(dbs, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
 
@@ -1289,11 +1355,16 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
         evaluable_track_frames,
         format_clip_coverage,
         format_evaluation,
+        format_miss_diagnostics,
         merge_evaluations,
         oracle_solved_segment,
     )
     from pb_tokei.ball_labels import default_ball_labels_path
-    from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
+    from pb_tokei.ball_tracking import (
+        BallTrackingCache,
+        SolvedBallSegment,
+        default_ball_cache_dir,
+    )
     from pb_tokei.camera_motion import CameraMotionCache, default_cache_dir
     from pb_tokei.player_tracking import (
         MatchPlayerTracking,
@@ -1460,6 +1531,7 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
 
     tolerances = (2, CONTACT_EVAL_TOLERANCE_FRAMES) if args.tolerance is None else (args.tolerance,)
     evaluations: dict[int, list[BallEventsEvaluation]] = {t: [] for t in tolerances}
+    debug_sections: list[str] = []
     try:
         for item in eligible:
             spans = source.spans(item)
@@ -1527,11 +1599,14 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
             tracked_frames: set[int] = set()
             evaluable_frames: set[int] = set()
             match_events: list[BallEvent] = []
+            match_solved: list[SolvedBallSegment] = []
             if args.oracle_tracks:
                 for labelled in item.clips:
                     if labelled.clip.camera_view is not CameraView.MAIN:
                         continue
                     solved = oracle_solved_segment(labelled, inputs.court_mapping)
+                    if args.debug_misses:
+                        match_solved.append(solved)
                     tracked_frames.update(
                         frame
                         for frame, point in enumerate(solved.points, solved.start_frame)
@@ -1552,6 +1627,8 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                             f"Cannot read {model} tracking for Match {item.summary.id} "
                             f"at frame {seg.start_frame}"
                         )
+                    if args.debug_misses:
+                        match_solved.append(solved)
                     tracked_frames.update(
                         frame
                         for frame, point in enumerate(solved.points, solved.start_frame)
@@ -1576,11 +1653,14 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                     match_events.extend(solved_events.events)
 
             for tolerance, results in evaluations.items():
-                results.append(
-                    source.evaluate(
-                        item, segments, match_events, tracked_frames, evaluable_frames, tolerance
-                    )
+                ev = source.evaluate(
+                    item, segments, match_events, tracked_frames, evaluable_frames, tolerance
                 )
+                results.append(ev)
+                if args.debug_misses and tolerance == tolerances[0]:
+                    diag = format_miss_diagnostics(ev, match_solved, player_tracking)
+                    if diag:
+                        debug_sections.append(diag)
     except (PlayerTrackingError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -1603,6 +1683,10 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
     for tolerance, results in evaluations.items():
         merged = merge_evaluations(results, tolerance_frames=tolerance, unit=source.unit)
         print(format_evaluation(merged, refused_gold_set=refused_count))
+    if args.debug_misses and debug_sections:
+        print(f"Debug miss & FP kinematics (±{tolerances[0]} frames):")
+        for section in debug_sections:
+            print(section)
     return 0
 
 

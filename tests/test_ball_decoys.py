@@ -137,7 +137,7 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
                     result.setdefault(w.clip_id, []).append(BallPoint(p.x, p.y, 1))
         return result
 
-    def epochs(*_):
+    def epochs(*_, **__):
         yield 0.0
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -149,15 +149,17 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
     monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: None)
     monkeypatch.setattr(wasb_training, "_load", load)
     monkeypatch.setattr(wasb_training, "_peaks", peaks)
-    options = RoundOptions(seed=295, decoys=True, score_decoys=True)
-    monkeypatch.setattr(wasb_training, "_epochs", lambda *_: pytest.fail("Unusable test clip"))
+    options = RoundOptions(seed=295, decoys=True, score_decoys=True, epochs=3)
+    monkeypatch.setattr(
+        wasb_training, "_epochs", lambda *_, **__: pytest.fail("Unusable test clip")
+    )
     data = _clip(1, last=centre)
     with pytest.raises(ValueError, match="No visible ball crops"):
-        wasb_training.run_round(clips, 3, options)
+        wasb_training.run_round(clips, options)
 
     data = _clip(3)
     monkeypatch.setattr(wasb_training, "_epochs", epochs)
-    _, report = wasb_training.run_round(clips, 3, options)
+    _, report = wasb_training.run_round(clips, options)
     assert report["settings"]["seed"] == 295
     assert report["settings"]["decoy_windows"] == 1
     for model in ("trained", "baseline"):

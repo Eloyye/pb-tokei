@@ -1924,3 +1924,201 @@ def test_f1_bootstrap_ci_spans_strict_interval_across_mixed_clips() -> None:
     point, lo, hi = (float(match.group(i)) for i in (1, 2, 3))
     assert point == pytest.approx(50.0)
     assert lo < point < hi
+
+
+def test_perspective_drifted_bounces_and_far_court_depth_scaling() -> None:
+    # 1. Near -> far bounce: perspective drift vy_persp = -0.004/f makes vy_in < 0 and
+    #    prevents any image-y local maximum, yet vy_delta = +0.006 > 0 peaks at frame 10.
+    near_to_far = [
+        (0.50 + 0.002 * (f - 10), 0.50 - 0.004 * (f - 10) - 0.003 * abs(f - 10)) for f in range(21)
+    ]
+    cp_far = [CourtPoint(1.0, 12.0) for _ in near_to_far]
+    res_nf = detect_ball_events(_solved_segment(0, near_to_far, court_points=cp_far))
+    assert [b.frame for b in res_nf.events if isinstance(b, BounceEvent)] == [10]
+
+    # 2. Far -> near bounce: perspective drift vy_persp = +0.004/f makes vy_out > 0 and
+    #    prevents any image-y local maximum, yet vy_delta = +0.006 > 0 peaks at frame 10.
+    far_to_near = [
+        (0.50 - 0.002 * (f - 10), 0.50 + 0.004 * (f - 10) - 0.003 * abs(f - 10)) for f in range(21)
+    ]
+    cp_near = [CourtPoint(1.0, -12.0) for _ in far_to_near]
+    res_fn = detect_ball_events(_solved_segment(0, far_to_near, court_points=cp_near))
+    assert [b.frame for b in res_fn.events if isinstance(b, BounceEvent)] == [10]
+
+    # 3. Gentle far-court dink bounce (vy_delta = 0.0028): accepted on far court (+18 ft,
+    #    threshold ~0.00215) and rejected on near court (-12 ft, threshold 0.0035).
+    gentle = [(0.50 + 0.001 * (f - 10), 0.35 - 0.0014 * abs(f - 10)) for f in range(21)]
+    res_gentle_far = detect_ball_events(
+        _solved_segment(0, gentle, court_points=[CourtPoint(0.0, 18.0) for _ in gentle])
+    )
+    assert [b.frame for b in res_gentle_far.events if isinstance(b, BounceEvent)] == [10]
+    res_gentle_near = detect_ball_events(
+        _solved_segment(0, gentle, court_points=[CourtPoint(0.0, -12.0) for _ in gentle])
+    )
+    assert [b for b in res_gentle_near.events if isinstance(b, BounceEvent)] == []
+
+
+def test_smooth_gravity_apex_inside_player_box_emits_no_false_contact() -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.45, 0.25, 0.55, 0.60))})
+    # Pure free-flight gravity parabola straight down the line: vy flips sign smoothly at frame 10,
+    # giving angle_deg > 130° inside p1's 2D box, but parabola_rms == 0 <= kink_rms -> 0 contacts!
+    coords = [(0.50 + 0.0008 * (f - 10), 0.35 + 0.0012 * (f - 10) ** 2) for f in range(21)]
+    res = detect_ball_events(_solved_segment(0, coords), lookup)
+    assert [e for e in res.events if isinstance(e, ContactEvent)] == []
+    assert [e for e in res.events if isinstance(e, BounceEvent)] == []
+
+
+def test_bounce_beside_player_feet_emits_bounce_and_suppresses_false_contact() -> None:
+    p1 = PlayerId(new_id())
+    # Player box [0.46, 0.54] x [0.48, 0.72] (h=0.24, mx~0.036, foot band y >= 0.691).
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.46, 0.48, 0.54, 0.72))})
+    # Ball bounces at (0.56, 0.71): horizontally outside [0.46, 0.54], within d_rel <= 1.0,
+    # at ankle/floor height (0.71 >= 0.691), with pure vertical bounce impulse (vx constant).
+    coords = [(0.56 + 0.004 * (f - 10), 0.71 - 0.012 * abs(f - 10)) for f in range(21)]
+    courts = [CourtPoint(1.5, -12.0) for _ in coords]
+    res = detect_ball_events(_solved_segment(0, coords, court_points=courts), lookup)
+    bounces = [e for e in res.events if isinstance(e, BounceEvent)]
+    contacts = [e for e in res.events if isinstance(e, ContactEvent)]
+    assert [b.frame for b in bounces] == [10]
+    assert contacts == []
+
+
+def test_bounce_rejection_paths_and_paddle_zone_negatives() -> None:
+    # 1. Descending slowdown (vy_in=+0.006 -> vy_out=+0.002, ratio 0.33 > 0.20) is NOT a bounce.
+    slowdown = [
+        (0.50 + 0.001 * f, 0.40 + (0.006 * (f - 10) if f <= 10 else 0.002 * (f - 10)))
+        for f in range(21)
+    ]
+    cp_near = [CourtPoint(0.0, -8.0) for _ in slowdown]
+    assert [
+        e
+        for e in detect_ball_events(_solved_segment(0, slowdown, court_points=cp_near)).events
+        if isinstance(e, BounceEvent)
+    ] == []
+
+    # 2. Large horizontal kick (vx_delta > BOUNCE_MAX_VX_TO_VY_RATIO * vy_delta) rejects bounce.
+    lateral_kick = [
+        (
+            0.50 + (0.002 * (f - 10) if f <= 10 else -0.018 * (f - 10)),
+            0.60 - 0.006 * abs(f - 10),
+        )
+        for f in range(21)
+    ]
+    assert [
+        e
+        for e in detect_ball_events(_solved_segment(0, lateral_kick, court_points=cp_near)).events
+        if isinstance(e, BounceEvent)
+    ] == []
+
+    # 3. Inverted-V apex (chord check rejects pt.y < chord_y - eps).
+    inverted = [(0.50 + 0.005 * f, 0.40 + 0.010 * abs(f - 10)) for f in range(21)]
+    assert [
+        e
+        for e in detect_ball_events(_solved_segment(0, inverted, court_points=cp_near)).events
+        if isinstance(e, BounceEvent)
+    ] == []
+
+    # 4. Paddle-zone negatives: symmetric near-court V (-vy_out == vy_in > 0.85 * vy_in) fails
+    #    pure-floor-bounce restitution, so in-x-range and above-foot-band both stay Contacts.
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.46, 0.48, 0.54, 0.72))})
+    in_x_coords = [(0.50 + 0.003 * (f - 10), 0.71 - 0.012 * abs(f - 10)) for f in range(21)]
+    res_in_x = detect_ball_events(_solved_segment(0, in_x_coords, court_points=cp_near), lookup)
+    assert [e for e in res_in_x.events if isinstance(e, BounceEvent)] == []
+    assert [e.frame for e in res_in_x.events if isinstance(e, ContactEvent)] == [10]
+
+    above_foot_coords = [(0.56 + 0.003 * (f - 10), 0.60 - 0.012 * abs(f - 10)) for f in range(21)]
+    res_above = detect_ball_events(
+        _solved_segment(0, above_foot_coords, court_points=cp_near), lookup
+    )
+    assert [e for e in res_above.events if isinstance(e, BounceEvent)] == []
+    assert [e.frame for e in res_above.events if isinstance(e, ContactEvent)] == [10]
+
+    # 5. Tied vertical-turn peak where one tied frame lies inside a player's paddle zone.
+    #    Flat bottom at frames 10 and 11 gives equal vy_delta at 10 and 11; frame 11 enters p1.
+    tied_coords = []
+    for f in range(22):
+        if f <= 10:
+            x, y = 0.42 + 0.005 * (f - 10), 0.60 + 0.012 * (f - 10)
+        elif f == 11:
+            x, y = 0.47, 0.60
+        else:
+            x, y = 0.47 + 0.005 * (f - 11), 0.60 - 0.012 * (f - 11)
+        tied_coords.append((x, y))
+    tied_cp = [CourtPoint(0.0, -8.0) for _ in tied_coords]
+    res_tied = detect_ball_events(_solved_segment(0, tied_coords, court_points=tied_cp), lookup)
+    assert [e for e in res_tied.events if isinstance(e, BounceEvent)] == []
+
+
+def test_pure_floor_bounce_overrides_2d_player_overlap_and_far_court_contacts_scale() -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.45, 0.20, 0.55, 0.50))})
+
+    # 1. Near-court ground bounce projecting onto a player's 2D box (vy_in=+0.012 -> vy_out=-0.004,
+    #    vx constant, court y=-6): emits 1 Bounce and suppresses duplicate Contact.
+    near_bounce = [
+        (0.50 + 0.002 * (f - 10), 0.38 + (0.012 * (f - 10) if f <= 10 else -0.004 * (f - 10)))
+        for f in range(21)
+    ]
+    res_nb = detect_ball_events(
+        _solved_segment(0, near_bounce, court_points=[CourtPoint(0.0, -6.0) for _ in near_bounce]),
+        lookup,
+    )
+    assert [e.frame for e in res_nb.events if isinstance(e, BounceEvent)] == [10]
+    assert [e for e in res_nb.events if isinstance(e, ContactEvent)] == []
+
+    # 2. Far-court ground bounce projecting behind a foreground player's 2D box (vy=+0.003->-0.0045,
+    #    court y=+10): emits 1 Bounce and 0 Contacts.
+    far_bounce = [
+        (0.50 + 0.001 * (f - 10), 0.26 + (0.003 * (f - 10) if f <= 10 else -0.0045 * (f - 10)))
+        for f in range(21)
+    ]
+    res_fb = detect_ball_events(
+        _solved_segment(0, far_bounce, court_points=[CourtPoint(1.0, 10.0) for _ in far_bounce]),
+        lookup,
+    )
+    assert [e.frame for e in res_fb.events if isinstance(e, BounceEvent)] == [10]
+    assert [e for e in res_fb.events if isinstance(e, ContactEvent)] == []
+
+    # 3. High far-court baseline contact (court y=+36, vy=+0.0020 -> -0.0015, below unscaled
+    #    MIN_MOTION_SPEED=0.0025): depth scaling detects Contact and court y > 24 prevents Bounce.
+    far_contact = [
+        (
+            0.50 + (0.0010 * (f - 10) if f <= 10 else -0.0005 * (f - 10)),
+            0.22 + (0.0020 * (f - 10) if f <= 10 else -0.0015 * (f - 10)),
+        )
+        for f in range(21)
+    ]
+    res_fc = detect_ball_events(
+        _solved_segment(0, far_contact, court_points=[CourtPoint(-3.0, 36.0) for _ in far_contact]),
+        lookup,
+    )
+    assert [e.frame for e in res_fc.events if isinstance(e, ContactEvent)] == [10]
+    assert [e for e in res_fc.events if isinstance(e, BounceEvent)] == []
+
+    # 4. Near-court drive with sub-frame impact at t0=+0.5 and upward impulse (vy_delta > 0) is
+    #    never rejected by the gravity-only parabola filter.
+    drive = [
+        (
+            0.50 + (0.002 * (f - 10.5) if f <= 10 else 0.015 * (f - 10.5)),
+            0.40 + (0.015 * (f - 10.5) if f <= 10 else -0.035 * (f - 10.5)),
+        )
+        for f in range(21)
+    ]
+    res_drive = detect_ball_events(
+        _solved_segment(0, drive, court_points=[CourtPoint(2.0, -14.0) for _ in drive]),
+        lookup,
+    )
+    assert [e.frame for e in res_drive.events if isinstance(e, ContactEvent)] in ([10], [11])
+    assert [e for e in res_drive.events if isinstance(e, BounceEvent)] == []
+
+    # 5. Smooth downward gravity acceleration (vy=+0.001 -> +0.004, no lateral kick) inside a
+    #    player box emits 0 false Contacts.
+    grav_fall = [
+        (0.50 + 0.001 * (f - 10), 0.25 + 0.0025 * (f - 10) + 0.0004 * (f - 10) ** 2)
+        for f in range(21)
+    ]
+    res_grav = detect_ball_events(_solved_segment(0, grav_fall), lookup)
+    assert [e for e in res_grav.events if isinstance(e, ContactEvent)] == []
+    assert [e for e in res_grav.events if isinstance(e, BounceEvent)] == []

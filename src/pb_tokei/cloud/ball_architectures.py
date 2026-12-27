@@ -97,8 +97,9 @@ class Architecture:
     """Frames per window, each with its own heatmap."""
     channels: int
     cost_factor: float
-    """GPU time per frame relative to WASB-SBDT, from FLOPs per frame at 512x288 (WASB-SBDT and
-    BlurBall 18.8 G, TrackNetV3 28.5 G). A round measures the real figure."""
+    """GPU time per frame relative to WASB-SBDT. Initial estimates use FLOPs per frame at
+    512x288 (WASB-SBDT and BlurBall 18.8 G); TrackNetV3 uses 0.5, conservatively rounded up from
+    its measured 0.44x L4 ratio (0.0036 vs 0.0081 s/frame in `docs/ball-model-choice.md`)."""
     stack: Callable[[Sequence[np.ndarray], np.ndarray | None], np.ndarray]
     """Warped RGB frames, oldest first, and the clip's background, as one window's input."""
     build: Callable[[], nn.Module]
@@ -189,7 +190,7 @@ ARCHITECTURES: dict[str, Architecture] = {
         base_model="tracknetv3/badminton",
         frames=8,
         channels=27,
-        cost_factor=1.5,
+        cost_factor=0.5,
         stack=_unit_with_background,
         build=_tracknet,
         background=True,

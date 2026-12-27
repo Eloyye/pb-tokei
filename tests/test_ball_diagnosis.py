@@ -391,6 +391,16 @@ def test_compare_prints_each_round_and_its_change(compare, capsys):
     assert "seed 295, 9 decoy windows" in out
     assert "baseline to cccccccc: weights 5.00%" in out
 
+    r1 = _round_report("1" * 64, 294, loss="wbce", epoch_loss=[12.34, 6.78])
+    r2 = _round_report("2" * 64, 295, loss="wbce", epoch_loss=[11.00, 5.50])
+    r1["settings"].pop("epoch_bce")
+    r2["settings"].pop("epoch_bce")
+    code, _ = compare(r1, r2)
+    assert code == 0
+    wbce_out = capsys.readouterr().out
+    assert "WBCE 12.34 / 6.78" in wbce_out
+    assert "WBCE 11.00 / 5.50" in wbce_out
+
 
 def test_compare_refuses_rounds_trained_differently(compare, capsys):
     code, sent = compare(_round_report(SHA, 294), _round_report(OTHER_SHA, 295, learning_rate=1e-3))
