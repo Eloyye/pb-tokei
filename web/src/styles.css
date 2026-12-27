@@ -447,6 +447,7 @@ button.topbar-icon {
   transform: scaleY(1);
 }
 
+/* DASHBOARD_TABS and WORKSPACES each have five links. Slot zero is the middle link. */
 .workspace-tabs:has(a:nth-child(1)[aria-current]) {
   --slot: -2;
 }
