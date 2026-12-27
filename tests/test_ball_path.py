@@ -342,6 +342,54 @@ def test_hysteresis_does_not_flag_repeated_moving_crossings_as_static_spot() -> 
     assert (crossing.x, crossing.y) == pytest.approx((0.50, 0.50))
 
 
+def test_viterbi_bridges_multi_frame_blind_holes_inside_long_gap() -> None:
+    threshold = 0.20
+    # Strong 0..3, blind 4..5, weak 6..10, blind 11..12, strong 13..16 (11-frame total gap).
+    candidates: list[list[BallPoint]] = []
+    for i in range(17):
+        x = 0.15 + i * 0.02
+        if i in (4, 5, 11, 12):
+            candidates.append([])
+        elif 6 <= i <= 10:
+            candidates.append([BallPoint(x, 0.50, 0.11)])
+        else:
+            candidates.append([BallPoint(x, 0.50, 0.80)])
+    seg = _segment_from_candidates(candidates, threshold)
+
+    solved = solve_segment_ball(
+        seg,
+        params=replace(SOLVER_PARAMS[CameraView.MAIN], hysteresis_max_tail_steps=0),
+        candidates=candidates,
+        high_threshold=threshold,
+    )
+    for i in range(17):
+        pt = solved.point_at(i)
+        assert pt is not None and pt.track_id == 1
+        assert pt.interpolated is (i in (4, 5, 11, 12))
+        assert (pt.x, pt.y) == pytest.approx((0.15 + i * 0.02, 0.50))
+
+
+def test_smooth_interior_gap_is_not_overwritten_by_off_line_weak_blob() -> None:
+    threshold = 0.20
+    # Smooth trajectory with 2-frame gap (frames 3..4) where a weak noise blob sits ~9 px off-line
+    # (dy = 0.014, well outside 4 px hit radius). Linear interpolation must be preserved.
+    candidates: list[list[BallPoint]] = [[BallPoint(0.20 + i * 0.02, 0.50, 0.80)] for i in range(8)]
+    candidates[3] = [BallPoint(0.26, 0.514, 0.07)]
+    candidates[4] = [BallPoint(0.28, 0.514, 0.07)]
+    seg = _segment_from_candidates(candidates, threshold)
+
+    solved = solve_segment_ball(
+        seg,
+        params=replace(SOLVER_PARAMS[CameraView.MAIN], hysteresis_max_tail_steps=0),
+        candidates=candidates,
+        high_threshold=threshold,
+    )
+    for f in (3, 4):
+        pt = solved.point_at(f)
+        assert pt is not None and pt.interpolated
+        assert pt.y == pytest.approx(0.50)
+
+
 def test_solve_segment_ball_validates_candidates_arguments() -> None:
     seg = SegmentBall(0, 2, "fake-ball", (None, None, None), DeviceKind.CPU)
     with pytest.raises(ValueError, match="high_threshold"):

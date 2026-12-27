@@ -87,20 +87,20 @@ STATIC_MIN_DETECTIONS = 10
 HYSTERESIS_MIN_CONFIDENCE = 0.05
 """Minimum confidence for a sub-threshold candidate peak attached by kinematic hysteresis."""
 
-HYSTERESIS_PRED_TOLERANCE = 0.014
+HYSTERESIS_PRED_TOLERANCE = 0.016
 """Base normalised prediction error tolerated when attaching a sub-threshold peak (dt = 1)."""
 
-HYSTERESIS_SPEED_FACTOR = 0.10
+HYSTERESIS_SPEED_FACTOR = 0.12
 """Additional prediction tolerance per unit of normalised frame-to-frame speed."""
 
 HYSTERESIS_MAX_STEP = 2
-"""Maximum frame step during hysteresis extension (allows skipping at most one blank frame)."""
+"""Maximum frame step during unanchored hysteresis tail extension."""
 
 HYSTERESIS_MAX_TAIL_STEPS = 2
 """Maximum sub-threshold detections kept on an unanchored track end that does not merge."""
 
-HYSTERESIS_MAX_BRIDGE_STEPS = 20
-"""Maximum sub-threshold detections chained while bridging between two strong tracks."""
+HYSTERESIS_MAX_BRIDGE_STEPS = 25
+"""Maximum missing-frame gap bridged between two strong tracks by two-sided Viterbi hysteresis."""
 
 
 @dataclass(frozen=True)
@@ -573,18 +573,32 @@ def _has_on_path_alt_and_primary_return(
     start_frame: int,
     track: _Track,
     frame: int,
-    min_alt_confidence: float,
+    p0: BallPoint,
+    high_threshold: float,
     params: BallSolverParams,
     static_spots: Sequence[tuple[float, float]],
 ) -> bool:
-    """Rejects an off-path primary spike when a non-static runner-up peak above
-    `min_alt_confidence` sits directly on the incoming trajectory and a primary peak returns to
-    the trajectory shortly after."""
+    """Rejects an off-path primary spike when a non-static runner-up peak sits directly on the
+    incoming trajectory and a primary peak returns to the trajectory shortly after.
+
+    Weak runner-ups (`<= high_threshold`) only trigger when `p0` itself is below
+    `path_min_confidence` and the runner-up exceeds half `high_threshold`, so a faint noise speck
+    never overrules a confident primary ball at a sharp turn.
+    """
     last_frame, last = track[-1]
     jump_now = params.max_jump(frame - last_frame)
     frame_cands = candidates[frame - start_frame]
+    allow_weak = (
+        params.hysteresis_min_confidence < high_threshold
+        and p0.confidence < params.path_min_confidence
+    )
+    min_alt_conf = (
+        max(params.hysteresis_min_confidence, 0.5 * high_threshold)
+        if allow_weak
+        else high_threshold
+    )
     has_alt = any(
-        pt.confidence > min_alt_confidence
+        pt.confidence > min_alt_conf
         and not _is_static_spot(pt, static_spots, params.static_max_diameter)
         and math.hypot(pt.x - last.x, pt.y - last.y) <= jump_now
         and _prediction_error(track, frame, pt) <= params.path_tolerance
@@ -627,7 +641,6 @@ def _link_strong_candidates(
         [pt for pt in frame_cands[1:] if pt.confidence > high_threshold]
         for frame_cands in candidates
     ]
-    min_alt_conf = min(high_threshold, params.hysteresis_min_confidence)
     active: list[_Track] = []
     finished: list[_Track] = []
     max_dt = params.max_gap_frames + 1
@@ -667,7 +680,8 @@ def _link_strong_candidates(
                             start_frame,
                             track,
                             frame,
-                            min_alt_conf,
+                            p0,
+                            high_threshold,
                             params,
                             static_spots,
                         )
@@ -731,107 +745,180 @@ def _link_strong_candidates(
     return finished
 
 
-def _walk_hysteresis(
-    seed: _Track,
+_BRIDGE_PRED_WEIGHT = 0.6
+_BRIDGE_WEAK_CONF_WEIGHT = 0.25
+_BRIDGE_TURN_PENALTY = 2.0
+_SMOOTH_INTERP_SNAP_TOLERANCE = 0.006
+"""Maximum normalised deviation from linear interpolation (~3 px) when snapping a smooth short
+gap onto a real sub-threshold peak, keeping it strictly inside the 4 px hit radius."""
+
+
+def _bridge_gate(speed: float, dt: int, params: BallSolverParams) -> float:
+    dt_scale = 1.0 + 0.55 * (dt - 1)
+    return min(
+        params.max_jump(dt),
+        (params.hysteresis_pred_tolerance + params.hysteresis_speed_factor * speed) * dt_scale,
+    )
+
+
+def _viterbi_bridge(
+    left_track: _Track,
+    right_track: _Track,
     candidates: Sequence[Sequence[BallPoint]],
     start_frame: int,
     high_threshold: float,
     params: BallSolverParams,
     static_spots: Sequence[tuple[float, float]],
     *,
-    reverse: bool,
-    max_weak_steps: int,
-    stop_frame: int | None = None,
-    boundary_point: tuple[int, BallPoint] | None = None,
-    target_anchors: Mapping[int, list[tuple[int, BallPoint]]] | None = None,
-    own_idx: int | None = None,
-) -> tuple[list[tuple[int, BallPoint, float]], int | None]:
-    """Steps outward from `seed` along its predicted trajectory, attaching kinematically gated
-    candidate peaks above `hysteresis_min_confidence`.
+    allow_turn: bool = True,
+) -> _Track | None:
+    """Finds the lowest-cost kinematically valid chain of non-static candidate peaks strictly
+    between `left_track[-1]` and `right_track[0]`, allowing multi-frame blind holes (`dt <=
+    max_gap_frames + 1`) and at most one localized impact turn (`dt <= 2`) inside the gap."""
+    if len(left_track) < 2 or len(right_track) < 2:
+        return None
+    f_a, p_a = left_track[-1]
+    f_b, p_b = right_track[0]
+    gap = f_b - f_a - 1
+    if gap < 1 or gap > params.hysteresis_max_bridge_steps:
+        return None
 
-    Returns `(added_steps, hit_anchor_idx)`, where each step is `(frame, point, pred_dist)` in
-    chronological order (`frame` ascending). When `target_anchors` is provided and a chosen peak
-    matches another anchor track's detection, walking stops and returns that anchor index.
-    """
-    if len(seed) < 2 or max_weak_steps <= 0:
-        return [], None
-
-    end_frame = start_frame + len(candidates) - 1
-    buf: _Track = list(seed)
-    steps: list[tuple[int, BallPoint, float]] = []
-    weak_run = 0
-    direction = -1 if reverse else 1
-    max_step = max(1, params.hysteresis_max_step)
-
-    while weak_run < max_weak_steps:
-        anchor_frame, anchor_pt = buf[0] if reverse else buf[-1]
-        chosen: tuple[int, BallPoint, float] | None = None
-        for dt in range(1, max_step + 1):
-            frame = anchor_frame + direction * dt
-            if frame < start_frame or frame > end_frame:
-                break
-            if stop_frame is not None and (
-                (reverse and frame < stop_frame) or (not reverse and frame > stop_frame)
+    nodes: list[tuple[int, BallPoint]] = [(f_a, p_a)]
+    for frame in range(f_a + 1, f_b):
+        max_from_a = params.max_step_per_frame * (frame - f_a)
+        max_to_b = params.max_step_per_frame * (f_b - frame)
+        for cand in candidates[frame - start_frame]:
+            if cand.confidence <= params.hysteresis_min_confidence:
+                continue
+            if cand.confidence <= high_threshold and _is_static_spot(
+                cand, static_spots, params.static_max_diameter
             ):
+                continue
+            if (
+                math.hypot(cand.x - p_a.x, cand.y - p_a.y) > max_from_a
+                or math.hypot(cand.x - p_b.x, cand.y - p_b.y) > max_to_b
+            ):
+                continue
+            nodes.append((frame, cand))
+    if len(nodes) == 1:
+        return None
+    end_idx = len(nodes)
+    nodes.append((f_b, p_b))
+
+    max_dt = params.max_gap_frames + 1
+    # Outgoing velocity of right_track, used to verify the bridge arrives aligned with right_track.
+    f_b1, p_b1 = right_track[1]
+    rx_v = (p_b1.x - p_b.x) / (f_b1 - f_b)
+    ry_v = (p_b1.y - p_b.y) / (f_b1 - f_b)
+    r_speed = math.hypot(rx_v, ry_v)
+
+    # Virtual predecessor node -1 encodes left_track's incoming velocity into node 0 (START).
+    in_x, in_y, in_speed = _predict_position(left_track, f_a - 1, params, reverse=False)
+    virt_prev = (f_a - 1, BallPoint(in_x, in_y, p_a.confidence))
+
+    # DP state: (prev_idx, curr_idx, turns_used) -> (cost, back_prev_idx, back_turns)
+    dp: dict[tuple[int, int, int], tuple[float, int, int]] = {(-1, 0, 0): (0.0, -1, 0)}
+    by_curr: dict[int, list[tuple[int, int]]] = {0: [(-1, 0)]}
+
+    for v in range(end_idx):
+        states = by_curr.get(v)
+        if not states:
+            continue
+        f_v, p_v = nodes[v]
+        for w in range(v + 1, end_idx + 1):
+            f_w, p_w = nodes[w]
+            dt = f_w - f_v
+            if dt <= 0:
+                continue
+            if dt > max_dt:
                 break
-            x_pred, y_pred, speed = _predict_position(buf, frame, params, reverse=reverse)
-            gate = _hysteresis_gate(speed, dt, params)
-            jump = params.max_jump(dt)
-            best_key: tuple[float, float] | None = None
-            best_pt: BallPoint | None = None
-            best_err = 0.0
-            for cand in candidates[frame - start_frame]:
-                if cand.confidence <= params.hysteresis_min_confidence:
+            if v == 0 and w == end_idx:
+                continue
+            if math.hypot(p_w.x - p_v.x, p_w.y - p_v.y) > params.max_jump(dt):
+                continue
+
+            if w == end_idx or p_w.confidence > high_threshold:
+                conf_pen = 0.0
+            else:
+                conf_pen = _BRIDGE_WEAK_CONF_WEIGHT * max(
+                    0.0, 1.0 - p_w.confidence / high_threshold
+                )
+            miss_pen = float(dt - 1)
+
+            for u, turns in states:
+                base_cost = dp[(u, v, turns)][0]
+                if u == -1:
+                    f_u, p_u = virt_prev
+                    speed = in_speed
+                else:
+                    f_u, p_u = nodes[u]
+                    dt_prev = f_v - f_u
+                    speed = math.hypot(p_v.x - p_u.x, p_v.y - p_u.y) / dt_prev
+                dt_prev = f_v - f_u
+                x_pred = p_v.x + (p_v.x - p_u.x) / dt_prev * dt
+                y_pred = p_v.y + (p_v.y - p_u.y) / dt_prev * dt
+                pred_err = math.hypot(p_w.x - x_pred, p_w.y - y_pred)
+                gate = _bridge_gate(speed, dt, params)
+
+                if pred_err <= gate:
+                    new_turns = turns
+                    step_cost = _BRIDGE_PRED_WEIGHT * (pred_err / max(gate, 1e-6))
+                elif allow_turn and turns == 0 and dt <= 2:
+                    new_turns = 1
+                    step_cost = _BRIDGE_TURN_PENALTY
+                else:
                     continue
-                if cand.confidence <= high_threshold and _is_static_spot(
-                    cand, static_spots, params.static_max_diameter
-                ):
-                    continue
-                if math.hypot(cand.x - anchor_pt.x, cand.y - anchor_pt.y) > jump:
-                    continue
-                if boundary_point is not None:
-                    b_frame, b_pt = boundary_point
-                    b_dt = abs(b_frame - frame)
-                    if b_dt == 0 or math.hypot(cand.x - b_pt.x, cand.y - b_pt.y) > params.max_jump(
-                        b_dt
-                    ):
+
+                if w == end_idx:
+                    # Verify final step aligns with right_track's outgoing velocity.
+                    x_bwd = p_b.x - rx_v * dt
+                    y_bwd = p_b.y - ry_v * dt
+                    exit_err = math.hypot(p_v.x - x_bwd, p_v.y - y_bwd)
+                    exit_gate = _bridge_gate(r_speed, dt, params)
+                    if exit_err <= exit_gate:
+                        step_cost += _BRIDGE_PRED_WEIGHT * (exit_err / max(exit_gate, 1e-6))
+                    elif allow_turn and new_turns == 0 and dt <= 2:
+                        new_turns = 1
+                        step_cost += _BRIDGE_TURN_PENALTY
+                    else:
                         continue
-                pred_err = math.hypot(cand.x - x_pred, cand.y - y_pred)
-                if pred_err > gate:
-                    continue
-                key = (pred_err, -cand.confidence)
-                if best_key is None or key < best_key:
-                    best_key = key
-                    best_pt = cand
-                    best_err = pred_err
-            if best_pt is not None:
-                chosen = (frame, best_pt, best_err)
-                break
 
-        if chosen is None:
-            break
+                total = base_cost + step_cost + miss_pen + conf_pen
+                key = (v, w, new_turns)
+                prev_best = dp.get(key)
+                if prev_best is None or total < prev_best[0]:
+                    if prev_best is None:
+                        by_curr.setdefault(w, []).append((v, new_turns))
+                    dp[key] = (total, u, turns)
 
-        frame, pt, err = chosen
-        if target_anchors is not None:
-            for other_idx, other_pt in target_anchors.get(frame, ()):
-                if other_idx != own_idx and other_pt == pt:
-                    if reverse:
-                        steps.reverse()
-                    return steps, other_idx
+    best_end_key: tuple[int, int, int] | None = None
+    best_end_cost = math.inf
+    for prev_v, turns in by_curr.get(end_idx, ()):
+        cost = dp[(prev_v, end_idx, turns)][0]
+        if cost < best_end_cost:
+            best_end_cost = cost
+            best_end_key = (prev_v, end_idx, turns)
+    if best_end_key is None:
+        return None
 
-        steps.append((frame, pt, err))
-        if reverse:
-            buf.insert(0, (frame, pt))
-        else:
-            buf.append((frame, pt))
-        if pt.confidence > high_threshold:
-            weak_run = 0
-        else:
-            weak_run += 1
+    # Reconstruct interior nodes strictly between node 0 and end_idx.
+    path_indices: list[int] = []
+    u, v, turns = best_end_key
+    while u > 0:
+        path_indices.append(u)
+        _, prev_u, prev_turns = dp[(u, v, turns)]
+        u, v, turns = prev_u, u, prev_turns
+    path_indices.reverse()
+    bridge = [nodes[idx] for idx in path_indices]
+    if not bridge:
+        return None
 
-    if reverse:
-        steps.reverse()
-    return steps, None
+    # Require minimal real peak support on longer gaps so a lone faint speck never bridges a chasm.
+    if gap >= 6 and len(bridge) == 1 and bridge[0][1].confidence < 0.5 * high_threshold:
+        return None
+    if gap >= 10 and (len(bridge) < 2 or len(bridge) / gap < 0.20):
+        return None
+    return bridge
 
 
 def _fill_interior_gaps(
@@ -842,8 +929,9 @@ def _fill_interior_gaps(
     params: BallSolverParams,
     static_spots: Sequence[tuple[float, float]],
 ) -> _Track:
-    """Replaces interpolated interior gaps inside a linked strong track with kinematically
-    consistent sub-threshold peaks when present, preserving curved arcs and impact corners."""
+    """Preserves linear interpolation across smooth short gaps (only snapping to peaks within
+    `_SMOOTH_INTERP_SNAP_TOLERANCE` and `>= 0.5 * high_threshold`), while running `_viterbi_bridge`
+    on corner gaps where incoming and outgoing velocities diverge sharply from the chord."""
     if len(track) < 2:
         return track
     filled: _Track = [track[0]]
@@ -852,42 +940,40 @@ def _fill_interior_gaps(
         f_b, p_b = track[idx + 1]
         gap = f_b - f_a - 1
         if gap >= 1:
-            left_steps, _ = _walk_hysteresis(
-                filled,
-                candidates,
-                start_frame,
-                high_threshold,
-                params,
-                static_spots,
-                reverse=False,
-                max_weak_steps=gap,
-                stop_frame=f_b - 1,
-                boundary_point=(f_b, p_b),
-            )
-            right_steps, _ = _walk_hysteresis(
-                track[idx + 1 :],
-                candidates,
-                start_frame,
-                high_threshold,
-                params,
-                static_spots,
-                reverse=True,
-                max_weak_steps=gap,
-                stop_frame=f_a + 1,
-                boundary_point=(f_a, p_a),
-            )
-            combined: dict[int, tuple[BallPoint, float]] = {}
-            for frame, pt, err in left_steps:
-                combined[frame] = (pt, err)
-            for frame, pt, err in right_steps:
-                existing = combined.get(frame)
-                if existing is None or (err, -pt.confidence) < (
-                    existing[1],
-                    -existing[0].confidence,
+            left_seed = filled
+            right_seed = track[idx + 1 :]
+            is_corner = False
+            if len(left_seed) >= 2:
+                xl, yl, _ = _predict_position(left_seed, f_b, params, reverse=False)
+                if (
+                    math.hypot(p_b.x - xl, p_b.y - yl)
+                    > params.path_reject_factor * params.path_tolerance
                 ):
-                    combined[frame] = (pt, err)
-            if not combined and len(filled) == 1 and len(track) - idx - 1 == 1:
+                    is_corner = True
+            if not is_corner and len(right_seed) >= 2:
+                xr, yr, _ = _predict_position(right_seed, f_a, params, reverse=True)
+                if (
+                    math.hypot(p_a.x - xr, p_a.y - yr)
+                    > params.path_reject_factor * params.path_tolerance
+                ):
+                    is_corner = True
+
+            if is_corner and len(left_seed) >= 2 and len(right_seed) >= 2:
+                bridge = _viterbi_bridge(
+                    left_seed,
+                    right_seed,
+                    candidates,
+                    start_frame,
+                    high_threshold,
+                    params,
+                    static_spots,
+                    allow_turn=True,
+                )
+                if bridge:
+                    filled.extend(bridge)
+            else:
                 span = f_b - f_a
+                min_snap_conf = max(params.hysteresis_min_confidence, 0.5 * high_threshold)
                 for frame in range(f_a + 1, f_b):
                     alpha = (frame - f_a) / span
                     xi = p_a.x + alpha * (p_b.x - p_a.x)
@@ -895,343 +981,188 @@ def _fill_interior_gaps(
                     best_pt: BallPoint | None = None
                     best_key: tuple[float, float] | None = None
                     for cand in candidates[frame - start_frame]:
-                        if cand.confidence <= params.hysteresis_min_confidence:
+                        if cand.confidence <= min_snap_conf:
                             continue
                         if cand.confidence <= high_threshold and _is_static_spot(
                             cand, static_spots, params.static_max_diameter
                         ):
                             continue
                         err = math.hypot(cand.x - xi, cand.y - yi)
-                        if err > params.hysteresis_pred_tolerance:
-                            continue
-                        if math.hypot(cand.x - p_a.x, cand.y - p_a.y) > params.max_jump(
-                            frame - f_a
-                        ) or math.hypot(cand.x - p_b.x, cand.y - p_b.y) > params.max_jump(
-                            f_b - frame
-                        ):
+                        if err > _SMOOTH_INTERP_SNAP_TOLERANCE:
                             continue
                         key = (err, -cand.confidence)
                         if best_key is None or key < best_key:
                             best_key = key
                             best_pt = cand
-                    if best_pt is not None and best_key is not None:
-                        combined[frame] = (best_pt, best_key[0])
-            for frame in sorted(combined):
-                filled.append((frame, combined[frame][0]))
+                    if best_pt is not None:
+                        filled.append((frame, best_pt))
         filled.append((f_b, p_b))
     return filled
 
 
-def _trim_unanchored_tail(
-    tail: Sequence[tuple[int, BallPoint]],
-    anchor_frame: int,
+def _extend_short_tail(
+    track: _Track,
+    candidates: Sequence[Sequence[BallPoint]],
+    start_frame: int,
     high_threshold: float,
     params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
     *,
     reverse: bool,
+    limit_frame: int,
 ) -> _Track:
-    """Caps the unanchored weak suffix (`reverse=False`) or prefix (`reverse=True`) of an
-    unmerged extension to contiguous (`dt == 1`) frames adjacent to its strong anchor."""
-    items = list(tail)
-    if not items:
-        return []
+    """Extends an unanchored track end by up to `hysteresis_max_tail_steps` contiguous (`dt == 1`)
+    non-static sub-threshold peaks within the tight prediction gate."""
     max_tail = max(0, params.hysteresis_max_tail_steps)
-    if reverse:
-        strong_pos = next(
-            (i for i, (_, p) in enumerate(items) if p.confidence > high_threshold), None
-        )
-        if strong_pos is not None:
-            anchored = items[strong_pos:]
-            weak_part = items[:strong_pos]
-            base_frame = anchored[0][0]
-        else:
-            anchored = []
-            weak_part = items
-            base_frame = anchor_frame
-        kept: _Track = []
-        expected = base_frame - 1
-        for frame, pt in reversed(weak_part):
-            if len(kept) >= max_tail or frame != expected:
-                break
-            kept.append((frame, pt))
-            expected -= 1
-        kept.reverse()
-        return kept + anchored
-
-    strong_pos = next(
-        (i for i in range(len(items) - 1, -1, -1) if items[i][1].confidence > high_threshold),
-        None,
-    )
-    if strong_pos is not None:
-        anchored = items[: strong_pos + 1]
-        weak_part = items[strong_pos + 1 :]
-        base_frame = anchored[-1][0]
-    else:
-        anchored = []
-        weak_part = items
-        base_frame = anchor_frame
-    kept = []
-    expected = base_frame + 1
-    for frame, pt in weak_part:
-        if len(kept) >= max_tail or frame != expected:
-            break
-        kept.append((frame, pt))
-        expected += 1
-    return anchored + kept
-
-
-def _trim_subtrack_weak_ends(
-    track: _Track, high_threshold: float, params: BallSolverParams
-) -> _Track:
-    """Applies `_trim_unanchored_tail` to the leading and trailing weak runs of a track."""
-    first_strong = next(
-        (i for i, (_, p) in enumerate(track) if p.confidence > high_threshold), None
-    )
-    if first_strong is None:
+    if len(track) < 2 or max_tail == 0:
         return []
-    last_strong = next(
-        i for i in range(len(track) - 1, -1, -1) if track[i][1].confidence > high_threshold
-    )
-    prefix = _trim_unanchored_tail(
-        track[:first_strong], track[first_strong][0], high_threshold, params, reverse=True
-    )
-    suffix = _trim_unanchored_tail(
-        track[last_strong + 1 :], track[last_strong][0], high_threshold, params, reverse=False
-    )
-    return prefix + track[first_strong : last_strong + 1] + suffix
-
-
-def _bridge_between(
-    core_i: _Track,
-    fwd_i: Sequence[tuple[int, BallPoint, float]],
-    fwd_hit_i: int | None,
-    core_j: _Track,
-    bwd_j: Sequence[tuple[int, BallPoint, float]],
-    bwd_hit_j: int | None,
-    i: int,
-    j: int,
-    params: BallSolverParams,
-) -> tuple[tuple[int, int, float], _Track] | None:
-    """Computes a verified hysteresis bridge strictly between `core_i[-1]` and `core_j[0]`,
-    returning `(priority_key, bridge_points)` or None if the tracks should not merge."""
-    end_i = core_i[-1][0]
-    start_j = core_j[0][0]
-    if end_i >= start_j:
-        return None
-
-    left_ext = [(f, p, e) for f, p, e in fwd_i if end_i < f < start_j]
-    right_ext = [(f, p, e) for f, p, e in bwd_j if end_i < f < start_j]
-
-    # Case 1: one side's extension directly reached the other core's strong anchor.
-    if fwd_hit_i == j or bwd_hit_j == i:
-        combined: dict[int, tuple[BallPoint, float]] = {}
-        if fwd_hit_i == j:
-            for f, p, e in left_ext:
-                combined[f] = (p, e)
-        if bwd_hit_j == i:
-            for f, p, e in right_ext:
-                existing = combined.get(f)
-                if existing is None or (e, -p.confidence) < (existing[1], -existing[0].confidence):
-                    combined[f] = (p, e)
-        bridge = [(f, combined[f][0]) for f in sorted(combined)]
-        if bridge or start_j - end_i > params.max_gap_frames + 1:
-            return (0, start_j - end_i, 0.0), bridge
-
-    # Case 2a: forward and backward extensions meet on a shared apex frame (e.g. bounce/contact).
-    if left_ext and right_ext:
-        right_by_frame = {f: (p, e) for f, p, e in right_ext}
-        shared: list[tuple[float, float, int, BallPoint]] = []
-        for f, p_l, e_l in left_ext:
-            hit = right_by_frame.get(f)
-            if hit is None:
+    direction = -1 if reverse else 1
+    buf: _Track = list(track)
+    added: _Track = []
+    for _ in range(max_tail):
+        anchor_frame, anchor_pt = buf[0] if reverse else buf[-1]
+        frame = anchor_frame + direction
+        if (reverse and frame < limit_frame) or (not reverse and frame > limit_frame):
+            break
+        x_pred, y_pred, speed = _predict_position(buf, frame, params, reverse=reverse)
+        gate = _hysteresis_gate(speed, 1, params)
+        jump = params.max_jump(1)
+        best_pt: BallPoint | None = None
+        best_key: tuple[float, float] | None = None
+        for cand in candidates[frame - start_frame]:
+            if cand.confidence <= params.hysteresis_min_confidence:
                 continue
-            p_r, e_r = hit
-            dist = math.hypot(p_l.x - p_r.x, p_l.y - p_r.y)
-            if dist <= params.hysteresis_pred_tolerance:
-                best_p = p_l if (e_l, -p_l.confidence) <= (e_r, -p_r.confidence) else p_r
-                shared.append((dist, min(e_l, e_r), f, best_p))
-        if shared:
-            shared.sort(key=lambda item: (item[0], item[1]))
-            dist, _, f_star, p_star = shared[0]
-            bridge = (
-                [(f, p) for f, p, _ in left_ext if f < f_star]
-                + [(f_star, p_star)]
-                + [(f, p) for f, p, _ in right_ext if f > f_star]
-            )
-            return (1, 0, dist), bridge
-
-    # Case 2b: endpoints touch or meet across a 1-frame impact gap (dt in {1, 2}).
-    left_seq: _Track = core_i + [(f, p) for f, p, _ in left_ext]
-    right_seq: _Track = [(f, p) for f, p, _ in right_ext] + core_j
-    best_pair: tuple[int, float, int, int] | None = None
-    for f_a, p_a in left_seq:
-        if f_a < end_i:
-            continue
-        for f_b, p_b in right_seq:
-            if f_b > start_j:
-                break
-            dt = f_b - f_a
-            if not (1 <= dt <= 2):
+            if cand.confidence <= high_threshold and _is_static_spot(
+                cand, static_spots, params.static_max_diameter
+            ):
                 continue
-            dist = math.hypot(p_a.x - p_b.x, p_a.y - p_b.y)
-            if dist > params.max_jump(dt):
+            if math.hypot(cand.x - anchor_pt.x, cand.y - anchor_pt.y) > jump:
                 continue
-            cand_pair = (dt, dist, f_a, f_b)
-            if best_pair is None or cand_pair < best_pair:
-                best_pair = cand_pair
-    if best_pair is not None:
-        dt, dist, f_a, f_b = best_pair
-        bridge = [(f, p) for f, p, _ in left_ext if f <= f_a] + [
-            (f, p) for f, p, _ in right_ext if f >= f_b
-        ]
-        if bridge or start_j - end_i > params.max_gap_frames + 1:
-            return (2, dt, dist), bridge
-
-    # Case 2c: smooth flight gap across a short occlusion (3 <= dt <= max_gap_frames + 1).
-    f_a, p_a = left_seq[-1]
-    f_b, p_b = right_seq[0]
-    dt = f_b - f_a
-    if 3 <= dt <= params.max_gap_frames + 1:
-        dist = math.hypot(p_a.x - p_b.x, p_a.y - p_b.y)
-        if dist <= params.max_jump(dt):
-            err_fwd = math.inf
-            if len(left_seq) >= 2:
-                x_p, y_p, _ = _predict_position(left_seq, f_b, params, reverse=False)
-                err_fwd = math.hypot(p_b.x - x_p, p_b.y - y_p)
-            err_bwd = math.inf
-            if len(right_seq) >= 2:
-                x_p, y_p, _ = _predict_position(right_seq, f_a, params, reverse=True)
-                err_bwd = math.hypot(p_a.x - x_p, p_a.y - y_p)
-            min_err = min(err_fwd, err_bwd)
-            if min_err <= 2.0 * params.hysteresis_pred_tolerance:
-                bridge = [(f, p) for f, p, _ in left_ext] + [(f, p) for f, p, _ in right_ext]
-                if bridge or start_j - end_i > params.max_gap_frames + 1:
-                    return (3, dt, min_err), bridge
-
-    return None
+            err = math.hypot(cand.x - x_pred, cand.y - y_pred)
+            if err > gate:
+                continue
+            key = (err, -cand.confidence)
+            if best_key is None or key < best_key:
+                best_key = key
+                best_pt = cand
+        if best_pt is None:
+            break
+        added.append((frame, best_pt))
+        if reverse:
+            buf.insert(0, (frame, best_pt))
+        else:
+            buf.append((frame, best_pt))
+    if reverse:
+        added.reverse()
+    return added
 
 
-def _merge_and_extend_tracks(
-    tracks: Sequence[_Track],
+def _stitch_adjacent_with_viterbi(
+    tracks: list[_Track],
     candidates: Sequence[Sequence[BallPoint]],
     start_frame: int,
     high_threshold: float,
     params: BallSolverParams,
     static_spots: Sequence[tuple[float, float]],
 ) -> list[_Track]:
-    """Fills interior gaps, extends strong tracks forward/backward over sub-threshold peaks,
-    stitches bridged and corner-meeting tracks, and trims unanchored tails."""
-    cores = sorted(
-        (
-            _fill_interior_gaps(t, candidates, start_frame, high_threshold, params, static_spots)
-            for t in tracks
-            if len(t) >= 2
-        ),
-        key=lambda t: t[0][0],
+    """Bridges adjacent non-overlapping tracks using `_viterbi_bridge`, merging connected pairs
+    into a single continuous track without ever modifying or dropping existing anchor points."""
+    if len(tracks) < 2:
+        return list(tracks)
+    merged: list[_Track] = [list(tracks[0])]
+    for nxt in tracks[1:]:
+        cur = merged[-1]
+        bridge = _viterbi_bridge(
+            cur, nxt, candidates, start_frame, high_threshold, params, static_spots
+        )
+        if bridge is not None:
+            cur.extend(bridge)
+            cur.extend(nxt)
+        else:
+            merged.append(list(nxt))
+    return merged
+
+
+def _bridge_resolved_tracks(
+    accepted: list[_Track],
+    non_static: list[_Track],
+    candidates: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    high_threshold: float,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+) -> list[_Track]:
+    """Post-resolve hysteresis pass over already-accepted primary-first Top-K tracks:
+    1. Fills corner interior gaps without disturbing smooth linear interpolation.
+    2. Bridges adjacent accepted tracks across `<= hysteresis_max_bridge_steps` gaps via Viterbi.
+    3. Rescues non-overlapping 2-point strong stubs that bridge smoothly into an accepted track
+       or another 2-point stub (`strong_count >= min_track_detections`).
+    4. Optionally appends short contiguous (`dt == 1`) tails up to `hysteresis_max_tail_steps`.
+    """
+    end_frame = start_frame + len(candidates) - 1
+    tracks = [
+        _fill_interior_gaps(t, candidates, start_frame, high_threshold, params, static_spots)
+        for t in accepted
+    ]
+    tracks = _stitch_adjacent_with_viterbi(
+        tracks, candidates, start_frame, high_threshold, params, static_spots
     )
-    if not cores:
-        return []
 
-    target_anchors: dict[int, list[tuple[int, BallPoint]]] = {}
-    for idx, core in enumerate(cores):
-        for frame, pt in core:
-            if pt.confidence > high_threshold:
-                target_anchors.setdefault(frame, []).append((idx, pt))
+    # Collect non-overlapping 2-point strong stubs outside all bridged accepted spans.
+    accepted_spans = [(t[0][0], t[-1][0]) for t in tracks]
+    raw_stubs = [
+        t
+        for t in non_static
+        if 2 <= _strong_count(t, high_threshold) < params.min_track_detections
+        and not any(s <= t[-1][0] and t[0][0] <= e for s, e in accepted_spans)
+    ]
+    raw_stubs.sort(key=lambda t: (sum(p.confidence for _, p in t), -t[0][0]), reverse=True)
+    stubs: list[_Track] = []
+    stub_spans: list[tuple[int, int]] = []
+    for stub in raw_stubs:
+        if any(s <= stub[-1][0] and stub[0][0] <= e for s, e in stub_spans):
+            continue
+        stubs.append(stub)
+        stub_spans.append((stub[0][0], stub[-1][0]))
 
-    fwd_ext: list[list[tuple[int, BallPoint, float]]] = []
-    fwd_hit: list[int | None] = []
-    bwd_ext: list[list[tuple[int, BallPoint, float]]] = []
-    bwd_hit: list[int | None] = []
-    for idx, core in enumerate(cores):
-        f_steps, f_target = _walk_hysteresis(
-            core,
-            candidates,
-            start_frame,
-            high_threshold,
-            params,
-            static_spots,
-            reverse=False,
-            max_weak_steps=params.hysteresis_max_bridge_steps,
-            target_anchors=target_anchors,
-            own_idx=idx,
+    if stubs:
+        combined = sorted(tracks + stubs, key=lambda t: t[0][0])
+        combined = _stitch_adjacent_with_viterbi(
+            combined, candidates, start_frame, high_threshold, params, static_spots
         )
-        b_steps, b_target = _walk_hysteresis(
-            core,
-            candidates,
-            start_frame,
-            high_threshold,
-            params,
-            static_spots,
-            reverse=True,
-            max_weak_steps=params.hysteresis_max_bridge_steps,
-            target_anchors=target_anchors,
-            own_idx=idx,
-        )
-        fwd_ext.append(f_steps)
-        fwd_hit.append(f_target)
-        bwd_ext.append(b_steps)
-        bwd_hit.append(b_target)
+        tracks = [
+            t for t in combined if _strong_count(t, high_threshold) >= params.min_track_detections
+        ]
 
-    merge_edges: list[tuple[tuple[int, int, float], int, int, _Track]] = []
-    n_cores = len(cores)
-    for i in range(n_cores):
-        for j in range(n_cores):
-            if i == j or cores[i][-1][0] >= cores[j][0][0]:
-                continue
-            found = _bridge_between(
-                cores[i],
-                fwd_ext[i],
-                fwd_hit[i],
-                cores[j],
-                bwd_ext[j],
-                bwd_hit[j],
-                i,
-                j,
+    if params.hysteresis_max_tail_steps > 0 and tracks:
+        extended: list[_Track] = []
+        for idx, track in enumerate(tracks):
+            lo = extended[-1][-1][0] + 1 if extended else start_frame
+            hi = tracks[idx + 1][0][0] - 1 if idx + 1 < len(tracks) else end_frame
+            prefix = _extend_short_tail(
+                track,
+                candidates,
+                start_frame,
+                high_threshold,
                 params,
+                static_spots,
+                reverse=True,
+                limit_frame=lo,
             )
-            if found is not None:
-                priority, bridge = found
-                merge_edges.append((priority, i, j, bridge))
+            suffix = _extend_short_tail(
+                track,
+                candidates,
+                start_frame,
+                high_threshold,
+                params,
+                static_spots,
+                reverse=False,
+                limit_frame=hi,
+            )
+            extended.append(prefix + track + suffix)
+        tracks = extended
 
-    merge_edges.sort(key=lambda item: item[0])
-    next_of: dict[int, int] = {}
-    prev_of: dict[int, int] = {}
-    bridges: dict[tuple[int, int], _Track] = {}
-    for _, i, j, bridge in merge_edges:
-        if i in next_of or j in prev_of:
-            continue
-        next_of[i] = j
-        prev_of[j] = i
-        bridges[(i, j)] = bridge
-
-    stitched: list[_Track] = []
-    for head in range(n_cores):
-        if head in prev_of:
-            continue
-        prefix = _trim_unanchored_tail(
-            [(f, p) for f, p, _ in bwd_ext[head]],
-            cores[head][0][0],
-            high_threshold,
-            params,
-            reverse=True,
-        )
-        merged: _Track = prefix + list(cores[head])
-        cur = head
-        while cur in next_of:
-            nxt = next_of[cur]
-            merged.extend(bridges[(cur, nxt)])
-            merged.extend(cores[nxt])
-            cur = nxt
-        suffix = _trim_unanchored_tail(
-            [(f, p) for f, p, _ in fwd_ext[cur]],
-            cores[cur][-1][0],
-            high_threshold,
-            params,
-            reverse=False,
-        )
-        merged.extend(suffix)
-        stitched.append(merged)
-    return stitched
+    return tracks
 
 
 def _strong_count(track: _Track, high_threshold: float | None) -> int:
@@ -1281,8 +1212,6 @@ def _resolve_overlaps(
                 sub_tracks[-1].append(item)
 
         for sub in sub_tracks:
-            if high_threshold is not None:
-                sub = _trim_subtrack_weak_ends(sub, high_threshold, params)
             if _strong_count(sub, high_threshold) >= params.min_track_detections:
                 accepted.append(sub)
                 accepted_spans.append((sub[0][0], sub[-1][0]))
@@ -1317,10 +1246,11 @@ def solve_segment_ball(
     """Builds Layer 2 ball tracks for one Play Segment from its Layer 1 detections. `params`
     replaces the Camera View's own thresholds, to compare solvers on the same detections.
 
-    When `candidates` (per-frame top-K heatmap peaks) and `high_threshold` are provided, linking
-    uses all strong peaks above `high_threshold` and bridges/extends tracks over sub-threshold
-    peaks above `params.hysteresis_min_confidence` while still requiring at least
-    `params.min_track_detections` strong detections per surviving track.
+    When `candidates` (per-frame top-K heatmap peaks) and `high_threshold` are provided, primary
+    linking uses all strong peaks above `high_threshold` (with secondary peaks rescuing off-path
+    frames without spawning rival tracks), then bridges gaps between resolved tracks via Viterbi
+    kinematic hysteresis while requiring at least `params.min_track_detections` strong detections
+    per surviving track.
     """
     params = params or SOLVER_PARAMS.get(camera_view)
     if params is None:
@@ -1346,20 +1276,22 @@ def solve_segment_ball(
         for track in linked:
             split.extend(_strip_static_sub_slices(track, params))
         non_static = _drop_recurring_static_spots(split, params)
-        if params.hysteresis_min_confidence < high_threshold:
-            extended = _merge_and_extend_tracks(
-                non_static, candidates, segment.start_frame, high_threshold, params, static_spots
-            )
-            cleaned: list[_Track] = []
-            for track in extended:
-                cleaned.extend(_strip_static_sub_slices(track, params))
-            non_static = _drop_recurring_static_spots(cleaned, params)
         surviving = [
             track
             for track in non_static
             if _strong_count(track, high_threshold) >= params.min_track_detections
         ]
         accepted = _resolve_overlaps(surviving, params, high_threshold=high_threshold)
+        if params.hysteresis_min_confidence < high_threshold:
+            accepted = _bridge_resolved_tracks(
+                accepted,
+                non_static,
+                candidates,
+                segment.start_frame,
+                high_threshold,
+                params,
+                static_spots,
+            )
     else:
         if not segment.points:
             return SolvedBallSegment(segment.start_frame, segment.end_frame, (None,) * n)
