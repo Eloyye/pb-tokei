@@ -1,0 +1,2 @@
+# The uv version CI installs. An exact version saves asking the GitHub API for the latest one.
+uv==0.14.0
