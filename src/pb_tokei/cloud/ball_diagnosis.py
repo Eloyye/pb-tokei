@@ -35,20 +35,27 @@ from pb_tokei.cloud.ball_scores import (
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import (
+    CANDIDATE_FLOOR,
+    CANDIDATE_SEPARATION_PX,
     INPUT_HEIGHT,
     INPUT_WIDTH,
+    MAX_CANDIDATES,
+    PEAK_RADIUS_PX,
     WASB_THRESHOLD,
     BallPoint,
     SegmentBall,
+    detection,
 )
 
-REPLAY_PEAKS = 5
-REPLAY_FLOOR = 0.05
-REPLAY_SEPARATION_PX = 2 * RADIUS_PX
-"""Far enough apart that two peaks never describe the same object."""
 REPEATED_FRAME_STEP = 0.0026
 """Mean change per normalised channel below which a frame repeats the last: 0.15 of 255 levels."""
-REPLAY_SETTINGS = (REPLAY_PEAKS, REPLAY_FLOOR, REPLAY_SEPARATION_PX, REPEATED_FRAME_STEP)
+REPLAY_SETTINGS = (
+    MAX_CANDIDATES,
+    CANDIDATE_FLOOR,
+    CANDIDATE_SEPARATION_PX,
+    PEAK_RADIUS_PX,
+    REPEATED_FRAME_STEP,
+)
 """Everything that shapes a replay besides its clips and checkpoints, so it keys the cache."""
 
 SPOT_RADIUS_PX = 2 * RADIUS_PX
@@ -67,6 +74,10 @@ COUNTERS = (
     "lag",
 )
 """What each clip counts, summed and printed per model and Camera View."""
+
+
+PRODUCTION_SERIES = "hysteresis_bridge_solver"
+"""The series `solve_layer1` gives, so the one a round's tracked scores must match."""
 
 
 class Outcome(StrEnum):
@@ -149,10 +160,7 @@ class _Clip:
 
     @property
     def detections(self) -> list[BallPoint | None]:
-        return [
-            peaks[0] if peaks and peaks[0].confidence > self.threshold else None
-            for peaks in self.peaks
-        ]
+        return [detection(peaks, self.threshold) for peaks in self.peaks]
 
     def solve(
         self, points: Sequence[BallPoint | None], params: BallSolverParams
@@ -275,11 +283,12 @@ def _spot_vs_ball(contests: Sequence[_Contest]) -> dict:
 
 
 def report_differences(diagnosis: dict, published: dict) -> list[str]:
-    """Where the replay's counts differ from the round's own report, whose clips, views, labels or
-    scoring must then have changed. Tracked counts compare only under the same solver version."""
+    """Where the replay's counts differ from the round's own report, whose clips, views, labels,
+    scoring or peak positions must then have changed. Tracked counts compare only under the same
+    solver version."""
     series = {"raw": "raw"}
     if published["layer2_version"] == LAYER2_METHOD_VERSION:
-        series["tracked"] = "jump_rule_solver"
+        series["tracked"] = PRODUCTION_SERIES
     differences = []
     for view, models in diagnosis["views"].items():
         for model, d in models.items():
@@ -321,7 +330,7 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
         "previous_solver": previous,
         "jump_rule_solver": current,
         "topk_solver": topk_only,
-        "hysteresis_bridge_solver": hysteresis_bridge,
+        PRODUCTION_SERIES: hysteresis_bridge,
         "hysteresis_topk_solver": hysteresis,
         "spots_dropped_then_solved": c.solve(no_decoys, params),
         "spots_masked_raw": next_peaks,
@@ -449,7 +458,7 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
                     "detection": _pixels(point),
                     "previous_solver": _pixels(old),
                     "jump_rule_solver": _pixels(new),
-                    "hysteresis_bridge_solver": _pixels(bridge),
+                    PRODUCTION_SERIES: _pixels(bridge),
                     "hysteresis_topk_solver": _pixels(hyst),
                 }
             )
@@ -487,7 +496,7 @@ _DIAGNOSIS_SUMMARY_SERIES = (
     "raw",
     "jump_rule_solver",
     "topk_solver",
-    "hysteresis_bridge_solver",
+    PRODUCTION_SERIES,
     "hysteresis_topk_solver",
 )
 

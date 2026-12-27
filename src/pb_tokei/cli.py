@@ -366,6 +366,14 @@ def build_parser() -> argparse.ArgumentParser:
             f"marks (default: {RoundOptions.event_zone_weight})."
         ),
     )
+    training.add_argument(
+        "--half-rate",
+        action="store_true",
+        help=(
+            "Also train on every second frame, as 30 fps footage shows the ball. Doubles the "
+            "training frames."
+        ),
+    )
     mode = training.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Show frame counts and GPU estimate.")
     mode.add_argument("--resume", action="store_true", help="Fetch the last submitted round.")
@@ -1051,6 +1059,7 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
             augment=args.augment,
             lr_schedule=args.lr_schedule,
             event_zone_weight=args.event_zone_weight,
+            half_rate=args.half_rate,
         )
         run(dbs, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
 

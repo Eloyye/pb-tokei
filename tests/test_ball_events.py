@@ -111,6 +111,7 @@ from pb_tokei.vision_tasks.ball import (
     DEFAULT_BALL_MODEL_ID,
     TENNIS_MODEL_ID,
     BallPoint,
+    Candidates,
     SegmentBall,
     encode_payload,
 )
@@ -1160,6 +1161,7 @@ def test_event_intervals_resample_whole_rallies_and_skip_unlabelled_timing() -> 
 
 class _ScriptedBallBackend:
     device = DeviceKind.CPU
+    threshold = 0.5
 
     def __init__(self, by_frame: dict[int, BallPoint | None]) -> None:
         self._by_frame = by_frame
@@ -1168,11 +1170,10 @@ class _ScriptedBallBackend:
     def load(self) -> None:
         pass
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         self.calls += 1
-        return [[self._by_frame.get(_frame_number(frame)) for frame in win] for win in windows]
+        found = [[self._by_frame.get(_frame_number(frame)) for frame in win] for win in windows]
+        return [[() if p is None else (p,) for p in win] for win in found]
 
 
 def _wait_for_ball_events(client: TestClient, url: str) -> dict[str, Any]:

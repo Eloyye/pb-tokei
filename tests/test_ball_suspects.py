@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 from pb_tokei.ball_labels import (
     BallLabel,
@@ -43,6 +44,22 @@ def test_a_ball_in_flight_is_suspect_only_where_its_track_starts_and_ends() -> N
 
     assert [f for f, reasons in enumerate(suspects) if reasons] == [0, 1, 28, 29]
     assert suspects[0] == {R.TRACK_SWITCH}
+
+
+def test_a_frame_layer_2_moves_to_or_fills_from_another_peak_is_suspect() -> None:
+    decoy = BallPoint(0.9, 0.9, 0.95)
+    peaks: list[tuple[BallPoint, ...]] = [(_flight(f),) for f in range(40)]
+    peaks[10] = (decoy, _flight(10))
+    for f in range(20, 27):
+        peaks[f] = (replace(_flight(f), confidence=0.2),)
+    layer1 = SegmentBall.from_candidates(0, 39, MODEL, peaks, 0.5, DeviceKind.CPU)
+    assert layer1.points[10] == decoy
+    assert layer1.points[20:27] == (None,) * 7
+
+    suspects = tracker_suspects(layer1, CameraView.SIDELINE)
+
+    assert suspects[10] == {R.DROPPED_BY_TRACKER}
+    assert [f for f, reasons in enumerate(suspects) if R.FILLED_IN in reasons] == [*range(20, 27)]
 
 
 def test_a_decoy_run_in_the_middle_of_a_flight_is_suspect_on_every_frame() -> None:

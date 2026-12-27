@@ -114,6 +114,9 @@ class RoundOptions:
     """Learning-rate schedule: `constant` or `cosine` (1-epoch linear warmup + cosine decay)."""
     event_zone_weight: float = 1.0
     """Loss multiplier for supervised frames within ±3f of checked contact/bounce marks."""
+    half_rate: bool = False
+    """Also train on every second frame, as 30 fps footage shows the ball: twice as far between
+    frames. Doubles the training frames, so roughly the cost of fitting."""
 
     def __post_init__(self) -> None:
         unique = tuple(sorted(dict.fromkeys(self.val_tournaments)))
@@ -143,6 +146,8 @@ class RoundOptions:
                 "--blank-scoreboards can't be combined with decoys yet: a decoy could be pasted "
                 "onto a blanked scoreboard"
             )
+        if self.half_rate and (self.decoys or self.score_decoys):
+            raise ValueError("--half-rate can't be combined with decoys yet")
         if self.architecture != WASB and (self.decoys or self.score_decoys):
             raise ValueError("Decoys are pasted into WASB-SBDT windows only")
         if self.architecture == TRACKNETV3 and self.scoreboards is not None:
@@ -430,6 +435,9 @@ def prepare_round(
         print(f"{split.value}: {len(group)} clips, {frames[split]} frames {dict(views)}")
     halved = [(c.labelled.clip.frame_count + 1) // 2 for c in clips if c.split is Split.TEST]
     print(f"test at 30 fps: {sum(halved)} frames")
+    train_frames = frames[Split.TRAIN] * (2 if options.half_rate else 1)
+    if options.half_rate:
+        print(f"train at 60 and 30 fps: {train_frames} frames")
     streaming = not (options.decoys or options.score_decoys)
     if streaming:
         fit_clips = sum(c.split in (Split.TRAIN, Split.VAL) for c in clips)
@@ -468,7 +476,7 @@ def prepare_round(
         raise ValueError("Round windows exceed the Modal worker's memory budget")
     test_frames = frames[Split.TEST] * (2 if options.score_decoys else 1) + sum(halved)
     estimate = check_budget(
-        frames[Split.TRAIN],
+        train_frames,
         frames[Split.VAL],
         test_frames,
         load_cloud_guardrails().max_batch_cost_usd,

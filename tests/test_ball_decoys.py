@@ -17,7 +17,7 @@ from pb_tokei.cloud import wasb_training
 from pb_tokei.cloud.ball_decoys import training_decoys, validation_decoys
 from pb_tokei.cloud.ball_round import RoundOptions, TrainingClip
 from pb_tokei.cloud.wasb_training import windows
-from pb_tokei.vision_tasks.ball import BallPoint
+from pb_tokei.vision_tasks.ball import BallPoint, Candidates
 
 
 def _clip(count, *, last=None, color=(0, 240, 230), name="clip", step=1):
@@ -129,12 +129,12 @@ def test_round_keeps_both_clean_predictions_separate_from_pasted_images(monkeypa
         return result
 
     def peaks(net, batch):
-        result: dict[str, list[BallPoint]] = {}
+        result: dict[str, list[Candidates]] = {}
         for w in batch:
             for label in w.labels:
                 if label and label.point:
                     p = label.point if id(w.images) in loaded else centre
-                    result.setdefault(w.clip_id, []).append(BallPoint(p.x, p.y, 1))
+                    result.setdefault(w.clip_id, []).append((BallPoint(p.x, p.y, 1),))
         return result
 
     def epochs(*_, **__):

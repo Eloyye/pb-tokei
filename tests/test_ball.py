@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import math
 import shutil
 import threading
@@ -60,6 +61,7 @@ from pb_tokei.vision_tasks import ball, player_layer1
 from pb_tokei.vision_tasks.ball import (
     BallPoint,
     BallWeights,
+    Candidates,
     PrivateR2,
     PublicUrl,
     SegmentBall,
@@ -72,7 +74,7 @@ from pb_tokei.vision_tasks.ball import (
     decode_payload,
     encode_payload,
     ensure_weights,
-    heatmap_peak,
+    heatmap_candidates,
     load_checkpoint,
     preprocess_window,
 )
@@ -88,6 +90,7 @@ class _FrameNumberBall:
     """Reports each frame's own number as the ball's x, and records the windows it saw."""
 
     device = DeviceKind.CPU
+    threshold = 0.5
 
     def __init__(self) -> None:
         self.windows: list[list[int]] = []
@@ -96,14 +99,12 @@ class _FrameNumberBall:
     def load(self) -> None:
         self.loads += 1
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
-        out: list[list[BallPoint | None]] = []
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
+        out: list[list[Candidates]] = []
         for window in windows:
             numbers = [_frame_number(frame) for frame in window]
             self.windows.append(numbers)
-            out.append([BallPoint(n / 256.0, 0.5, 0.9) if n % 4 else None for n in numbers])
+            out.append([(BallPoint(n / 256.0, 0.5, 0.9),) if n % 4 else () for n in numbers])
         return out
 
 
@@ -216,6 +217,49 @@ def _repack(payload: bytes, **arrays: np.ndarray) -> bytes:
     return out.getvalue()
 
 
+def _rows(*first_frame: tuple[float, float, float]) -> np.ndarray:
+    """Candidates for 3 frames, with `first_frame` on the first and none on the others."""
+    candidates = np.full((3, ball.MAX_CANDIDATES, 3), np.nan, np.float32)
+    candidates[0, : len(first_frame)] = first_frame
+    return candidates
+
+
+def _with_threshold(payload: bytes, threshold: float | None) -> bytes:
+    with np.load(io.BytesIO(payload), allow_pickle=False) as npz:
+        meta = json.loads(bytes(npz["meta"].tolist()))
+    meta["threshold"] = threshold
+    return _repack(payload, meta=np.frombuffer(json.dumps(meta).encode(), np.uint8))
+
+
+def test_payload_keeps_every_frames_candidates_and_the_threshold() -> None:
+    ball_peak, decoy, weak = (
+        BallPoint(0.25, 0.5, 0.875),
+        BallPoint(0.75, 0.5, 0.5),
+        BallPoint(0.5, 0.25, 0.125),
+    )
+    request = _request(10, 13)
+    segment = SegmentBall.from_candidates(
+        10,
+        13,
+        "fake-ball",
+        [(ball_peak, decoy, weak), (weak,), (), (ball_peak,) * ball.MAX_CANDIDATES],
+        0.25,
+        DeviceKind.CUDA,
+    )
+
+    decoded = decode_payload(request, encode_payload(request, segment))
+
+    assert decoded == segment
+    assert decoded.points == (ball_peak, None, None, ball_peak)
+
+
+def test_segment_ball_needs_candidates_for_every_frame() -> None:
+    point = BallPoint(0.5, 0.5, 0.9)
+    assert _segment(point, None).candidates == ((point,), ())
+    with pytest.raises(ValueError, match="1 frames of candidates for 2 points"):
+        SegmentBall(0, 1, "fake-ball", (point, None), DeviceKind.CPU, ((point,),), 0.5)
+
+
 def test_payload_only_decodes_for_its_own_request_version_and_shape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -233,12 +277,17 @@ def test_payload_only_decodes_for_its_own_request_version_and_shape(
     corrupted = (
         b"not a payload",
         payload[: len(payload) // 2],
-        _repack(payload, found=np.ones(2, bool)),
-        _repack(payload, found=np.ones(3, np.uint8)),
-        _repack(payload, points=np.zeros((3, 3), np.float32)),
-        _repack(payload, confidence=np.zeros(4, np.float32)),
-        _repack(payload, points=np.array([[1.5, 0.5], [0, 0], [0, 0]], np.float32)),
-        _repack(payload, points=np.array([[np.nan, 0.5], [0, 0], [0, 0]], np.float32)),
+        _repack(payload, candidates=np.full((2, 5, 3), np.nan, np.float32)),
+        _repack(payload, candidates=np.full((3, 4, 3), np.nan, np.float32)),
+        _repack(payload, candidates=np.full((3, 5, 3), np.nan, np.float64)),
+        _repack(payload, candidates=_rows((1.5, 0.5, 0.9))),
+        _repack(payload, candidates=_rows((np.nan, 0.5, 0.9))),
+        _repack(payload, candidates=_rows((0.5, 0.5, 1.1))),
+        _repack(payload, candidates=_rows((np.nan, np.nan, np.nan), (0.5, 0.5, 0.9))),
+        _repack(payload, candidates=_rows((0.5, 0.5, 0.3), (0.2, 0.5, 0.9))),
+        _with_threshold(payload, None),
+        _with_threshold(payload, 1.0),
+        _with_threshold(payload, math.nan),
     )
     for data in corrupted:
         with pytest.raises(InvalidPayloadError):
@@ -453,23 +502,75 @@ def test_weights_need_an_https_url_and_a_threshold_between_0_and_1() -> None:
         BallWeights(PrivateR2("k"), "w.pth", "0" * 64, 1.0)
 
 
-def test_heatmap_peak_maps_pixel_centres_back_to_the_original_frame() -> None:
+def test_heatmap_candidates_map_pixel_centres_back_to_the_original_frame() -> None:
     heatmap = np.zeros((288, 512), np.float32)
     heatmap[100, 200] = 0.9
 
     # A 512x288 frame is the model input as is: pixel (200, 100) has its centre at 200.5, 100.5.
-    assert _tuples([heatmap_peak(heatmap, 512, 288, 0.5)]) == [
+    assert _tuples(heatmap_candidates(heatmap, 512, 288)) == [
         (200.5 / 512, 100.5 / 288, pytest.approx(0.9))
     ]
     # A 1920x1080 frame is scaled by 512/1920 about its centre.
     x, y = (200 - 256) * 3.75 + 960, (100 - 144) * 3.75 + 540
-    point = heatmap_peak(heatmap, 1920, 1080, 0.5)
-    assert point is not None
+    (point,) = heatmap_candidates(heatmap, 1920, 1080)
     assert (point.x, point.y) == pytest.approx(((x + 0.5) / 1920, (y + 0.5) / 1080))
 
-    heatmap[100, 200] = 0.5
-    assert heatmap_peak(heatmap, 512, 288, 0.5) is None
-    assert heatmap_peak(heatmap, 512, 288, 0.45) is not None
+    # A detection exceeds the threshold; equalling it is not enough.
+    assert ball.detection((BallPoint(0.5, 0.5, 0.5),), 0.5) is None
+    assert ball.detection((BallPoint(0.5, 0.5, 0.5),), 0.45) == BallPoint(0.5, 0.5, 0.5)
+
+
+def test_heatmap_candidates_are_the_highest_separate_peaks_above_the_floor() -> None:
+    heatmap = np.zeros((288, 512), np.float32)
+    heatmap[100, 200] = 0.9
+    heatmap[100, 208] = 0.8  # Within the first peak's 8 px: its shoulder.
+    heatmap[100, 209] = 0.6
+    heatmap[0, 511] = 0.04  # Below the floor.
+    before = heatmap.copy()
+
+    peaks = heatmap_candidates(heatmap, 512, 288)
+
+    assert [round(p.x * 512 - 0.5) for p in peaks] == [200, 209]
+    assert [p.confidence for p in peaks] == pytest.approx([0.9, 0.6])
+    np.testing.assert_array_equal(heatmap, before)
+    assert heatmap_candidates(np.zeros((288, 512), np.float32), 512, 288) == ()
+    heatmap[::40, ::40] = 0.7
+    assert len(heatmap_candidates(heatmap, 512, 288)) == ball.MAX_CANDIDATES
+
+
+def _blob(x: float, y: float, height: float = 0.9) -> np.ndarray:
+    """A smooth heatmap peak centred on heatmap position (x, y)."""
+    rows, cols = np.mgrid[0:288, 0:512]
+    return (height * np.exp(-((cols - x) ** 2 + (rows - y) ** 2) / (2 * 2.5**2))).astype(np.float32)
+
+
+@pytest.mark.parametrize(("x", "y"), [(200.0, 100.0), (200.4, 99.7), (199.75, 100.25)])
+def test_a_smooth_peak_is_placed_to_a_fraction_of_a_pixel(x: float, y: float) -> None:
+    (point,) = heatmap_candidates(_blob(x, y), 512, 288)
+
+    assert (point.x * 512 - 0.5, point.y * 288 - 0.5) == pytest.approx((x, y), abs=0.1)
+
+
+def test_a_flat_topped_peak_is_placed_at_its_middle() -> None:
+    heatmap = np.zeros((288, 512), np.float32)
+    heatmap[100:103, 200:204] = 0.9
+
+    (point,) = heatmap_candidates(heatmap, 512, 288)
+
+    assert (point.x * 512 - 0.5, point.y * 288 - 0.5) == pytest.approx((201.5, 101))
+
+
+def test_a_nearby_peak_does_not_pull_another_off_its_place() -> None:
+    peaks = heatmap_candidates(np.maximum(_blob(200, 100), _blob(212, 100, 0.5)), 512, 288)
+
+    assert [p.x * 512 - 0.5 for p in peaks[:2]] == pytest.approx([200, 212], abs=0.1)
+
+
+def test_a_peak_in_the_corner_stays_in_the_frame() -> None:
+    (point,) = heatmap_candidates(_blob(0, 287), 512, 288)
+
+    assert 0 <= point.x * 512 - 0.5 <= 1.5
+    assert 285.5 <= point.y * 288 - 0.5 <= 287
 
 
 def test_preprocessing_stacks_three_normalised_rgb_frames_oldest_first() -> None:
@@ -549,9 +650,7 @@ class _GatedFrameNumberBall(_FrameNumberBall):
         self.started = threading.Event()
         self.release = threading.Event()
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         self.started.set()
         assert self.release.wait(timeout=10)
         return super().detect_windows(windows)
@@ -699,6 +798,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
     assert main(["ball-model", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "  tracknetv3/pickleball-v1  threshold 0.25",
+        "  tracknetv3/pickleball-v2  threshold 0.20",
         f"* {default}  threshold 0.30 (chosen, default)",
         f"  {tennis}  threshold 0.50",
     ]
@@ -710,6 +810,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
     assert main(["ball-model", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "  tracknetv3/pickleball-v1  threshold 0.25",
+        "  tracknetv3/pickleball-v2  threshold 0.20",
         f"  {default}  threshold 0.30 (default)",
         f"* {tennis}  threshold 0.50 (chosen)",
     ]
@@ -733,8 +834,15 @@ def test_detection_uses_each_ball_models_own_threshold(two_ball_models) -> None:
         backend = WasbBallBackend(device="cpu", model=model)
         backend._net = net
         found[model] = backend.detect_windows([window])[0]
-    assert found[ball.TENNIS_MODEL_ID] == [None] * 3
-    assert all(p and p.confidence == pytest.approx(0.4) for p in found[PICKLEBALL])
+        assert backend.threshold == ball.BALL_WEIGHTS[model].threshold
+    # Both keep the peak for Layer 2; the threshold decides whether it is a detection.
+    for candidates in found.values():
+        assert [[p.confidence for p in frame] for frame in candidates] == [[pytest.approx(0.4)]] * 3
+    detected = {
+        model: ball.detection(candidates[0], ball.BALL_WEIGHTS[model].threshold)
+        for model, candidates in found.items()
+    }
+    assert detected == {ball.TENNIS_MODEL_ID: None, PICKLEBALL: found[PICKLEBALL][0][0]}
     with pytest.raises(UnknownBallModelError):
         WasbBallBackend(device="cpu", model="nope")
 
@@ -1823,6 +1931,7 @@ class _FrameNumberBackgroundBall:
     """A TrackNetV3-like backend: 8-frame windows of warped frames and the segment's background."""
 
     device = DeviceKind.CPU
+    threshold = 0.5
     frames_per_window = 8
 
     def __init__(self) -> None:
@@ -1835,11 +1944,11 @@ class _FrameNumberBackgroundBall:
     def detect_with_background(self, windows, background, width, height):
         assert background.shape == (288, 512, 3)
         self.sizes.add((width, height))
-        out: list[list[BallPoint | None]] = []
+        out: list[list[Candidates]] = []
         for window in windows:
             numbers = [_warped_number(frame) for frame in window]
             self.windows.append(numbers)
-            out.append([BallPoint(n / 256.0, 0.5, 0.9) if n % 4 else None for n in numbers])
+            out.append([(BallPoint(n / 256.0, 0.5, 0.9),) if n % 4 else () for n in numbers])
         return out
 
 
@@ -1903,7 +2012,11 @@ def test_the_tracknet_model_gets_its_own_backend_and_threshold() -> None:
     frames = [np.full((288, 512, 3), 51, np.uint8)] * 8
     background = np.full((288, 512, 3), 255, np.uint8)
     (found,) = backend.detect_with_background([frames], background, 1920, 1080)
-    assert [p is not None for p in found] == [True] * 4 + [False] * 4
+    assert [len(frame) for frame in found] == [1] * 8
+    assert backend.threshold == 0.25
+    assert [ball.detection(frame, backend.threshold) is not None for frame in found] == (
+        [True] * 4 + [False] * 4
+    )
     assert seen[0].shape == (1, 27, 288, 512)
     assert (seen[0][0, :3] == 1).all() and torch.allclose(seen[0][0, 3:], torch.tensor(0.2))
 
@@ -2025,6 +2138,7 @@ def test_http_ball_model_unknown_saved_warns_falls_back_and_clears_on_save(
 
 class _ModelDistinctBall:
     device = DeviceKind.CPU
+    threshold = 0.5
 
     def __init__(self, y: float, calls: list[str], model: str) -> None:
         self._y = y
@@ -2034,12 +2148,10 @@ class _ModelDistinctBall:
     def load(self) -> None:
         pass
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         self._calls.append(self._model)
         return [
-            [BallPoint(_frame_number(frame) / 256.0, self._y, 0.9) for frame in window]
+            [(BallPoint(_frame_number(frame) / 256.0, self._y, 0.9),) for frame in window]
             for window in windows
         ]
 
@@ -2234,3 +2346,25 @@ def test_http_ball_model_settings_edge_cases_no_store_validation_and_io_errors(
             put_err = client.put("/api/ball-model", json={"model": ball.DEFAULT_BALL_MODEL_ID})
         assert put_err.status_code == 500
         assert "disk write error" in put_err.json()["detail"]
+
+
+def test_ball_tracking_follows_a_ball_the_detector_loses_from_its_cached_candidates(
+    tmp_path: Path,
+) -> None:
+    def flight(frame: int, confidence: float) -> BallPoint:
+        return BallPoint(0.1 + 0.02 * frame, 0.5, confidence)
+
+    # Frames 12-19 fall below the threshold: too long a gap to fill in without their weak peaks.
+    peaks = [(flight(f, 0.1 if 12 <= f <= 19 else 0.9),) for f in range(32)]
+    segment = PlaySegment(0, 31, CameraView.MAIN)
+    cache = BallTrackingCache(tmp_path, model="fake-ball")
+    layer1 = SegmentBall.from_candidates(0, 31, "fake-ball", peaks, 0.5, DeviceKind.CPU)
+    cache.put("f" * 64, segment, encode_payload(cache.request("f" * 64, segment), layer1))
+
+    solved = cache.load_or_solve_segment("f" * 64, segment, (), None)
+
+    assert solved is not None
+    assert [p.x for p in solved.points if p] == pytest.approx([p[0].x for p in peaks])
+    assert {p.track_id for p in solved.points if p} == {1}
+    without = solve_segment_ball(layer1, camera_view=CameraView.MAIN)
+    assert without.points[12:20] == (None,) * 8
