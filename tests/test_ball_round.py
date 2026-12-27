@@ -539,11 +539,12 @@ def test_multi_tournament_validation_normalizes_and_splits_both_tournaments(
         "Zion",
     )
     assert RoundOptions(val_tournaments=()).val_tournaments == ()
-    assert modal_training._canonical_options({"val_tournament": "Arizona", "seed": 294}) == {
-        "val_tournaments": ["Arizona"],
-        "seed": 294,
-    }
-    assert modal_training._canonical_options({"val_tournament": None}) == {"val_tournaments": []}
+    assert modal_training._canonical_options({"val_tournament": "Arizona", "seed": 294}) == (
+        modal_training._canonical_options(asdict(RoundOptions(val_tournaments=("Arizona",))))
+    )
+    assert modal_training._canonical_options({"val_tournament": None}) == (
+        modal_training._canonical_options(asdict(RoundOptions()))
+    )
 
     with duckdb.connect(round_db) as db:
         db.execute("insert into tournaments values (3, 'Arizona'), (4, 'Orlando')")
@@ -758,3 +759,62 @@ def test_streaming_round_allows_large_frame_counts_in_12gb_ram_and_checks_disk_b
                 dry_run=True,
                 options=RoundOptions(architecture="tracknetv3"),
             )
+
+
+def test_training_recipe_options_validation_budget_and_cli(
+    round_db: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(ValueError, match="epochs"):
+        RoundOptions(epochs=0)
+    with pytest.raises(ValueError, match="loss"):
+        RoundOptions(loss="focal")
+    with pytest.raises(ValueError, match="sigma"):
+        RoundOptions(sigma_px=0.0)
+    with pytest.raises(ValueError, match="LR schedule"):
+        RoundOptions(lr_schedule="step")
+    with pytest.raises(ValueError, match="event-zone-weight"):
+        RoundOptions(event_zone_weight=0.5)
+
+    cost_8 = check_budget(10_000, 1_000, 2_000, 5.0, epochs=8)
+    cost_12 = check_budget(10_000, 1_000, 2_000, 5.0, epochs=12)
+    assert cost_12 > cost_8
+
+    # Legacy reports lacking newer recipe fields normalize to match DEFAULT_OPTIONS.
+    legacy = {
+        "exclude_tournament": None,
+        "val_tournament": None,
+        "seed": 294,
+        "decoys": False,
+        "score_decoys": False,
+        "scoreboards": None,
+        "architecture": "wasb-sbdt",
+    }
+    assert modal_training._canonical_options(legacy) == modal_training._canonical_options(
+        asdict(RoundOptions())
+    )
+
+    monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
+    args = [
+        "ball-labels",
+        "round",
+        "--db",
+        str(round_db),
+        "--test-tournament",
+        "Brisbane",
+        "--architecture",
+        "tracknetv3",
+        "--loss",
+        "wbce",
+        "--sigma",
+        "2.5",
+        "--augment",
+        "--lr-schedule",
+        "cosine",
+        "--epochs",
+        "12",
+        "--event-zone-weight",
+        "2.0",
+        "--dry-run",
+    ]
+    assert main(args) == 0
+    assert "Estimated L4 GPU cost for tracknetv3" in capsys.readouterr().out

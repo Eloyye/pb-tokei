@@ -26,7 +26,6 @@ from pb_tokei.cloud.ball_diagnosis import (
 from pb_tokei.cloud.ball_round import (
     DEFAULT_OPTIONS,
     HOST_MEMORY_MIB,
-    MAX_EPOCHS,
     TIMEOUT_SECONDS,
     RoundOptions,
     Scoreboards,
@@ -65,7 +64,7 @@ def train(clips: list[TrainingClip], tournament: str, options: RoundOptions) -> 
     from pb_tokei.cloud.r2 import R2Config
     from pb_tokei.cloud.wasb_training import run_round
 
-    weights, results = run_round(clips, MAX_EPOCHS, options)
+    weights, results = run_round(clips, options.epochs, options)
     digest = hashlib.sha256(weights).hexdigest()
     key = round_weights_key(digest)
     store = R2ObjectStore.from_config(R2Config.from_env())
@@ -352,20 +351,21 @@ def _shared_setup(report: dict) -> dict:
 
 
 def _canonical_options(raw: object) -> dict:
-    """Normalises a serialised `RoundOptions` mapping, accepting legacy `val_tournament`."""
+    """Normalises a serialised `RoundOptions` mapping, accepting legacy `val_tournament` and
+    filling defaults for fields added in newer versions."""
     if not isinstance(raw, dict):
         return {}
-    normalized = dict(raw)
-    if "val_tournaments" not in normalized and "val_tournament" in normalized:
+    normalized = asdict(DEFAULT_OPTIONS) | dict(raw)
+    if "val_tournament" in normalized:
         legacy = normalized.pop("val_tournament")
-        if legacy is None:
-            normalized["val_tournaments"] = []
-        elif isinstance(legacy, str):
-            normalized["val_tournaments"] = [legacy]
-        else:
-            normalized["val_tournaments"] = sorted(dict.fromkeys(legacy))
-    elif "val_tournaments" in normalized:
-        normalized["val_tournaments"] = sorted(dict.fromkeys(normalized["val_tournaments"]))
+        if "val_tournaments" not in raw:
+            if legacy is None:
+                normalized["val_tournaments"] = []
+            elif isinstance(legacy, str):
+                normalized["val_tournaments"] = [legacy]
+            else:
+                normalized["val_tournaments"] = sorted(dict.fromkeys(legacy))
+    normalized["val_tournaments"] = sorted(dict.fromkeys(normalized.get("val_tournaments", ())))
     return normalized
 
 

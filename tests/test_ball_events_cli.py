@@ -978,3 +978,49 @@ def test_ball_events_eval_oracle_tracks_rejects_incompatible_flags_and_events_on
         store.set_events_checked(sha, 0, True)
     assert main(["ball-events", "eval", "--db", str(db), "--oracle-tracks"]) == 1
     assert "No finished checked Main View Label Clips" in capsys.readouterr().err
+
+
+def test_ball_events_eval_debug_misses_prints_kinematics_for_rule_misses_and_fps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    match_id, _roster, sha, _conv = _add_eval_match(db, "debug-misses")
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.add_clip(sha, LabelClip(0, 80), events_only=True)
+        # Mark a fake contact on frame 20 (smooth mid-flight -> rule missed) so both a rule miss
+        # and unmatched true contacts (FPs relative to the fake mark) appear in debug output.
+        store.put_labels(
+            sha,
+            {
+                20: BallLabel(
+                    20,
+                    LabelState.VISIBLE,
+                    LabelPoint(0.5, 0.5),
+                    LabelSource.CHANGED,
+                    None,
+                    None,
+                    BallMark.CONTACT,
+                )
+            },
+        )
+        store.set_events_checked(sha, 0, True)
+
+    code = main(
+        [
+            "ball-events",
+            "eval",
+            str(match_id),
+            "--db",
+            str(db),
+            "--tolerance",
+            "2",
+            "--debug-misses",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert "Debug miss & FP kinematics (±2 frames):" in captured.out
+    assert "[MISS contact observed]" in captured.out
+    assert "f=20:" in captured.out
+    assert "[FP contact]" in captured.out
+    assert "q_rms=" in captured.out and "k_rms=" in captured.out and "chord=" in captured.out

@@ -178,7 +178,7 @@ def _fake_gpu(monkeypatch, store) -> None:
     monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: store)
 
 
-def _epochs(net, data, epochs, seed):
+def _epochs(net, data, epochs, seed, **_kwargs):
     for epoch in range(1, epochs + 1):
         net.epoch = epoch
         yield 1 / epoch
@@ -206,7 +206,7 @@ def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
                     peaks.setdefault(w.clip_id, []).append(BallPoint(0.5, 0.5, 0.9))
         return peaks
 
-    def fit(net, data, epochs, seed):
+    def fit(net, data, epochs, seed, **_kwargs):
         see(net, data)
         yield from _epochs(net, data, epochs, seed)
 
@@ -696,3 +696,133 @@ def test_memmap_streaming_matches_eager_windows_and_decodes_each_clip_once(monke
 
         cache.clear()
         assert list(cache._dir.glob("*.npy")) == []
+
+
+def test_wbce_loss_is_finite_and_suppresses_easy_background_gradient() -> None:
+    import math
+
+    label = BallLabel(0, LabelState.VISIBLE, ImagePoint(0.5, 0.5), LabelSource.CHANGED, None, None)
+    w = Window("c", np.zeros((9, 32, 32), np.float32), 32, 32, (label,))
+    params = torch.tensor([[[16.0, 16.0, 1.0, 1.0]]], dtype=torch.float32)
+
+    # Extreme logits must never produce NaN/Inf.
+    extreme = torch.full((1, 1, 32, 32), -30.0)
+    extreme[0, 0, 16, 16] = 30.0
+    val = heatmap_loss(extreme, [w], loss_name="wbce", sigma_px=2.5, target_params=params).item()
+    assert math.isfinite(val) and val >= 0.0
+
+    # Easy background (p ≈ 0.01) contributes orders of magnitude less loss under WBCE than BCE,
+    # while a missed positive peak still carries strong loss.
+    dx = torch.arange(32, dtype=torch.float32) - 16.0
+    dy = torch.arange(32, dtype=torch.float32)[:, None] - 16.0
+    gauss = torch.exp(-(dx.square() + dy.square()) / (2 * 1.5**2))
+    easy_bg_miss = torch.full((1, 1, 32, 32), -4.5)
+    easy_bg_hit = easy_bg_miss + 9.0 * gauss[None, None]
+    wbce_miss = heatmap_loss(easy_bg_miss, [w], loss_name="wbce", target_params=params).item()
+    wbce_hit = heatmap_loss(easy_bg_hit, [w], loss_name="wbce", target_params=params).item()
+    bce_miss = heatmap_loss(easy_bg_miss, [w], loss_name="bce", target_params=params).item()
+    bce_hit = heatmap_loss(easy_bg_hit, [w], loss_name="bce", target_params=params).item()
+    # WBCE focuses much more strongly on the missed ball vs easy background than plain BCE.
+    assert wbce_miss / max(wbce_hit, 1e-9) > bce_miss / max(bce_hit, 1e-9)
+    assert wbce_miss > wbce_hit * 10.0
+
+
+def test_augment_batch_keeps_targets_aligned_and_preserves_background_equality() -> None:
+    import random
+
+    # 27 channels (TrackNetV3 unit scale): background (0:3) + 8 frames (3:27).
+    h, w = 64, 96
+    tx, ty = 30.0, 22.0
+    images = torch.full((1, 27, h, w), 0.3, dtype=torch.float32)
+    # Place an unmistakable bright ball pixel on frame 0 (channels 3:6) and keep bg+frame1 equal.
+    images[0, 3:6, int(ty), int(tx)] = 1.0
+    params = torch.tensor([[[tx, ty, 1.0, 1.0]] + [[0.0, 0.0, 0.0, 1.0]] * 7], dtype=torch.float32)
+
+    saw_flip = False
+    saw_crop = False
+    saw_photo = False
+    for seed in range(40):
+        aug_img, aug_params = wasb_training.augment_batch(
+            images, params, unit_scale=True, rng=random.Random(seed)
+        )
+        assert float(aug_img.min()) >= 0.0
+        assert float(aug_img.max()) <= 1.0
+        # Background (0:3) and frame 1 (6:9) started identical -> must remain identical after aug!
+        torch.testing.assert_close(aug_img[0, 0:3], aug_img[0, 6:9])
+
+        # Find the bright ball peak on frame 0 (channel 3 minus channel 6 background).
+        diff = aug_img[0, 3] - aug_img[0, 6]
+        peak_flat = int(diff.argmax().item())
+        peak_y, peak_x = divmod(peak_flat, w)
+        new_x = float(aug_params[0, 0, 0].item())
+        new_y = float(aug_params[0, 0, 1].item())
+        assert abs(peak_x - new_x) <= 1.0
+        assert abs(peak_y - new_y) <= 1.0
+
+        if abs(new_x - ((w - 1) - tx)) < 1.0 and abs(new_y - ty) < 1.0:
+            saw_flip = True
+        if abs(new_y - ty) > 1.5:
+            saw_crop = True
+        if abs(float(aug_img[0, 0, 0, 0].item()) - 0.3) > 1e-3:
+            saw_photo = True
+
+    assert saw_flip and saw_crop and saw_photo
+
+    # ImageNet (WASB) augmentation produces finite values without NaN/Inf.
+    wasb_img = torch.zeros((1, 9, h, w), dtype=torch.float32)
+    wasb_params = torch.tensor([[[tx, ty, 1.0, 1.0], [0, 0, 0, 1], [0, 0, 0, 1]]])
+    out_wasb, _ = wasb_training.augment_batch(
+        wasb_img, wasb_params, unit_scale=False, rng=random.Random(7)
+    )
+    assert torch.isfinite(out_wasb).all()
+
+
+def test_cosine_lr_schedule_and_event_zone_frame_weighting() -> None:
+    from pb_tokei.ball_labels import BallMark
+
+    assert wasb_training._lr_factor(0, total_steps=100, warmup_steps=10) == pytest.approx(0.1)
+    assert wasb_training._lr_factor(10, total_steps=100, warmup_steps=10) == pytest.approx(1.0)
+    mid = wasb_training._lr_factor(55, total_steps=100, warmup_steps=10)
+    assert 0.5 < mid < 0.55
+    assert wasb_training._lr_factor(100, total_steps=100, warmup_steps=10) == pytest.approx(0.05)
+
+    checked_labels = tuple(
+        BallLabel(
+            f,
+            LabelState.VISIBLE,
+            ImagePoint(0.5, 0.5),
+            LabelSource.CHANGED,
+            None,
+            None,
+            BallMark.CONTACT if f == 5 else None,
+        )
+        for f in range(12)
+    )
+    checked = TrainingClip(
+        "checked",
+        "key",
+        0,
+        LabelledClip(LabelClip(0, 11), checked_labels, events_checked=True),
+        Split.TRAIN,
+    )
+    unchecked = TrainingClip(
+        "unchecked",
+        "key",
+        0,
+        LabelledClip(LabelClip(0, 11), checked_labels, events_checked=False),
+        Split.TRAIN,
+    )
+    zones = wasb_training._event_zone_frames([checked, unchecked])
+    assert zones == {"checked": frozenset(range(2, 9))}
+
+    # Frame weights upweight the event-zone frame in heatmap_loss.
+    w = Window("checked", np.zeros((9, 16, 16), np.float32), 16, 16, checked_labels[:3])
+    logits = torch.full((1, 3, 16, 16), -4.0)
+    # Frame 0 & 1 outside zone (weight 1), frame 2 inside zone (weight 4) with high loss.
+    logits[0, 2] = 3.0
+    weights = wasb_training._frame_weights([w], zones, 4.0, "cpu")
+    assert weights is not None
+    assert weights.tolist() == [[1.0, 1.0, 4.0]]
+    unweighted = heatmap_loss(logits, [w]).item()
+    weighted = heatmap_loss(logits, [w], frame_weights=weights).item()
+    assert weighted > unweighted

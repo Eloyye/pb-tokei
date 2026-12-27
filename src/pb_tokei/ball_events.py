@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 BALL_EVENTS_PAYLOAD_VERSION = 1
 """Bump whenever the ball-events cache JSON layout changes, so older files are rejected."""
 
-BALL_EVENTS_METHOD_VERSION = 1
+BALL_EVENTS_METHOD_VERSION = 2
 """Bump whenever ball-event detection rules or thresholds change, so cached events rebuild."""
 
 VELOCITY_WINDOW_FRAMES = 3
@@ -78,14 +78,24 @@ CONTACT_BOX_MARGIN_MAX_BOTTOM = 0.015
 FALLBACK_PLAYER_BOX_WIDTH = 0.05
 FALLBACK_PLAYER_BOX_HEIGHT = 0.14
 
-BOUNCE_MIN_DOWN_SPEED = 0.002
-"""Minimum downward incoming vertical speed `vy_in` (normalised/frame) for a Bounce."""
+BOUNCE_MIN_VY_DELTA = 0.0035
+"""Minimum upward vertical impulse `vy_in - vy_out` (normalised/frame) on the near court."""
 
-BOUNCE_MIN_UP_SPEED = 0.0015
-"""Minimum upward outgoing vertical speed `-vy_out` (normalised/frame) for a Bounce."""
+BOUNCE_FAR_DEPTH_SCALE = 0.035
+"""Perspective attenuation per foot past the net (`y > 0`), scaling `BOUNCE_MIN_VY_DELTA` down
+toward `~0.0020` at the far baseline (+22 ft)."""
 
-BOUNCE_MIN_VY_DELTA = 0.005
-"""Minimum vertical velocity reversal `vy_in - vy_out` (normalised/frame) for a Bounce."""
+BOUNCE_MAX_VX_TO_VY_RATIO = 1.0
+"""Maximum `|vx_out - vx_in| / vy_delta` ratio accepted for a ground Bounce."""
+
+BOUNCE_FOOT_BAND_SCALE = 0.12
+"""Bottom fraction of a player box treated as floor/ankle height for beside-feet bounces."""
+
+BOUNCE_FOOT_MAX_VX_TO_VY_RATIO = 0.6
+"""Tighter vertical-dominance guard when accepting a floor-level Bounce beside a player's feet."""
+
+BOUNCE_CONTACT_SUPPRESS_FRAMES = 2
+"""A confirmed ground Bounce suppresses a duplicate Contact candidate within ±N frames."""
 
 BOUNCE_SURROUND_MAX_X_FT = 16.0
 """Maximum court `|x|` (ft from centre) accepted for a ground Bounce."""
@@ -313,6 +323,75 @@ class _Kinematics:
     speed_ratio: float
     speed_delta: float
     speed_hit: bool
+    parabola_rms: float
+    kink_rms: float
+
+
+def _invert_3x3(m: Sequence[Sequence[float]]) -> tuple[tuple[float, float, float], ...]:
+    a, b, c = m[0]
+    d, e, f = m[1]
+    g, h, i = m[2]
+    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    inv_det = 1.0 / det
+    return (
+        ((e * i - f * h) * inv_det, (c * h - b * i) * inv_det, (b * f - c * e) * inv_det),
+        ((f * g - d * i) * inv_det, (a * i - c * g) * inv_det, (c * d - a * f) * inv_det),
+        ((d * h - e * g) * inv_det, (b * g - a * h) * inv_det, (a * e - b * d) * inv_det),
+    )
+
+
+def _residual_projector(
+    basis: Sequence[tuple[float, float, float]],
+) -> tuple[tuple[float, ...], ...]:
+    """Residual projection matrix `I - A (A^T A)^-1 A^T` for a `(k, 3)` design matrix `A`."""
+    k = len(basis)
+    gram = [
+        [sum(basis[r][col_a] * basis[r][col_b] for r in range(k)) for col_b in range(3)]
+        for col_a in range(3)
+    ]
+    inv = _invert_3x3(gram)
+    a_inv = [
+        tuple(sum(basis[r][c] * inv[c][j] for c in range(3)) for j in range(3)) for r in range(k)
+    ]
+    return tuple(
+        tuple(
+            (1.0 if r == c else 0.0) - sum(a_inv[r][j] * basis[c][j] for j in range(3))
+            for c in range(k)
+        )
+        for r in range(k)
+    )
+
+
+def _build_window_projectors() -> dict[
+    tuple[int, int], tuple[tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]]
+]:
+    table: dict[
+        tuple[int, int], tuple[tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]]
+    ] = {}
+    for w_in in range(MIN_SIDE_FRAMES, VELOCITY_WINDOW_FRAMES + 1):
+        for w_out in range(MIN_SIDE_FRAMES, VELOCITY_WINDOW_FRAMES + 1):
+            ts = [float(t) for t in range(-w_in, w_out + 1)]
+            quad_basis = [(1.0, t, t * t) for t in ts]
+            kink_basis = [(1.0, min(t, 0.0), max(t, 0.0)) for t in ts]
+            table[w_in, w_out] = (_residual_projector(quad_basis), _residual_projector(kink_basis))
+    return table
+
+
+_WINDOW_PROJECTORS = _build_window_projectors()
+
+
+def _projected_rms(
+    projector: tuple[tuple[float, ...], ...],
+    xs: Sequence[float],
+    ys: Sequence[float],
+) -> float:
+    k = len(projector)
+    sq_sum = 0.0
+    for row in projector:
+        rx = sum(coef * x for coef, x in zip(row, xs, strict=True))
+        ry = sum(coef * y for coef, y in zip(row, ys, strict=True))
+        sq_sum += rx * rx + ry * ry
+    return math.sqrt(sq_sum / k)
 
 
 def _contiguous_runs(solved: SolvedBallSegment) -> list[list[tuple[int, TrackedBallPoint]]]:
@@ -373,6 +452,13 @@ def _compute_run_kinematics(
         dv = math.hypot(vx_out - vx_in, vy_out - vy_in)
         vy_delta = vy_in - vy_out
 
+        window_pts = pts[i - w_in : i + w_out + 1]
+        xs = [p.x for p in window_pts]
+        ys = [p.y for p in window_pts]
+        quad_proj, kink_proj = _WINDOW_PROJECTORS[w_in, w_out]
+        parabola_rms = _projected_rms(quad_proj, xs, ys)
+        kink_rms = _projected_rms(kink_proj, xs, ys)
+
         if s_in >= MIN_MOTION_SPEED and s_out >= MIN_MOTION_SPEED:
             cos_theta = max(-1.0, min(1.0, (vx_in * vx_out + vy_in * vy_out) / (s_in * s_out)))
             angle_deg = math.degrees(math.acos(cos_theta))
@@ -405,6 +491,8 @@ def _compute_run_kinematics(
             speed_ratio=speed_ratio,
             speed_delta=speed_delta,
             speed_hit=speed_hit,
+            parabola_rms=parabola_rms,
+            kink_rms=kink_rms,
         )
     return out
 
@@ -551,13 +639,21 @@ def _contact_confidence(
     return max(1e-3, min(1.0, det_quality * (0.55 * kin_strength + 0.45 * prox_strength)))
 
 
-def _bounce_confidence(pt: TrackedBallPoint, vy_delta: float) -> float:
+def _bounce_min_vy_delta(court_point: CourtPoint) -> float:
+    """Depth-scaled minimum upward vertical impulse `vy_in - vy_out` for a ground Bounce."""
+    far_ft = max(0.0, court_point.y)
+    return BOUNCE_MIN_VY_DELTA / (1.0 + BOUNCE_FAR_DEPTH_SCALE * far_ft)
+
+
+def _bounce_confidence(
+    pt: TrackedBallPoint, vy_delta: float, min_vy_delta: float = BOUNCE_MIN_VY_DELTA
+) -> float:
     det_quality = max(0.1, pt.confidence) * (
         _INTERPOLATED_CONFIDENCE_DISCOUNT if pt.interpolated else 1.0
     )
     turn_strength = min(
         1.0,
-        0.5 + 0.5 * (vy_delta - BOUNCE_MIN_VY_DELTA) / (4.0 * BOUNCE_MIN_VY_DELTA),
+        0.5 + 0.5 * (vy_delta - min_vy_delta) / (4.0 * min_vy_delta),
     )
     return max(1e-3, min(1.0, det_quality * turn_strength))
 
@@ -671,6 +767,29 @@ def _is_velocity_impulse_peak(kinematics: Sequence[_Kinematics | None], index: i
     return True
 
 
+def _is_in_paddle_zone(
+    bx: float,
+    by: float,
+    kin: _Kinematics,
+    boxes: Sequence[_PlayerBox],
+) -> bool:
+    """Whether a vertical bounce candidate falls inside a player's paddle reach rather than on the
+    floor beside their feet."""
+    if not boxes:
+        return False
+    vx_delta = abs(kin.vx_out - kin.vx_in)
+    pure_vertical = kin.vy_delta > 0.0 and vx_delta <= BOUNCE_FOOT_MAX_VX_TO_VY_RATIO * kin.vy_delta
+    for box in boxes:
+        if _box_distance(bx, by, box).d_rel > 1.0:
+            continue
+        h = max(0.0, box.y2 - box.y1)
+        beside_feet = (bx < box.x1 or bx > box.x2) and by >= box.y2 - BOUNCE_FOOT_BAND_SCALE * h
+        if beside_feet and pure_vertical:
+            continue
+        return True
+    return False
+
+
 def _contact_candidate_at(
     run: Sequence[tuple[int, TrackedBallPoint]],
     kinematics: Sequence[_Kinematics | None],
@@ -679,6 +798,8 @@ def _contact_candidate_at(
 ) -> tuple[tuple[float, ...], ContactEvent] | None:
     kin = kinematics[index]
     if kin is None or not (kin.angle_hit or kin.speed_hit):
+        return None
+    if kin.parabola_rms <= kin.kink_rms:
         return None
     if not _is_velocity_impulse_peak(kinematics, index):
         return None
@@ -732,40 +853,43 @@ def _bounce_candidate_at(
     boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
 ) -> tuple[tuple[float, ...], BounceEvent] | None:
     kin = kinematics[index]
-    if (
-        kin is None
-        or kin.vy_in < BOUNCE_MIN_DOWN_SPEED
-        or kin.vy_out > -BOUNCE_MIN_UP_SPEED
-        or kin.vy_delta < BOUNCE_MIN_VY_DELTA
-    ):
+    if kin is None or kin.vy_delta <= 0.0 or kin.parabola_rms <= kin.kink_rms:
         return None
 
     frame, pt = run[index]
-    if (
-        pt.y < run[index - 1][1].y - _BOUNCE_Y_LOCAL_MAX_EPS
-        or pt.y < run[index + 1][1].y - _BOUNCE_Y_LOCAL_MAX_EPS
-    ):
+    cp = pt.court_point
+    if cp is None or abs(cp.x) > BOUNCE_SURROUND_MAX_X_FT or abs(cp.y) > BOUNCE_SURROUND_MAX_Y_FT:
+        return None
+
+    min_vy_delta = _bounce_min_vy_delta(cp)
+    if kin.vy_delta < min_vy_delta:
+        return None
+    if abs(kin.vx_out - kin.vx_in) > BOUNCE_MAX_VX_TO_VY_RATIO * kin.vy_delta:
+        return None
+
+    # Perspective-invariant upward curvature: `pt.y` lies at or below the linear chord of its
+    # immediate neighbours (cancelling linear near->far or far->near perspective drift while
+    # rejecting smooth gravity arcs and lob apices).
+    chord_y = 0.5 * (run[index - 1][1].y + run[index + 1][1].y)
+    if pt.y < chord_y - _BOUNCE_Y_LOCAL_MAX_EPS:
         return None
 
     tied_indices = _whole_track_vertical_turn_ties(kinematics, index)
     if tied_indices is None:
         return None
 
-    prox = _nearest_player_proximity(pt.x, pt.y, boxes_at(frame))
-    if prox is not None and prox.d_rel <= 1.0:
+    if _is_in_paddle_zone(pt.x, pt.y, kin, boxes_at(frame)):
         return None
 
     for tied_idx in tied_indices:
+        tied_kin = kinematics[tied_idx]
         tied_frame, tied_pt = run[tied_idx]
-        tied_prox = _nearest_player_proximity(tied_pt.x, tied_pt.y, boxes_at(tied_frame))
-        if tied_prox is not None and tied_prox.d_rel <= 1.0:
+        if tied_kin is not None and _is_in_paddle_zone(
+            tied_pt.x, tied_pt.y, tied_kin, boxes_at(tied_frame)
+        ):
             return None
 
-    cp = pt.court_point
-    if cp is None or abs(cp.x) > BOUNCE_SURROUND_MAX_X_FT or abs(cp.y) > BOUNCE_SURROUND_MAX_Y_FT:
-        return None
-
-    conf = _bounce_confidence(pt, kin.vy_delta)
+    conf = _bounce_confidence(pt, kin.vy_delta, min_vy_delta)
     bounce = BounceEvent(
         frame=frame,
         confidence=conf,
@@ -821,8 +945,16 @@ def detect_ball_events(
             if bounce is not None:
                 bounce_candidates.append(bounce)
 
-    contacts = _nms(contact_candidates, CONTACT_MIN_SEPARATION_FRAMES)
     bounces = _nms(bounce_candidates, BOUNCE_MIN_SEPARATION_FRAMES)
+    bounce_frames = [b.frame for b in bounces]
+    filtered_contacts = [
+        item
+        for item in contact_candidates
+        if not any(
+            abs(item[1].frame - bf) <= BOUNCE_CONTACT_SUPPRESS_FRAMES for bf in bounce_frames
+        )
+    ]
+    contacts = _nms(filtered_contacts, CONTACT_MIN_SEPARATION_FRAMES)
     net_crossings = _nms(net_candidates, NET_CROSSING_MIN_SEPARATION_FRAMES)
 
     all_events: tuple[BallEvent, ...] = (*contacts, *bounces, *net_crossings)
@@ -1147,6 +1279,7 @@ class _Timing:
     exhaustive: bool = False
     """Every event in the footage is labelled, so an unmatched prediction is a false positive
     even where nothing is labelled."""
+    false_positive_frames: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1237,6 +1370,7 @@ def _timing[E: ContactEvent | BounceEvent](
     errors: list[tuple[Certainty, int]] = []
     misses: list[_Miss] = []
     matched: dict[int, E] = {}
+    matched_pred_indices = set(pairs.values())
     for i, (idx, frame, certainty) in enumerate(known):
         if i in pairs:
             prediction = predictions[pairs[i]]
@@ -1251,8 +1385,12 @@ def _timing[E: ContactEvent | BounceEvent](
             else:
                 reason = "rule missed"
             misses.append(_Miss(frame, certainty, reason))
-    false_positives = len(predictions) - len(matched)
-    return _Timing(tuple(errors), tuple(misses), false_positives), matched
+    fp_frames = tuple(
+        p.frame for idx, p in enumerate(predictions) if idx not in matched_pred_indices
+    )
+    return _Timing(
+        tuple(errors), tuple(misses), len(fp_frames), false_positive_frames=fp_frames
+    ), matched
 
 
 def _shot_bounced_after(entries: Sequence[Any], idx: int) -> bool:
@@ -1666,4 +1804,71 @@ def format_evaluation(
                     f"  {r.where}: Missed {kind} ({m.certainty.value.title()}) "
                     f"at frame {m.frame}: {m.reason}"
                 )
+    return "\n".join(lines)
+
+
+def describe_frame_kinematics(
+    solved_segments: Sequence[SolvedBallSegment],
+    frame: int,
+    player_tracking: FramePlayerLookup | None = None,
+) -> str:
+    """One-line kinematics and player-proximity snapshot at `frame` for debugging event rules."""
+    for solved in solved_segments:
+        if not (solved.start_frame <= frame <= solved.end_frame):
+            continue
+        for run in _contiguous_runs(solved):
+            if not (run[0][0] <= frame <= run[-1][0]):
+                continue
+            idx = frame - run[0][0]
+            if not (0 <= idx < len(run)) or run[idx][0] != frame:
+                continue
+            pt = run[idx][1]
+            kin_list = _compute_run_kinematics(run) if len(run) >= 2 * MIN_SIDE_FRAMES + 1 else []
+            kin = kin_list[idx] if idx < len(kin_list) else None
+            boxes = (
+                _collect_frame_boxes(player_tracking.frame_state(frame))
+                if player_tracking is not None
+                else ()
+            )
+            prox = _nearest_player_proximity(pt.x, pt.y, boxes)
+            d_rel = f"{prox.d_rel:.2f}" if prox is not None else "n/a"
+            court_str = (
+                f"({pt.court_point.x:.1f},{pt.court_point.y:.1f})"
+                if pt.court_point is not None
+                else "none"
+            )
+            if kin is None:
+                return f"edge-of-run img=({pt.x:.3f},{pt.y:.3f}) court={court_str} d_rel={d_rel}"
+            chord_diff = pt.y - 0.5 * (run[idx - 1][1].y + run[idx + 1][1].y)
+            vx_delta = abs(kin.vx_out - kin.vx_in)
+            paddle = _is_in_paddle_zone(pt.x, pt.y, kin, boxes)
+            return (
+                f"vy={kin.vy_in:+.4f}->{kin.vy_out:+.4f} vy_d={kin.vy_delta:+.4f} "
+                f"vx_d={vx_delta:.4f} dv={kin.dv:.4f} ang={kin.angle_deg:.1f} "
+                f"s_rat={kin.speed_ratio:.2f} q_rms={kin.parabola_rms:.5f} "
+                f"k_rms={kin.kink_rms:.5f} chord={chord_diff:+.4f} "
+                f"d_rel={d_rel} paddle={int(paddle)} img=({pt.x:.3f},{pt.y:.3f}) court={court_str}"
+            )
+    return "untracked"
+
+
+def format_miss_diagnostics(
+    evaluation: BallEventsEvaluation,
+    solved_segments: Sequence[SolvedBallSegment],
+    player_tracking: FramePlayerLookup | None = None,
+) -> str:
+    """Formats per-frame kinematics for every `rule missed` mark and false positive."""
+    lines: list[str] = []
+    for unit in evaluation.units:
+        for kind, timing in (("contact", unit.contacts), ("bounce", unit.bounces)):
+            for miss in timing.misses:
+                if miss.reason != "rule missed":
+                    continue
+                detail = describe_frame_kinematics(solved_segments, miss.frame, player_tracking)
+                lines.append(
+                    f"  [MISS {kind} {miss.certainty.value}] {unit.where} f={miss.frame}: {detail}"
+                )
+            for fp_frame in timing.false_positive_frames:
+                detail = describe_frame_kinematics(solved_segments, fp_frame, player_tracking)
+                lines.append(f"  [FP {kind}] {unit.where} f={fp_frame}: {detail}")
     return "\n".join(lines)
