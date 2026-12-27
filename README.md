@@ -235,7 +235,7 @@ This bundles CPython 3.15, the locked `pb-tokei` package, and the built front en
 
 The desktop app starts its own annotation server on `127.0.0.1:8765`, separate from `annotate` on port 8000, and reopens the last Rally Log unless you pass `--db <path>`.
 
-Closing the window quits the app, stops the annotation server, and releases the Rally Log's DuckDB lock. If footage, Camera Motion, or Player Tracking jobs are running or queued, the app asks you to confirm before cancelling them. It waits up to 5 seconds for pending saves to land, prompts if a save is failing, and then stops the backend.
+Closing the window quits the app, stops the annotation server, and releases the Rally Log's DuckDB lock. If a job would lose its progress, such as a Play Segment that is being tracked, a bar at the bottom of the window says **Quitting after this segment**, with **Quit now** and **Don't quit**. Queued jobs are suspended, and they resume when you next open the Rally Log. The app waits up to 5 seconds for pending saves to land, prompts if a save is failing, and then stops the backend.
 
 The desktop app writes backend stdout and stderr to a rotating log file in Electron's per-user log directory (`~/Library/Logs/pb-tokei/` on macOS, or `app.getPath("logs")` on other platforms). You can open the log file from **View**, then **Show Logs** in the menu bar.
 
