@@ -10,6 +10,7 @@ from modal.exception import Error as ModalError
 from pb_tokei import main
 from pb_tokei.ball_labels import (
     BallLabel,
+    BallMark,
     ImagePoint,
     LabelClip,
     LabelledClip,
@@ -19,7 +20,13 @@ from pb_tokei.ball_labels import (
 )
 from pb_tokei.ball_tracking import LAYER2_METHOD_VERSION, SOLVER_PARAMS, solve_segment_ball
 from pb_tokei.cloud import modal_training
-from pb_tokei.cloud.ball_diagnosis import diagnose, is_turn, report_differences, without_jump_rule
+from pb_tokei.cloud.ball_diagnosis import (
+    diagnose,
+    is_turn,
+    print_diagnosis,
+    report_differences,
+    without_jump_rule,
+)
 from pb_tokei.cloud.ball_round import ScoreboardBox, TrainingClip
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
@@ -515,3 +522,80 @@ def test_diagnose_passes_tracknetv3_architecture_to_replay_and_separates_cache(
     assert main([*args, "--checkpoint", SHA]) == 0
     assert sent == [(SHA, "tracknetv3"), (SHA, "wasb-sbdt")]
     assert len(list((cache / SHA).glob("replay-*.json"))) == 2
+
+
+def test_diagnose_scores_topk_and_hysteresis_with_event_zone_and_absent(capsys):
+    # 16-frame clip: visible 0..13 with a contact at frame 7, absent 14..15.
+    # Frames 4..10 dip below threshold (0.20) to 0.12 so single-peak splits and drops them,
+    # while hysteresis bridges all 7 frames without firing on the absent tail.
+    labels = [
+        BallLabel(
+            i,
+            LabelState.VISIBLE,
+            ImagePoint(0.15 + i * 0.02, 0.50),
+            LabelSource.CHANGED,
+            None,
+            None,
+            mark=BallMark.CONTACT if i == 7 else None,
+        )
+        for i in range(14)
+    ] + [_label(14, None), _label(15, None)]
+    clip = LabelClip(0, 15, CameraView.MAIN)
+    labelled = LabelledClip(clip, tuple(labels), events_checked=True)
+    item = TrainingClip("aaaaaaaaaaaa_0", f"footage/{VIDEO}/0-15.mp4", 0, labelled, Split.TEST)
+    peaks = [[[0.15 + i * 0.02, 0.50, 0.12 if 4 <= i <= 10 else 0.80]] for i in range(14)] + [
+        [[0.85, 0.85, 0.90]],
+        [],
+    ]
+    report = diagnose([item], _replay(peaks), {"trained": 0.20})
+    view = report["views"]["main"]["trained"]
+    assert view["scores"]["jump_rule_solver"]["hits"] == 7
+    assert (
+        view["scores"]["topk_solver"]["hits"],
+        view["scores"]["topk_solver"]["detections"],
+        view["scores"]["topk_solver"]["visible"],
+    ) == (7, 7, 14)
+    assert view["scores"]["hysteresis_bridge_solver"]["hits"] == 14
+    assert view["scores"]["hysteresis_topk_solver"]["hits"] == 14
+    assert (
+        view["event_zone"]["jump_rule_solver"]["hits"],
+        view["event_zone"]["jump_rule_solver"]["detections"],
+        view["event_zone"]["jump_rule_solver"]["visible"],
+    ) == (0, 0, 7)
+    assert (
+        view["event_zone"]["hysteresis_bridge_solver"]["hits"],
+        view["event_zone"]["hysteresis_bridge_solver"]["detections"],
+        view["event_zone"]["hysteresis_bridge_solver"]["visible"],
+    ) == (7, 7, 7)
+    assert view["event_zone"]["hysteresis_topk_solver"]["hits"] == 7
+    assert view["absent"]["raw"] == {"frames": 2, "fp": 1, "fp_rate": 0.5}
+    assert view["absent"]["hysteresis_bridge_solver"] == {"frames": 2, "fp": 0, "fp_rate": 0.0}
+    assert view["absent"]["hysteresis_topk_solver"] == {"frames": 2, "fp": 0, "fp_rate": 0.0}
+    assert view["below_threshold"] == {"conf_0.12_plus": 7, "long_gap": 7}
+    assert view["hysteresis_vs_jump"] == {"gained_hits": 7}
+
+    print_diagnosis(report)
+    out = capsys.readouterr().out
+    assert "hysteresis_bridge_solver" in out
+    assert "hysteresis_topk_solver" in out
+    assert "event_zone (±3f):" in out
+    assert "absent (2f): raw 1 (50.0%)" in out
+
+    # Unchecked clip with no absent frames omits both event_zone and absent sections.
+    plain_labels = tuple(_label(i, 0.2 + i * 0.02) for i in range(6))
+    plain_item = TrainingClip(
+        "aaaaaaaaaaaa_0",
+        f"footage/{VIDEO}/0-5.mp4",
+        0,
+        LabelledClip(LabelClip(0, 5, CameraView.MAIN), plain_labels, events_checked=False),
+        Split.TEST,
+    )
+    plain_peaks = [[[0.2 + i * 0.02, 0.50, 0.80]] for i in range(6)]
+    plain_report = diagnose([plain_item], _replay(plain_peaks), {"trained": 0.20})
+    plain_view = plain_report["views"]["main"]["trained"]
+    assert "event_zone" not in plain_view
+    assert "absent" not in plain_view
+    print_diagnosis(plain_report)
+    plain_out = capsys.readouterr().out
+    assert "event_zone" not in plain_out
+    assert "absent (" not in plain_out

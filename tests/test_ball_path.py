@@ -1,6 +1,9 @@
+import math
+from dataclasses import replace
+
 import pytest
 
-from pb_tokei.ball_tracking import solve_segment_ball
+from pb_tokei.ball_tracking import SOLVER_PARAMS, solve_segment_ball
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall
@@ -85,3 +88,336 @@ def test_terminal_late_or_repeated_deviation_is_not_an_isolated_spike(tail):
     )
     point = solved.point_at(2)
     assert point is not None and not point.interpolated and point.y == 0.46
+
+
+def _segment_from_candidates(
+    candidates: list[list[BallPoint]], threshold: float, start: int = 0
+) -> SegmentBall:
+    primary = tuple(
+        peaks[0] if peaks and peaks[0].confidence > threshold else None for peaks in candidates
+    )
+    return SegmentBall(start, start + len(candidates) - 1, "fake-ball", primary, DeviceKind.CPU)
+
+
+def test_topk_strong_linking_picks_on_path_secondary_peak_behind_decoy() -> None:
+    threshold = 0.20
+    candidates: list[list[BallPoint]] = []
+    for i in range(10):
+        ball = BallPoint(0.20 + i * 0.02, 0.50, 0.70 if i not in (3, 4, 5) else 0.28)
+        if i in (3, 4, 5):
+            decoy = BallPoint(0.80, 0.20, 0.90)
+            candidates.append([decoy, ball])
+        else:
+            candidates.append([ball])
+    seg = _segment_from_candidates(candidates, threshold)
+
+    single = solve_segment_ball(seg)
+    assert all((pt := single.point_at(i)) is None or pt.interpolated for i in (3, 4, 5))
+
+    topk_only = solve_segment_ball(
+        seg,
+        params=replace(SOLVER_PARAMS[CameraView.MAIN], hysteresis_min_confidence=math.inf),
+        candidates=candidates,
+        high_threshold=threshold,
+    )
+    for i in range(10):
+        pt = topk_only.point_at(i)
+        assert pt is not None and pt.track_id == 1 and not pt.interpolated
+        assert (pt.x, pt.y) == pytest.approx((0.20 + i * 0.02, 0.50))
+
+
+def test_hysteresis_bridges_long_sub_threshold_dropout_into_one_track() -> None:
+    threshold = 0.20
+    candidates = [
+        [BallPoint(0.15 + i * 0.02, 0.50, 0.11 if 4 <= i <= 11 else 0.75)] for i in range(16)
+    ]
+    seg = _segment_from_candidates(candidates, threshold)
+
+    single = solve_segment_ball(seg)
+    p3 = single.point_at(3)
+    p12 = single.point_at(12)
+    assert p3 is not None and p12 is not None
+    assert p3.track_id != p12.track_id
+    assert all(single.point_at(i) is None for i in range(4, 12))
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    for i in range(16):
+        pt = solved.point_at(i)
+        assert pt is not None and pt.track_id == 1 and not pt.interpolated
+        assert (pt.x, pt.y) == pytest.approx((0.15 + i * 0.02, 0.50))
+
+
+def test_hysteresis_meets_at_sharp_bounce_apex_across_long_dropout() -> None:
+    threshold = 0.20
+    # Down-right into bounce apex at frame 7, then sharp V-bounce up-right.
+    coords = [(0.15 + i * 0.02, 0.30 + i * 0.025) for i in range(8)] + [
+        (0.15 + i * 0.02, 0.475 - (i - 7) * 0.025) for i in range(8, 15)
+    ]
+    candidates = [
+        [BallPoint(x, y, 0.12 if 4 <= i <= 10 else 0.80)] for i, (x, y) in enumerate(coords)
+    ]
+    seg = _segment_from_candidates(candidates, threshold)
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    for i, (x, y) in enumerate(coords):
+        pt = solved.point_at(i)
+        assert pt is not None and pt.track_id == 1 and not pt.interpolated
+        assert (pt.x, pt.y) == pytest.approx((x, y))
+
+
+def test_hysteresis_fills_interior_gap_corner_without_linear_corner_cutting() -> None:
+    threshold = 0.20
+    # 3-frame interior gap (<= MAX_GAP_FRAMES) containing a sharp bounce at frame 4.
+    coords = [(0.20 + i * 0.02, 0.30 + i * 0.03) for i in range(5)] + [
+        (0.20 + i * 0.02, 0.42 - (i - 4) * 0.03) for i in range(5, 9)
+    ]
+    candidates = [
+        [BallPoint(x, y, 0.12 if 3 <= i <= 5 else 0.80)] for i, (x, y) in enumerate(coords)
+    ]
+    seg = _segment_from_candidates(candidates, threshold)
+
+    single_apex = solve_segment_ball(seg).point_at(4)
+    assert single_apex is not None and single_apex.interpolated
+    assert abs(single_apex.y - 0.42) > 0.04  # linear interpolation cuts the bounce corner
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    apex = solved.point_at(4)
+    assert apex is not None and apex.track_id == 1 and not apex.interpolated
+    assert (apex.x, apex.y) == pytest.approx((0.28, 0.42))
+
+
+def test_hysteresis_rescues_two_short_strong_fragments_when_bridged() -> None:
+    threshold = 0.20
+    # Two 2-frame strong fragments (frames 0..1 and 9..10) separated by 7 weak frames.
+    candidates = [
+        [BallPoint(0.20 + i * 0.02, 0.50, 0.45 if i in (0, 1, 9, 10) else 0.11)] for i in range(11)
+    ]
+    seg = _segment_from_candidates(candidates, threshold)
+
+    assert all(p is None for p in solve_segment_ball(seg).points)
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    for i in range(11):
+        pt = solved.point_at(i)
+        assert pt is not None and pt.track_id == 1 and not pt.interpolated
+
+
+def test_hysteresis_never_bootstraps_sub_threshold_peaks_without_three_strong_anchors() -> None:
+    threshold = 0.20
+    # Only 2 strong points + 10 aligned weak points: must NOT survive (absent-frame safety).
+    candidates = [[BallPoint(0.20 + i * 0.02, 0.50, 0.50 if i < 2 else 0.14)] for i in range(12)]
+    seg = _segment_from_candidates(candidates, threshold)
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    assert all(p is None for p in solved.points)
+
+
+def test_hysteresis_trims_dangling_gap_tip_caps_tail_and_ignores_weak_static_spots() -> None:
+    threshold = 0.20
+    tail_params = replace(SOLVER_PARAMS[CameraView.MAIN], hysteresis_max_tail_steps=2)
+
+    # 1) Dangling dt=2 weak peak after exit must be trimmed while the strong track survives.
+    cands_gap: list[list[BallPoint]] = [[BallPoint(0.20 + i * 0.02, 0.50, 0.80)] for i in range(5)]
+    cands_gap.append([])  # frame 5 blank (exit)
+    cands_gap.append([BallPoint(0.32, 0.50, 0.09)])  # stray dt=2 noise peak
+    seg_gap = _segment_from_candidates(cands_gap, threshold)
+    solved_gap = solve_segment_ball(
+        seg_gap, params=tail_params, candidates=cands_gap, high_threshold=threshold
+    )
+    assert all(solved_gap.point_at(i) is not None for i in range(5))
+    assert solved_gap.point_at(5) is None
+    assert solved_gap.point_at(6) is None
+
+    # 2) Unanchored weak tail is disabled by default (0) and capped when enabled (2).
+    cands_tail = [[BallPoint(0.10 + i * 0.02, 0.50, 0.80 if i < 4 else 0.12)] for i in range(16)]
+    seg_tail = _segment_from_candidates(cands_tail, threshold)
+    no_tail = solve_segment_ball(seg_tail, candidates=cands_tail, high_threshold=threshold)
+    assert all(no_tail.point_at(i) is not None for i in range(4))
+    assert no_tail.point_at(4) is None
+
+    solved_tail = solve_segment_ball(
+        seg_tail, params=tail_params, candidates=cands_tail, high_threshold=threshold
+    )
+    assert all(solved_tail.point_at(i) is not None for i in range(6))
+    assert solved_tail.point_at(6) is None
+
+    # 3) Weak recurring static spot (0.30, 0.50) across 20 frames must not capture a weak tail
+    #    while the real strong track 0..3 survives cleanly.
+    static_pt = BallPoint(0.30, 0.50, 0.08)
+    cands_static: list[list[BallPoint]] = [[static_pt] for _ in range(20)]
+    for i in range(4):
+        cands_static[i] = [BallPoint(0.22 + i * 0.02, 0.50, 0.80), static_pt]
+    seg_static = _segment_from_candidates(cands_static, threshold)
+    solved_static = solve_segment_ball(
+        seg_static, params=tail_params, candidates=cands_static, high_threshold=threshold
+    )
+    assert all(solved_static.point_at(i) is not None for i in range(4))
+    assert solved_static.point_at(4) is None
+    assert all(
+        pt is None or (pt.x, pt.y) != pytest.approx((0.30, 0.50)) for pt in solved_static.points
+    )
+
+
+def test_same_frame_doublet_peaks_do_not_form_false_static_spot() -> None:
+    threshold = 0.20
+    # Slow ball moving +0.002/frame across 20 frames with a same-frame doublet (+0.004 in x) on
+    # every frame, dipping below threshold on frames 7..12. Same-frame doublets must NOT create
+    # false multi-frame static spots that suppress sub-threshold bridging.
+    candidates: list[list[BallPoint]] = []
+    for i in range(20):
+        x = 0.40 + i * 0.002
+        conf = 0.12 if 7 <= i <= 12 else 0.80
+        candidates.append([BallPoint(x, 0.50, conf), BallPoint(x + 0.004, 0.50, conf * 0.8)])
+    seg = _segment_from_candidates(candidates, threshold)
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    for i in range(20):
+        pt = solved.point_at(i)
+        assert pt is not None and pt.track_id == 1 and not pt.interpolated
+        assert pt.x == pytest.approx(0.40 + i * 0.002)
+
+
+def test_secondary_background_track_never_wipes_out_split_primary_ball() -> None:
+    threshold = 0.20
+    # Real foreground ball (peak #1, conf=0.85) is occluded for 7 frames (6..12), splitting it
+    # into two 6-frame halves (0..5 and 13..18). Meanwhile a moving background object sits as
+    # peak #2 (conf=0.30) on all 19 frames — it must NEVER spawn a longer rival track that
+    # deletes the real primary ball in overlap resolution.
+    candidates: list[list[BallPoint]] = []
+    for i in range(19):
+        bg = BallPoint(0.75 + i * 0.005, 0.25, 0.30)
+        if 6 <= i <= 12:
+            candidates.append([BallPoint(0.90, 0.90, 0.10), bg])
+        else:
+            ball = BallPoint(0.15 + i * 0.02, 0.50, 0.85)
+            candidates.append([ball, bg])
+    seg = _segment_from_candidates(candidates, threshold)
+
+    for params in (
+        replace(SOLVER_PARAMS[CameraView.SIDELINE], hysteresis_min_confidence=math.inf),
+        SOLVER_PARAMS[CameraView.SIDELINE],
+    ):
+        solved = solve_segment_ball(
+            seg,
+            camera_view=CameraView.SIDELINE,
+            params=params,
+            candidates=candidates,
+            high_threshold=threshold,
+        )
+        for i in (*range(6), *range(13, 19)):
+            pt = solved.point_at(i)
+            assert pt is not None
+            assert (pt.x, pt.y) == pytest.approx((0.15 + i * 0.02, 0.50))
+
+
+def test_secondary_ghost_peak_does_not_hijack_primary_ball_at_sharp_turn() -> None:
+    threshold = 0.20
+    # Primary ball turns sharply down at frame 3 (hit/bounce), while a weaker peak #2 ghost
+    # continues straight ahead. Primary-first linking must follow peak #1 around the turn.
+    ball_coords = [
+        (0.20, 0.50),
+        (0.22, 0.50),
+        (0.24, 0.50),
+        (0.26, 0.55),
+        (0.28, 0.60),
+        (0.30, 0.65),
+    ]
+    candidates: list[list[BallPoint]] = [[BallPoint(x, y, 0.85)] for x, y in ball_coords]
+    candidates[3].append(BallPoint(0.26, 0.50, 0.30))
+    seg = _segment_from_candidates(candidates, threshold)
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    for i, (x, y) in enumerate(ball_coords):
+        pt = solved.point_at(i)
+        assert pt is not None and not pt.interpolated
+        assert (pt.x, pt.y) == pytest.approx((x, y))
+
+
+def test_hysteresis_replaces_misplaced_strong_spike_with_on_path_weak_ball() -> None:
+    threshold = 0.20
+    # Note confidences are 0.55 (< path_min_confidence 0.80), matching TrackNetV3 WBCE outputs.
+    candidates: list[list[BallPoint]] = [[BallPoint(0.20 + i * 0.02, 0.50, 0.55)] for i in range(7)]
+    candidates[3] = [
+        BallPoint(0.26, 0.555, 0.45),  # misplaced strong peak within max_jump
+        BallPoint(0.26, 0.50, 0.13),  # true ball below threshold right on path
+    ]
+    seg = _segment_from_candidates(candidates, threshold)
+
+    single = solve_segment_ball(seg).point_at(3)
+    assert single is not None and single.y == pytest.approx(0.555)
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold).point_at(3)
+    assert solved is not None and not solved.interpolated and solved.y == pytest.approx(0.50)
+
+
+def test_hysteresis_does_not_flag_repeated_moving_crossings_as_static_spot() -> None:
+    threshold = 0.20
+    # 12 back-and-forth passes across (0.50, 0.50), 10 frames per pass (120 frames total).
+    # Each pass crosses x=0.50 on exactly 1 frame (with weak confidence 0.12 on pass 11);
+    # because the ball is moving, (0.50, 0.50) must NOT be treated as a static decoy.
+    candidates: list[list[BallPoint]] = []
+    for p in range(12):
+        for k in range(10):
+            x = 0.42 + k * 0.02 if p % 2 == 0 else 0.58 - k * 0.02
+            conf = 0.12 if (p == 11 and k == 4) else 0.80
+            candidates.append([BallPoint(x, 0.50, conf)])
+    seg = _segment_from_candidates(candidates, threshold)
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=threshold)
+    crossing = solved.point_at(11 * 10 + 4)
+    assert crossing is not None and not crossing.interpolated
+    assert (crossing.x, crossing.y) == pytest.approx((0.50, 0.50))
+
+
+def test_viterbi_bridges_multi_frame_blind_holes_inside_long_gap() -> None:
+    threshold = 0.20
+    # Strong 0..3, blind 4..5, weak 6..10, blind 11..12, strong 13..16 (11-frame total gap).
+    candidates: list[list[BallPoint]] = []
+    for i in range(17):
+        x = 0.15 + i * 0.02
+        if i in (4, 5, 11, 12):
+            candidates.append([])
+        elif 6 <= i <= 10:
+            candidates.append([BallPoint(x, 0.50, 0.11)])
+        else:
+            candidates.append([BallPoint(x, 0.50, 0.80)])
+    seg = _segment_from_candidates(candidates, threshold)
+
+    solved = solve_segment_ball(
+        seg,
+        params=replace(SOLVER_PARAMS[CameraView.MAIN], hysteresis_max_tail_steps=0),
+        candidates=candidates,
+        high_threshold=threshold,
+    )
+    for i in range(17):
+        pt = solved.point_at(i)
+        assert pt is not None and pt.track_id == 1
+        assert pt.interpolated is (i in (4, 5, 11, 12))
+        assert (pt.x, pt.y) == pytest.approx((0.15 + i * 0.02, 0.50))
+
+
+def test_smooth_interior_gap_is_not_overwritten_by_off_line_weak_blob() -> None:
+    threshold = 0.20
+    # Smooth trajectory with 2-frame gap (frames 3..4) where a weak noise blob sits ~9 px off-line
+    # (dy = 0.014, well outside 4 px hit radius). Linear interpolation must be preserved.
+    candidates: list[list[BallPoint]] = [[BallPoint(0.20 + i * 0.02, 0.50, 0.80)] for i in range(8)]
+    candidates[3] = [BallPoint(0.26, 0.514, 0.07)]
+    candidates[4] = [BallPoint(0.28, 0.514, 0.07)]
+    seg = _segment_from_candidates(candidates, threshold)
+
+    solved = solve_segment_ball(
+        seg,
+        params=replace(SOLVER_PARAMS[CameraView.MAIN], hysteresis_max_tail_steps=0),
+        candidates=candidates,
+        high_threshold=threshold,
+    )
+    for f in (3, 4):
+        pt = solved.point_at(f)
+        assert pt is not None and pt.interpolated
+        assert pt.y == pytest.approx(0.50)
+
+
+def test_solve_segment_ball_validates_candidates_arguments() -> None:
+    seg = SegmentBall(0, 2, "fake-ball", (None, None, None), DeviceKind.CPU)
+    with pytest.raises(ValueError, match="high_threshold"):
+        solve_segment_ball(seg, candidates=[[], [], []])
+    with pytest.raises(ValueError, match="does not match segment length"):
+        solve_segment_ball(seg, candidates=[[], []], high_threshold=0.2)

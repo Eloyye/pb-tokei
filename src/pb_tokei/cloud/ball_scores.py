@@ -54,7 +54,7 @@ def count_hits(
     return Counts(hits, detections, visible)
 
 
-def _count_event_zone(
+def count_event_zone(
     labels: Sequence[BallLabel],
     points: Sequence[BallPoint | TrackedBallPoint | None],
     mark: BallMark | None = None,
@@ -78,7 +78,7 @@ def _count_event_zone(
     return count_hits(zone_labels, zone_points)
 
 
-def _count_absent(
+def count_absent(
     labels: Sequence[BallLabel],
     points: Sequence[BallPoint | TrackedBallPoint | None],
 ) -> tuple[int, int]:
@@ -248,20 +248,20 @@ def evaluate(
         zone_by_mark: dict[BallMark, tuple[Counts | None, Counts | None]] = {}
         clip_contacts = clip_bounces = 0
         if item.labelled.events_checked:
-            zone_raw = _count_event_zone(labels, points, radius=event_zone_radius)
-            zone_tracked = _count_event_zone(labels, solved.points, radius=event_zone_radius)
+            zone_raw = count_event_zone(labels, points, radius=event_zone_radius)
+            zone_tracked = count_event_zone(labels, solved.points, radius=event_zone_radius)
             zone_by_mark = {
                 mark: (
-                    _count_event_zone(labels, points, mark, radius=event_zone_radius),
-                    _count_event_zone(labels, solved.points, mark, radius=event_zone_radius),
+                    count_event_zone(labels, points, mark, radius=event_zone_radius),
+                    count_event_zone(labels, solved.points, mark, radius=event_zone_radius),
                 )
                 for mark in BallMark
             }
             clip_contacts = sum(label.mark is BallMark.CONTACT for label in labels)
             clip_bounces = sum(label.mark is BallMark.BOUNCE for label in labels)
 
-        n_absent, raw_fp = _count_absent(labels, points)
-        _, tracked_fp = _count_absent(labels, solved.points)
+        n_absent, raw_fp = count_absent(labels, points)
+        _, tracked_fp = count_absent(labels, solved.points)
 
         raw_cluster = tracked_cluster = 0
         if clusters is not None:
