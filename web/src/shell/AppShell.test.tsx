@@ -138,6 +138,18 @@ describe("AppShell", () => {
     expect(links[3]?.textContent).toBe("Label ball");
   });
 
+  it("bounces the ball when it starts moving between tabs", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
+    renderShell();
+    const dashboard = await screen.findByRole("navigation", { name: "Dashboard" });
+    const ball = dashboard.querySelector(".tab-ball")!;
+    const animate = vi.fn<Element["animate"]>();
+    Object.defineProperty(ball, "animate", { value: animate });
+    const move = new Event("transitionrun", { bubbles: true });
+    fireEvent(ball, Object.assign(move, { propertyName: "translate" }));
+    expect(animate).toHaveBeenCalledOnce();
+  });
+
   it("labels the current Dashboard link and keeps the navigation order", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
     renderShell();

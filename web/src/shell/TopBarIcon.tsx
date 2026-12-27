@@ -112,7 +112,7 @@ export function TabBall() {
       className="tab-ball"
       viewBox="0 0 24 24"
       onTransitionRun={(event) => {
-        if (event.propertyName !== "translate") return;
+        if (event.nativeEvent.propertyName !== "translate") return;
         event.currentTarget.animate(
           [
             { transform: "translateY(0)", easing: "ease-out" },
