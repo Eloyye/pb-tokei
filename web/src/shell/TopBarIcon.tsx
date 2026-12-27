@@ -90,3 +90,49 @@ export function TopBarIcon({ name }: { name: keyof typeof icons }) {
     </svg>
   );
 }
+
+export function TabLabel({ name, label }: { name: keyof typeof icons; label: string }) {
+  return (
+    <>
+      <TopBarIcon name={name} />
+      <span className="tab-label">
+        <span>{label}</span>
+      </span>
+      <svg aria-hidden="true" className="tab-notch" viewBox="0 0 44 10" preserveAspectRatio="none">
+        <path d="M0 0 C14 0 10 10 22 10 S30 0 44 0" />
+      </svg>
+    </>
+  );
+}
+
+export function TabBall() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="tab-ball"
+      viewBox="0 0 24 24"
+      onTransitionRun={(event) => {
+        if (event.propertyName !== "translate") return;
+        event.currentTarget.animate(
+          [
+            { transform: "translateY(0)", easing: "ease-out" },
+            { transform: "translateY(-110%)", offset: 0.31, easing: "ease-in" },
+            { transform: "translateY(-100%)", offset: 0.58 },
+            { transform: "translateY(16%)", offset: 0.71, easing: "ease-out" },
+            { transform: "translateY(-24%)", offset: 0.85, easing: "ease-in-out" },
+            { transform: "translateY(0)" },
+          ],
+          520,
+        );
+      }}
+    >
+      <circle cx="12" cy="12" r="12" fill="currentColor" />
+      <path
+        d="M5 12h.1M12 5h.1M12 12h.1M12 19h.1M19 12h.1"
+        stroke="var(--app)"
+        strokeWidth="4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

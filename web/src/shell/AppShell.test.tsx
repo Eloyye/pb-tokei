@@ -132,15 +132,18 @@ describe("AppShell", () => {
       "/matches/m1/report",
     ]);
     expect(tabs.getByRole("link", { current: "page" })).toBe(links[1]);
+    expect(links[1]?.textContent).toBe("Annotate");
     fireEvent.click(tabs.getByRole("link", { name: "Label ball" }));
     await waitFor(() => expect(tabs.getByRole("link", { current: "page" })).toBe(links[3]));
+    expect(links[3]?.textContent).toBe("Label ball");
   });
 
-  it("keeps the icon-only Dashboard links named and in navigation order", async () => {
+  it("labels the current Dashboard link and keeps the navigation order", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
     renderShell();
     const dashboard = await screen.findByRole("navigation", { name: "Dashboard" });
     const links = within(dashboard).getAllByRole("link");
+    expect(within(dashboard).getByRole("link", { current: "page" }).textContent).toBe("Matches");
     expect(
       links.map((link) => [link.getAttribute("aria-label"), link.getAttribute("href")]),
     ).toEqual([
