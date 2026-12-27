@@ -98,8 +98,8 @@ export function TabLabel({ name, label }: { name: keyof typeof icons; label: str
       <span className="tab-label">
         <span>{label}</span>
       </span>
-      <svg aria-hidden="true" className="tab-notch" viewBox="0 0 44 10" preserveAspectRatio="none">
-        <path d="M0 0 C14 0 10 10 22 10 S30 0 44 0" />
+      <svg aria-hidden="true" className="tab-hump" viewBox="0 0 44 10" preserveAspectRatio="none">
+        <path d="M0 10 C14 10 10 0 22 0 S30 10 44 10" />
       </svg>
     </>
   );

@@ -319,6 +319,9 @@ h1 {
 }
 
 .topbar {
+  --tab-pad-top: 0.75rem;
+  --tab-pad-bottom: 0.375rem;
+  --tab-hump-height: 0.5625rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
@@ -366,10 +369,11 @@ h1 {
   --tab-width: clamp(1.125rem, 11vw, 2.375rem);
   --tab-step: calc(var(--tab-width) + 0.125rem);
   --tab-ink: color-mix(in srgb, var(--accent) 45%, var(--text));
+  --tab-fill: color-mix(in srgb, var(--accent) 30%, var(--app));
   position: relative;
   display: flex;
   gap: 0.125rem;
-  padding: 0.75rem 0 0.375rem;
+  padding: var(--tab-pad-top) 0 var(--tab-pad-bottom);
 }
 
 .topbar-icon {
@@ -400,7 +404,7 @@ button.topbar-icon {
   align-items: center;
   justify-content: center;
   border-radius: 2rem;
-  padding: 0.4375rem calc((var(--tab-width) - 1.0625rem) / 2) 0;
+  padding: 0 calc((var(--tab-width) - 1.0625rem) / 2);
   font-size: 0.75rem;
   font-weight: 600;
 }
@@ -423,22 +427,21 @@ button.topbar-icon {
   text-indent: 0.375rem;
 }
 
-.tab-notch {
+/* Rises from the active tab to hold the ball, overlapping the tab slightly to hide the seam. */
+.tab-hump {
   position: absolute;
-  top: 0;
+  bottom: calc(100% - 0.03125rem);
   inset-inline: 0;
   margin-inline: auto;
-  width: 2.25rem;
-  height: 0.6875rem;
-  transform-origin: center top;
+  width: 2.5rem;
+  height: var(--tab-hump-height);
+  transform-origin: center bottom;
   transform: scaleY(0);
-  fill: var(--app);
-  stroke: var(--accent);
-  stroke-width: 1.5;
+  fill: var(--tab-fill);
 }
 
 .workspace-tabs a[aria-current="page"] {
-  background: color-mix(in srgb, var(--accent) 30%, var(--app));
+  background: var(--tab-fill);
   color: var(--tab-ink);
 }
 
@@ -447,7 +450,7 @@ button.topbar-icon {
   opacity: 1;
 }
 
-.workspace-tabs a[aria-current="page"] .tab-notch {
+.workspace-tabs a[aria-current="page"] .tab-hump {
   transform: scaleY(1);
 }
 
@@ -471,7 +474,7 @@ button.topbar-icon {
 .tab-ball {
   display: none;
   position: absolute;
-  top: 0.75rem;
+  top: calc(var(--tab-pad-top) - var(--tab-hump-height) / 2);
   left: calc(50% - 0.25rem);
   color: var(--tab-ink);
   translate: calc(var(--slot) * var(--tab-step));
@@ -501,11 +504,11 @@ button.topbar-icon {
     transition: translate 300ms ease-in-out;
   }
 
-  .tab-notch {
+  .tab-hump {
     transition: transform 100ms ease-out;
   }
 
-  .workspace-tabs a[aria-current="page"] .tab-notch {
+  .workspace-tabs a[aria-current="page"] .tab-hump {
     transition: transform 220ms linear(0, 0.69 14%, 1.16 32%, 0.94 64%, 1.01 86%, 1) 300ms;
   }
 }
@@ -587,7 +590,18 @@ button.topbar-icon::after {
   content: none;
 }
 
+/* The tabs have more space above than below, to fit the hump. Match their centre line. */
+.topbar-left,
+.topbar-right {
+  padding-top: calc(var(--tab-pad-top) - var(--tab-pad-bottom));
+}
+
 @container app (max-width: 39rem) {
+  .topbar-left,
+  .topbar-right {
+    padding-top: 0;
+  }
+
   .topbar {
     grid-template-areas:
       "left right"
