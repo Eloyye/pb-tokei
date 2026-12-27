@@ -35,6 +35,15 @@ from pb_tokei.ball_events import (
     encode_ball_events,
     events_max_bytes,
 )
+from pb_tokei.ball_flight import (
+    BALL_FLIGHTS_METHOD_VERSION,
+    RecordedShot,
+    SolvedBallFlights,
+    ball_flights_cache_key,
+    decode_ball_flights,
+    encode_ball_flights,
+    flights_max_bytes,
+)
 from pb_tokei.calibration import FIT_VERSION, CourtMapping, Matrix, calibration_at
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
 from pb_tokei.database_paths import rally_log_workspace
@@ -818,7 +827,8 @@ def default_ball_cache_dir(db_path: Path) -> Path:
 
 
 class BallTrackingCache:
-    """Layer 1, Layer 2, and ball-event payloads per Play Segment, written atomically."""
+    """Layer 1, Layer 2, ball-event and ball-flight payloads per Play Segment, written
+    atomically."""
 
     def __init__(
         self,
@@ -828,12 +838,14 @@ class BallTrackingCache:
         method_version: int = METHOD_VERSION,
         layer2_method_version: int = LAYER2_METHOD_VERSION,
         ball_events_method_version: int = BALL_EVENTS_METHOD_VERSION,
+        ball_flights_method_version: int = BALL_FLIGHTS_METHOD_VERSION,
     ) -> None:
         self._dir = cache_dir
         self._method_version = method_version
         self._model = model
         self._layer2_method_version = layer2_method_version
         self._ball_events_method_version = ball_events_method_version
+        self._ball_flights_method_version = ball_flights_method_version
 
     @property
     def task_kind(self) -> TaskKind:
@@ -896,6 +908,11 @@ class BallTrackingCache:
         if not _LAYER2_KEY_RE.fullmatch(key):
             raise ValueError(f"Invalid ball events cache key: {key!r}")
         return self._dir / f"ball_events_{key}.json"
+
+    def _flights_path(self, key: str) -> Path:
+        if not _LAYER2_KEY_RE.fullmatch(key):
+            raise ValueError(f"Invalid ball flights cache key: {key!r}")
+        return self._dir / f"ball_flights_{key}.json"
 
     def has(self, video_sha256: str, segment: PlaySegment) -> bool:
         return self._path(video_sha256, segment).is_file()
@@ -1100,3 +1117,36 @@ class BallTrackingCache:
         detected = detect_ball_events(solved, player_tracking)
         self.put_events(ev_key, detected)
         return detected
+
+    def flights_key(
+        self,
+        segment: PlaySegment,
+        ball_layer2_key: str,
+        player_layer2_key: str | None,
+        recorded: Sequence[RecordedShot],
+    ) -> str:
+        """Stable cache key for the ball's Flights on `segment`."""
+        return ball_flights_cache_key(
+            segment,
+            ball_layer2_key,
+            player_layer2_key,
+            recorded,
+            method_version=self._ball_flights_method_version,
+        )
+
+    def get_flights(self, key: str, segment: PlaySegment) -> SolvedBallFlights | None:
+        """Loads cached `SolvedBallFlights` for `segment`, or None if missing or invalid."""
+        max_file_bytes = flights_max_bytes(segment.end_frame - segment.start_frame + 1)
+        try:
+            with self._flights_path(key).open("rb") as f:
+                data = f.read(max_file_bytes + 1)
+        except OSError:
+            return None
+        return decode_ball_flights(
+            key, segment, data, method_version=self._ball_flights_method_version
+        )
+
+    def put_flights(self, key: str, solved: SolvedBallFlights) -> None:
+        """Atomically writes `SolvedBallFlights` to the cache directory."""
+        payload = encode_ball_flights(key, solved, method_version=self._ball_flights_method_version)
+        atomic_write_bytes(self._flights_path(key), payload, prefix=".ball-flights-")
