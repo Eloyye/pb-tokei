@@ -37,6 +37,7 @@ from pb_tokei.rally_log import (
 
 if TYPE_CHECKING:
     from pb_tokei.ball_tracking import SolvedBallSegment, TrackedBallPoint
+    from pb_tokei.calibration import CourtMapping
     from pb_tokei.player_tracking import FramePlayerState
 
 BALL_EVENTS_PAYLOAD_VERSION = 1
@@ -1027,11 +1028,115 @@ def decode_ball_events(
         return None
 
 
+_ORACLE_BRIDGE_OCCLUDED_FRAMES = 5
+"""Maximum consecutive `occluded` frames bridged linearly in `oracle_solved_segment`,
+matching Layer 2's `MAX_GAP_FRAMES`."""
+
+_EVAL_VIDEO_FPS = 60.0
+"""Frame rate of converted `.60fps.mp4` videos used for checked-clip FP/min reporting."""
+
+
+def evaluable_track_frames(solved: SolvedBallSegment) -> set[int]:
+    """Frames where `detect_ball_events` has enough contiguous track on both sides to score
+    contacts and bounces (`MIN_SIDE_FRAMES` on each side within the same `track_id`)."""
+    evaluable: set[int] = set()
+    for run in _contiguous_runs(solved):
+        n = len(run)
+        if n < 2 * MIN_SIDE_FRAMES + 1:
+            continue
+        for i in range(MIN_SIDE_FRAMES, n - MIN_SIDE_FRAMES):
+            evaluable.add(run[i][0])
+    return evaluable
+
+
+def oracle_solved_segment(
+    labelled: LabelledClip,
+    court_mapping: CourtMapping | None = None,
+    *,
+    track_id: int = 1,
+    bridge_occluded_frames: int = _ORACLE_BRIDGE_OCCLUDED_FRAMES,
+) -> SolvedBallSegment:
+    """Build a Layer 2 `SolvedBallSegment` from ground-truth visible ball labels.
+
+    Visible frames become exact `TrackedBallPoint`s (`confidence=1.0`, `interpolated=False`).
+    Short `occluded` runs up to `bridge_occluded_frames` between two visible frames are linearly
+    bridged (`interpolated=True`), mirroring Layer 2 gap bridging; `absent` and unlabelled frames
+    remain `None` and split the track.
+    """
+    from pb_tokei.ball_tracking import SolvedBallSegment, TrackedBallPoint
+
+    clip = labelled.clip
+    n = clip.frame_count
+    if n <= 0:
+        return SolvedBallSegment(clip.start_frame, clip.end_frame, ())
+
+    def project(frame: int, x: float, y: float) -> CourtPoint | None:
+        if court_mapping is None:
+            return None
+        homography = court_mapping.at(frame)
+        if homography is None:
+            return None
+        cp = homography.to_court(ImagePoint(x, y))
+        if cp is None or not (math.isfinite(cp.x) and math.isfinite(cp.y)):
+            return None
+        return cp
+
+    by_frame = {label.frame: label for label in labelled.labels if clip.contains(label.frame)}
+    visible_frames: list[tuple[int, float, float]] = []
+    for frame in range(clip.start_frame, clip.end_frame + 1):
+        label = by_frame.get(frame)
+        if label is not None and label.state is LabelState.VISIBLE and label.point is not None:
+            visible_frames.append((frame, label.point.x, label.point.y))
+
+    points: list[TrackedBallPoint | None] = [None] * n
+    current_tid = track_id
+    for idx, (frame, x, y) in enumerate(visible_frames):
+        if idx > 0:
+            prev_frame, prev_x, prev_y = visible_frames[idx - 1]
+            gap = frame - prev_frame - 1
+            if gap > 0:
+                all_occluded = gap <= bridge_occluded_frames and all(
+                    (gap_label := by_frame.get(f)) is not None
+                    and gap_label.state is LabelState.OCCLUDED
+                    for f in range(prev_frame + 1, frame)
+                )
+                if all_occluded:
+                    span = frame - prev_frame
+                    for step in range(1, span):
+                        alpha = step / span
+                        interp_frame = prev_frame + step
+                        xi = min(1.0, max(0.0, prev_x + alpha * (x - prev_x)))
+                        yi = min(1.0, max(0.0, prev_y + alpha * (y - prev_y)))
+                        points[interp_frame - clip.start_frame] = TrackedBallPoint(
+                            x=xi,
+                            y=yi,
+                            confidence=1.0,
+                            interpolated=True,
+                            court_point=project(interp_frame, xi, yi),
+                            track_id=current_tid,
+                        )
+                else:
+                    current_tid += 1
+        points[frame - clip.start_frame] = TrackedBallPoint(
+            x=x,
+            y=y,
+            confidence=1.0,
+            interpolated=False,
+            court_point=project(frame, x, y),
+            track_id=current_tid,
+        )
+
+    return SolvedBallSegment(clip.start_frame, clip.end_frame, tuple(points))
+
+
+type MissReason = Literal["untracked", "track broken", "rule missed"]
+
+
 @dataclass(frozen=True)
 class _Miss:
     frame: int
     certainty: Certainty
-    reason: Literal["untracked", "rule missed"]
+    reason: MissReason
 
 
 @dataclass(frozen=True)
@@ -1053,6 +1158,7 @@ class _UnitScore:
     bounces: _Timing
     hitter_agreements: tuple[bool, ...] = ()
     landings: tuple[tuple[Certainty, float | None], ...] = ()
+    checked_frames: int = 0
 
 
 class EvaluationUnit(StrEnum):
@@ -1078,6 +1184,22 @@ def _in_spans(frame: int, spans: Sequence[tuple[int, int]]) -> bool:
     return any(lo <= frame <= hi for lo, hi in spans)
 
 
+def _span_frame_count(spans: Sequence[tuple[int, int]]) -> int:
+    """Unique frames covered by inclusive `(lo, hi)` spans."""
+    if not spans:
+        return 0
+    ordered = sorted(spans)
+    total = 0
+    cur_lo, cur_hi = ordered[0]
+    for lo, hi in ordered[1:]:
+        if lo <= cur_hi + 1:
+            cur_hi = max(cur_hi, hi)
+        else:
+            total += cur_hi - cur_lo + 1
+            cur_lo, cur_hi = lo, hi
+    return total + (cur_hi - cur_lo + 1)
+
+
 def _match_frames(
     truth: Sequence[int], predictions: Sequence[int], tolerance: int
 ) -> dict[int, int]:
@@ -1100,6 +1222,8 @@ def _timing[E: ContactEvent | BounceEvent](
     spans: Sequence[tuple[int, int]],
     tracked_frames: Set[int],
     tolerance: int,
+    *,
+    evaluable_frames: Set[int] | None = None,
 ) -> tuple[_Timing, dict[int, E]]:
     """Assign predictions once across both certainties. Keys are Rally entry indices."""
     known = [
@@ -1120,8 +1244,13 @@ def _timing[E: ContactEvent | BounceEvent](
             errors.append((certainty, abs(frame - prediction.frame)))
         else:
             window = range(frame - MISS_TRACK_WINDOW_FRAMES, frame + MISS_TRACK_WINDOW_FRAMES + 1)
-            tracked = not tracked_frames.isdisjoint(window)
-            misses.append(_Miss(frame, certainty, "rule missed" if tracked else "untracked"))
+            if tracked_frames.isdisjoint(window):
+                reason: MissReason = "untracked"
+            elif evaluable_frames is not None and frame not in evaluable_frames:
+                reason = "track broken"
+            else:
+                reason = "rule missed"
+            misses.append(_Miss(frame, certainty, reason))
     false_positives = len(predictions) - len(matched)
     return _Timing(tuple(errors), tuple(misses), false_positives), matched
 
@@ -1208,6 +1337,7 @@ def evaluate_match_ball_events(
     events: Sequence[BallEvent],
     *,
     tracked_frames: Set[int],
+    evaluable_frames: Set[int] | None = None,
     match_id: MatchId | None = None,
     tolerance_frames: int = CONTACT_EVAL_TOLERANCE_FRAMES,
 ) -> BallEventsEvaluation:
@@ -1244,6 +1374,7 @@ def evaluate_match_ball_events(
                 spans,
                 tracked_frames,
                 tolerance_frames,
+                evaluable_frames=evaluable_frames,
             )
             predictions = [ev for ev in all_bounces if _in_spans(ev.frame, spans)]
             bounces, matched_bounces = _timing(
@@ -1252,6 +1383,7 @@ def evaluate_match_ball_events(
                 spans,
                 tracked_frames,
                 tolerance_frames,
+                evaluable_frames=evaluable_frames,
             )
             hitters = tuple(
                 ev.hitter_id == shots[i].hitter_id.value
@@ -1280,6 +1412,7 @@ def evaluate_label_clips(
     events: Sequence[BallEvent],
     *,
     tracked_frames: Set[int],
+    evaluable_frames: Set[int] | None = None,
     match_id: MatchId | None = None,
     tolerance_frames: int = CONTACT_EVAL_TOLERANCE_FRAMES,
 ) -> BallEventsEvaluation:
@@ -1315,6 +1448,7 @@ def evaluate_label_clips(
             spans,
             tracked_frames,
             tolerance_frames,
+            evaluable_frames=evaluable_frames,
         )
         bounces, _ = _timing(
             truth[BallMark.BOUNCE],
@@ -1322,12 +1456,18 @@ def evaluate_label_clips(
             spans,
             tracked_frames,
             tolerance_frames,
+            evaluable_frames=evaluable_frames,
         )
         where = f"Label Clip {clip.start_frame}–{clip.end_frame}"
         if match_id is not None:
             where = f"Match {match_id} {where}"
         scores.append(
-            _UnitScore(where, replace(contacts, exhaustive=True), replace(bounces, exhaustive=True))
+            _UnitScore(
+                where,
+                replace(contacts, exhaustive=True),
+                replace(bounces, exhaustive=True),
+                checked_frames=_span_frame_count(spans),
+            )
         )
 
     return BallEventsEvaluation(
@@ -1403,6 +1543,7 @@ def _rate(hits: int, total: int) -> str:
 def _timing_row(timings: Sequence[_Timing], certainty: Certainty | None) -> str:
     recall: list[tuple[int, int]] = []
     precision: list[tuple[int, int]] = []
+    f1_pairs: list[tuple[int, int]] = []
     errors: list[int] = []
     for timing in timings:
         group = [error for c, error in timing.errors if certainty is None or c is certainty]
@@ -1412,13 +1553,35 @@ def _timing_row(timings: Sequence[_Timing], certainty: Certainty | None) -> str:
         recall.append((len(group), labels))
         counted = labels or (certainty is None and timing.exhaustive)
         false_positives = timing.false_positives if counted else 0
-        precision.append((len(group), len(group) + false_positives))
+        preds = len(group) + false_positives
+        precision.append((len(group), preds))
+        f1_pairs.append((2 * len(group), labels + preds))
     hits = len(errors)
+    labels_total = sum(n for _, n in recall)
+    preds_total = sum(n for _, n in precision)
+    f1_denom = labels_total + preds_total
+    f1_text = f"{(2 * hits) / f1_denom:.1%}" if f1_denom else "n/a"
     mean_error = f"{statistics.mean(errors):.2f} frames" if hits else "n/a"
     return (
-        f"recall {_rate(hits, sum(n for _, n in recall))}{_interval(recall, '.1%')}, "
-        f"precision {_rate(hits, sum(n for _, n in precision))}{_interval(precision, '.1%')}, "
+        f"recall {_rate(hits, labels_total)}{_interval(recall, '.1%')}, "
+        f"precision {_rate(hits, preds_total)}{_interval(precision, '.1%')}, "
+        f"F1 {f1_text}{_interval(f1_pairs, '.1%')}, "
         f"mean error {mean_error}"
+    )
+
+
+def _miss_breakdown_part(name: str, timings: Sequence[_Timing]) -> str:
+    counts: dict[MissReason, int] = {
+        "untracked": 0,
+        "track broken": 0,
+        "rule missed": 0,
+    }
+    for timing in timings:
+        for miss in timing.misses:
+            counts[miss.reason] += 1
+    return (
+        f"{name} ({counts['untracked']} untracked, "
+        f"{counts['track broken']} track broken, {counts['rule missed']} rule missed)"
     )
 
 
@@ -1468,7 +1631,21 @@ def format_evaluation(
         lines.append(f"  Bounces{suffix}: {_timing_row(bounces, certainty)}")
         if not clips:
             lines.append(f"  Bounce landing error{suffix}: {_landing_row(units, certainty)}")
+    if any(t.misses for t in contacts) or any(t.misses for t in bounces):
+        lines.append(
+            f"  Miss breakdown: {_miss_breakdown_part('contacts', contacts)}, "
+            f"{_miss_breakdown_part('bounces', bounces)}"
+        )
     if clips:
+        total_frames = sum(r.checked_frames for r in units)
+        if total_frames > 0:
+            minutes = total_frames / (60.0 * _EVAL_VIDEO_FPS)
+            contact_fp = sum(t.false_positives for t in contacts)
+            bounce_fp = sum(t.false_positives for t in bounces)
+            lines.append(
+                f"  False positives per min (at {_EVAL_VIDEO_FPS:.0f} fps, {total_frames} frames): "
+                f"contacts {contact_fp / minutes:.2f}, bounces {bounce_fp / minutes:.2f}"
+            )
         lines.append(
             "  Precision by Certainty counts all unmatched predictions of that kind in Label "
             "Clips with a mark of that Certainty. The pooled row counts each once, in every "

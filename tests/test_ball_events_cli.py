@@ -828,3 +828,153 @@ def test_ball_events_eval_refuses_a_labels_file_from_a_newer_pb_tokei(
     err = capsys.readouterr().err
     assert "error: Cannot read" in err
     assert "newer pb-tokei" in err
+
+
+def test_ball_events_eval_oracle_tracks_scores_without_ball_cache_and_skips_events_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    match_id, _roster, sha, _conv = _add_eval_match(
+        db,
+        "oracle",
+        populate_caches=True,
+        populate_player_cache=True,
+        shot1_contact_frame=10,
+    )
+    # Remove the ball tracking cache completely so oracle mode proves it never reads ball caches.
+    ball_cache_dir = default_ball_cache_dir(db)
+    for file in ball_cache_dir.glob("*"):
+        file.unlink()
+    assert list(ball_cache_dir.glob("*")) == []
+
+    # Reconstruct the synthetic trajectory from _add_eval_match as ground-truth visible ball labels
+    # across frames 0..60 (contacts at 10 and 46, bounce at 34).
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    near_det = _det_at_court(h, -3.0, -10.0, emb=_unit_emb(0), box_w=0.08, box_h=0.22)
+    far_det = _det_at_court(h, 3.0, 12.0, emb=_unit_emb(1), box_w=0.05, box_h=0.14)
+    near_cx, near_cy = 0.5 * (near_det.x1 + near_det.x2), 0.5 * (near_det.y1 + near_det.y2)
+    far_cx, far_cy = 0.5 * (far_det.x1 + far_det.x2), 0.5 * (far_det.y1 + far_det.y2)
+    bounce_img = h.to_image(CourtPoint(1.5, 10.0))
+    assert bounce_img is not None
+    bx, by = bounce_img.x, bounce_img.y
+
+    marks = {10: BallMark.CONTACT, 34: BallMark.BOUNCE, 46: BallMark.CONTACT}
+    labels: dict[int, BallLabel] = {}
+    for f in range(0, 61):
+        if f <= 10:
+            t = 10 - f
+            x, y = max(0.02, near_cx - 0.015 * t), near_cy
+        elif f <= 34:
+            u = (f - 10) / 24.0
+            x = near_cx + u * (bx - near_cx)
+            y = (1.0 - u) * near_cy + u * by - 0.22 * math.sin(math.pi * u)
+        elif f <= 46:
+            u = (f - 34) / 12.0
+            x = bx + u * (far_cx - bx)
+            y = by + u * (far_cy - by)
+        else:
+            u = (f - 46) / 22.0
+            x = far_cx + u * (near_cx - far_cx)
+            y = (1.0 - u) * far_cy + u * near_cy - 0.03 * (4.0 * u * (1.0 - u))
+        labels[f] = BallLabel(
+            f, LabelState.VISIBLE, LabelPoint(x, y), LabelSource.CHANGED, None, None, marks.get(f)
+        )
+
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.add_clip(sha, LabelClip(0, 60))
+        store.put_labels(sha, labels)
+        store.set_events_checked(sha, 0, True)
+        # Events-only checked clip should be skipped with a note in --oracle-tracks mode.
+        store.add_clip(sha, LabelClip(61, 70), events_only=True)
+        store.put_labels(
+            sha,
+            {
+                68: BallLabel(
+                    68,
+                    LabelState.VISIBLE,
+                    LabelPoint(0.5, 0.5),
+                    LabelSource.CHANGED,
+                    None,
+                    None,
+                    BallMark.CONTACT,
+                )
+            },
+        )
+        store.set_events_checked(sha, 61, True)
+        # Unfinished position clip (checked) should also be skipped.
+        store.add_clip(sha, LabelClip(71, 80))
+        store.put_labels(
+            sha,
+            {
+                75: BallLabel(
+                    75,
+                    LabelState.VISIBLE,
+                    LabelPoint(0.5, 0.5),
+                    LabelSource.CHANGED,
+                    None,
+                    None,
+                    BallMark.BOUNCE,
+                )
+            },
+        )
+        store.set_events_checked(sha, 71, True)
+
+    code = main(
+        [
+            "ball-events",
+            "eval",
+            str(match_id),
+            "--db",
+            str(db),
+            "--oracle-tracks",
+            "--tolerance",
+            "2",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert "Ball tracks: oracle (ground-truth visible ball labels)" in captured.out
+    assert (
+        "Skipped checked Main View clips without full ball positions: 1 events-only, 1 unfinished"
+        in captured.out
+    )
+    assert "Matches evaluated: 1, Label Clips: 1" in captured.out
+    assert "Contacts: recall 100.0% (2/2)" in captured.out
+    assert "F1 100.0%" in captured.out
+    assert "Bounces: recall 100.0% (1/1)" in captured.out
+    # Oracle mode never writes ball cache files.
+    assert list(ball_cache_dir.glob("*")) == []
+
+
+def test_ball_events_eval_oracle_tracks_rejects_incompatible_flags_and_events_only_clips(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _match_id, _roster, sha, _conv = _add_eval_match(db, "oracle-err")
+
+    with pytest.raises(SystemExit) as model_exc:
+        main(
+            [
+                "ball-events",
+                "eval",
+                "--db",
+                str(db),
+                "--oracle-tracks",
+                "--ball-model",
+                DEFAULT_BALL_MODEL_ID,
+            ]
+        )
+    assert model_exc.value.code != 0
+    assert "--ball-model" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as shots_exc:
+        main(["ball-events", "eval", "--db", str(db), "--oracle-tracks", "--source", "shots"])
+    assert shots_exc.value.code != 0
+    assert "--source labels" in capsys.readouterr().err
+
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.add_clip(sha, LabelClip(0, 40), events_only=True)
+        store.set_events_checked(sha, 0, True)
+    assert main(["ball-events", "eval", "--db", str(db), "--oracle-tracks"]) == 1
+    assert "No finished checked Main View Label Clips" in capsys.readouterr().err
