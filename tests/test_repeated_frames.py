@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -119,3 +121,88 @@ def test_no_repeats_are_known_without_a_readable_video(tmp_path: Path) -> None:
     for video, sha in ((None, SHA), (broken, SHA), (broken, None)):
         assert cache.in_segments(video, sha, [segment]) == {segment: frozenset()}
     assert not (tmp_path / "cache").exists()
+
+
+@pytest.mark.parametrize(
+    ("starts", "sampled"),
+    [
+        ((600, 0, 1200, 400, 200, 1000, 800), [(0, 59), (400, 419), (800, 859)]),
+        ((400, 0), [(0, 59), (400, 419)]),
+    ],
+    ids=["spread", "fewer-than-three"],
+)
+def test_samples_are_spread_over_the_video_in_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    starts: tuple[int, ...],
+    sampled: list[tuple[int, int]],
+) -> None:
+    video = tmp_path / "match.60fps.mp4"
+    video.write_bytes(b"video")
+    # The Play Segment at 400 is shorter than a sample.
+    segments = [PlaySegment(s, s + (19 if s == 400 else 119), CameraView.MAIN) for s in starts]
+    reads: list[tuple[int, int]] = []
+
+    def no_repeats(_path: Path, start: int, end: int) -> frozenset[int]:
+        reads.append((start, end))
+        return frozenset()
+
+    monkeypatch.setattr(repeated_frames, "find_repeated_frames", no_repeats)
+
+    found = RepeatedFramesCache(tmp_path / "cache").in_segments(video, SHA, segments)
+
+    assert found == dict.fromkeys(segments, frozenset())
+    assert reads == sampled
+
+
+def test_repeats_in_a_later_sample_are_enough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "match.60fps.mp4"
+    video.write_bytes(b"video")
+    still, padded = (PlaySegment(s, s + 119, CameraView.MAIN) for s in (0, 200))
+    monkeypatch.setattr(
+        repeated_frames,
+        "find_repeated_frames",
+        lambda _path, start, end: _repeats(_from_50_fps, start, end) if start else frozenset(),
+    )
+
+    found = RepeatedFramesCache(tmp_path / "cache").in_segments(video, SHA, [still, padded])
+
+    assert found == {still: frozenset(), padded: _repeats(_from_50_fps, 200, 319)}
+
+
+def test_a_long_read_holds_up_only_requests_for_the_same_uncached_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow, other = tmp_path / "slow.mp4", tmp_path / "other.mp4"
+    for video in (slow, other):
+        video.write_bytes(b"video")
+    segment = PlaySegment(0, 119, CameraView.MAIN)
+    cached = PlaySegment(200, 319, CameraView.MAIN)
+    started, release = threading.Event(), threading.Event()
+    reads: list[tuple[Path, int, int]] = []
+
+    def find(path: Path, start: int, end: int) -> frozenset[int]:
+        reads.append((path, start, end))
+        if path == slow and start == 0:
+            started.set()
+            assert release.wait(10)
+        return _repeats(_from_50_fps, start, end)
+
+    monkeypatch.setattr(repeated_frames, "find_repeated_frames", find)
+    cache = RepeatedFramesCache(tmp_path / "cache")
+    cache.in_segments(slow, SHA, [cached])
+
+    with ThreadPoolExecutor(4) as pool:
+        try:
+            first = pool.submit(cache.in_segments, slow, SHA, [segment])
+            assert started.wait(10)
+            second = pool.submit(cache.in_segments, slow, SHA, [segment])
+            assert pool.submit(cache.in_segments, slow, SHA, [cached]).result(5)[cached]
+            assert pool.submit(cache.in_segments, other, "b" * 64, [segment]).result(5)[segment]
+            assert not first.done()
+        finally:
+            release.set()
+        assert first.result(10) == second.result(10)
+    assert len(reads) == len(set(reads))

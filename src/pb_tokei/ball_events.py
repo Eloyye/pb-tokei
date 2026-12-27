@@ -463,7 +463,7 @@ def _projected_rms(
 
 
 def _contiguous_runs(
-    solved: SolvedBallSegment, repeated_frames: Collection[int] = ()
+    solved: SolvedBallSegment, repeated_frames: Collection[int]
 ) -> list[list[tuple[int, TrackedBallPoint]]]:
     """Unbroken stretches of one track. `repeated_frames` show the picture before them again, so
     they are left out without breaking a run."""
@@ -495,7 +495,12 @@ def _contiguous_runs(
 
 
 def _frames_per_picture(solved: SolvedBallSegment, repeated_frames: Collection[int]) -> float:
-    """How many 60 fps frames pass between neighbouring points of a run: 1.2 in 50 fps footage."""
+    """How many 60 fps frames pass between neighbouring points of a run: 1.2 in 50 fps footage and
+    2.4 in 25 fps.
+
+    It is one average for the segment, and the right one to scale speeds by. A 25 fps picture stays
+    on screen for 2 or 3 frames in turn, but the broadcast took its pictures evenly, 2.4 apart.
+    """
     n = len(solved.points)
     repeats = sum(solved.start_frame <= f <= solved.end_frame for f in repeated_frames)
     return n / (n - repeats) if repeats < n else 1.0
@@ -518,7 +523,7 @@ def _ols_velocity(points: Sequence[TrackedBallPoint]) -> tuple[float, float]:
 
 
 def _ols_line(
-    window: Sequence[tuple[int, TrackedBallPoint]], frames_per_picture: float = 1.0
+    window: Sequence[tuple[int, TrackedBallPoint]], frames_per_picture: float
 ) -> tuple[float, float, float, float, float]:
     """Fit linear `(t_bar, x_bar, y_bar, vx, vy)` to a slice of a run, in 60 fps frames."""
     k = len(window)
@@ -592,7 +597,7 @@ def _build_kinematics(
 
 
 def _compute_run_kinematics(
-    run: Sequence[tuple[int, TrackedBallPoint]], frames_per_picture: float = 1.0
+    run: Sequence[tuple[int, TrackedBallPoint]], frames_per_picture: float
 ) -> list[_Kinematics | None]:
     n = len(run)
     pts = [pt for _, pt in run]
@@ -1167,7 +1172,7 @@ def _intersect_gap_runs(
     run_b: Sequence[tuple[int, TrackedBallPoint]],
     solved_start: int,
     solved_end: int,
-    frames_per_picture: float = 1.0,
+    frames_per_picture: float,
 ) -> _GapIntersection | None:
     """Solve space-time ray intersection between adjacent solid runs separated by a short gap
     or `track_id` split."""
@@ -1273,7 +1278,7 @@ def _gap_candidates_between(
     solved_start: int,
     solved_end: int,
     boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
-    frames_per_picture: float = 1.0,
+    frames_per_picture: float,
 ) -> tuple[
     tuple[tuple[float, ...], ContactEvent] | None,
     tuple[tuple[float, ...], BounceEvent] | None,

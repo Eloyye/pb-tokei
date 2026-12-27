@@ -95,6 +95,7 @@ class RepeatedFramesCache:
     def __init__(self, cache_dir: Path) -> None:
         self._dir = cache_dir
         self._lock = threading.Lock()
+        self._video_locks: dict[str, threading.Lock] = {}
 
     def in_segments(
         self,
@@ -111,19 +112,17 @@ class RepeatedFramesCache:
         none: dict[PlaySegment, frozenset[int]] = {segment: frozenset() for segment in segments}
         if video_sha256 is None or not segments:
             return none
-        # One at a time, so that requests for the same video don't all read it.
-        with self._lock:
-            if not any(
-                self._in_range(video_path, video_sha256, start, end)
-                for start, end in _sample_ranges(segments)
-            ):
-                return none
-            return {
-                segment: self._in_range(
-                    video_path, video_sha256, segment.start_frame, segment.end_frame
-                )
-                for segment in segments
-            }
+        if not any(
+            self._in_range(video_path, video_sha256, start, end)
+            for start, end in _sample_ranges(segments)
+        ):
+            return none
+        return {
+            segment: self._in_range(
+                video_path, video_sha256, segment.start_frame, segment.end_frame
+            )
+            for segment in segments
+        }
 
     def _in_range(
         self, video_path: Path | None, video_sha256: str, start_frame: int, end_frame: int
@@ -134,11 +133,21 @@ class RepeatedFramesCache:
             return cached
         if video_path is None or not video_path.is_file():
             return frozenset()
-        found = find_repeated_frames(video_path, start_frame, end_frame)
-        if found is None:
-            return frozenset()
-        atomic_write_bytes(path, json.dumps(sorted(found)).encode(), prefix=".repeated-")
-        return found
+        # One read of a video at a time, so that requests for the same video don't repeat it.
+        # Other videos, and ranges already cached, don't wait.
+        with self._video_lock(video_sha256):
+            cached = _load(path, start_frame, end_frame)
+            if cached is not None:
+                return cached
+            found = find_repeated_frames(video_path, start_frame, end_frame)
+            if found is None:
+                return frozenset()
+            atomic_write_bytes(path, json.dumps(sorted(found)).encode(), prefix=".repeated-")
+            return found
+
+    def _video_lock(self, video_sha256: str) -> threading.Lock:
+        with self._lock:
+            return self._video_locks.setdefault(video_sha256, threading.Lock())
 
     def _path(self, video_sha256: str, start_frame: int, end_frame: int) -> Path:
         raw = f"{METHOD_VERSION}:{video_sha256}:{start_frame}:{end_frame}".encode()

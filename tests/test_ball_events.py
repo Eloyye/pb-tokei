@@ -2552,3 +2552,37 @@ def test_ball_tracking_service_skips_the_footages_repeated_frames(
         assert contacts(player_solve) > 0
         known = repeats
         assert contacts(player_solve) == 0
+
+
+def test_contact_in_a_gap_reads_the_same_speed_in_padded_footage() -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.44, 0.20, 0.56, 0.60))})
+
+    def flight(rate: int, hit: int) -> list[tuple[float, float] | None]:
+        """A ball hit at picture `hit`, hidden from two pictures before it to one after."""
+        step = 60 / rate
+        return [
+            None
+            if -2 <= i - hit <= 1
+            else (0.50 - 0.010 * step * abs(i - hit), 0.40 - 0.008 * step * max(0, i - hit))
+            for i in range(2 * hit)
+        ]
+
+    def gap_at(solved: SolvedBallSegment, frame: int, repeats: frozenset[int]) -> str:
+        return ball_events.describe_frame_kinematics((solved,), frame, lookup, repeats)
+
+    coords, repeats = _padded(flight(50, 10), 50)
+    padded = _solved_segment(0, coords, track_ids=[1 if f < 12 else 2 for f in range(len(coords))])
+    assert any(coords[f] is None for f in repeats)
+    plain_coords = flight(60, 12)
+    plain = _solved_segment(
+        0, plain_coords, track_ids=[1 if f < 12 else 2 for f in range(len(plain_coords))]
+    )
+
+    (contact,) = detect_ball_events(padded, lookup, repeats).events
+
+    assert isinstance(contact, ContactEvent)
+    assert contact.frame == 12
+    speeds = "vy=+0.0000->-0.0080 vy_d=+0.0080 vx_d=0.0200"
+    assert speeds in gap_at(plain, 12, frozenset())
+    assert speeds in gap_at(padded, 13, repeats)
