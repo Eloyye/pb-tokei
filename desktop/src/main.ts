@@ -19,7 +19,7 @@ import {
 } from "./appLifecycle.js";
 import { APP_ORIGIN } from "./cli.js";
 import { FootageToolsDialogController, resolveDesktopBackend } from "./desktopRuntime.js";
-import { fetchActiveJobs } from "./jobs.js";
+import { fetchActiveJobs, setJobsPaused } from "./jobs.js";
 import { isExecutableFile, preparePackagedLaunch } from "./localLaunch.js";
 import { DEFAULT_LOG_FILE_NAME, RotatingLog } from "./log.js";
 import { buildMenuTemplate } from "./menu.js";
@@ -33,6 +33,7 @@ import {
   type ConfirmDialogContent,
   type QuitDialogChoice,
 } from "./quitDialogs.js";
+import { ANSWER_QUIT_CHANNEL, parseQuitAnswer, QUIT_STATUS_CHANNEL } from "./quitStatus.js";
 import { PICK_RALLY_LOG_CHANNEL, pickRallyLog, type RallyLogDialog } from "./rallyLogDialog.js";
 import { SECURE_WEB_PREFERENCES } from "./security.js";
 import { checkSecondInstanceDb } from "./singleInstance.js";
@@ -223,6 +224,9 @@ function wrapMainWindow(win: BrowserWindow): ManagedMainWindow {
     reload: () => {
       win.webContents.reload();
     },
+    sendQuitStatus: (status) => {
+      win.webContents.send(QUIT_STATUS_CHANNEL, status);
+    },
     readSaveFailureReason: () => readSaveFailureReason(win),
   };
 }
@@ -316,6 +320,7 @@ function runDesktopApp(): void {
     createMainWindow: () => wrapMainWindow(createMainBrowserWindow(iconPath)),
     createLog: () => new RotatingLog({ logsDir: app.getPath("logs") }),
     fetchActiveJobs: (port) => fetchActiveJobs({ port }),
+    setJobsPaused: (port, paused) => setJobsPaused({ port, paused }),
     confirmQuitDialog: async (
       content: ConfirmDialogContent,
       signal: AbortSignal,
@@ -425,6 +430,10 @@ function runDesktopApp(): void {
           raw,
         ),
       );
+
+      ipcMain.handle(ANSWER_QUIT_CHANNEL, (event, raw: unknown) => {
+        controller.handleQuitAnswer(parseQuitAnswer(APP_ORIGIN, event.senderFrame?.origin, raw));
+      });
 
       const apiFilter = { urls: [`${APP_ORIGIN}/api/*`] };
       session.defaultSession.webRequest.onBeforeRequest(apiFilter, (details, callback) => {

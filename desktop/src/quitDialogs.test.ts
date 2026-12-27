@@ -1,8 +1,7 @@
 import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BackgroundJob } from "./jobs.js";
 import {
-  formatRunningJobsDialog,
+  formatSuspendJobsDialog,
   formatUnsavedChangesDialog,
   mapBackendCrashResponse,
   mapQuitDialogResponse,
@@ -45,141 +44,16 @@ function evalSaveReasonScript(elements: readonly FakeElement[]): unknown {
   return vm.runInNewContext(READ_SAVE_FAILURE_REASON_SCRIPT, { document });
 }
 
-describe("formatRunningJobsDialog", () => {
-  const matchNames = new Map<string, string>([
-    ["m-1", "Anna Bright / Ben Johns vs Eve Park / Sam Lee"],
-    ["m-2", "Alex Kim / Pat Chen vs Jordan Fox / Riley Wu"],
-  ]);
-
-  it("formats a single footage download with resume guidance and match name", () => {
-    const jobs: readonly BackgroundJob[] = [
-      {
-        kind: "footage",
-        matchId: "m-1",
-        label: "Downloading footage",
-        state: "running",
-      },
-    ];
-
-    expect(formatRunningJobsDialog(jobs, matchNames)).toEqual({
+describe("formatSuspendJobsDialog", () => {
+  it("stays the same few lines however many jobs there are", () => {
+    expect(formatSuspendJobsDialog(25)).toEqual({
       title: "Background work in progress",
-      message: "Downloading footage for Anna Bright / Ben Johns vs Eve Park / Sam Lee…",
-      detail: "Quitting cancels it; downloads resume next time.",
-      confirmLabel: "Quit anyway",
+      message: "Suspend 25 background jobs and quit?",
+      detail: "Work in progress starts over. Everything else resumes next time.",
+      confirmLabel: "Suspend and Quit",
       cancelLabel: "Cancel",
     });
-  });
-
-  it("formats a single queued footage conversion without download resume guidance", () => {
-    const jobs: readonly BackgroundJob[] = [
-      {
-        kind: "footage",
-        matchId: "m-1",
-        label: "Convert footage",
-        state: "queued",
-      },
-    ];
-
-    expect(formatRunningJobsDialog(jobs, matchNames)).toEqual({
-      title: "Background work in progress",
-      message: "Convert footage for Anna Bright / Ben Johns vs Eve Park / Sam Lee (queued)",
-      detail: "Quitting cancels it.",
-      confirmLabel: "Quit anyway",
-      cancelLabel: "Cancel",
-    });
-  });
-
-  it("formats camera motion and player tracking jobs without match name when unavailable", () => {
-    const cameraJob: readonly BackgroundJob[] = [
-      {
-        kind: "camera_motion",
-        matchId: "unknown",
-        label: "Camera motion",
-        state: "running",
-      },
-    ];
-    expect(formatRunningJobsDialog(cameraJob)).toEqual({
-      title: "Background work in progress",
-      message: "Camera motion…",
-      detail: "Quitting cancels it.",
-      confirmLabel: "Quit anyway",
-      cancelLabel: "Cancel",
-    });
-
-    const trackingJob: readonly BackgroundJob[] = [
-      {
-        kind: "player_tracking",
-        matchId: "m-2",
-        label: "Player tracking (120-480)",
-        state: "queued",
-      },
-    ];
-    expect(formatRunningJobsDialog(trackingJob, matchNames)).toEqual({
-      title: "Background work in progress",
-      message:
-        "Player tracking (120-480) for Alex Kim / Pat Chen vs Jordan Fox / Riley Wu (queued)",
-      detail: "Quitting cancels it.",
-      confirmLabel: "Quit anyway",
-      cancelLabel: "Cancel",
-    });
-  });
-
-  it("formats multiple jobs with bullets and plural download guidance when any is a download", () => {
-    const jobsWithDownload: readonly BackgroundJob[] = [
-      {
-        kind: "footage",
-        matchId: "m-1",
-        label: "Downloading footage",
-        state: "running",
-      },
-      {
-        kind: "player_tracking",
-        matchId: "m-2",
-        label: "Player tracking (0-300)",
-        state: "queued",
-      },
-    ];
-
-    expect(formatRunningJobsDialog(jobsWithDownload, matchNames)).toEqual({
-      title: "Background work in progress",
-      message: "2 background jobs are active.",
-      detail: [
-        "- Downloading footage for Anna Bright / Ben Johns vs Eve Park / Sam Lee…",
-        "- Player tracking (0-300) for Alex Kim / Pat Chen vs Jordan Fox / Riley Wu (queued)",
-        "",
-        "Quitting cancels them; downloads resume next time.",
-      ].join("\n"),
-      confirmLabel: "Quit anyway",
-      cancelLabel: "Cancel",
-    });
-
-    const nonDownloadJobs: readonly BackgroundJob[] = [
-      {
-        kind: "camera_motion",
-        matchId: "m-1",
-        label: "Camera motion",
-        state: "running",
-      },
-      {
-        kind: "player_tracking",
-        matchId: "unknown",
-        label: "Player tracking (0-300)",
-        state: "queued",
-      },
-    ];
-
-    expect(formatRunningJobsDialog(nonDownloadJobs, matchNames)).toEqual({
-      title: "Background work in progress",
-      message: "2 background jobs are active.",
-      detail: [
-        "- Camera motion for Anna Bright / Ben Johns vs Eve Park / Sam Lee…",
-        "- Player tracking (0-300) (queued)",
-        "",
-        "Quitting cancels them.",
-      ].join("\n"),
-      confirmLabel: "Quit anyway",
-      cancelLabel: "Cancel",
-    });
+    expect(formatSuspendJobsDialog(1).message).toBe("Suspend 1 background job and quit?");
   });
 });
 

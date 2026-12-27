@@ -11,6 +11,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, updateSettings, useSettings } from "../lib/settings";
 import { AppShell } from "./AppShell";
+import type { QuitStatus } from "./desktopBridge";
 import { rallyLogFileName } from "./rallyLog";
 import { useOpenSettings } from "./settings";
 
@@ -117,6 +118,33 @@ describe("rallyLogFileName", () => {
 });
 
 describe("AppShell", () => {
+  it.each(["/", "/matches/m1/annotate"])(
+    "shows the desktop app's quit bar below the page at %s",
+    async (path) => {
+      vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
+      let push: ((status: QuitStatus | null) => void) | undefined;
+      window.pbTokeiDesktop = {
+        onQuitStatus: (listener) => {
+          push = listener;
+          return () => {};
+        },
+        answerQuit: async () => {},
+      };
+      try {
+        renderShell(undefined, path);
+        const page = await screen.findByText("Home content");
+        act(() =>
+          push?.({ segments: 1, conversions: 0, progress: 5, queued: 0, othersRunning: false }),
+        );
+        const bar = screen.getByRole("region", { name: "Quitting" });
+        expect(page.parentElement?.lastElementChild).toBe(bar);
+        expect(page.compareDocumentPosition(bar)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      } finally {
+        delete window.pbTokeiDesktop;
+      }
+    },
+  );
+
   it("keeps one current workspace and supplies label text for all five match links", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
     renderShell(undefined, "/matches/m1/annotate");
