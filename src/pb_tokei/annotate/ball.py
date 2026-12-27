@@ -42,6 +42,7 @@ from pb_tokei.rally_log import (
     PlaySegment,
     Shot,
 )
+from pb_tokei.repeated_frames import RepeatedFramesCache
 
 MAX_BALL_FRAME_WINDOW = 2_000
 
@@ -280,11 +281,13 @@ class BallTrackingService:
         self,
         ball_cache: Callable[[], BallTrackingCache],
         motion_cache: CameraMotionCache,
+        repeated_frames: RepeatedFramesCache,
         *,
         max_cached_segments: int = 16,
     ) -> None:
         self._ball_cache = ball_cache
         self._motion_cache = motion_cache
+        self._repeated_frames = repeated_frames
         size = max(0, max_cached_segments)
         self._segments_lru: _Lru[SolvedBallSegment] = _Lru(size)
         self._events_lru: _Lru[SolvedBallEvents] = _Lru(size)
@@ -414,13 +417,14 @@ class BallTrackingService:
             video_path, segments, calibrations
         )
         can_cache = _can_cache(player_solve, player_tracking, player_layer2_key)
+        repeats = self._repeated_frames.in_segments(video_path, video_sha256, tracked)
 
         events_out: list[BallEventOut] = []
         loaded_any = False
         for seg in tracked:
             l2_key = cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
             if can_cache:
-                ev_key = cache.events_key(seg, l2_key, player_layer2_key)
+                ev_key = cache.events_key(seg, l2_key, player_layer2_key, repeats[seg])
                 solved_events = self._events_lru.get(ev_key)
                 if solved_events is None:
                     solved_events = cache.load_or_detect_events(
@@ -433,6 +437,7 @@ class BallTrackingService:
                         player_layer2_key=player_layer2_key,
                         solved_ball=self._segments_lru.get(l2_key),
                         ball_layer2_key=l2_key,
+                        repeated_frames=repeats[seg],
                     )
                     if solved_events is None:
                         continue
@@ -443,7 +448,7 @@ class BallTrackingService:
                 )
                 if solved_ball is None:
                     continue
-                solved_events = detect_ball_events(solved_ball, player_tracking)
+                solved_events = detect_ball_events(solved_ball, player_tracking, repeats[seg])
             loaded_any = True
 
             events_out.extend(_event_out(ev) for ev in solved_events.events)

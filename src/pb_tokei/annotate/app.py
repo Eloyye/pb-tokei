@@ -221,6 +221,7 @@ from pb_tokei.rally_log import (
     resolve_video_path,
 )
 from pb_tokei.rally_log.rule_check_flags import RuleCheckFlag
+from pb_tokei.repeated_frames import RepeatedFramesCache, default_repeated_frames_dir
 from pb_tokei.roster import (
     UNSET,
     ExactNameConflictError,
@@ -905,7 +906,11 @@ class _OpenRallyLog:
             ball_cache_dir=default_ball_cache_dir(db_file),
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
-        self.ball = BallTrackingService(self.players.ball_cache_for, self.motion.cache)
+        self.ball = BallTrackingService(
+            self.players.ball_cache_for,
+            self.motion.cache,
+            RepeatedFramesCache(default_repeated_frames_dir(db_file)),
+        )
         self.ball_labels = BallLabelService(
             default_ball_labels_path(db_file),
             self.players.ball_cache_for,

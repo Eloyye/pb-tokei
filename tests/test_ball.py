@@ -57,6 +57,7 @@ from pb_tokei.rally_log import (
     PlaySegment,
     RallyLog,
 )
+from pb_tokei.repeated_frames import RepeatedFramesCache
 from pb_tokei.vision_tasks import ball, player_layer1
 from pb_tokei.vision_tasks.ball import (
     BallPoint,
@@ -1663,7 +1664,12 @@ def test_ball_tracking_service_clips_orders_evicts_lru_and_handles_offline_video
         ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw))
 
     cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
-    service = BallTrackingService(lambda: ball_cache, motion_cache, max_cached_segments=2)
+    service = BallTrackingService(
+        lambda: ball_cache,
+        motion_cache,
+        RepeatedFramesCache(tmp_path / "repeated"),
+        max_cached_segments=2,
+    )
 
     assert service.frames(None, None, (seg_a, seg_c), (cal,), 0, 56).frames == []
 

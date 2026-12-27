@@ -1883,12 +1883,14 @@ class BallTrackingCache:
         segment: PlaySegment,
         ball_layer2_key: str,
         player_layer2_key: str | None,
+        repeated_frames: Collection[int] = (),
     ) -> str:
         """Stable cache key for detected ball events on `segment`."""
         return ball_events_cache_key(
             segment,
             ball_layer2_key,
             player_layer2_key,
+            repeated_frames=repeated_frames,
             method_version=self._ball_events_method_version,
         )
 
@@ -1929,6 +1931,7 @@ class BallTrackingCache:
         player_layer2_key: str | None = None,
         solved_ball: SolvedBallSegment | None = None,
         ball_layer2_key: str | None = None,
+        repeated_frames: Collection[int] = (),
     ) -> SolvedBallEvents | None:
         """Returns cached ball events for `segment`, detecting and caching them on miss."""
         if segment.camera_view is not CameraView.MAIN:
@@ -1948,7 +1951,7 @@ class BallTrackingCache:
                 landmark_frame_to_ref,
             )
         )
-        ev_key = self.events_key(segment, l2_key, player_layer2_key)
+        ev_key = self.events_key(segment, l2_key, player_layer2_key, repeated_frames)
         cached = self.get_events(ev_key, segment)
         if cached is not None:
             return cached
@@ -1965,7 +1968,7 @@ class BallTrackingCache:
         )
         if solved is None:
             return None
-        detected = detect_ball_events(solved, player_tracking)
+        detected = detect_ball_events(solved, player_tracking, repeated_frames)
         self.put_events(ev_key, detected)
         return detected
 

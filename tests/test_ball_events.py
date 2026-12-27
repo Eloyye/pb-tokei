@@ -106,6 +106,7 @@ from pb_tokei.rally_log import (
     new_id,
     observed,
 )
+from pb_tokei.repeated_frames import RepeatedFramesCache
 from pb_tokei.vision_tasks import ball
 from pb_tokei.vision_tasks.ball import (
     DEFAULT_BALL_MODEL_ID,
@@ -766,7 +767,12 @@ def test_ball_events_cache_invalidation_isolates_player_and_calibration_edits(
     assert l1_path.read_bytes() == l1_bytes_before
     assert l1_path.stat().st_mtime_ns == l1_mtime_before
 
-    service = BallTrackingService(lambda: ball_cache, motion_cache, max_cached_segments=4)
+    service = BallTrackingService(
+        lambda: ball_cache,
+        motion_cache,
+        RepeatedFramesCache(tmp_path / "repeated"),
+        max_cached_segments=4,
+    )
     events_before = set(ball_cache.cache_dir.glob("ball_events_*.json"))
     out_solving = service.events(
         None,
@@ -1371,7 +1377,12 @@ def test_ball_tracking_service_events_lru_caches_when_idle_and_skips_when_error(
         raw = SegmentBall(seg.start_frame, seg.end_frame, "fake-ball", pts, DeviceKind.CPU)
         ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw))
 
-    service = BallTrackingService(lambda: ball_cache, motion_cache, max_cached_segments=2)
+    service = BallTrackingService(
+        lambda: ball_cache,
+        motion_cache,
+        RepeatedFramesCache(tmp_path / "repeated"),
+        max_cached_segments=2,
+    )
     loads: list[PlaySegment] = []
     real_load = ball_cache.load_or_detect_events
 
@@ -1423,7 +1434,12 @@ def test_ball_tracking_service_events_lru_caches_when_idle_and_skips_when_error(
     assert out_err.player_solve is Layer2SolveState.ERROR
     assert len(loads) == loads_before
 
-    uncached_service = BallTrackingService(lambda: ball_cache, motion_cache, max_cached_segments=0)
+    uncached_service = BallTrackingService(
+        lambda: ball_cache,
+        motion_cache,
+        RepeatedFramesCache(tmp_path / "repeated"),
+        max_cached_segments=0,
+    )
     loads_uncached_before = len(loads)
     uncached_service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
     uncached_service.events(None, sha, (seg_a,), (cal,), player_solve=Layer2SolveState.IDLE)
@@ -2426,3 +2442,113 @@ def test_miss_diagnostics_describe_rule_missed_and_track_broken_marks_only() -> 
     assert lines[1].startswith(
         "  [MISS contact observed] (track broken) Label Clip 0–24 f=10: gap=6 (8..15) t*=12.0"
     )
+
+
+def _padded(
+    coords: Sequence[tuple[float, float] | None], rate: int
+) -> tuple[list[tuple[float, float] | None], frozenset[int]]:
+    """`coords` at `rate` pictures a second shown at 60 fps, and the frames that repeat one."""
+    shown = [f * rate // 60 for f in range(len(coords) * 60 // rate)]
+    repeats = frozenset(f for f in range(1, len(shown)) if shown[f] == shown[f - 1])
+    return [coords[picture] for picture in shown], repeats
+
+
+@pytest.mark.parametrize("rate", [50, 25])
+def test_repeated_frames_make_no_events_in_a_smooth_flight(rate: int) -> None:
+    lookup = _StaticPlayerLookup(
+        players={(p := PlayerId(new_id())): _player_state(p, bbox=(0.1, 0.1, 0.9, 0.9))}
+    )
+    step = 0.012 * 60 / rate
+    coords, repeats = _padded([(0.15 + step * i, 0.40) for i in range(rate // 2)], rate)
+    solved = _solved_segment(0, coords)
+
+    assert detect_ball_events(solved, lookup).events != ()
+    assert detect_ball_events(solved, lookup, repeats).events == ()
+
+
+@pytest.mark.parametrize("rate", [50, 25])
+def test_contact_is_found_at_its_own_frame_in_padded_footage(rate: int) -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.46, 0.45, 0.54, 0.68))})
+    step = 0.015 * 60 / rate
+    coords, repeats = _padded(
+        [(0.50 - step * abs(i - 10), 0.55 - 0.002 * (i - 10)) for i in range(21)], rate
+    )
+    solved = _solved_segment(0, coords)
+
+    (contact,) = detect_ball_events(solved, lookup, repeats).events
+
+    assert isinstance(contact, ContactEvent)
+    assert contact.frame not in repeats
+    assert contact.frame * rate // 60 == 10
+    assert contact.hitter_id == p1
+
+
+def test_repeated_frames_do_not_change_measured_speed() -> None:
+    coords, repeats = _padded([(0.40, 0.10 + 0.012 * i) for i in range(50)], 50)
+    solved = _solved_segment(0, coords)
+
+    snapshot = ball_events.describe_frame_kinematics((solved,), 23, None, repeats)
+    repeated = next(f for f in sorted(repeats) if f > 20)
+
+    # 0.012 a picture is 0.010 a frame at 60 fps.
+    assert "vy=+0.0100->+0.0100" in snapshot
+    assert ball_events.describe_frame_kinematics(
+        (solved,), repeated, None, repeats
+    ) == ball_events.describe_frame_kinematics((solved,), repeated - 1, None, repeats)
+    assert repeated in evaluable_track_frames(solved, repeats)
+
+
+def test_events_key_changes_only_for_footage_with_repeated_frames() -> None:
+    seg = PlaySegment(0, 60, CameraView.MAIN)
+    key = ball_events_cache_key(seg, "ball", "player")
+
+    assert ball_events_cache_key(seg, "ball", "player", repeated_frames=frozenset()) == key
+    padded = ball_events_cache_key(seg, "ball", "player", repeated_frames=frozenset({12, 6}))
+    assert padded != key
+    assert padded == ball_events_cache_key(seg, "ball", "player", repeated_frames=[6, 12])
+
+
+def test_ball_tracking_service_skips_the_footages_repeated_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "d" * 64
+    ball_cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    seg = PlaySegment(0, 47, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    coords, repeats = _padded([(0.15 + 0.0288 * i, 0.40) for i in range(20)], 25)
+    points = tuple(BallPoint(*xy, 0.9) for xy in coords if xy is not None)
+    raw = SegmentBall(seg.start_frame, seg.end_frame, "fake-ball", points, DeviceKind.CPU)
+    ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw))
+    lookup = _StaticPlayerLookup(
+        players={(p := PlayerId(new_id())): _player_state(p, bbox=(0.1, 0.1, 0.9, 0.9))}
+    )
+    known: frozenset[int] = frozenset()
+    monkeypatch.setattr(
+        RepeatedFramesCache,
+        "in_segments",
+        lambda _self, _video, _sha, segs: dict.fromkeys(segs, known),
+    )
+    service = BallTrackingService(
+        lambda: ball_cache,
+        CameraMotionCache(tmp_path / "camera_motion"),
+        RepeatedFramesCache(tmp_path / "repeated"),
+    )
+
+    def contacts(player_solve: Layer2SolveState) -> int:
+        out = service.events(
+            None,
+            sha,
+            (seg,),
+            (cal,),
+            player_tracking=lookup,
+            player_layer2_key="players",
+            player_solve=player_solve,
+        )
+        return sum(event.kind == "contact" for event in out.events)
+
+    for player_solve in (Layer2SolveState.IDLE, Layer2SolveState.SOLVING):
+        known = frozenset()
+        assert contacts(player_solve) > 0
+        known = repeats
+        assert contacts(player_solve) == 0

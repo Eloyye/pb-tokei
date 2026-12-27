@@ -4,12 +4,14 @@ import math
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from test_calibration import MAIN
 from test_player_tracking import _det_at_court, _make_roster, _unit_emb
 
+from pb_tokei import ball_events, ball_tracking
 from pb_tokei.annotate.app import create_app
 from pb_tokei.ball_labels import (
     BallLabel,
@@ -57,6 +59,7 @@ from pb_tokei.rally_log import (
     TeamEnd,
     observed,
 )
+from pb_tokei.repeated_frames import RepeatedFramesCache
 from pb_tokei.vision_tasks.ball import (
     DEFAULT_BALL_MODEL_ID,
     BallPoint,
@@ -1024,3 +1027,49 @@ def test_ball_events_eval_debug_misses_prints_kinematics_for_rule_misses_and_fps
     assert "f=20:" in captured.out
     assert "[FP contact]" in captured.out
     assert "q_rms=" in captured.out and "k_rms=" in captured.out and "chord=" in captured.out
+
+
+@pytest.mark.parametrize("oracle", [False, True])
+def test_ball_events_eval_skips_the_footages_repeated_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, oracle: bool
+) -> None:
+    db = tmp_path / "log.duckdb"
+    _, _, sha, _ = _add_eval_match(db, "padded")
+    repeats = frozenset(range(6, 81, 6))
+    monkeypatch.setattr(
+        RepeatedFramesCache,
+        "in_segments",
+        lambda _self, _video, _sha, segs: dict.fromkeys(segs, repeats),
+    )
+    seen: list[frozenset[int]] = []
+    real = ball_events.detect_ball_events
+
+    def spy(solved: Any, player_tracking: Any = None, repeated_frames: Any = ()) -> Any:
+        seen.append(frozenset(repeated_frames))
+        return real(solved, player_tracking, repeated_frames)
+
+    monkeypatch.setattr(ball_events, "detect_ball_events", spy)
+    monkeypatch.setattr(ball_tracking, "detect_ball_events", spy)
+    args = [*SHOTS_EVAL, "--db", str(db)]
+    if oracle:
+        with BallLabelStore.open(default_ball_labels_path(db)) as store:
+            store.add_clip(sha, LabelClip(0, 60))
+            store.put_labels(
+                sha,
+                {
+                    f: BallLabel(
+                        f,
+                        LabelState.VISIBLE,
+                        LabelPoint(0.2 + 0.01 * f, 0.5),
+                        LabelSource.CHANGED,
+                        None,
+                        None,
+                        BallMark.CONTACT if f == 10 else None,
+                    )
+                    for f in range(61)
+                },
+            )
+            store.set_events_checked(sha, 0, True)
+        args = ["ball-events", "eval", "--oracle-tracks", "--db", str(db)]
+    assert main(args) == 0
+    assert seen == [repeats]

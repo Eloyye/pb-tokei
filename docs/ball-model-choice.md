@@ -143,6 +143,24 @@ Event rules read sharp turns, so jitter becomes false contacts. These scores use
 
 Noise is the standard deviation on each axis. At ±2 frames the gain is smaller: contact F1 goes from 38.7% to 40.0% for v1 and from 35.8% to 36.6% for v2.
 
+### Effect of repeated frames
+
+Some converted footage holds fewer than 60 pictures a second and repeats frames to fill the gap. PPA Brisbane repeats one frame in six and Hong Kong more than half. Event rules read a repeat as the ball stopping, so they now leave repeats out and measure motion between real pictures. `repeated_frames.py` finds them from the pixels, because a 60 fps download can already contain them.
+
+Greater Zion has none, so its scores don't change. To measure the effect, we held frames in the labels of the same 12 clips as 50 and 25 fps footage would, at ±5 frames:
+
+| Labels held as | Repeats | Contact F1 | False contacts per minute | Bounce F1 |
+| --- | --- | ---: | ---: | ---: |
+| 60 fps | none | 80.3% | 12 | 90.0% |
+| 50 fps | counted as motion | 36.1% | 154 | 70.2% |
+| 50 fps | left out | 71.2% | 29 | 84.2% |
+| 25 fps | counted as motion | 34.7% | 160 | 75.0% |
+| 25 fps | left out | 78.9% | 8 | 83.0% |
+
+This uses exact ball positions. Tracks from a ball model on padded footage haven't been scored. Ball tracking and Ball Flights still read every frame.
+
+### Comparing v1 and v2
+
 v2 is registered so it can be compared end to end. On all 63 checked Main View clips, it does not clearly beat v1: contact F1 is lower, bounce F1 is about the same, and the intervals overlap ([scores](#scores-after-re-tracking)). The default model, `wasb-sbdt/pickleball-v1`, does not change.
 
 ## BlurBall
