@@ -330,7 +330,7 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
         "previous_solver": previous,
         "jump_rule_solver": current,
         "topk_solver": topk_only,
-        "hysteresis_bridge_solver": hysteresis_bridge,
+        PRODUCTION_SERIES: hysteresis_bridge,
         "hysteresis_topk_solver": hysteresis,
         "spots_dropped_then_solved": c.solve(no_decoys, params),
         "spots_masked_raw": next_peaks,
@@ -458,7 +458,7 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
                     "detection": _pixels(point),
                     "previous_solver": _pixels(old),
                     "jump_rule_solver": _pixels(new),
-                    "hysteresis_bridge_solver": _pixels(bridge),
+                    PRODUCTION_SERIES: _pixels(bridge),
                     "hysteresis_topk_solver": _pixels(hyst),
                 }
             )
@@ -496,7 +496,7 @@ _DIAGNOSIS_SUMMARY_SERIES = (
     "raw",
     "jump_rule_solver",
     "topk_solver",
-    "hysteresis_bridge_solver",
+    PRODUCTION_SERIES,
     "hysteresis_topk_solver",
 )
 

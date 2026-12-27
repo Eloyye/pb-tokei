@@ -90,13 +90,15 @@ BACKGROUND_SAMPLES = 64
 INPUT_WIDTH = 512
 INPUT_HEIGHT = 288
 
+HIT_RADIUS_PX = 4
+"""Input pixels a detection may be from the labelled ball and still be a hit."""
 MAX_CANDIDATES = 5
 """Heatmap peaks kept per frame."""
 CANDIDATE_FLOOR = 0.05
 """A peak must exceed this to be kept, whatever the model's threshold."""
-CANDIDATE_SEPARATION_PX = 8
+CANDIDATE_SEPARATION_PX = 2 * HIT_RADIUS_PX
 """Input pixels around a kept peak that no other peak may come from, far enough that two never
-describe the same object: twice the 4 px a hit may miss by."""
+hit the same ball. Changing it changes the payload, so raise `METHOD_VERSION`."""
 PEAK_RADIUS_PX = 4
 """Input pixels around a peak that place its centre."""
 

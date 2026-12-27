@@ -13,9 +13,15 @@ from pb_tokei.ball_labels import BallLabel, BallMark, ImagePoint, LabelState, Sp
 from pb_tokei.ball_tracking import TrackedBallPoint, solve_layer1
 from pb_tokei.cloud.ball_round import TrainingClip
 from pb_tokei.player_vision import DeviceKind
-from pb_tokei.vision_tasks.ball import INPUT_HEIGHT, INPUT_WIDTH, BallPoint, SegmentBall
+from pb_tokei.vision_tasks.ball import (
+    HIT_RADIUS_PX,
+    INPUT_HEIGHT,
+    INPUT_WIDTH,
+    BallPoint,
+    SegmentBall,
+)
 
-RADIUS_PX = 4
+RADIUS_PX = HIT_RADIUS_PX
 EVENT_ZONE_RADIUS_FRAMES = 3
 """Frames within ±3 of a contact or bounce mark, where tracking dropouts break event detection."""
 
@@ -34,7 +40,8 @@ class Detector(NamedTuple):
 
 
 def _segment(item: TrainingClip, predictions: Points | Detector) -> SegmentBall:
-    """`item`'s predictions as the Layer 1 result that production tracking would solve."""
+    """`item`'s predictions as a Layer 1 result. Only a `Detector` is solved as production solves
+    it: bare `Points` hold no weaker peaks, so the solver has none to bridge gaps with."""
     clip = item.labelled.clip
     if isinstance(predictions, Detector):
         return SegmentBall.from_candidates(
