@@ -799,7 +799,7 @@ class CameraMotionCache:
         landmark_frame_to_ref: Mapping[tuple[CameraView, int], dict[int, Matrix]] | None = None,
     ) -> tuple[CameraMotion, list[tuple[CalibrationSpan, Homography]]]:
         """Loads all cached spans for a Match and returns any complete spans not yet cached."""
-        from pb_tokei.calibration import assess
+        from pb_tokei.calibration import tracking_fit
 
         cached_spans: list[SpanMotion] = []
         missing: list[tuple[CalibrationSpan, Homography]] = []
@@ -815,7 +815,7 @@ class CameraMotionCache:
         for span in spans:
             cal = span.calibration
             cal_key = (cal.camera_view, cal.effective_from_frame)
-            base = assess(cal, frame_to_ref=landmark_frame_to_ref.get(cal_key)).homography
+            base = tracking_fit(cal, landmark_frame_to_ref.get(cal_key))
             if base is None:
                 continue
             hit = self.get(video_path, span, base)

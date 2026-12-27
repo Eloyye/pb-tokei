@@ -32,9 +32,11 @@ from pydantic import AwareDatetime, BaseModel, Field, JsonValue, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from pb_tokei.annotate.ball import (
+    BallFlightsOut,
     BallTrackingEventsOut,
     BallTrackingFramesOut,
     BallTrackingService,
+    recorded_shots,
 )
 from pb_tokei.annotate.ball_labels import (
     BallLabelService,
@@ -96,6 +98,7 @@ from pb_tokei.annotate.motion import (
     CameraMotionFramesOut,
     CameraMotionOut,
     CameraMotionService,
+    LensOut,
     TrackCameraMotionIn,
 )
 from pb_tokei.annotate.players import (
@@ -109,7 +112,7 @@ from pb_tokei.annotate.players import (
 )
 from pb_tokei.ball_labels import default_ball_labels_path
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, default_ball_cache_dir
-from pb_tokei.calibration import Matrix, assess, calibration_at
+from pb_tokei.calibration import Matrix, assess, calibration_at, fit_landmarks
 from pb_tokei.camera_motion import default_cache_dir, video_frame_count
 from pb_tokei.cloud.cost import CloudBatchEstimate, CloudBatchRefusedError, CloudGuardrailsError
 from pb_tokei.convert import (
@@ -161,8 +164,13 @@ from pb_tokei.footage import (
 from pb_tokei.frame_reader import FrameReader
 from pb_tokei.franchise_match import swept_by
 from pb_tokei.landmark_detection import detect_landmarks
-from pb_tokei.player_tracking import default_player_cache_dir, prioritise_segments
-from pb_tokei.player_vision import DevicePreference, VisionBackend
+from pb_tokei.landmark_model import LandmarkPeaks, landmark_peaks
+from pb_tokei.player_tracking import (
+    MatchPlayerTracking,
+    default_player_cache_dir,
+    prioritise_segments,
+)
+from pb_tokei.player_vision import DevicePreference, PlayerTrackingError, VisionBackend
 from pb_tokei.rally_log import (
     ASSISTED_RATIO_BUDGET,
     AnnotationMode,
@@ -646,13 +654,18 @@ class LandmarkErrorOut(BaseModel):
 
 
 class CalibrationOut(CalibrationIn):
-    """A Calibration with its fit. The matrices are None while it is incomplete."""
+    """A Calibration with its fit. The matrices are None while it is incomplete.
+
+    The matrices relate the court to the undistorted image, and `lens` bends that into the frame;
+    a null lens means there is none.
+    """
 
     camera_view: CameraView
     not_visible: list[Landmark]
     complete: bool
     image_to_court: list[list[float]] | None
     court_to_image: list[list[float]] | None
+    lens: LensOut | None
     errors: dict[Landmark, LandmarkErrorOut]
     # Placed Landmarks mapped into `reference_frame` coordinates (used by the fit).
     resolved_landmarks: dict[Landmark, ImagePointIO]
@@ -670,7 +683,8 @@ class CalibrationOut(CalibrationIn):
         frame_to_ref: Mapping[int, Matrix] | None = None,
     ) -> CalibrationOut:
         fit = assess(calibration, frame_to_ref=frame_to_ref)
-        homography = fit.homography
+        homography = fit.court_homography
+        lens = None if homography is None else homography.lens
         return CalibrationOut(
             camera_view=calibration.camera_view,
             effective_from_frame=calibration.effective_from_frame,
@@ -683,6 +697,7 @@ class CalibrationOut(CalibrationIn):
             complete=fit.complete,
             image_to_court=None if homography is None else _rows(homography.image_to_court),
             court_to_image=None if homography is None else _rows(homography.court_to_image),
+            lens=None if lens is None else LensOut.from_domain(lens),
             errors={
                 lm: LandmarkErrorOut(
                     residual_ft=_finite(e.residual_ft),
@@ -1094,6 +1109,21 @@ class _OpenRallyLog:
             mid, video_path, video.sha256, roster, segments, calibrations, anchors, team_ends
         )
 
+    def latest_player_layer2(
+        self, inputs: _PlayerTrackingInputs
+    ) -> tuple[MatchPlayerTracking | None, str | None, Layer2SolveState]:
+        """See `PlayerTrackingService.latest_layer2`."""
+        return self.players.latest_layer2(
+            inputs.match_id,
+            inputs.video_path,
+            inputs.video_sha256,
+            inputs.roster,
+            inputs.segments,
+            inputs.calibrations,
+            inputs.anchors,
+            inputs.team_ends,
+        )
+
     @contextmanager
     def _open_db(self) -> Generator[RallyLog]:
         """Opens the DuckDB file while preventing `close()` from returning mid-operation and
@@ -1426,6 +1456,7 @@ def create_app(
     player_backend_factory: Callable[[DevicePreference], VisionBackend] | None = None,
     ball_backend_factory: Callable[[DevicePreference], BallBackend] | None = None,
     cloud_factory: Callable[[], CloudServices] = default_cloud_services,
+    peaks_of: LandmarkPeaks = landmark_peaks,
 ) -> FastAPI:
     """Builds the app, serving the Rally Log at `db_path`, or none until one is chosen in the app.
 
@@ -2141,7 +2172,8 @@ def create_app(
     def detect_calibration_landmarks(
         match_id: UUID, camera_view: CameraView, body: DetectLandmarksIn, rally_log: OpenLog
     ) -> DetectLandmarksOut:
-        """Finds the court's painted lines on a frame and says where each Landmark is.
+        """Finds the court on a frame and says where each Landmark is. 503 if the Landmark model's
+        weights can't be fetched and the hints don't place the court without it.
 
         Writes nothing: the operator's Calibration is saved by `replaceCalibrations`. An earlier
         Calibration of the view decides which way round the court is when no hints do.
@@ -2161,11 +2193,19 @@ def create_app(
             bgr = reader.read() if reader.is_open else None
         if bgr is None:
             raise HTTPException(status_code=422, detail=f"frame {body.frame} can't be read")
+        hints = {lm: ImagePoint(p.x, p.y) for lm, p in body.hints.items()}
+        try:
+            peaks = peaks_of(bgr)
+        except PlayerTrackingError as exc:
+            if fit_landmarks(hints) is None:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            peaks = None
         calibrations = rally_log.run(lambda log: log.get_calibrations(mid))
         detection = detect_landmarks(
             bgr,
+            peaks=peaks,
             view=camera_view,
-            hints={lm: ImagePoint(p.x, p.y) for lm, p in body.hints.items()},
+            hints=hints,
             prior=_prior_landmarks(calibrations, camera_view, body.frame),
         )
         if detection is None:
@@ -2557,21 +2597,47 @@ def create_app(
         i = rally_log.player_tracking_inputs(match_id)
         if not rally_log.ball.has_tracked_segments(i.video_sha256, i.segments):
             return BallTrackingEventsOut(events=[], player_solve=Layer2SolveState.IDLE, model=None)
-        player_tracking, player_key, player_solve = rally_log.players.latest_layer2(
-            i.match_id,
-            i.video_path,
-            i.video_sha256,
-            i.roster,
-            i.segments,
-            i.calibrations,
-            i.anchors,
-            i.team_ends,
-        )
+        player_tracking, player_key, player_solve = rally_log.latest_player_layer2(i)
         return rally_log.ball.events(
             i.video_path,
             i.video_sha256,
             i.segments,
             i.calibrations,
+            player_tracking=player_tracking,
+            player_layer2_key=player_key,
+            player_solve=player_solve,
+        )
+
+    @app.get("/api/matches/{match_id}/ball-tracking/flights", operation_id="getBallFlights")
+    def get_ball_flights(
+        match_id: UUID,
+        rally_log: OpenLog,
+        start_frame: int = Query(ge=0),
+    ) -> BallFlightsOut:
+        """The ball's fitted 3D path in the Main View Play Segment that starts at `start_frame`.
+        404 when there is none."""
+        i = rally_log.player_tracking_inputs(match_id)
+        segment = next(
+            (
+                s
+                for s in i.segments
+                if s.camera_view is CameraView.MAIN and s.start_frame == start_frame
+            ),
+            None,
+        )
+        if segment is None:
+            raise HTTPException(status_code=404, detail="No Main View Play Segment starts there")
+        player_tracking, player_key, player_solve = None, None, Layer2SolveState.IDLE
+        if rally_log.ball.has_tracked_segments(i.video_sha256, (segment,)):
+            player_tracking, player_key, player_solve = rally_log.latest_player_layer2(i)
+        games = rally_log.run(lambda log: log.get_games(i.match_id))
+        return rally_log.ball.flights(
+            i.video_path,
+            i.video_sha256,
+            segment,
+            i.segments,
+            i.calibrations,
+            recorded_shots(games, segment),
             player_tracking=player_tracking,
             player_layer2_key=player_key,
             player_solve=player_solve,

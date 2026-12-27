@@ -34,6 +34,8 @@
   --court-label: #b1c2cc;
   --court-dot-edge: #121212;
   --court-hitter: #ffffff;
+  --court-ball-line: var(--media-warn);
+  --court-bounce-line: var(--media-ok);
   --surround: #1d2f38;
   --seg-main: #4b5d73;
   --seg-side: #6b5a3f;
@@ -117,6 +119,8 @@
   --court-label: #304958;
   --court-dot-edge: #ffffff;
   --court-hitter: #202b3b;
+  --court-ball-line: var(--warn);
+  --court-bounce-line: var(--ok);
   --surround: #eff5f7;
   --seg-main: #526b84;
   --seg-side: #73552b;
@@ -306,6 +310,7 @@ h1 {
 /* --- App frame ------------------------------------------------------------------------ */
 
 .app {
+  container: app / inline-size;
   height: 100%;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -358,15 +363,19 @@ h1 {
 }
 
 .workspace-tabs {
+  --tab-width: clamp(1.125rem, 11vw, 2.375rem);
+  --tab-step: calc(var(--tab-width) + 0.125rem);
+  --tab-ink: color-mix(in srgb, var(--accent) 45%, var(--text));
+  position: relative;
   display: flex;
-  gap: 0.25rem;
+  gap: 0.125rem;
+  padding: 0.75rem 0 0.375rem;
 }
 
 .topbar-icon {
   position: relative;
   display: grid;
   place-items: center;
-  width: 2.875rem;
   height: 2.125rem;
   padding: 0;
   border: 0;
@@ -386,19 +395,123 @@ button.topbar-icon {
   color: var(--text);
 }
 
-.workspace-tabs a[aria-current="page"] {
-  color: var(--accent);
+.workspace-tabs a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 2rem;
+  padding: 0.4375rem calc((var(--tab-width) - 1.0625rem) / 2) 0;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
-.workspace-tabs a[aria-current="page"]::before {
-  content: "";
+.workspace-tabs a > svg:first-child {
+  flex: none;
+  width: 1.0625rem;
+  height: 1.0625rem;
+}
+
+.tab-label {
+  display: grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+}
+
+.tab-label > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-indent: 0.375rem;
+}
+
+.tab-notch {
   position: absolute;
-  inset: auto 0.25rem 0;
-  border-bottom: 2px solid currentColor;
+  top: 0;
+  inset-inline: 0;
+  margin-inline: auto;
+  width: 2.25rem;
+  height: 0.6875rem;
+  transform-origin: center top;
+  transform: scaleY(0);
+  fill: var(--app);
+  stroke: var(--accent);
+  stroke-width: 1.5;
 }
 
-.topbar-icon:hover::after,
-.topbar:not(:has(.topbar-icon:hover)) .topbar-icon:focus-visible::after {
+.workspace-tabs a[aria-current="page"] {
+  background: color-mix(in srgb, var(--accent) 30%, var(--app));
+  color: var(--tab-ink);
+}
+
+.workspace-tabs a[aria-current="page"] .tab-label {
+  grid-template-columns: 1fr;
+  opacity: 1;
+}
+
+.workspace-tabs a[aria-current="page"] .tab-notch {
+  transform: scaleY(1);
+}
+
+/* DASHBOARD_TABS and WORKSPACES each have five links. Slot zero is the middle link. */
+.workspace-tabs:has(a:nth-child(1)[aria-current]) {
+  --slot: -2;
+}
+.workspace-tabs:has(a:nth-child(2)[aria-current]) {
+  --slot: -1;
+}
+.workspace-tabs:has(a:nth-child(3)[aria-current]) {
+  --slot: 0;
+}
+.workspace-tabs:has(a:nth-child(4)[aria-current]) {
+  --slot: 1;
+}
+.workspace-tabs:has(a:nth-child(5)[aria-current]) {
+  --slot: 2;
+}
+
+.tab-ball {
+  display: none;
+  position: absolute;
+  top: 0.75rem;
+  left: calc(50% - 0.25rem);
+  color: var(--tab-ink);
+  translate: calc(var(--slot) * var(--tab-step));
+  pointer-events: none;
+}
+
+.workspace-tabs:has(a[aria-current]) .tab-ball {
+  display: block;
+  width: 0.5rem;
+  height: 0.5rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tab-label {
+    transition:
+      grid-template-columns 320ms cubic-bezier(0.22, 0.8, 0.22, 1),
+      opacity 130ms;
+  }
+
+  .workspace-tabs a {
+    transition:
+      background-color 220ms,
+      color 160ms;
+  }
+
+  .tab-ball {
+    transition: translate 300ms ease-in-out;
+  }
+
+  .tab-notch {
+    transition: transform 100ms ease-out;
+  }
+
+  .workspace-tabs a[aria-current="page"] .tab-notch {
+    transition: transform 220ms linear(0, 0.69 14%, 1.16 32%, 0.94 64%, 1.01 86%, 1) 300ms;
+  }
+}
+
+.topbar-icon:not([aria-current]):hover::after,
+.topbar:not(:has(.topbar-icon:hover)) .topbar-icon:not([aria-current]):focus-visible::after {
   content: attr(aria-label);
 }
 
@@ -474,7 +587,7 @@ button.topbar-icon::after {
   content: none;
 }
 
-@media (max-width: 640px) {
+@container app (max-width: 39rem) {
   .topbar {
     grid-template-areas:
       "left right"
@@ -2426,7 +2539,7 @@ button.panel-tab {
 
 /* Reserve the wider playback group's width on both sides of Annotate's seven buttons.
    Below that minimum the controls need their own row, including in the side panel. */
-@container (width < 39rem) {
+@container (width < 43rem) {
   .transport {
     display: flex;
     flex-wrap: wrap;
@@ -2434,45 +2547,173 @@ button.panel-tab {
   }
 
   .transport-controls {
-    order: -1;
+    order: 1;
     flex-basis: 100%;
   }
 }
 
 .playback-group {
-  gap: 0.375rem;
-  min-width: 0;
+  gap: 0.75rem;
+  padding-inline-start: 0.25rem;
 }
-
-.volume-slider {
-  width: 4rem;
+.speed-stepper,
+.volume-control,
+.volume-level {
+  display: flex;
+  align-items: center;
+}
+.speed-stepper {
+  gap: 0.25rem;
+  border-radius: 2rem;
+  --highlight: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  --mark: color-mix(in srgb, var(--accent) 65%, var(--text));
+}
+.speed-stepper:has(.speed-scale:hover, .speed-scale:focus-within) {
+  background: var(--highlight);
+  box-shadow: 0 0 0 0.2rem var(--highlight);
+}
+.speed-stepper:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 0.2rem;
+}
+.speed-stepper .speed-step {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--raised);
+  color: var(--text);
+}
+.speed-stepper .speed-step:enabled:hover {
+  background: var(--hover);
+}
+.speed-step svg {
+  width: 1rem;
   height: 1rem;
+}
+.speed-scale {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.25rem;
+  width: 3.5rem;
+  height: 2rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.speed-scale input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+}
+.speed-scale:has(:disabled) {
+  opacity: 0.45;
+}
+.speed-scale input:disabled {
+  cursor: default;
+}
+.speed-marks {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 0.3125rem;
+}
+.speed-marks i {
+  width: 0.375rem;
+  height: 0.1875rem;
+  border-radius: 0.125rem;
+  background: var(--faint);
+}
+.speed-marks .current {
+  height: 100%;
+  background: var(--mark);
+}
+.speed-scale:is(:hover, :focus-within) .current {
+  box-shadow: 0 0 0.4rem var(--accent);
+}
+.volume-control {
+  position: relative;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 0.0625rem solid var(--line-2);
+}
+.volume-control .speaker {
+  width: 2rem;
+  height: 2rem;
+  color: var(--text);
+}
+.speaker svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.speaker[aria-pressed="true"] {
+  color: var(--fail);
+}
+.volume-expand {
+  display: none;
+}
+.volume-level {
+  position: absolute;
+  z-index: 2;
+  left: 100%;
+  gap: 0.375rem;
+  padding: 0.25rem;
+  font-size: 0.75rem;
+}
+.volume-level .mono {
+  width: 4ch;
+  text-align: right;
+}
+.volume-slider {
+  width: 5.625rem;
+  height: 1.75rem;
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
 }
-
-.volume-slider:disabled,
-.speed-select:disabled {
-  opacity: 0.45;
-  cursor: default;
+.volume-level[inert] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-0.375rem);
 }
-
-.speed-select {
-  width: 4.5rem;
-  height: 1.5rem;
-  padding-inline: 0.25rem;
-  border: 0;
-  border-radius: 0.25rem;
-  background: var(--raised);
-  color: var(--text);
-  font-size: 0.75rem;
-  text-align: center;
-  cursor: pointer;
+@media (prefers-reduced-motion: no-preference) {
+  .speed-stepper {
+    transition:
+      background-color 150ms,
+      box-shadow 150ms;
+  }
+  .speaker {
+    transition: color 160ms;
+  }
+  .volume-level {
+    transition:
+      opacity 160ms,
+      transform 180ms ease-out;
+  }
 }
-
-.speed-select:enabled:hover {
-  background: var(--hover);
+@media (any-pointer: coarse) {
+  .volume-control .volume-expand {
+    display: inline-flex;
+    height: 2rem;
+  }
+}
+@container (width < 60rem) {
+  /* Keep the slider clear of the centered navigation buttons. */
+  .volume-level {
+    left: -5rem;
+    bottom: 100%;
+    background: var(--raised);
+    padding: 0.5rem;
+    border-radius: 0.5rem;
+    box-shadow: 0 0.125rem 0.5rem #0004;
+  }
+  .volume-level[inert] {
+    transform: translateY(0.375rem);
+  }
 }
 
 .transport-group.end {
@@ -2528,17 +2769,16 @@ button.panel-tab {
 }
 
 [data-panel="monitor"].area-side .transport {
-  justify-content: center;
   padding-inline: 0.25rem;
   white-space: nowrap;
 }
 
-[data-panel="monitor"].area-side .transport-group.end {
+[data-panel="monitor"].area-side .transport-group.end:not(.rally-actions) {
   display: none;
 }
 
-[data-panel="monitor"].area-side .volume-slider {
-  width: 3rem;
+.rally-actions {
+  margin-inline-start: auto;
 }
 
 .fix {
@@ -2837,6 +3077,13 @@ button.panel-tab {
   row-gap: 0;
 }
 
+/* Room for the ball's height and error whether or not the ball shows on this frame, so the header
+   keeps its height while the video plays. */
+[data-panel="court"].area-side .court-mode.with-ball {
+  flex: 0 1 17.5rem;
+  text-align: right;
+}
+
 .court-wrap {
   flex: 1;
   min-height: 0;
@@ -3049,6 +3296,98 @@ button.panel-tab {
 
 .court-player.draggable {
   cursor: grab;
+}
+
+.court-ball-path line,
+.court-ball .stem {
+  stroke-linecap: round;
+}
+
+.court-ball-path .ground {
+  stroke: var(--media-halo);
+  stroke-width: 2.4;
+}
+
+.court-ball-path .lifted {
+  stroke: var(--court-ball-line);
+  stroke-width: 1.8;
+}
+
+.court-ball .error {
+  fill: var(--court-ball-line);
+  fill-opacity: 0.1;
+  stroke: var(--court-ball-line);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.8;
+}
+
+.court-ball .shadow {
+  fill: var(--media-halo);
+  stroke: var(--media-box-border);
+  stroke-width: 0.7;
+}
+
+.court-ball .stem {
+  stroke: var(--court-ball-line);
+  stroke-width: 1;
+  opacity: 0.7;
+}
+
+.court-ball .dot {
+  fill: var(--media-warn);
+  stroke: var(--media-dot-ink);
+  stroke-width: 1.5;
+}
+
+.court-ball.faint .dot {
+  opacity: 0.55;
+}
+
+.court-contact path {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.court-contact .halo {
+  stroke: var(--media-halo);
+  stroke-width: 4;
+}
+
+.court-contact .burst {
+  stroke: var(--media-text);
+  stroke-width: 2;
+}
+
+.court-contact .hitter-ring,
+.court-bounce circle {
+  fill: none;
+}
+
+.court-contact .ring-a {
+  stroke: var(--team-a);
+}
+
+.court-contact .ring-b {
+  stroke: var(--team-b);
+}
+
+.court-bounce .ripple {
+  stroke: var(--court-bounce-line);
+}
+
+.court-bounce .halo {
+  stroke: var(--media-halo);
+  stroke-width: 3.4;
+}
+
+.court-bounce .ring {
+  stroke: var(--media-ok);
+  stroke-width: 1.8;
+}
+
+.court-bounce .center {
+  fill: var(--media-ok);
 }
 
 /* --- Player Tracking overlay & panel ------------------------------------------------------- */
@@ -4105,6 +4444,7 @@ svg.stroke-icon {
   color: var(--text);
   font-size: 0.6875rem;
   line-height: 1.375;
+  overflow-wrap: anywhere;
 }
 
 .auto-detect-status.hint {
