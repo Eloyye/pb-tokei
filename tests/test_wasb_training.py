@@ -29,14 +29,14 @@ from pb_tokei.cloud.wasb_training import (
     repeated_frames,
     replay_checkpoints,
     run_round,
-    top_peaks,
     windows,
 )
 from pb_tokei.vision_tasks.ball import (
     INPUT_HEIGHT,
     INPUT_WIDTH,
     BallPoint,
-    heatmap_peak,
+    Candidates,
+    heatmap_candidates,
     preprocess_window,
 )
 
@@ -91,8 +91,7 @@ def test_absent_ball_penalizes_detections():
 def test_training_target_matches_decoder_on_a_four_by_three_source():
     peak = np.zeros((INPUT_HEIGHT, INPUT_WIDTH), dtype=np.float32)
     peak[191, 75] = 1
-    point = heatmap_peak(peak, 640, 480, 0.5)
-    assert point
+    (point,) = heatmap_candidates(peak, 640, 480)
     label = BallLabel(
         0, LabelState.VISIBLE, ImagePoint(point.x, point.y), LabelSource.CHANGED, None, None
     )
@@ -198,12 +197,12 @@ def test_rounds_and_replays_blank_each_video_by_its_own_box(monkeypatch):
             return b"clip"
 
     def see(net, data):
-        peaks: dict[str, list[BallPoint]] = {}
+        peaks: dict[str, list[Candidates]] = {}
         for w in data:
             seen.setdefault(w.clip_id, []).append(w.images)
             for label in w.labels:
                 if label:
-                    peaks.setdefault(w.clip_id, []).append(BallPoint(0.5, 0.5, 0.9))
+                    peaks.setdefault(w.clip_id, []).append((BallPoint(0.5, 0.5, 0.9),))
         return peaks
 
     def fit(net, data, options=wasb_training.DEFAULT_OPTIONS, **_kwargs):
@@ -259,13 +258,13 @@ def test_round_keeps_the_best_validation_epoch_and_scores_the_test_clips_at_its_
     }
 
     def peaks(net, data):
-        result: dict[str, list[BallPoint]] = {}
+        result: dict[str, list[Candidates]] = {}
         for item, step in data:
             score = confidence.get((net.epoch, item.id))
             point = BallPoint(ball_at.x, ball_at.y, score or 0.9)
             if score is None:
                 point = BallPoint(0.9, 0.1, 0.9)
-            result[item.id] = [point] * len(item.labelled.labels[::step])
+            result[item.id] = [(point,)] * len(item.labelled.labels[::step])
         return result
 
     _fake_gpu(monkeypatch, None)
@@ -291,6 +290,47 @@ def test_round_keeps_the_best_validation_epoch_and_scores_the_test_clips_at_its_
     assert report["trained"]["all"]["raw"]["visible"] == 5
     assert report["30fps"]["trained"]["all"]["raw"]["visible"] == 3
     assert report["settings"]["trained_inference_gpu_seconds_per_frame"] >= 0
+
+
+@pytest.mark.parametrize("half_rate", [False, True])
+def test_half_rate_trains_on_both_halves_of_the_training_clips_only(monkeypatch, half_rate):
+    clips = [
+        TrainingClip(
+            split.value,
+            "footage/x/0.mp4",
+            0,
+            LabelledClip(LabelClip(0, 3), tuple(_label(i) for i in range(4))),
+            split,
+        )
+        for split in Split
+    ]
+    loads: list[tuple[str, int, int]] = []
+    trained_on: list[tuple[int, int]] = []
+
+    def load(_, items, __, step=1, arch=None, phase=0):
+        loads.extend((c.id, step, phase) for c in items)
+        return [(c, step, phase) for c in items]
+
+    def fit(net, data, options=wasb_training.DEFAULT_OPTIONS, **_kwargs):
+        trained_on.extend((step, phase) for _, step, phase in data)
+        yield from _epochs(net, data, options)
+
+    def peaks(net, data):
+        point = BallPoint(0.25, 0.75, 0.9)
+        return {c.id: [(point,)] * len(c.labelled.labels[p::step]) for c, step, p in data}
+
+    _fake_gpu(monkeypatch, None)
+    monkeypatch.setattr(wasb_training, "_load", load)
+    monkeypatch.setattr(wasb_training, "_epochs", fit)
+    monkeypatch.setattr(wasb_training, "_peaks", peaks)
+
+    _, report = run_round(clips, RoundOptions(epochs=1, half_rate=half_rate))
+
+    halves = [(2, 0), (2, 1)] if half_rate else []
+    assert trained_on == [(1, 0), *halves]
+    assert [(step, phase) for c, step, phase in loads if c == "val"] == [(1, 0)]
+    assert [(step, phase) for c, step, phase in loads if c == "test"] == [(1, 0), (2, 0)]
+    assert report["settings"]["half_rate"] is half_rate
 
 
 def test_no_local_fallback(monkeypatch):
@@ -440,18 +480,6 @@ def test_replay_keeps_each_checkpoints_peaks_apart(monkeypatch, tmp_path):
     assert result["repeated"] == {"clip": [False, True, False]}
 
 
-def test_top_peaks_start_with_the_detection_and_skip_its_shoulders():
-    heatmap = np.zeros((INPUT_HEIGHT, INPUT_WIDTH), dtype=np.float32)
-    heatmap[100, 200] = 0.9
-    heatmap[100, 206] = 0.8
-    heatmap[50, 60] = 0.6
-    heatmap[0, 511] = 0.04
-    peaks = top_peaks(heatmap, 1920, 1080)
-    assert peaks[0] == heatmap_peak(heatmap, 1920, 1080, 0.5)
-    assert [p.confidence for p in peaks] == pytest.approx([0.9, 0.6])
-    assert heatmap[100, 200] == np.float32(0.9)
-
-
 def test_repeated_frames_compare_across_windows_within_one_clip():
     def clip(name, levels):
         frames = [np.full((18, 32, 3), level, np.uint8) for level in levels]
@@ -476,7 +504,7 @@ def test_a_tracknet_round_starts_from_its_base_and_scores_v1_on_wasb_windows(mon
 
     def peaks(net, data):
         point = BallPoint(0.25, 0.75, 0.9)
-        return {c.id: [point] * len(c.labelled.labels[::step]) for c, step in data}
+        return {c.id: [(point,)] * len(c.labelled.labels[::step]) for c, step in data}
 
     def read_base(base, store):
         bases.append(base.filename)
@@ -587,11 +615,11 @@ def test_run_round_selects_epoch_by_macro_val_f1_across_tournaments(monkeypatch)
         clip("val_large", Split.VAL, 20, "Arizona"),
         clip("test", Split.TEST, 4, "Zion"),
     ]
-    hit = BallPoint(0.25, 0.75, 0.9)
-    miss = BallPoint(0.9, 0.1, 0.9)
+    hit = (BallPoint(0.25, 0.75, 0.9),)
+    miss = (BallPoint(0.9, 0.1, 0.9),)
 
     def peaks(net, data):
-        out: dict[str, list[BallPoint]] = {}
+        out: dict[str, list[Candidates]] = {}
         for item, step in data:
             n = len(item.labelled.labels[::step])
             if item.id == "val_small":
@@ -600,8 +628,8 @@ def test_run_round_selects_epoch_by_macro_val_f1_across_tournaments(monkeypatch)
                 if net.epoch == 1:
                     out[item.id] = [hit] * n
                 elif net.epoch == 2:
-                    # 14 hits + 6 misses at low confidence -> 14/20 recall, 100% precision.
-                    out[item.id] = [hit] * 14 + [BallPoint(0.9, 0.1, 0.01)] * (n - 14)
+                    # 14 hits + 6 frames with no peak -> 14/20 recall, 100% precision.
+                    out[item.id] = [hit] * 14 + [()] * (n - 14)
                 else:
                     out[item.id] = [miss] * n
             else:
@@ -659,6 +687,10 @@ def test_memmap_streaming_matches_eager_windows_and_decodes_each_clip_once(monke
     eager_wasb_30 = wasb_training._load(store, [clip], box, step=2, arch=ARCHITECTURES[WASB])
     eager_tn_60 = wasb_training._load(store, [clip], None, step=1, arch=ARCHITECTURES[TRACKNETV3])
     eager_tn_30 = wasb_training._load(store, [clip], None, step=2, arch=ARCHITECTURES[TRACKNETV3])
+    odd_wasb = wasb_training._load(store, [clip], box, 2, ARCHITECTURES[WASB], phase=1)
+    odd_tn = wasb_training._load(store, [clip], None, 2, ARCHITECTURES[TRACKNETV3], phase=1)
+    for odd in (odd_wasb, odd_tn):
+        assert [label.frame for w in odd for label in w.labels if label] == [1, 3, 5, 7, 9]
 
     store_gets = decodes = 0
     with wasb_training._memmap_cache() as cache:
@@ -667,7 +699,7 @@ def test_memmap_streaming_matches_eager_windows_and_decodes_each_clip_once(monke
         mem_wasb_60 = wasb_training._load(store, [clip], box, step=1, arch=ARCHITECTURES[WASB])
         mem_wasb_30 = wasb_training._load(store, [clip], box, step=2, arch=ARCHITECTURES[WASB])
 
-        # All 4 views (TrackNetV3 60/30 fps + WASB 60/30 fps) decoded the clip from R2 ONCE.
+        # Every view (TrackNetV3 60/30 fps + WASB 60/30 fps) decoded the clip from R2 ONCE.
         assert store_gets == 1
         assert decodes == 1
         assert all(isinstance(w, wasb_training.MemmapWindow) for w in mem_tn_60)
@@ -678,6 +710,8 @@ def test_memmap_streaming_matches_eager_windows_and_decodes_each_clip_once(monke
             (mem_tn_30, eager_tn_30),
             (mem_wasb_60, eager_wasb_60),
             (mem_wasb_30, eager_wasb_30),
+            (wasb_training._load(store, [clip], box, 2, ARCHITECTURES[WASB], phase=1), odd_wasb),
+            (wasb_training._load(store, [clip], None, 2, ARCHITECTURES[TRACKNETV3], 1), odd_tn),
         ):
             assert len(mem_group) == len(eager_group)
             for mw, ew in zip(mem_group, eager_group, strict=True):
@@ -868,7 +902,7 @@ def test_run_round_wires_v2_options_and_epochs_runs_cosine_wbce_augment_on_cpu(
 
     def peaks(net, data):
         return {
-            item.id: [BallPoint(0.5, 0.5, 0.9)] * len(item.labelled.labels[::step])
+            item.id: [(BallPoint(0.5, 0.5, 0.9),)] * len(item.labelled.labels[::step])
             for item, step in data
         }
 

@@ -21,6 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
+        with:
+          version-file: .github/uv-version.txt
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: web/.bun-version
@@ -59,6 +61,8 @@ jobs:
             -o Dir::Cache::Archives="$HOME/apt-archives" -o Acquire::http::Timeout=10 ffmpeg
           sudo chown -R "$USER" ~/apt-archives
       - uses: astral-sh/setup-uv@v6
+        with:
+          version-file: .github/uv-version.txt
       - run: scripts/ci/sync-python.sh
       # Without these on PATH every ffmpeg test would skip and the job would still pass.
       - run: ffmpeg -version && ffprobe -version
@@ -95,6 +99,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
+        with:
+          version-file: .github/uv-version.txt
       - run: scripts/ci/sync-python.sh
         working-directory: .
       - uses: oven-sh/setup-bun@v2

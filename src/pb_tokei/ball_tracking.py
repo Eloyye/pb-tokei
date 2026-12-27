@@ -69,9 +69,8 @@ BALL_CACHE_DIR_NAME = "ball_tracking"
 LAYER2_PAYLOAD_VERSION = 1
 """Bump whenever the Layer 2 cache layout changes, so older files are rejected."""
 
-LAYER2_METHOD_VERSION = 2
-"""Bump whenever the Layer 2 solver changes (including once `BallTrackingCache` wires persisted
-top-K `candidates` into `solve_segment_ball`), so cached ball tracks rebuild."""
+LAYER2_METHOD_VERSION = 3
+"""Bump whenever the Layer 2 solver changes, so cached ball tracks rebuild."""
 
 MAX_STEP_PER_FRAME = 0.08
 """Maximum normalised image distance per 60 fps frame when linking detections."""
@@ -1268,9 +1267,8 @@ def solve_segment_ball(
     linking uses all strong peaks above `high_threshold` (with secondary peaks rescuing off-path
     frames without spawning rival tracks), then bridges gaps between resolved tracks via Viterbi
     kinematic hysteresis while requiring at least `params.min_track_detections` strong detections
-    per surviving track. Currently called only by `cloud/ball_diagnosis.py`; wiring this into
-    `BallTrackingCache` requires persisting top-K peaks in Layer 1 and bumping
-    `LAYER2_METHOD_VERSION`.
+    per surviving track. `solve_layer1` calls it that way; without `candidates` it is the older
+    single-peak solver, kept so `cloud/ball_diagnosis.py` can compare the two.
     """
     params = params or SOLVER_PARAMS.get(camera_view)
     if params is None:
@@ -1356,6 +1354,23 @@ def solve_segment_ball(
         start_frame=segment.start_frame,
         end_frame=segment.end_frame,
         points=tuple(out),
+    )
+
+
+def solve_layer1(
+    layer1: SegmentBall,
+    court_mapping: CourtMapping | None = None,
+    *,
+    camera_view: CameraView = CameraView.MAIN,
+) -> SolvedBallSegment:
+    """The Layer 2 solve the app, the CLI and Training Round scores all use: every heatmap peak
+    in `layer1`, with a strong one exceeding the detector's own threshold."""
+    return solve_segment_ball(
+        layer1,
+        court_mapping,
+        camera_view=camera_view,
+        candidates=layer1.candidates,
+        high_threshold=layer1.threshold,
     )
 
 
@@ -1859,7 +1874,7 @@ class BallTrackingCache:
             if calibrations
             else None
         )
-        solved = solve_segment_ball(layer1, mapping, camera_view=segment.camera_view)
+        solved = solve_layer1(layer1, mapping, camera_view=segment.camera_view)
         self.put_layer2(key, solved)
         return solved
 

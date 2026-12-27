@@ -98,6 +98,53 @@ Brisbane raw F1 rose unevenly, from 87.9% after epoch 1 to 89.3% after epoch 8. 
 
 An earlier round (`ball-training/94eea4a0…/`) sampled the background from only the first 64 frames of any clip under 128 frames, because of a bug. It scored 81.0% tracked F1 on both views, kept threshold 0.35, and was never shipped. This round, with the fix and otherwise identical settings, replaced it before merge.
 
+## TrackNetV3 v2
+
+`tracknetv3/pickleball-v2` retrains v1's architecture on the same split with `--loss wbce --sigma 2.5 --augment --lr-schedule cosine --epochs 12`. The round kept epoch 6 at threshold 0.20 and took 1,842 GPU-seconds, about $0.41. Its private report is under `ball-training/ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8/`.
+
+Ball tracking now reads each frame's five highest heatmap peaks, not only the detection, and places each peak to a fraction of a pixel. Both changes apply to every model. Tracked F1 on Greater Zion at 60 fps:
+
+| Model | View | Detections only | Five peaks | Five sub-pixel peaks |
+| --- | --- | ---: | ---: | ---: |
+| TrackNetV3 v1 | Main | 79.5% | 80.1% | 80.9% |
+| TrackNetV3 v1 | Sideline | 86.0% | 86.7% | 87.3% |
+| TrackNetV3 v1 | Both | 82.2% | 82.9% | 83.6% |
+| TrackNetV3 v2 | Main | 80.6% | 81.7% | 82.6% |
+| TrackNetV3 v2 | Sideline | 87.9% | 88.7% | 89.1% |
+| TrackNetV3 v2 | Both | 83.7% | 84.6% | 85.3% |
+
+### Sub-pixel peaks
+
+A peak's position is the weighted mean of the pixels within 4 px that are at least half as high as the peak. Its confidence is still the highest pixel's, so detections and thresholds don't change. We compared centroids and quadratic fits on the 21 validation clips and then checked this one on Greater Zion. The better methods were within 0.01 px of each other, so we kept a simple one.
+
+| Model | Clips | Mean error, whole pixels | Mean error, sub-pixel | Jitter, whole pixels | Jitter, sub-pixel |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TrackNetV3 v1 | Validation | 0.74 px | 0.56 px | 1.41 px | 0.88 px |
+| TrackNetV3 v1 | Greater Zion | 1.05 px | 0.94 px | 1.00 px | 0.56 px |
+| TrackNetV3 v2 | Validation | 0.91 px | 0.71 px | 1.41 px | 0.89 px |
+| TrackNetV3 v2 | Greater Zion | 1.14 px | 0.93 px | 1.41 px | 0.57 px |
+
+Pixels are those of the 512 × 288 input. Errors cover detections within 4 px of a visible label. Jitter is the median second difference over three consecutive hits. The labels' own jitter is 0.2 px on Greater Zion.
+
+### Effect on ball events
+
+Event rules read sharp turns, so jitter becomes false contacts. These scores use the 12 Main View test clips with full ball labels (59 contacts and 30 first bounces), at ±5 frames. That is too few to rank the two models:
+
+| Ball positions | Contact recall | Contact precision | Contact F1 | False contacts per minute | Bounce F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TrackNetV3 v1, five peaks | 52.5% | 47.7% | 50.0% | 39 | 64.0% |
+| TrackNetV3 v1, five sub-pixel peaks | 54.2% | 57.1% | 55.7% | 27 | 62.5% |
+| TrackNetV3 v2, five peaks | 61.0% | 39.1% | 47.7% | 64 | 62.1% |
+| TrackNetV3 v2, five sub-pixel peaks | 61.0% | 50.0% | 55.0% | 41 | 69.2% |
+| Labels | 79.7% | 81.0% | 80.3% | 12 | 90.0% |
+| Labels rounded to whole pixels | 81.4% | 66.7% | 73.3% | 27 | 88.5% |
+| Labels with 0.5 px of noise | 83.1% | 48.5% | 61.3% | 59 | 79.4% |
+| Labels with 1 px of noise | 83.1% | 33.3% | 47.6% | 111 | 54.3% |
+
+Noise is the standard deviation on each axis. At ±2 frames the gain is smaller: contact F1 goes from 38.7% to 40.0% for v1 and from 35.8% to 36.6% for v2.
+
+v2 is registered so it can be compared end to end. On all 63 checked Main View clips, it does not clearly beat v1: contact F1 is lower, bounce F1 is about the same, and the intervals overlap ([scores](#scores-after-re-tracking)). The default model, `wasb-sbdt/pickleball-v1`, does not change.
+
 ## BlurBall
 
 BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic block, trained on table tennis. Its code is vendored (`WasbHRNet(squeeze_excite=True)`) and `--architecture blurball` is ready, with a $1.17 dry-run estimate on the same split. Its weights come only from the authors' Nextcloud share (`cloud.cs.uni-tuebingen.de/index.php/s/6Z8TpM3sXRKHzGC`). On 16 and 17 December 2026, that host timed out from a workstation, from a browser and from Modal, so `ball-labels fetch-base blurball` could not copy them. With a copy downloaded by hand, run `ball-labels fetch-base blurball --file <path>`, pin the printed sha256 in `ball_architectures.py`, and then run the round.
@@ -126,6 +173,30 @@ At ±2 frames, WASB-SBDT missed 181 of 211 contacts, 133 of them with no nearby 
 
 **Targets stay as proposed:** at ±2 frames, 90% precision and recall for contacts and 85% recall for bounces. Neither model meets them. A target also has to hold on a second tournament that neither model trained on. The default model does not change.
 
+### Scores after re-tracking
+
+On 27 December 2026, we re-tracked all 54 Main View and Sideline View Play Segments of Greater Zion with both TrackNetV3 models. The tracks use five sub-pixel peaks. The 33,319 frames took 754 GPU-seconds for the two models together, about $0.17. The scorer read the same 63 clips and marks as the baseline. "Old tracks" are the baseline's TrackNetV3 v1 detections, scored with the same event rules as the new ones. They score higher here than in the baseline because #381 and #384 changed the event rules after it. `wasb-sbdt/pickleball-v1` was not re-tracked.
+
+| Tracks | Window | Contact precision | Contact recall | Contact F1 | Bounce precision | Bounce recall | Bounce F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TrackNetV3 v1, old tracks | ±2 | 28.0% | 29.9% | 28.9% (23.2% to 34.5%) | 64.6% | 44.3% | 52.6% (42.9% to 61.8%) |
+| TrackNetV3 v1, new tracks | ±2 | 36.1% | 31.3% | 33.5% (26.6% to 40.1%) | 74.3% | 47.8% | 58.2% (48.3% to 66.7%) |
+| TrackNetV3 v2, new tracks | ±2 | 28.3% | 31.8% | 29.9% (25.0% to 34.6%) | 64.0% | 55.7% | 59.5% (52.8% to 66.0%) |
+| TrackNetV3 v1, old tracks | ±5 | 43.6% | 46.4% | 45.0% (38.8% to 50.6%) | 68.4% | 47.0% | 55.7% (47.5% to 64.2%) |
+| TrackNetV3 v1, new tracks | ±5 | 51.9% | 45.0% | 48.2% (42.4% to 53.6%) | 75.7% | 48.7% | 59.3% (50.5% to 67.4%) |
+| TrackNetV3 v2, new tracks | ±5 | 42.2% | 47.4% | 44.6% (38.9% to 49.7%) | 64.0% | 55.7% | 59.5% (52.8% to 66.0%) |
+
+The new tracks help v1 mostly through precision. At ±5 frames, its false contacts fall from 40 to 28 per minute, while it finds three fewer contacts. v2 raises 43 false contacts per minute and finds five more contacts than v1. The F1 intervals of the two models overlap, so this does not rank them.
+
+At ±5 frames, most missed contacts still come from tracking:
+
+| Tracks | Missed contacts | Untracked | Track broken | Rule missed |
+| --- | ---: | ---: | ---: | ---: |
+| TrackNetV3 v1, new tracks | 116 of 211 | 64 | 32 | 20 |
+| TrackNetV3 v2, new tracks | 111 of 211 | 51 | 27 | 33 |
+
+Neither model meets the targets. Contact and bounce marks on clips outside Greater Zion come next. They would let a Training Round weight the frames around each event, and let us tune event rules without using the test tournament.
+
 ### Score reviewed clips
 
 [Label the test video](annotation-ui.md#label-contacts-and-bounces) in Label ball, which shows no proposals there. In **Review events**, watch each full clip for missing events, correct the marks and press **E** only when the clip is complete. Keep event thresholds fixed. The current detector scores Main View only. [#306](https://github.com/Eloyye/pb-tokei/issues/306) covers Sideline View rules.
@@ -143,7 +214,7 @@ The override reads cached tracks without changing the selected model. By default
 
 - **Timing.** At ±2 and ±5 frames, the scorer matches predictions one-to-one within each checked clip. It first maximizes matches and then minimizes total frame error. Predictions outside checked clips are ignored. Use `--tolerance N` to request a single window.
 - **Certainty.** A mark on a visible Keyframe is Observed and one on an occluded Keyframe is Inferred. The pooled row counts every unmatched prediction in a checked clip as a false positive, including in clips with no marks. A Certainty row counts the unmatched predictions in clips with a mark of that Certainty, because detections have no Certainty of their own.
-- **Misses.** A miss is *untracked* if there is no Layer 2 ball point within two frames, even in the ±5 report. Otherwise it is *rule missed*.
+- **Misses.** A miss is *untracked* if there is no Layer 2 ball point within two frames, even in the ±5 report. It is *track broken* if a point is that close, but the track does not run unbroken for two frames on each side of the mark. Otherwise it is *rule missed*.
 - **Uncertainty.** The 95% percentile intervals resample whole checked clips 2,000 times. Each sample pools counts before division. Samples with no denominator drop out. The report warns below 10 checked clips.
 - **Shots.** `--source shots` scores Rally Log Shots instead, one Rally at a time, and adds hitter agreement and landing error. Landing error is the distance in feet to the matched bounce, grouped by the landing's own Certainty. In a partly timed Rally, unmatched predictions count as false positives.
 
@@ -179,5 +250,6 @@ BlurBall's code (cogsys-tuebingen/blurball, vendored from commit 2f0f549) carrie
 | `wasb-sbdt/pickleball-v1` (default) | private R2 `ball-training/ff353907…/weights.pth` | `ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759` | 0.30 |
 | `wasb-sbdt/tennis` | WASB-SBDT MODEL_ZOO.md, Google Drive | `9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb` | 0.50 |
 | `tracknetv3/pickleball-v1` | private R2 `ball-training/09726938…/weights.pth` | `09726938eac794f39eff5842f02033ad4809dbf9ff52ca344fffaa5b95c6a88a` | 0.25 |
+| `tracknetv3/pickleball-v2` | private R2 `ball-training/ff76ca2c…/weights.pth` | `ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8` | 0.20 |
 
 Run `pb-tokei ball-model use wasb-sbdt/tennis` to go back to the tennis checkpoint. Cached ball points are kept per model, so switching never mixes them.
