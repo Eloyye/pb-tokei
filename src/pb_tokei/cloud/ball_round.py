@@ -47,7 +47,9 @@ THRESHOLDS = tuple(round(0.05 + 0.05 * i, 2) for i in range(14))
 WASB-SBDT rounds picked 0.30 when it was the lowest one tried."""
 TIMEOUT_SECONDS = 21600
 MAX_ROUND_USD = 5.0
-HOST_MEMORY_MIB = 65536
+HOST_MEMORY_MIB = 12288
+HOST_DISK_MIB = 65536
+WARPED_FRAME_BYTES = INPUT_HEIGHT * INPUT_WIDTH * 3
 SCOREBOARD_MARGIN_PX = 4
 """Keeps the blanked pixels off a labelled ball: a ball's radius plus the box's rounding."""
 
@@ -80,9 +82,9 @@ type Scoreboards = Mapping[str, ScoreboardBox]
 @dataclass(frozen=True)
 class RoundOptions:
     exclude_tournament: str | None = None
-    val_tournament: str | None = None
-    """Validate on this whole tournament and train on every other one. None validates on a hash
-    sample of clips, which shares footage with training."""
+    val_tournament: str | tuple[str, ...] | None = None
+    """Validate on this whole tournament (or tournaments) and train on every other one. None
+    validates on a hash sample of clips, which shares footage with training."""
     seed: int = 294
     decoys: bool = False
     score_decoys: bool = False
@@ -92,6 +94,12 @@ class RoundOptions:
     """Which `ball_architectures.ARCHITECTURES` entry to fine-tune from its own checkpoint."""
 
     def __post_init__(self) -> None:
+        if isinstance(self.val_tournament, (list, tuple)):
+            unique = tuple(sorted(dict.fromkeys(self.val_tournament)))
+            normalized: str | tuple[str, ...] | None = (
+                None if not unique else unique[0] if len(unique) == 1 else unique
+            )
+            object.__setattr__(self, "val_tournament", normalized)
         if self.architecture not in ARCHITECTURES:
             raise ValueError(
                 f"Unknown architecture {self.architecture!r}: choose from "
@@ -111,6 +119,15 @@ class RoundOptions:
             )
 
 
+def val_tournament_names(options: RoundOptions) -> tuple[str, ...]:
+    """The explicit validation tournament names in `options`, or `()` when using hash splits."""
+    if options.val_tournament is None:
+        return ()
+    if isinstance(options.val_tournament, str):
+        return (options.val_tournament,)
+    return options.val_tournament
+
+
 DEFAULT_OPTIONS = RoundOptions()
 
 
@@ -121,6 +138,7 @@ class TrainingClip:
     offset: int
     labelled: LabelledClip
     split: Split
+    tournament: str = ""
 
     @property
     def video_sha256(self) -> str:
@@ -198,17 +216,24 @@ def plan_round(
         if test & excluded:
             raise ValueError("The test and excluded tournaments share footage")
         skipped = gold | excluded
+    val_names = val_tournament_names(options)
     val: set[str] | None = None
-    if options.val_tournament is not None:
-        val = {sha for name, sha, _, _, _ in rows if name == options.val_tournament} - skipped
-        if not val:
-            raise ValueError(f"No videos to validate on for tournament {options.val_tournament!r}")
-        if test & val:
-            raise ValueError("The test and validation tournaments share footage")
+    if val_names:
+        val = set()
+        for name in val_names:
+            group = {sha for tname, sha, _, _, _ in rows if tname == name} - skipped
+            if not group:
+                raise ValueError(f"No videos to validate on for tournament {name!r}")
+            if test & group:
+                raise ValueError("The test and validation tournaments share footage")
+            val |= group
+    tournaments_by_sha: dict[str, set[str]] = {}
     footage: dict[str, Path] = {}
-    for _, sha, path, _, db_path in rows:
+    for name, sha, path, _, db_path in rows:
         if sha not in skipped:
+            tournaments_by_sha.setdefault(sha, set()).add(name)
             footage.setdefault(sha, resolve_video_path(Path(path), db_path))
+    val_name_set = set(val_names)
     plan: dict[Path, list[TrainingClip]] = {}
     (labels_path,) = labels_paths
     with closing(sqlite3.connect(labels_path.as_uri() + "?mode=ro", uri=True)) as labels:
@@ -222,6 +247,13 @@ def plan_round(
             raise ValueError("A different video is reserved for testing in Label ball")
         for sha in sorted(footage):
             video = playable_path_for(footage[sha])
+            sha_tournaments = tournaments_by_sha[sha]
+            if sha in test:
+                clip_tournament = tournament
+            elif val is not None and sha in val:
+                clip_tournament = sorted(sha_tournaments & val_name_set)[0]
+            else:
+                clip_tournament = sorted(sha_tournaments)[0]
             for labelled in store.clips(sha):
                 if not labelled.finished:
                     continue
@@ -240,6 +272,7 @@ def plan_round(
                         else Split.VAL
                         if sha in val
                         else Split.TRAIN,
+                        tournament=clip_tournament,
                     )
                 )
     return plan
@@ -334,14 +367,40 @@ def prepare_round(
         print(f"{split.value}: {len(group)} clips, {frames[split]} frames {dict(views)}")
     halved = [(c.labelled.clip.frame_count + 1) // 2 for c in clips if c.split is Split.TEST]
     print(f"test at 30 fps: {sum(halved)} frames")
-    held_out = windows[Split.TEST] * (2 if options.score_decoys else 1)
-    fitting = windows[Split.TRAIN] + windows[Split.VAL] + (held_out if options.score_decoys else 0)
-    scoring = (held_out + sum(_windows(f, arch) for f in halved)) * arch.window_bytes()
-    if arch.name != WASB:
+    streaming = not (options.decoys or options.score_decoys)
+    if streaming:
+        fit_clips = sum(c.split in (Split.TRAIN, Split.VAL) for c in clips)
+        test_clips = sum(c.split is Split.TEST for c in clips)
+        fit_batch = min(max(windows[Split.TRAIN], windows[Split.VAL]), arch.batch_windows)
+        test_batch = min(windows[Split.TEST], arch.batch_windows)
+        backdrop_fit = fit_clips * WARPED_FRAME_BYTES if arch.background else 0
+        backdrop_test = test_clips * WARPED_FRAME_BYTES if arch.background else 0
         wasb = ARCHITECTURES[WASB]
-        test_windows = sum(_windows(f, wasb) for f in [*_held_out_frames(clips), *halved])
-        scoring += test_windows * wasb.window_bytes()
-    resident = max(fitting * arch.window_bytes(), scoring)
+        ref_windows = sum(_windows(f, wasb) for f in _held_out_frames(clips))
+        ref_batch = (
+            min(ref_windows, wasb.batch_windows) * wasb.window_bytes() if arch.name != WASB else 0
+        )
+        resident = max(
+            fit_batch * arch.window_bytes() + backdrop_fit,
+            test_batch * arch.window_bytes() + backdrop_test,
+            ref_batch,
+        )
+        peak_disk = (
+            max(frames[Split.TRAIN] + frames[Split.VAL], frames[Split.TEST]) * WARPED_FRAME_BYTES
+        )
+        if peak_disk > HOST_DISK_MIB * 2**20 * 0.75:
+            raise ValueError("Round frames exceed the Modal worker's disk budget")
+    else:
+        held_out = windows[Split.TEST] * (2 if options.score_decoys else 1)
+        fitting = (
+            windows[Split.TRAIN] + windows[Split.VAL] + (held_out if options.score_decoys else 0)
+        )
+        scoring = (held_out + sum(_windows(f, arch) for f in halved)) * arch.window_bytes()
+        if arch.name != WASB:
+            wasb = ARCHITECTURES[WASB]
+            test_windows = sum(_windows(f, wasb) for f in [*_held_out_frames(clips), *halved])
+            scoring += test_windows * wasb.window_bytes()
+        resident = max(fitting * arch.window_bytes(), scoring)
     if resident > HOST_MEMORY_MIB * 2**20 * 0.75:
         raise ValueError("Round windows exceed the Modal worker's memory budget")
     test_frames = frames[Split.TEST] * (2 if options.score_decoys else 1) + sum(halved)

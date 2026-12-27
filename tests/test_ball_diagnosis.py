@@ -455,3 +455,53 @@ def test_load_report_explains_an_r2_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", Offline)
     with pytest.raises(RuntimeError, match="Could not read the round report"):
         modal_training.load_report(tmp_path / "training.duckdb", SHA)
+
+
+def test_diagnose_passes_tracknetv3_architecture_to_replay_and_separates_cache(
+    tmp_path, monkeypatch
+):
+    item = _clip([_label(i, _x(i)) for i in range(12)])
+    plan = {tmp_path / "v.mp4": [item]}
+    sent: list[tuple] = []
+    cache = tmp_path / ".pb-tokei-cache" / "ball-rounds"
+    db = tmp_path / "training.duckdb"
+    db.touch()
+    store = FakeObjectStore()
+    store.put(f"ball-training/{SHA}/weights.pth", b"weights")
+    report = _published(raw=(1, 0, 12, 12), tracked=(1, 0, 12, 12)) | {
+        "sha256": SHA,
+        "architecture": "tracknetv3",
+    }
+    store.put(f"ball-training/{SHA}/report.json", json.dumps(report).encode())
+
+    class Remote:
+        @staticmethod
+        def remote(clips, sha256, scoreboards, architecture="wasb-sbdt"):
+            sent.append((sha256, architecture))
+            return _replay([[TRAY]] * 12) | {
+                "sha256": {"trained": sha256},
+                "architecture": architecture,
+            }
+
+    monkeypatch.setattr(modal_training, "plan_round", lambda *_: plan)
+    monkeypatch.setattr(modal_training, "upload_clips", lambda *_: None)
+    monkeypatch.setattr(modal_training, "replay", Remote)
+    monkeypatch.setattr(modal_training.app, "run", lambda: nullcontext())
+    monkeypatch.setattr(modal_training.R2ObjectStore, "from_settings", lambda: store)
+
+    args = ["ball-labels", "diagnose", "--db", str(db), "--test-tournament", "Example"]
+    assert main([*args, "--checkpoint", SHA]) == 0
+    assert sent == [(SHA, "tracknetv3")]
+    first_cache = list((cache / SHA).glob("replay-*.json"))
+    assert len(first_cache) == 1
+
+    # Re-running reuses the TrackNetV3 cache without another Modal call.
+    assert main([*args, "--checkpoint", SHA]) == 0
+    assert len(sent) == 1
+
+    # A WASB report for the same clips gets a distinct replay cache key.
+    report_path = cache / SHA / "report.json"
+    report_path.write_text(json.dumps(report | {"architecture": "wasb-sbdt"}))
+    assert main([*args, "--checkpoint", SHA]) == 0
+    assert sent == [(SHA, "tracknetv3"), (SHA, "wasb-sbdt")]
+    assert len(list((cache / SHA).glob("replay-*.json"))) == 2

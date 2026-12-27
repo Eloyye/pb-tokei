@@ -13,6 +13,7 @@ from pb_tokei import main
 from pb_tokei.ball_labels import (
     BallLabel,
     BallLabelStore,
+    BallMark,
     ImagePoint,
     LabelClip,
     LabelledClip,
@@ -30,7 +31,7 @@ from pb_tokei.cloud.ball_round import (
     plan_round,
     prepare_round,
 )
-from pb_tokei.cloud.ball_scores import Counts, count_hits, evaluate, summary
+from pb_tokei.cloud.ball_scores import Counts, count_hits, evaluate, macro_raw_f1, summary
 from pb_tokei.cloud.clips import FootageClip, clip_key
 from pb_tokei.cloud.cost import CloudGuardrails
 from pb_tokei.convert import playable_path_for, video_sha256
@@ -527,3 +528,154 @@ def test_every_video_in_the_round_needs_a_box(blank_round, capsys):
     assert code == 1
     assert f"No scoreboard box for video {'b' * 64}" in capsys.readouterr().err
     assert sent == []
+
+
+def test_multi_tournament_validation_normalizes_and_splits_both_tournaments(
+    round_db: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert RoundOptions(val_tournament=("Arizona",)).val_tournament == "Arizona"
+    assert RoundOptions(val_tournament=("Zion", "Arizona", "Arizona")).val_tournament == (
+        "Arizona",
+        "Zion",
+    )
+    assert RoundOptions(val_tournament=()).val_tournament is None
+
+    with duckdb.connect(round_db) as db:
+        db.execute("insert into tournaments values (3, 'Arizona'), (4, 'Orlando')")
+        db.execute("insert into matches values (5, 3, ?, 'd.webm', false)", ["d" * 64])
+        db.execute("insert into matches values (6, 4, ?, 'f.webm', false)", ["f" * 64])
+    with BallLabelStore.open(default_ball_labels_path(round_db)) as store:
+        store.add_clip("f" * 64, LabelClip(10, 10))
+        store.put_labels("f" * 64, {10: visible(10)})
+
+    plan = plan_round([round_db], "Brisbane", RoundOptions(val_tournament=("Orlando", "Arizona")))
+    clips = [c for group in plan.values() for c in group]
+    by_sha = {c.video_sha256: (c.split, c.tournament) for c in clips}
+    assert by_sha["a" * 64] == (Split.TEST, "Brisbane")
+    assert by_sha["b" * 64] == (Split.TRAIN, "B")
+    assert by_sha["d" * 64] == (Split.VAL, "Arizona")
+    assert by_sha["f" * 64] == (Split.VAL, "Orlando")
+
+    with pytest.raises(ValueError, match="validate"):
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournament=("Arizona", "Missing")))
+    with pytest.raises(ValueError, match="share"):
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournament=("Arizona", "B")))
+
+    monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
+    args = [
+        "ball-labels",
+        "round",
+        "--db",
+        str(round_db),
+        "--test-tournament",
+        "Brisbane",
+        "--val-tournament",
+        "Orlando",
+        "--val-tournament",
+        "Arizona",
+        "--dry-run",
+    ]
+    assert main(args) == 0
+    assert "val: 2 clips" in capsys.readouterr().out
+
+
+def test_macro_raw_f1_weights_validation_tournaments_equally() -> None:
+    def clip(cid: str, frames: int, tournament: str) -> TrainingClip:
+        labelled = LabelledClip(LabelClip(0, frames - 1), tuple(visible(i) for i in range(frames)))
+        return TrainingClip(cid, "key", 0, labelled, Split.VAL, tournament=tournament)
+
+    small = clip("small", 10, "Brisbane")
+    large = clip("large", 90, "Arizona")
+    hit = BallPoint(0.5, 0.5, 0.9)
+    preds: dict[str, list[BallPoint | None]] = {"small": [hit] * 10, "large": [None] * 90}
+    score, by_t = macro_raw_f1([small, large], preds)
+    assert by_t == {"Arizona": 0.0, "Brisbane": 1.0}
+    assert score == pytest.approx(0.5)
+
+
+def test_evaluate_reports_event_zone_recall_and_absent_fp_when_present() -> None:
+    def pos(f: int) -> ImagePoint:
+        return ImagePoint(0.2 + 0.03 * f, 0.5)
+
+    labels = tuple(
+        BallLabel(
+            f,
+            LabelState.ABSENT if f >= 12 else LabelState.VISIBLE,
+            None if f >= 12 else pos(f),
+            LabelSource.CHANGED,
+            None,
+            None,
+            BallMark.CONTACT if f == 4 else BallMark.BOUNCE if f == 9 else None,
+        )
+        for f in range(16)
+    )
+    clip = TrainingClip("c", "key", 0, LabelledClip(LabelClip(0, 15), labels), Split.TEST)
+    # Miss 3..5 around contact@4, hit 6..11 around bounce@9, plus 1 FP on absent@14.
+    points: list[BallPoint | None] = [
+        None
+        if f in (3, 4, 5, 12, 13, 15)
+        else BallPoint(0.85, 0.2, 0.95)
+        if f == 14
+        else BallPoint(pos(f).x, pos(f).y, 0.95)
+        for f in range(16)
+    ]
+    scores = evaluate([clip], {"c": points})
+    ez = scores["main"]["event_zone"]
+    assert ez["radius_frames"] == 3
+    assert ez["marks"] == {"contact": 1, "bounce": 1}
+    # Contact zone = frames 1..7 (7 visible): raw misses 3..5 (4/7), tracked bridges gap -> 7/7.
+    assert ez["by_mark"]["contact"]["raw"]["recall"] == pytest.approx(4 / 7)
+    assert ez["by_mark"]["contact"]["tracked"]["recall"] == pytest.approx(1.0)
+    # Bounce zone = frames 6..11 (6 visible, 12 is absent -> 6 visible): raw & tracked hit all 6!
+    assert ez["by_mark"]["bounce"]["raw"]["recall"] == pytest.approx(1.0)
+    assert ez["by_mark"]["bounce"]["tracked"]["recall"] == pytest.approx(1.0)
+
+    ab = scores["main"]["absent"]
+    assert ab["frames"] == 4
+    assert ab["raw_fp"] == 1
+    assert ab["raw_fp_rate"] == pytest.approx(0.25)
+    # Isolated 1-frame FP on frame 14 is dropped by Layer 2 min_track_detections -> 0 tracked FP!
+    assert ab["tracked_fp"] == 0
+    assert ab["tracked_fp_rate"] == 0.0
+
+
+def test_streaming_round_allows_large_frame_counts_in_12gb_ram_and_checks_disk_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def clip(split: Split, frames: int) -> TrainingClip:
+        labelled = LabelledClip(LabelClip(0, frames - 1), tuple(visible(i) for i in range(frames)))
+        return TrainingClip(split.value, "key", 0, labelled, split)
+
+    # 12,000 train + 3,000 val + 5,000 test frames on TrackNetV3 (~30 GiB eager float32 windows),
+    # which easily fits in 12 GiB RAM + 64 GiB ephemeral disk when streamed from uint8 memmaps.
+    plan = {
+        tmp_path / "v.mp4": [
+            clip(Split.TRAIN, 12_000),
+            clip(Split.VAL, 3_000),
+            clip(Split.TEST, 5_000),
+        ]
+    }
+    monkeypatch.setattr(ball_round, "plan_round", lambda *_: plan)
+    monkeypatch.setattr(
+        ball_round, "load_cloud_guardrails", lambda: CloudGuardrails(max_batch_cost_usd=5.0)
+    )
+    monkeypatch.setattr(ball_round, "check_budget", lambda *args, **kwargs: 1.0)
+    assert ball_round.HOST_MEMORY_MIB == 12288
+    prepare_round(
+        [tmp_path / "db.duckdb"],
+        "Example",
+        tmp_path,
+        dry_run=True,
+        options=RoundOptions(architecture="tracknetv3"),
+    )
+    with monkeypatch.context() as small_disk:
+        # 15,000 train+val frames * 442,368 B ≈ 6.18 GiB > 0.75 * 4 GiB = 3 GiB.
+        small_disk.setattr(ball_round, "HOST_DISK_MIB", 4096)
+        with pytest.raises(ValueError, match="disk budget"):
+            prepare_round(
+                [tmp_path / "db.duckdb"],
+                "Example",
+                tmp_path,
+                dry_run=True,
+                options=RoundOptions(architecture="tracknetv3"),
+            )

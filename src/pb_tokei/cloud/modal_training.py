@@ -15,7 +15,7 @@ from modal.exception import Error as ModalError
 
 from pb_tokei.ball_labels import Split
 from pb_tokei.camera_motion import DEFAULT_CACHE_DIR_NAME
-from pb_tokei.cloud.ball_architectures import BLURBALL, TRACKNETV3
+from pb_tokei.cloud.ball_architectures import ARCHITECTURES, BLURBALL, TRACKNETV3, WASB
 from pb_tokei.cloud.ball_diagnosis import (
     REPLAY_SETTINGS,
     diagnose,
@@ -54,7 +54,7 @@ REPLAY_TIMEOUT_SECONDS = 1200
     image=image,
     gpu=GPU,
     memory=HOST_MEMORY_MIB,
-    cpu=4,
+    cpu=2,
     timeout=TIMEOUT_SECONDS,
     max_containers=1,
     secrets=[modal.Secret.from_name(WORKER_SECRET)],
@@ -88,15 +88,20 @@ def train(clips: list[TrainingClip], tournament: str, options: RoundOptions) -> 
     image=image,
     gpu=GPU,
     memory=HOST_MEMORY_MIB,
-    cpu=4,
+    cpu=2,
     timeout=REPLAY_TIMEOUT_SECONDS,
     max_containers=1,
     secrets=[modal.Secret.from_name(WORKER_SECRET)],
 )
-def replay(clips: list[TrainingClip], sha256: str, scoreboards: Scoreboards | None) -> dict:
+def replay(
+    clips: list[TrainingClip],
+    sha256: str,
+    scoreboards: Scoreboards | None,
+    architecture: str = WASB,
+) -> dict:
     from pb_tokei.cloud.wasb_training import replay_checkpoints
 
-    return replay_checkpoints(clips, sha256, scoreboards)
+    return replay_checkpoints(clips, sha256, scoreboards, architecture=architecture)
 
 
 @app.function(
@@ -164,6 +169,11 @@ def _scoreboards(report: dict) -> dict | None:
     return report.get("options", {}).get("scoreboards")
 
 
+def _architecture(report: dict) -> str:
+    """The architecture a round trained, defaulting to WASB-SBDT for older reports."""
+    return report.get("architecture") or report.get("options", {}).get("architecture") or WASB
+
+
 def _check_sha256(sha256: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise ValueError("--checkpoint must be a round's full sha256")
@@ -193,11 +203,16 @@ def load_replay(
     *,
     dry_run: bool,
     scoreboards: Scoreboards | None,
+    architecture: str = WASB,
 ) -> tuple[list[TrainingClip], dict | None]:
     """The held-out clips and both checkpoints' cached peaks on them, replayed on Modal once.
 
     Peaks don't depend on labels, so a label correction rescoring never needs the GPU again.
     """
+    if architecture not in ARCHITECTURES:
+        raise ValueError(
+            f"Unknown architecture {architecture!r}: choose from {', '.join(ARCHITECTURES)}"
+        )
     cache = _rounds_dir(db_paths[0])
     plan = {
         video: test
@@ -212,6 +227,8 @@ def load_replay(
         check_scoreboards(clips, scoreboards)
         boxes = {c.video_sha256: asdict(scoreboards[c.video_sha256]) for c in clips}
         key += "\0" + json.dumps(boxes, sort_keys=True)
+    if architecture != WASB:
+        key += "\0" + architecture
     identity = hashlib.sha256(key.encode()).hexdigest()[:16]
     path = cache / sha256 / f"replay-{identity}.json"
     if path.is_file():
@@ -222,7 +239,12 @@ def load_replay(
         return clips, cached
     frames = sum(c.labelled.clip.frame_count for c in clips)
     estimate = check_budget(
-        0, 0, frames, load_cloud_guardrails().max_batch_cost_usd, REPLAY_TIMEOUT_SECONDS
+        0,
+        0,
+        frames,
+        load_cloud_guardrails().max_batch_cost_usd,
+        REPLAY_TIMEOUT_SECONDS,
+        cost_factor=ARCHITECTURES[architecture].cost_factor,
     )
     print(f"{len(clips)} clips, {frames} frames, estimated {GPU} cost ${estimate:.2f}", flush=True)
     if dry_run:
@@ -232,7 +254,11 @@ def load_replay(
             raise ValueError(f"No round checkpoint {sha256} in R2")
         upload_clips(plan, cache)
         with modal.enable_output(), app.run():
-            result = replay.remote(clips, sha256, scoreboards)
+            result = (
+                replay.remote(clips, sha256, scoreboards)
+                if architecture == WASB
+                else replay.remote(clips, sha256, scoreboards, architecture)
+            )
     except (ModalError, BotoCoreError, ClientError) as exc:
         raise RuntimeError(f"Cloud replay failed ({type(exc).__name__}): {exc}") from exc
     atomic_write_text(path, json.dumps(result, allow_nan=False), prefix=".replay-")
@@ -252,6 +278,7 @@ def diagnose_round(
         sha256,
         dry_run=dry_run,
         scoreboards=None if boxes is None else parse_scoreboards(boxes),
+        architecture=_architecture(published),
     )
     if predictions is None:
         return
@@ -366,7 +393,9 @@ def run(
         raise RuntimeError(f"Cloud training failed ({type(exc).__name__}): {exc}") from exc
     if report["test_tournament"] != tournament:
         raise ValueError("The resumed job used a different test tournament")
-    if report.get("options", asdict(DEFAULT_OPTIONS)) != asdict(options):
+    if json.dumps(report.get("options", asdict(DEFAULT_OPTIONS)), sort_keys=True) != json.dumps(
+        asdict(options), sort_keys=True
+    ):
         raise ValueError("The resumed job used different round options")
     path = cache / report["sha256"] / "report.json"
     atomic_write_text(path, json.dumps(report, indent=2) + "\n", prefix=".report-")
@@ -380,6 +409,12 @@ def run(
             f"Selected on val: epoch {selected['epoch']}, threshold {selected['threshold']:.2f}; "
             f"starting checkpoint threshold {report['baseline_threshold']:.2f}"
         )
+        if "by_tournament" in report.get("val_f1", {}):
+            parts = ", ".join(
+                f"{name} {score:.4f}"
+                for name, score in sorted(report["val_f1"]["by_tournament"]["trained"].items())
+            )
+            print(f"Selected val F1 by tournament (macro): {parts}")
         print(
             "Inference: "
             f"{settings['trained_inference_gpu_seconds_per_frame']:.4f} GPU-seconds per frame"
@@ -392,6 +427,21 @@ def run(
                     f"P {s['tracked']['precision']:.4f} R {s['tracked']['recall']:.4f} "
                     f"F1 {s['tracked']['f1']:.4f}"
                 )
+                if "event_zone" in s:
+                    ez = s["event_zone"]
+                    print(
+                        f"  event-zone (±{ez['radius_frames']}f, "
+                        f"{ez['marks']['contact']}C/{ez['marks']['bounce']}B): "
+                        f"raw R {ez['raw']['recall']:.4f} F1 {ez['raw']['f1']:.4f}, "
+                        f"tracked R {ez['tracked']['recall']:.4f} F1 {ez['tracked']['f1']:.4f}"
+                    )
+                if "absent" in s:
+                    ab = s["absent"]
+                    print(
+                        f"  absent ({ab['frames']}f): raw FP {ab['raw_fp']} "
+                        f"({ab['raw_fp_rate']:.2%}), tracked FP {ab['tracked_fp']} "
+                        f"({ab['tracked_fp_rate']:.2%})"
+                    )
         for view, kinds in scores.get("difference", {}).items():
             for kind, d in kinds.items():
                 low, high = d["f1_difference_clip_bootstrap_95"]

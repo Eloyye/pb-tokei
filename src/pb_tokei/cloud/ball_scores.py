@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 import numpy as np
 
-from pb_tokei.ball_labels import BallLabel, ImagePoint, LabelState, Split
+from pb_tokei.ball_labels import BallLabel, BallMark, ImagePoint, LabelState, Split
 from pb_tokei.ball_tracking import TrackedBallPoint, solve_segment_ball
 from pb_tokei.cloud.ball_round import TrainingClip
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.vision_tasks.ball import INPUT_HEIGHT, INPUT_WIDTH, BallPoint, SegmentBall
 
 RADIUS_PX = 4
+EVENT_ZONE_RADIUS_FRAMES = 3
+"""Frames within ±3 of a contact or bounce mark, where tracking dropouts break event detection."""
 
 type Point = BallPoint | TrackedBallPoint | ImagePoint
 
@@ -52,6 +54,43 @@ def count_hits(
     return Counts(hits, detections, visible)
 
 
+def _count_event_zone(
+    labels: Sequence[BallLabel],
+    points: Sequence[BallPoint | TrackedBallPoint | None],
+    mark: BallMark | None = None,
+    radius: int = EVENT_ZONE_RADIUS_FRAMES,
+) -> Counts | None:
+    """`count_hits` restricted to frames within ±`radius` of a matching `BallMark`, or None if
+    no matching mark exists in `labels`."""
+    mark_frames = [
+        label.frame
+        for label in labels
+        if label.mark is not None and (mark is None or label.mark is mark)
+    ]
+    if not mark_frames:
+        return None
+    zone_labels: list[BallLabel] = []
+    zone_points: list[BallPoint | TrackedBallPoint | None] = []
+    for label, point in zip(labels, points, strict=True):
+        if any(abs(label.frame - mf) <= radius for mf in mark_frames):
+            zone_labels.append(label)
+            zone_points.append(point)
+    return count_hits(zone_labels, zone_points)
+
+
+def _count_absent(
+    labels: Sequence[BallLabel],
+    points: Sequence[BallPoint | TrackedBallPoint | None],
+) -> tuple[int, int]:
+    """Returns `(absent_frames, false_positives_on_absent)`."""
+    frames = fp = 0
+    for label, point in zip(labels, points, strict=True):
+        if label.state is LabelState.ABSENT:
+            frames += 1
+            fp += point is not None
+    return frames, fp
+
+
 def summary(counts: list[Counts]) -> dict:
     hits, detections, visible = map(int, np.sum(counts, axis=0))
     rng = np.random.default_rng(294)
@@ -80,6 +119,26 @@ def raw_f1(
         detections += counts.detections
         visible += counts.visible
     return 2 * hits / max(1, detections + visible)
+
+
+def macro_raw_f1(
+    clips: Sequence[TrainingClip], predictions: Mapping[str, Sequence[BallPoint | None]]
+) -> tuple[float, dict[str, float]]:
+    """Macro-averaged `raw_f1` across distinct tournaments in `clips`, plus per-tournament scores.
+
+    When all clips share one tournament (or `tournament == ""`), equals `raw_f1`.
+    """
+    by_tournament: dict[str, list[TrainingClip]] = defaultdict(list)
+    for c in clips:
+        by_tournament[c.tournament].append(c)
+    if len(by_tournament) <= 1:
+        score = raw_f1(clips, predictions)
+        names = [name for name in by_tournament if name]
+        return score, ({names[0]: score} if names else {})
+    per_tournament = {
+        name: raw_f1(group, predictions) for name, group in sorted(by_tournament.items())
+    }
+    return sum(per_tournament.values()) / len(per_tournament), per_tournament
 
 
 def select(f1: Sequence[Mapping[float, float]]) -> tuple[int, float]:
@@ -152,6 +211,15 @@ def evaluate(
     on_cluster: Counter[tuple[str, str]] = Counter()
     raw: dict[str, list[Counts]] = {}
     tracked: dict[str, list[Counts]] = {}
+    ez_raw: dict[str, list[Counts]] = defaultdict(list)
+    ez_tracked: dict[str, list[Counts]] = defaultdict(list)
+    ez_mark_raw: dict[tuple[str, str], list[Counts]] = defaultdict(list)
+    ez_mark_tracked: dict[tuple[str, str], list[Counts]] = defaultdict(list)
+    ez_marks: Counter[tuple[str, str]] = Counter()
+    absent_frames: Counter[str] = Counter()
+    absent_raw_fp: Counter[str] = Counter()
+    absent_tracked_fp: Counter[str] = Counter()
+
     for item in clips:
         if item.split is not Split.TEST:
             continue
@@ -164,10 +232,38 @@ def evaluate(
         detected = count_hits(labels, points)
         solved = solve_segment_ball(segment, camera_view=clip.camera_view)
         linked = count_hits(labels, solved.points)
+
+        zone_raw = _count_event_zone(labels, points)
+        zone_tracked = _count_event_zone(labels, solved.points)
+        zone_by_mark = {
+            mark: (
+                _count_event_zone(labels, points, mark),
+                _count_event_zone(labels, solved.points, mark),
+            )
+            for mark in BallMark
+        }
+        clip_contacts = sum(label.mark is BallMark.CONTACT for label in labels)
+        clip_bounces = sum(label.mark is BallMark.BOUNCE for label in labels)
+        n_absent, raw_fp = _count_absent(labels, points)
+        _, tracked_fp = _count_absent(labels, solved.points)
+
         for group in (clip.camera_view.value, "all"):
             raw.setdefault(group, []).append(detected)
             tracked.setdefault(group, []).append(linked)
             frames[group] += clip.frame_count
+            if n_absent:
+                absent_frames[group] += n_absent
+                absent_raw_fp[group] += raw_fp
+                absent_tracked_fp[group] += tracked_fp
+            if zone_raw is not None and zone_tracked is not None:
+                ez_raw[group].append(zone_raw)
+                ez_tracked[group].append(zone_tracked)
+                ez_marks[group, BallMark.CONTACT.value] += clip_contacts
+                ez_marks[group, BallMark.BOUNCE.value] += clip_bounces
+                for mark, (m_raw, m_tracked) in zone_by_mark.items():
+                    if m_raw is not None and m_tracked is not None:
+                        ez_mark_raw[group, mark.value].append(m_raw)
+                        ez_mark_tracked[group, mark.value].append(m_tracked)
         if clusters is not None:
             for name, series in (("raw", points), ("tracked", solved.points)):
                 count = sum(
@@ -176,10 +272,42 @@ def evaluate(
                 )
                 on_cluster[clip.camera_view.value, name] += count
                 on_cluster["all", name] += count
-    result = {key: {"raw": summary(raw[key]), "tracked": summary(tracked[key])} for key in raw}
+
+    result: dict[str, dict] = {
+        key: {"raw": summary(raw[key]), "tracked": summary(tracked[key])} for key in raw
+    }
+    for view, scores in result.items():
+        if ez_raw[view]:
+            by_mark: dict[str, dict] = {}
+            for mark in BallMark:
+                if ez_mark_raw[view, mark.value]:
+                    by_mark[mark.value] = {
+                        "raw": summary(ez_mark_raw[view, mark.value]),
+                        "tracked": summary(ez_mark_tracked[view, mark.value]),
+                    }
+            scores["event_zone"] = {
+                "radius_frames": EVENT_ZONE_RADIUS_FRAMES,
+                "marks": {
+                    BallMark.CONTACT.value: ez_marks[view, BallMark.CONTACT.value],
+                    BallMark.BOUNCE.value: ez_marks[view, BallMark.BOUNCE.value],
+                },
+                "raw": summary(ez_raw[view]),
+                "tracked": summary(ez_tracked[view]),
+                "by_mark": by_mark,
+            }
+        if absent_frames[view]:
+            n_abs = absent_frames[view]
+            scores["absent"] = {
+                "frames": n_abs,
+                "raw_fp": absent_raw_fp[view],
+                "raw_fp_rate": absent_raw_fp[view] / n_abs,
+                "tracked_fp": absent_tracked_fp[view],
+                "tracked_fp_rate": absent_tracked_fp[view] / n_abs,
+            }
     if clusters is not None:
         for view, scores in result.items():
-            for name, score in scores.items():
+            for name in ("raw", "tracked"):
+                score = scores[name]
                 count = on_cluster[view, name]
                 score.update(
                     frames=frames[view], on_cluster=count, cluster_rate=count / frames[view]

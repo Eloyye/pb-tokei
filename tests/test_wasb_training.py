@@ -501,3 +501,198 @@ def test_a_tracknet_round_starts_from_its_base_and_scores_v1_on_wasb_windows(mon
     assert report["difference"]["all"]["tracked"]["f1_difference"] == 0
     assert ("test", 1, "wasb-sbdt") in loads and ("test", 2, "wasb-sbdt") in loads
     assert {name for c, _, name in loads if c != "test"} == {"tracknetv3"}
+
+
+def test_repeated_frames_and_replay_support_tracknetv3(monkeypatch):
+    from pb_tokei.cloud.ball_architectures import ARCHITECTURES, TRACKNETV3, background
+    from pb_tokei.cloud.wasb_training import warp, warped_windows
+
+    arch = ARCHITECTURES[TRACKNETV3]
+    levels = [10, 10, 40, 40, 80, 90, 90, 100, 100]
+    frames = [np.full((18, 32, 3), level, np.uint8) for level in levels]
+    warped = list(warp(enumerate(frames)))
+    backdrop = background([img for _, _, img in warped])
+    data = list(
+        warped_windows("clip", warped, [_label(i) for i in range(len(levels))], arch, backdrop)
+    )
+    assert repeated_frames(data, arch) == {
+        "clip": [False, True, False, True, False, False, True, False, True]
+    }
+
+    trained_bytes = b"tracknet-trained"
+    sha = hashlib.sha256(trained_bytes).hexdigest()
+
+    class Net:
+        column = 0
+
+        def cuda(self):
+            return self
+
+        def to(self, **_):
+            return self
+
+        def load_state_dict(self, state, strict=True):
+            self.column = int(state["col"])
+
+    def load_trained(net, path, device):
+        net.column = 25
+
+    def heatmaps(net, windows_data):
+        for w in windows_data:
+            for label in w.labels:
+                if label is not None:
+                    hm = np.zeros((INPUT_HEIGHT, INPUT_WIDTH), np.float32)
+                    hm[0, net.column] = 0.9
+                    yield w, hm
+
+    class Store:
+        def get(self, key):
+            return {f"ball-training/{sha}/weights.pth": trained_bytes}[key]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "fake")
+    monkeypatch.setattr(wasb_training, "_net", lambda _arch: Net())
+    monkeypatch.setattr(wasb_training, "read_base", lambda base, store: {"col": torch.tensor(12)})
+    monkeypatch.setattr(wasb_training, "_heatmaps", heatmaps)
+    monkeypatch.setattr(wasb_training, "_load", lambda *_: data)
+    monkeypatch.setattr(wasb_training.ball, "load_checkpoint", load_trained)
+    monkeypatch.setattr(wasb_training.R2Config, "from_env", lambda: None)
+    monkeypatch.setattr(wasb_training.R2ObjectStore, "from_config", lambda _: Store())
+
+    result = replay_checkpoints([], sha, None, architecture=TRACKNETV3)
+    assert arch.base is not None
+    assert result["architecture"] == TRACKNETV3
+    assert result["sha256"]["baseline"] == arch.base.sha256
+    assert result["sha256"]["trained"] == sha
+    assert result["repeated"] == repeated_frames(data, arch)
+    columns = {
+        model: [round((peaks[0][0] - 0.5 / 32) * INPUT_WIDTH) for peaks in clips["clip"]]
+        for model, clips in result["peaks"].items()
+    }
+    assert columns == {"baseline": [12] * len(levels), "trained": [25] * len(levels)}
+
+
+def test_run_round_selects_epoch_by_macro_val_f1_across_tournaments(monkeypatch):
+    def clip(cid: str, split: Split, frames: int, tournament: str) -> TrainingClip:
+        labelled = LabelledClip(LabelClip(0, frames - 1), tuple(_label(i) for i in range(frames)))
+        return TrainingClip(cid, "footage/x/0.mp4", 0, labelled, split, tournament=tournament)
+
+    # Val has 2 tournaments with very different sizes: Small (2f) and Large (20f).
+    # Epoch 1 gets 0% on Small and 100% on Large -> pooled F1 = 20/22 (0.91), macro F1 = 0.50.
+    # Epoch 2 gets 100% on Small and 70% on Large -> pooled F1 = 16/22 (0.73), macro F1 = 0.85.
+    # Macro selection must pick epoch 2!
+    clips = [
+        clip("train", Split.TRAIN, 3, "T"),
+        clip("val_small", Split.VAL, 2, "Brisbane"),
+        clip("val_large", Split.VAL, 20, "Arizona"),
+        clip("test", Split.TEST, 4, "Zion"),
+    ]
+    hit = BallPoint(0.25, 0.75, 0.9)
+    miss = BallPoint(0.9, 0.1, 0.9)
+
+    def peaks(net, data):
+        out: dict[str, list[BallPoint]] = {}
+        for item, step in data:
+            n = len(item.labelled.labels[::step])
+            if item.id == "val_small":
+                out[item.id] = [hit if net.epoch == 2 else miss] * n
+            elif item.id == "val_large":
+                if net.epoch == 1:
+                    out[item.id] = [hit] * n
+                elif net.epoch == 2:
+                    # 14 hits + 6 misses at low confidence -> 14/20 recall, 100% precision.
+                    out[item.id] = [hit] * 14 + [BallPoint(0.9, 0.1, 0.01)] * (n - 14)
+                else:
+                    out[item.id] = [miss] * n
+            else:
+                out[item.id] = [hit] * n
+        return out
+
+    _fake_gpu(monkeypatch, None)
+    monkeypatch.setattr(
+        wasb_training, "_load", lambda _, items, __, step=1, arch=None: [(c, step) for c in items]
+    )
+    monkeypatch.setattr(wasb_training, "_epochs", _epochs)
+    monkeypatch.setattr(wasb_training, "_peaks", peaks)
+
+    _, report = run_round(clips, 2, RoundOptions(val_tournament=("Arizona", "Brisbane")))
+    assert report["selected"]["epoch"] == 2
+    assert set(report["val_f1"]["by_tournament"]["trained"]) == {"Arizona", "Brisbane"}
+    assert report["val_f1"]["by_tournament"]["trained"]["Brisbane"] == pytest.approx(1.0)
+    assert report["val_f1"]["by_tournament"]["trained"]["Arizona"] == pytest.approx(28 / 34)
+
+
+def test_memmap_streaming_matches_eager_windows_and_decodes_each_clip_once(monkeypatch):
+    from pb_tokei.cloud.ball_architectures import ARCHITECTURES, TRACKNETV3, WASB
+
+    sha = "a" * 64
+    n_frames = 11
+    labels = tuple(_label(i) for i in range(n_frames))
+    clip = TrainingClip(
+        "clip_11",
+        f"footage/{sha}/0-10.mp4",
+        0,
+        LabelledClip(LabelClip(0, n_frames - 1), labels),
+        Split.TEST,
+    )
+    # Distinct per-frame BGR images so every window & 30fps subsample & median background is tested.
+    raw_frames = [np.full((180, 320, 3), (i * 21) % 256, np.uint8) for i in range(n_frames)]
+    store_gets = 0
+    decodes = 0
+
+    class Store:
+        def get(self, key: str) -> bytes:
+            nonlocal store_gets
+            store_gets += 1
+            return b"clip-bytes"
+
+    def fake_read_frames(_request, _video, _cancel):
+        nonlocal decodes
+        decodes += 1
+        yield from enumerate(raw_frames)
+
+    monkeypatch.setattr(wasb_training, "read_frames", fake_read_frames)
+    store = Store()
+    box = {sha: ScoreboardBox(0.0, 0.0, 0.15, 0.15)}
+
+    eager_wasb_60 = wasb_training._load(store, [clip], box, step=1, arch=ARCHITECTURES[WASB])
+    eager_wasb_30 = wasb_training._load(store, [clip], box, step=2, arch=ARCHITECTURES[WASB])
+    eager_tn_60 = wasb_training._load(store, [clip], None, step=1, arch=ARCHITECTURES[TRACKNETV3])
+    eager_tn_30 = wasb_training._load(store, [clip], None, step=2, arch=ARCHITECTURES[TRACKNETV3])
+
+    store_gets = decodes = 0
+    with wasb_training._memmap_cache() as cache:
+        mem_tn_60 = wasb_training._load(store, [clip], None, step=1, arch=ARCHITECTURES[TRACKNETV3])
+        mem_tn_30 = wasb_training._load(store, [clip], None, step=2, arch=ARCHITECTURES[TRACKNETV3])
+        mem_wasb_60 = wasb_training._load(store, [clip], box, step=1, arch=ARCHITECTURES[WASB])
+        mem_wasb_30 = wasb_training._load(store, [clip], box, step=2, arch=ARCHITECTURES[WASB])
+
+        # All 4 views (TrackNetV3 60/30 fps + WASB 60/30 fps) decoded the clip from R2 ONCE.
+        assert store_gets == 1
+        assert decodes == 1
+        assert all(isinstance(w, wasb_training.MemmapWindow) for w in mem_tn_60)
+        assert len(list(cache._dir.glob("*.npy"))) == 1
+
+        for mem_group, eager_group in (
+            (mem_tn_60, eager_tn_60),
+            (mem_tn_30, eager_tn_30),
+            (mem_wasb_60, eager_wasb_60),
+            (mem_wasb_30, eager_wasb_30),
+        ):
+            assert len(mem_group) == len(eager_group)
+            for mw, ew in zip(mem_group, eager_group, strict=True):
+                assert (mw.clip_id, mw.width, mw.height, mw.labels) == (
+                    ew.clip_id,
+                    ew.width,
+                    ew.height,
+                    ew.labels,
+                )
+                np.testing.assert_array_equal(mw.images, ew.images)
+
+        # Invalid scoreboard box covering the ball at (0.25, 0.75) still fails eagerly on load.
+        bad_box = {sha: ScoreboardBox(0.2, 0.7, 0.3, 0.8)}
+        with pytest.raises(ValueError, match="covers the ball"):
+            wasb_training._load(store, [clip], bad_box, step=1, arch=ARCHITECTURES[WASB])
+
+        cache.clear()
+        assert list(cache._dir.glob("*.npy")) == []

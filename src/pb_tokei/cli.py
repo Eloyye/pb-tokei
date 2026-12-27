@@ -289,9 +289,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     training.add_argument(
         "--val-tournament",
+        action="append",
         help=(
             "Validate on all videos of this tournament and train on the others, so epoch and "
-            "threshold are chosen on footage training never saw. Use its exact name."
+            "threshold are chosen on footage training never saw. Repeat to validate across "
+            "multiple tournaments by macro tournament F1. Use exact tournament names."
         ),
     )
     training.add_argument("--seed", type=int, help="Training seed (default: 294).")
@@ -336,8 +338,8 @@ def build_parser() -> argparse.ArgumentParser:
     diagnosis = ball_labels_commands.add_parser(
         "diagnose",
         help=(
-            "Replay a round's checkpoint and the tennis one on the held-out clips (Modal, once), "
-            "then count errors by cause and compare solvers."
+            "Replay a round's checkpoint and its starting checkpoint on the held-out clips "
+            "(Modal, once), then count errors by cause and compare solvers."
         ),
     )
     _db_argument(diagnosis, repeat=True)
@@ -372,6 +374,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _db_argument(recheck)
     recheck.set_defaults(handler=_ball_labels_recheck)
+    audit = ball_labels_commands.add_parser(
+        "audit",
+        help=(
+            "Summarize ball position frames, absent balance, event marks, hard-case tags, and "
+            "data warnings across one or more Rally Logs sharing a ball labels file."
+        ),
+    )
+    _db_argument(audit, repeat=True)
+    audit.add_argument("--json", action="store_true", help="Print the audit summary as JSON.")
+    audit.set_defaults(handler=_ball_labels_audit)
 
     ball_events = subparsers.add_parser(
         "ball-events", help="Evaluate detected ball events against labelled contacts and bounces."
@@ -410,6 +422,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Ground truth: Keyframe marks in Label Clips whose events are checked in Label ball "
             "(default), or Rally Log Shots, which also score hitters and landings."
+        ),
+    )
+    eval_cmd.add_argument(
+        "--oracle-tracks",
+        action="store_true",
+        help=(
+            "Run event detection on ground-truth visible ball positions from finished checked "
+            "Label Clips instead of a ball model's cached tracks."
         ),
     )
     eval_cmd.set_defaults(handler=_ball_events_eval)
@@ -956,9 +976,10 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
 
     def command(dbs: list[Path]) -> None:
         boxes = args.blank_scoreboards
+        val_tournaments = tuple(args.val_tournament) if args.val_tournament else None
         options = RoundOptions(
             exclude_tournament=args.exclude_tournament,
-            val_tournament=args.val_tournament,
+            val_tournament=val_tournaments,
             seed=RoundOptions.seed if args.seed is None else args.seed,
             decoys=args.decoys,
             score_decoys=args.score_decoys,
@@ -996,6 +1017,21 @@ def _ball_labels_compare(args: argparse.Namespace) -> int:
     from pb_tokei.cloud.modal_training import compare_rounds
 
     return _ball_training(args, lambda dbs: compare_rounds(dbs[0], args.checkpoint))
+
+
+def _ball_labels_audit(args: argparse.Namespace) -> int:
+    import json
+
+    from pb_tokei.ball_audit import audit_ball_labels, audit_to_dict, format_ball_audit
+
+    def command(dbs: list[Path]) -> None:
+        audit = audit_ball_labels(dbs)
+        if args.json:
+            print(json.dumps(audit_to_dict(audit), indent=2))
+        else:
+            print(format_ball_audit(audit))
+
+    return _ball_training(args, command)
 
 
 def _ball_training(args: argparse.Namespace, command: Callable[[list[Path]], None]) -> int:
@@ -1228,6 +1264,10 @@ class _EvalMatchInputs:
 def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentParser) -> int:
     if args.tolerance is not None and args.tolerance < 0:
         parser.error(f"--tolerance must be a non-negative integer, got {args.tolerance}")
+    if args.oracle_tracks and args.ball_model is not None:
+        parser.error("--oracle-tracks cannot be combined with --ball-model")
+    if args.oracle_tracks and args.source != "labels":
+        parser.error("--oracle-tracks requires --source labels")
 
     requested_ids: list[MatchId] = []
     seen_ids: set[MatchId] = set()
@@ -1245,9 +1285,12 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
         return 1
 
     from pb_tokei.ball_events import (
+        detect_ball_events,
+        evaluable_track_frames,
         format_clip_coverage,
         format_evaluation,
         merge_evaluations,
+        oracle_solved_segment,
     )
     from pb_tokei.ball_labels import default_ball_labels_path
     from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
@@ -1363,6 +1406,8 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
         return 1
 
     source = _eval_source(args.source)
+    skipped_events_only = 0
+    skipped_unfinished = 0
     if source is _LABELS_SOURCE:
         try:
             eligible = _with_checked_clips(eligible, default_ball_labels_path(db_path))
@@ -1377,13 +1422,41 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 file=sys.stderr,
             )
             return 1
+        if args.oracle_tracks:
+            filtered: list[_EvalMatchInputs] = []
+            for item in eligible:
+                kept: list[LabelledClip] = []
+                for clip in item.clips:
+                    if clip.clip.camera_view is not CameraView.MAIN:
+                        kept.append(clip)
+                    elif clip.events_only:
+                        skipped_events_only += 1
+                    elif not clip.finished:
+                        skipped_unfinished += 1
+                    else:
+                        kept.append(clip)
+                filtered.append(replace(item, clips=tuple(kept)))
+            eligible = filtered
+            if not any(
+                clip.clip.camera_view is CameraView.MAIN for item in eligible for clip in item.clips
+            ):
+                print(
+                    "error: No finished checked Main View Label Clips with ball positions for "
+                    "--oracle-tracks (events-only and unfinished clips have no full ball "
+                    "trajectory).",
+                    file=sys.stderr,
+                )
+                return 1
 
     motion_cache = CameraMotionCache(default_cache_dir(db_path))
     player_cache = PlayerTrackingCache(default_player_cache_dir(db_path))
-    model = _ball_model(args.ball_model)
-    if model is None:
-        return 1
-    ball_cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
+    model: str | None = None
+    ball_cache: BallTrackingCache | None = None
+    if not args.oracle_tracks:
+        model = _ball_model(args.ball_model)
+        if model is None:
+            return 1
+        ball_cache = BallTrackingCache(default_ball_cache_dir(db_path), model=model)
 
     tolerances = (2, CONTACT_EVAL_TOLERANCE_FRAMES) if args.tolerance is None else (args.tolerance,)
     evaluations: dict[int, list[BallEventsEvaluation]] = {t: [] for t in tolerances}
@@ -1406,7 +1479,9 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                     )
             if not segments:
                 continue
-            if item.sha256 is None or any(not ball_cache.has(item.sha256, seg) for seg in segments):
+            if ball_cache is not None and (
+                item.sha256 is None or any(not ball_cache.has(item.sha256, seg) for seg in segments)
+            ):
                 raise ValueError(
                     f"Missing ball tracking for {model} on Match {item.summary.id}. "
                     f"Track all Main View segments with {source.scored} before comparing models."
@@ -1450,40 +1525,61 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 player_layer2_key = inputs.key
 
             tracked_frames: set[int] = set()
+            evaluable_frames: set[int] = set()
             match_events: list[BallEvent] = []
-            for seg in segments:
-                solved = ball_cache.load_or_solve_segment(
-                    item.sha256, seg, item.calibrations, motion, reg_map
-                )
-                if solved is None:
-                    raise ValueError(
-                        f"Cannot read {model} tracking for Match {item.summary.id} "
-                        f"at frame {seg.start_frame}"
+            if args.oracle_tracks:
+                for labelled in item.clips:
+                    if labelled.clip.camera_view is not CameraView.MAIN:
+                        continue
+                    solved = oracle_solved_segment(labelled, inputs.court_mapping)
+                    tracked_frames.update(
+                        frame
+                        for frame, point in enumerate(solved.points, solved.start_frame)
+                        if point is not None
                     )
-                tracked_frames.update(
-                    frame
-                    for frame, point in enumerate(solved.points, solved.start_frame)
-                    if point is not None
-                )
-                solved_events = ball_cache.load_or_detect_events(
-                    item.sha256,
-                    seg,
-                    item.calibrations,
-                    motion,
-                    reg_map,
-                    player_tracking=player_tracking,
-                    player_layer2_key=player_layer2_key,
-                    solved_ball=solved,
-                )
-                if solved_events is None:
-                    raise ValueError(
-                        f"Cannot load events for Match {item.summary.id} at frame {seg.start_frame}"
+                    evaluable_frames.update(evaluable_track_frames(solved))
+                    solved_events = detect_ball_events(solved, player_tracking=player_tracking)
+                    match_events.extend(solved_events.events)
+            else:
+                assert ball_cache is not None
+                assert item.sha256 is not None
+                for seg in segments:
+                    solved = ball_cache.load_or_solve_segment(
+                        item.sha256, seg, item.calibrations, motion, reg_map
                     )
-                match_events.extend(solved_events.events)
+                    if solved is None:
+                        raise ValueError(
+                            f"Cannot read {model} tracking for Match {item.summary.id} "
+                            f"at frame {seg.start_frame}"
+                        )
+                    tracked_frames.update(
+                        frame
+                        for frame, point in enumerate(solved.points, solved.start_frame)
+                        if point is not None
+                    )
+                    evaluable_frames.update(evaluable_track_frames(solved))
+                    solved_events = ball_cache.load_or_detect_events(
+                        item.sha256,
+                        seg,
+                        item.calibrations,
+                        motion,
+                        reg_map,
+                        player_tracking=player_tracking,
+                        player_layer2_key=player_layer2_key,
+                        solved_ball=solved,
+                    )
+                    if solved_events is None:
+                        raise ValueError(
+                            f"Cannot load events for Match {item.summary.id} at frame "
+                            f"{seg.start_frame}"
+                        )
+                    match_events.extend(solved_events.events)
 
             for tolerance, results in evaluations.items():
                 results.append(
-                    source.evaluate(item, segments, match_events, tracked_frames, tolerance)
+                    source.evaluate(
+                        item, segments, match_events, tracked_frames, evaluable_frames, tolerance
+                    )
                 )
     except (PlayerTrackingError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -1493,7 +1589,15 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
         print(f"error: No scorable {source.missing}", file=sys.stderr)
         return 1
 
-    print(f"Ball model: {model}")
+    if args.oracle_tracks:
+        print("Ball tracks: oracle (ground-truth visible ball labels)")
+        if skipped_events_only or skipped_unfinished:
+            print(
+                "Skipped checked Main View clips without full ball positions: "
+                f"{skipped_events_only} events-only, {skipped_unfinished} unfinished"
+            )
+    else:
+        print(f"Ball model: {model}")
     if source is _LABELS_SOURCE:
         print(format_clip_coverage([clip for item in eligible for clip in item.clips]))
     for tolerance, results in evaluations.items():
@@ -1514,7 +1618,7 @@ class _EvalSource:
     """What there was none of, when nothing scored."""
     spans: Callable[[_EvalMatchInputs], list[tuple[int, int]]]
     evaluate: Callable[
-        [_EvalMatchInputs, list[PlaySegment], list[BallEvent], set[int], int],
+        [_EvalMatchInputs, list[PlaySegment], list[BallEvent], set[int], set[int], int],
         BallEventsEvaluation,
     ]
     refuses_incomplete_inputs: bool = False
@@ -1567,6 +1671,7 @@ def _evaluate_clips(
     segments: list[PlaySegment],
     events: list[BallEvent],
     tracked_frames: set[int],
+    evaluable_frames: set[int],
     tolerance: int,
 ) -> BallEventsEvaluation:
     from pb_tokei.ball_events import evaluate_label_clips
@@ -1576,6 +1681,7 @@ def _evaluate_clips(
         segments,
         events,
         tracked_frames=tracked_frames,
+        evaluable_frames=evaluable_frames,
         match_id=item.summary.id,
         tolerance_frames=tolerance,
     )
@@ -1586,6 +1692,7 @@ def _evaluate_rallies(
     segments: list[PlaySegment],
     events: list[BallEvent],
     tracked_frames: set[int],
+    evaluable_frames: set[int],
     tolerance: int,
 ) -> BallEventsEvaluation:
     from pb_tokei.ball_events import evaluate_match_ball_events
@@ -1595,6 +1702,7 @@ def _evaluate_rallies(
         segments,
         events,
         tracked_frames=tracked_frames,
+        evaluable_frames=evaluable_frames,
         match_id=item.summary.id,
         tolerance_frames=tolerance,
     )

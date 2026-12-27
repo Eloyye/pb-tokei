@@ -44,12 +44,14 @@ from pb_tokei.ball_events import (
     decode_ball_events,
     detect_ball_events,
     encode_ball_events,
+    evaluable_track_frames,
     evaluate_label_clips,
     evaluate_match_ball_events,
     events_max_bytes,
     format_clip_coverage,
     format_evaluation,
     merge_evaluations,
+    oracle_solved_segment,
 )
 from pb_tokei.ball_labels import (
     BallLabel,
@@ -1774,3 +1776,113 @@ def test_clip_coverage_counts_checked_clips_by_view() -> None:
         "  Main View: 1 clips, 10 frames, 2 contacts, 1 bounces\n"
         "  Sideline View: 1 clips, 5 frames, 0 contacts, 1 bounces (not scored yet)"
     )
+
+
+def test_f1_track_broken_diagnosis_miss_breakdown_and_fp_per_min() -> None:
+    # Run 0..10 (evaluable 2..8), gap at 11..12, run 13..25 with track_id switch at 20
+    # (13..19 tid=1 -> evaluable 15..17; 20..25 tid=2 -> evaluable 22..23),
+    # then continuous run 30..45 tid=3 (evaluable 32..43).
+    points: list[TrackedBallPoint | None] = [None] * 60
+    for f in range(0, 11):
+        points[f] = TrackedBallPoint(0.5, 0.5, 0.9, False, None, track_id=1)
+    for f in range(13, 20):
+        points[f] = TrackedBallPoint(0.5, 0.5, 0.9, False, None, track_id=1)
+    for f in range(20, 26):
+        points[f] = TrackedBallPoint(0.5, 0.5, 0.9, False, None, track_id=2)
+    for f in range(30, 46):
+        points[f] = TrackedBallPoint(0.5, 0.5, 0.9, False, None, track_id=3)
+    solved = SolvedBallSegment(0, 59, tuple(points))
+    tracked = {f for f, p in enumerate(solved.points) if p is not None}
+    evaluable = evaluable_track_frames(solved)
+
+    assert evaluable == set(range(2, 9)) | set(range(15, 18)) | {22, 23} | set(range(32, 44))
+
+    clip = LabelledClip(
+        LabelClip(0, 59),
+        (
+            _mark(10, BallMark.CONTACT),  # tracked at edge of run 0..10 -> track broken
+            _mark(20, BallMark.BOUNCE),  # track_id switch at 20 -> track broken
+            _mark(36, BallMark.CONTACT),  # inside evaluable 32..43 -> rule missed
+            _mark(55, BallMark.BOUNCE),  # untracked (gap > 2 frames) -> untracked
+            _mark(40, BallMark.CONTACT),  # matched by prediction at 40
+        ),
+        events_checked=True,
+    )
+    events = (_contact(40), _contact(5), _bounce(35))
+    ev = evaluate_label_clips(
+        (clip,),
+        (PlaySegment(0, 59, CameraView.MAIN),),
+        events,
+        tracked_frames=tracked,
+        evaluable_frames=evaluable,
+        tolerance_frames=2,
+    )
+    report = format_evaluation(ev)
+
+    # Contacts: 1/3 recall, 1/2 precision -> F1 = 2/(3+2) = 40.0%
+    assert "Contacts: recall 33.3% (1/3) [95% CI 33.3% to 33.3%], precision 50.0% (1/2)" in report
+    assert "F1 40.0% [95% CI 40.0% to 40.0%]" in report
+    # Bounces: 0/2 recall, 0/1 precision -> F1 = 0.0%
+    assert "Bounces: recall 0.0% (0/2)" in report
+    assert "F1 0.0% [95% CI 0.0% to 0.0%]" in report
+    assert "Missed contact (Observed) at frame 10: track broken" in report
+    assert "Missed bounce (Observed) at frame 20: track broken" in report
+    assert "Missed contact (Observed) at frame 36: rule missed" in report
+    assert "Missed bounce (Observed) at frame 55: untracked" in report
+    assert (
+        "Miss breakdown: contacts (0 untracked, 1 track broken, 1 rule missed), "
+        "bounces (1 untracked, 1 track broken, 0 rule missed)" in report
+    )
+    # 60 frames at 60 fps = 1/60 min -> 1 FP = 60.00 FP/min.
+    assert "False positives per min (at 60 fps, 60 frames): contacts 60.00, bounces 60.00" in report
+
+
+def test_oracle_solved_segment_bridges_short_occlusions_and_splits_absent() -> None:
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    mapping = CourtMapping((PlaySegment(0, 20, CameraView.MAIN),), (cal,))
+    p_a = h.to_image(CourtPoint(0.0, 0.0))
+    p_b = h.to_image(CourtPoint(4.0, 8.0))
+    assert p_a is not None and p_b is not None
+
+    def vis(f: int, x: float, y: float) -> BallLabel:
+        return BallLabel(f, LabelState.VISIBLE, LabelPoint(x, y), LabelSource.CHANGED, None, None)
+
+    def occ(f: int) -> BallLabel:
+        return BallLabel(f, LabelState.OCCLUDED, None, LabelSource.CHANGED, None, None)
+
+    def absent(f: int) -> BallLabel:
+        return BallLabel(f, LabelState.ABSENT, None, LabelSource.CHANGED, None, None)
+
+    clip = LabelledClip(
+        LabelClip(10, 17),
+        (
+            vis(10, p_a.x, p_a.y),
+            occ(11),  # 1-frame occlusion -> bridged linearly
+            vis(12, p_b.x, p_b.y),
+            absent(13),  # absent -> never bridged, increments track_id
+            vis(14, p_a.x, p_a.y),
+            occ(15),
+            occ(16),
+            vis(17, p_b.x, p_b.y),
+        ),
+    )
+    solved = oracle_solved_segment(clip, mapping, bridge_occluded_frames=1)
+    assert solved.start_frame == 10 and solved.end_frame == 17
+    pt10 = solved.point_at(10)
+    pt11 = solved.point_at(11)
+    pt12 = solved.point_at(12)
+    pt14 = solved.point_at(14)
+    pt17 = solved.point_at(17)
+    assert pt10 is not None and not pt10.interpolated and pt10.track_id == 1
+    assert pt10.court_point is not None and math.hypot(pt10.court_point.x, pt10.court_point.y) < 0.1
+    assert pt11 is not None and pt11.interpolated and pt11.track_id == 1
+    assert pt11.x == pytest.approx(0.5 * (p_a.x + p_b.x))
+    assert pt11.y == pytest.approx(0.5 * (p_a.y + p_b.y))
+    assert pt12 is not None and not pt12.interpolated and pt12.track_id == 1
+    assert solved.point_at(13) is None
+    assert pt14 is not None and pt14.track_id == 2
+    # 2-frame occlusion > bridge_occluded_frames=1 -> not bridged, new track_id
+    assert solved.point_at(15) is None and solved.point_at(16) is None
+    assert pt17 is not None and pt17.track_id == 3
