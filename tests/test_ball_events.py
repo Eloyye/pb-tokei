@@ -50,6 +50,7 @@ from pb_tokei.ball_events import (
     events_max_bytes,
     format_clip_coverage,
     format_evaluation,
+    format_miss_diagnostics,
     merge_evaluations,
     oracle_solved_segment,
 )
@@ -2260,6 +2261,14 @@ def test_gap_bridged_vetoes_gravity_arcs_misses_decoys_no_player_and_long_gaps()
         lookup,
     )
     assert [e for e in res_miss.events if isinstance(e, (ContactEvent, BounceEvent))] == []
+    miss_solved = _solved_segment(0, miss_coords, track_ids=[1 if f < 8 else 2 for f in range(21)])
+    assert (
+        ball_events.describe_frame_kinematics((miss_solved,), 10, lookup)
+        == "gap=5 (7..13) no-intersection"
+    )
+    edge = ball_events.describe_frame_kinematics((miss_solved,), 7, lookup)
+    assert edge.startswith("edge-of-run ")
+    assert edge.endswith(" | gap=5 (7..13) no-intersection")
 
     # 4. Sharp contact across a gap with NO nearby player -> 0 contacts.
     turn_coords: list[tuple[float, float] | None] = [
@@ -2289,44 +2298,130 @@ def test_gap_bridged_vetoes_gravity_arcs_misses_decoys_no_player_and_long_gaps()
     )
     assert [e for e in res_decoy.events if isinstance(e, ContactEvent)] == []
 
-    # 6. Gap wider than GAP_EVENT_MAX_FRAMES (15 missing frames > 12) -> 0 events.
-    long_gap = ball_events.GAP_EVENT_MAX_FRAMES + 3
-    total = 20 + long_gap
-    mid = 8 + long_gap // 2
-    long_coords: list[tuple[float, float] | None] = [
-        None
-        if 8 <= f < 8 + long_gap
-        else (
-            (0.50 + 0.010 * (f - mid), 0.40)
-            if f < 8
-            else (0.50 - 0.010 * (f - mid), 0.40 - 0.008 * (f - mid))
-        )
-        for f in range(total)
-    ]
-    res_long = detect_ball_events(
-        _solved_segment(0, long_coords, track_ids=[1 if f < 8 else 2 for f in range(total)]),
-        lookup,
-    )
-    assert [e for e in res_long.events if isinstance(e, ContactEvent)] == []
 
-    # 7. Continuous-run Contact strictly outranks a nearby gap candidate in NMS.
-    cont_then_gap: list[tuple[float, float] | None] = []
-    cont_tids: list[int] = []
-    for f in range(26):
-        if 13 <= f <= 15:
-            cont_then_gap.append(None)
-            cont_tids.append(1)
-        elif f <= 10:
-            cont_then_gap.append((0.50 + 0.010 * (f - 10), 0.45))
-            cont_tids.append(1)
-        elif f <= 12:
-            cont_then_gap.append((0.50 - 0.012 * (f - 10), 0.45 - 0.006 * (f - 10)))
-            cont_tids.append(1)
-        else:
-            cont_then_gap.append((0.50 - 0.012 * (f - 10), 0.45 + 0.006 * (f - 14)))
-            cont_tids.append(2)
-    res_prio = detect_ball_events(
-        _solved_segment(0, cont_then_gap, track_ids=cont_tids),
-        lookup,
+@pytest.mark.parametrize(
+    ("missing", "contacts"),
+    [(ball_events.GAP_EVENT_MAX_FRAMES, 1), (ball_events.GAP_EVENT_MAX_FRAMES + 1, 0)],
+)
+def test_gap_bridged_contact_stops_right_after_the_longest_gap(missing: int, contacts: int) -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.44, 0.20, 0.56, 0.60))})
+    hit = 8 + missing // 2
+    coords = [
+        None
+        if 8 <= f < 8 + missing
+        else (0.50 + 0.010 * (f - hit), 0.40)
+        if f < 8
+        else (0.50 - 0.010 * (f - hit), 0.40 - 0.008 * (f - hit))
+        for f in range(20 + missing)
+    ]
+    solved = _solved_segment(0, coords, track_ids=[1 if f < 8 else 2 for f in range(len(coords))])
+
+    found = [e for e in detect_ball_events(solved, lookup).events if isinstance(e, ContactEvent)]
+
+    assert [e.frame for e in found] == [hit] * contacts
+
+
+def _swap_score_tiers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ball_events, "_SCORE_TIER_CONTINUOUS", 0.0)
+    monkeypatch.setattr(ball_events, "_SCORE_TIER_GAP", 1.0)
+
+
+def test_a_contact_seen_in_a_run_outranks_one_inferred_across_a_gap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    p1 = PlayerId(new_id())
+    lookup = _StaticPlayerLookup(players={p1: _player_state(p1, bbox=(0.44, 0.20, 0.56, 0.60))})
+    coords: list[tuple[float, float] | None] = [
+        (0.50 + 0.010 * (f - 10), 0.45)
+        if f <= 10
+        else (0.50 - 0.012 * (f - 10), 0.45 - 0.006 * (f - 10))
+        if f <= 12
+        else None
+        if f <= 15
+        else (0.50 - 0.012 * (f - 10), 0.45 + 0.006 * (f - 14))
+        for f in range(26)
+    ]
+    solved = _solved_segment(0, coords, track_ids=[1 if f <= 15 else 2 for f in range(26)])
+
+    def contact() -> ContactEvent:
+        (event,) = (
+            e for e in detect_ball_events(solved, lookup).events if isinstance(e, ContactEvent)
+        )
+        return event
+
+    seen = contact()
+    assert (seen.frame, seen.image_point) == (10, ImagePoint(0.50, 0.45))
+
+    _swap_score_tiers(monkeypatch)
+    inferred_contact = contact()
+    assert inferred_contact.image_point != seen.image_point
+    assert inferred_contact.confidence < seen.confidence
+
+
+def test_a_bounce_seen_in_a_run_outranks_a_stronger_one_inferred_across_a_gap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coords: list[tuple[float, float] | None] = [
+        (0.50, 0.50 + 0.004 * (f - 10))
+        if f <= 10
+        else (0.50, 0.50 - 0.003 * (f - 10))
+        if f <= 12
+        else None
+        if f <= 14
+        else (0.50, 0.491 - 0.018 * (f - 13))
+        for f in range(24)
+    ]
+    solved = _solved_segment(
+        0,
+        coords,
+        court_points=[CourtPoint(0.0, -6.0) for _ in coords],
+        track_ids=[1 if f <= 14 else 2 for f in range(24)],
     )
-    assert [e.frame for e in res_prio.events if isinstance(e, ContactEvent)] == [10]
+
+    def bounce() -> BounceEvent:
+        (event,) = (e for e in detect_ball_events(solved).events if isinstance(e, BounceEvent))
+        return event
+
+    seen = bounce()
+    assert (seen.frame, seen.image_point) == (10, ImagePoint(0.50, 0.50))
+
+    _swap_score_tiers(monkeypatch)
+    assert bounce().image_point != seen.image_point
+
+
+def test_miss_diagnostics_describe_rule_missed_and_track_broken_marks_only() -> None:
+    coords = [
+        None
+        if 9 <= f <= 14
+        else (0.50 + 0.012 * (f - 12), 0.50 + 0.004 * (f - 12))
+        if f < 9
+        else (0.50 - 0.015 * (f - 12), 0.50 - 0.008 * (f - 12))
+        for f in range(25)
+    ]
+    solved = _solved_segment(0, coords, track_ids=[1 if f < 9 else 2 for f in range(25)])
+    clip = LabelledClip(
+        LabelClip(0, 24),
+        (
+            _mark(4, BallMark.CONTACT),  # inside run 0..8 -> rule missed
+            _mark(10, BallMark.CONTACT),  # 2 frames after the run ends -> track broken
+            _mark(12, BallMark.BOUNCE),  # mid-gap -> untracked
+        ),
+        events_checked=True,
+    )
+    ev = evaluate_label_clips(
+        (clip,),
+        (PlaySegment(0, 24, CameraView.MAIN),),
+        (),
+        tracked_frames={f for f, p in enumerate(solved.points) if p is not None},
+        evaluable_frames=evaluable_track_frames(solved),
+        tolerance_frames=2,
+    )
+
+    lines = format_miss_diagnostics(ev, (solved,)).splitlines()
+
+    assert len(lines) == 2
+    assert lines[0].startswith("  [MISS contact observed] Label Clip 0–24 f=4: vy=")
+    assert lines[1].startswith(
+        "  [MISS contact observed] (track broken) Label Clip 0–24 f=10: gap=6 (8..15) t*=12.0"
+    )

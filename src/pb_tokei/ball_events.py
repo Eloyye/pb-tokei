@@ -12,9 +12,10 @@ import hashlib
 import json
 import math
 import statistics
-from collections.abc import Callable, Sequence, Set
+from collections.abc import Callable, Iterator, Sequence, Set
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
 
@@ -191,6 +192,11 @@ _PEAK_TIE_EPS = 1e-12
 _INTERPOLATED_CONFIDENCE_DISCOUNT = 0.8
 _GAP_EVENT_CONFIDENCE_DISCOUNT = 0.75
 _GAP_EVENT_IMAGE_BOUNDS_SLACK = 0.05
+
+# First field of every contact and bounce score. `_nms` compares it before anything else, so a
+# candidate seen inside a continuous run always beats one inferred across a gap.
+_SCORE_TIER_CONTINUOUS = 1.0
+_SCORE_TIER_GAP = 0.0
 _MAX_EVENTS_HEADER_BYTES = 4_096
 _MAX_EVENTS_BYTES_PER_FRAME = 512
 
@@ -938,6 +944,53 @@ def _is_in_paddle_zone(
     return False
 
 
+def _is_contact_turn(kin: _Kinematics) -> bool:
+    """Whether the motion change is one a paddle makes rather than free flight."""
+    return (kin.angle_hit or kin.speed_hit) and not _is_smooth_gravity_arc(kin)
+
+
+def _player_in_reach(x: float, y: float, boxes: Sequence[_PlayerBox]) -> _PlayerProximity | None:
+    prox = _nearest_player_proximity(x, y, boxes)
+    return prox if prox is not None and prox.d_rel <= 1.0 else None
+
+
+def _bounce_gate(
+    kin: _Kinematics,
+    court_point: CourtPoint,
+    x: float,
+    y: float,
+    chord_y: float,
+    boxes: Callable[[], tuple[_PlayerBox, ...]],
+) -> float | None:
+    """The minimum `vy_delta` this bounce had to reach, or None when it is not a floor bounce."""
+    if kin.vy_delta <= 0.0:
+        return None
+    # Require an actual rebound (or >=80% cancellation of downward speed under strong far->near
+    # perspective drift) so a descending slowdown is never mistaken for a ground Bounce.
+    if kin.vy_out > 0.0 and (
+        kin.vy_in <= 0.0 or kin.vy_out > BOUNCE_MAX_OUT_TO_IN_RATIO * kin.vy_in
+    ):
+        return None
+    if (
+        abs(court_point.x) > BOUNCE_SURROUND_MAX_X_FT
+        or abs(court_point.y) > BOUNCE_SURROUND_MAX_Y_FT
+    ):
+        return None
+    min_vy_delta = _bounce_min_vy_delta(court_point)
+    if kin.vy_delta < min_vy_delta:
+        return None
+    if abs(kin.vx_out - kin.vx_in) > BOUNCE_MAX_VX_TO_VY_RATIO * kin.vy_delta:
+        return None
+    # Perspective-invariant upward curvature: `y` lies at or below the linear chord through the
+    # points either side (cancelling linear near->far or far->near perspective drift while
+    # rejecting smooth gravity arcs and lob apices).
+    if y < chord_y - _BOUNCE_Y_LOCAL_MAX_EPS:
+        return None
+    if _is_in_paddle_zone(x, y, kin, boxes(), court_point=court_point, min_vy_delta=min_vy_delta):
+        return None
+    return min_vy_delta
+
+
 def _contact_candidate_at(
     run: Sequence[tuple[int, TrackedBallPoint]],
     kinematics: Sequence[_Kinematics | None],
@@ -945,15 +998,13 @@ def _contact_candidate_at(
     boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
 ) -> tuple[tuple[float, ...], ContactEvent] | None:
     kin = kinematics[index]
-    if kin is None or not (kin.angle_hit or kin.speed_hit):
-        return None
-    if _is_smooth_gravity_arc(kin):
+    if kin is None or not _is_contact_turn(kin):
         return None
     if not _is_velocity_impulse_peak(kinematics, index):
         return None
     frame, pt = run[index]
-    prox = _nearest_player_proximity(pt.x, pt.y, boxes_at(frame))
-    if prox is None or prox.d_rel > 1.0:
+    prox = _player_in_reach(pt.x, pt.y, boxes_at(frame))
+    if prox is None:
         return None
     conf = _contact_confidence(_point_det_quality(pt), pt.court_point, kin, prox)
     event = ContactEvent(
@@ -964,7 +1015,7 @@ def _contact_candidate_at(
         hitter_confidence=prox.hitter_confidence,
     )
     score = (
-        1.0,
+        _SCORE_TIER_CONTINUOUS,
         kin.dv,
         -prox.d_rel,
         0.0 if pt.interpolated else 1.0,
@@ -1002,45 +1053,19 @@ def _bounce_candidate_at(
     boxes_at: Callable[[int], tuple[_PlayerBox, ...]],
 ) -> tuple[tuple[float, ...], BounceEvent] | None:
     kin = kinematics[index]
-    if kin is None or kin.vy_delta <= 0.0:
+    if kin is None:
         return None
-    # Require an actual rebound (or >=80% cancellation of downward speed under strong far->near
-    # perspective drift) so a descending slowdown is never mistaken for a ground Bounce.
-    if kin.vy_out > 0.0 and (
-        kin.vy_in <= 0.0 or kin.vy_out > BOUNCE_MAX_OUT_TO_IN_RATIO * kin.vy_in
-    ):
-        return None
-
     frame, pt = run[index]
     cp = pt.court_point
-    if cp is None or abs(cp.x) > BOUNCE_SURROUND_MAX_X_FT or abs(cp.y) > BOUNCE_SURROUND_MAX_Y_FT:
+    if cp is None:
         return None
-
-    min_vy_delta = _bounce_min_vy_delta(cp)
-    if kin.vy_delta < min_vy_delta:
-        return None
-    if abs(kin.vx_out - kin.vx_in) > BOUNCE_MAX_VX_TO_VY_RATIO * kin.vy_delta:
-        return None
-
-    # Perspective-invariant upward curvature: `pt.y` lies at or below the linear chord of its
-    # immediate neighbours (cancelling linear near->far or far->near perspective drift while
-    # rejecting smooth gravity arcs and lob apices).
     chord_y = 0.5 * (run[index - 1][1].y + run[index + 1][1].y)
-    if pt.y < chord_y - _BOUNCE_Y_LOCAL_MAX_EPS:
+    min_vy_delta = _bounce_gate(kin, cp, pt.x, pt.y, chord_y, lambda: boxes_at(frame))
+    if min_vy_delta is None:
         return None
 
     tied_indices = _whole_track_vertical_turn_ties(kinematics, index)
     if tied_indices is None:
-        return None
-
-    if _is_in_paddle_zone(
-        pt.x,
-        pt.y,
-        kin,
-        boxes_at(frame),
-        court_point=cp,
-        min_vy_delta=min_vy_delta,
-    ):
         return None
 
     for tied_idx in tied_indices:
@@ -1066,7 +1091,7 @@ def _bounce_candidate_at(
         court_point=cp,
     )
     score = (
-        1.0,
+        _SCORE_TIER_CONTINUOUS,
         kin.vy_delta,
         pt.y,
         0.0 if pt.interpolated else 1.0,
@@ -1223,6 +1248,11 @@ def _intersect_gap_runs(
     )
 
 
+def _solid_run_pairs[T](runs: Sequence[Sequence[T]]) -> Iterator[tuple[Sequence[T], Sequence[T]]]:
+    """Neighbouring runs long enough to fit a line each side, skipping stray fragments between."""
+    return pairwise(run for run in runs if len(run) >= MIN_SIDE_FRAMES + 1)
+
+
 def _gap_candidates_between(
     run_a: Sequence[tuple[int, TrackedBallPoint]],
     run_b: Sequence[tuple[int, TrackedBallPoint]],
@@ -1243,9 +1273,9 @@ def _gap_candidates_between(
     contact_cand: tuple[tuple[float, ...], ContactEvent] | None = None
     min_speed = MIN_MOTION_SPEED * _contact_depth_factor(hit.contact_cp)
     speed_has_motion = kin.angle_hit or min(kin.s_in, kin.s_out) >= 0.5 * min_speed
-    if (kin.angle_hit or kin.speed_hit) and speed_has_motion and not _is_smooth_gravity_arc(kin):
-        prox = _nearest_player_proximity(hit.ix, hit.iy, boxes)
-        if prox is not None and prox.d_rel <= 1.0:
+    if speed_has_motion and _is_contact_turn(kin):
+        prox = _player_in_reach(hit.ix, hit.iy, boxes)
+        if prox is not None:
             conf = _contact_confidence(hit.det_quality, hit.contact_cp, kin, prox)
             event = ContactEvent(
                 frame=hit.event_frame,
@@ -1255,7 +1285,7 @@ def _gap_candidates_between(
                 hitter_confidence=prox.hitter_confidence,
             )
             score = (
-                0.0,
+                _SCORE_TIER_GAP,
                 kin.dv,
                 -prox.d_rel,
                 -hit.sep,
@@ -1266,30 +1296,9 @@ def _gap_candidates_between(
 
     bounce_cand: tuple[tuple[float, ...], BounceEvent] | None = None
     cp = hit.bounce_cp
-    if (
-        kin.vy_delta > 0.0
-        and not (
-            kin.vy_out > 0.0
-            and (kin.vy_in <= 0.0 or kin.vy_out > BOUNCE_MAX_OUT_TO_IN_RATIO * kin.vy_in)
-        )
-        and cp is not None
-        and abs(cp.x) <= BOUNCE_SURROUND_MAX_X_FT
-        and abs(cp.y) <= BOUNCE_SURROUND_MAX_Y_FT
-    ):
-        min_vy_delta = _bounce_min_vy_delta(cp)
-        if (
-            kin.vy_delta >= min_vy_delta
-            and abs(kin.vx_out - kin.vx_in) <= BOUNCE_MAX_VX_TO_VY_RATIO * kin.vy_delta
-            and hit.iy >= hit.chord_y - _BOUNCE_Y_LOCAL_MAX_EPS
-            and not _is_in_paddle_zone(
-                hit.ix,
-                hit.iy,
-                kin,
-                boxes,
-                court_point=cp,
-                min_vy_delta=min_vy_delta,
-            )
-        ):
+    if cp is not None:
+        min_vy_delta = _bounce_gate(kin, cp, hit.ix, hit.iy, hit.chord_y, lambda: boxes)
+        if min_vy_delta is not None:
             conf = _bounce_confidence(hit.det_quality, kin.vy_delta, min_vy_delta)
             bounce = BounceEvent(
                 frame=hit.event_frame,
@@ -1298,7 +1307,7 @@ def _gap_candidates_between(
                 court_point=cp,
             )
             score = (
-                0.0,
+                _SCORE_TIER_GAP,
                 kin.vy_delta,
                 hit.iy,
                 -hit.sep,
@@ -1350,8 +1359,7 @@ def detect_ball_events(
             if bounce is not None:
                 bounce_candidates.append(bounce)
 
-    solid_runs = [run for run in runs if len(run) >= MIN_SIDE_FRAMES + 1]
-    for run_a, run_b in zip(solid_runs, solid_runs[1:], strict=False):
+    for run_a, run_b in _solid_run_pairs(runs):
         gap_contact, gap_bounce = _gap_candidates_between(
             run_a, run_b, solved.start_frame, solved.end_frame, boxes_at
         )
@@ -2229,8 +2237,7 @@ def _describe_gap_at(
     frame: int,
     boxes: Sequence[_PlayerBox],
 ) -> str | None:
-    solid_runs = [run for run in runs if len(run) >= MIN_SIDE_FRAMES + 1]
-    for run_a, run_b in zip(solid_runs, solid_runs[1:], strict=False):
+    for run_a, run_b in _solid_run_pairs(runs):
         f_a = run_a[-1][0]
         f_b = run_b[0][0]
         if not (f_a - 1 <= frame <= f_b + 1):
