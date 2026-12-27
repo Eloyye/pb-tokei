@@ -167,7 +167,7 @@ def test_validation_tournament_takes_every_clip_of_its_footage(round_db: Path):
     with duckdb.connect(round_db) as db:
         db.execute("insert into tournaments values (3, 'Arizona')")
         db.execute("insert into matches values (5, 3, ?, 'd.webm', false)", ["d" * 64])
-    plan = plan_round([round_db], "Brisbane", RoundOptions(val_tournament="Arizona"))
+    plan = plan_round([round_db], "Brisbane", RoundOptions(val_tournaments=("Arizona",)))
     assert {(c.key, c.split) for group in plan.values() for c in group} == {
         (clip_key("a" * 64, 10, 10), Split.TEST),
         (clip_key("b" * 64, 10, 10), Split.TRAIN),
@@ -175,9 +175,9 @@ def test_validation_tournament_takes_every_clip_of_its_footage(round_db: Path):
         (clip_key("d" * 64, 10, 10), Split.VAL),
     }
     with pytest.raises(ValueError, match="validate"):
-        plan_round([round_db], "Brisbane", RoundOptions(val_tournament="Ariz"))
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournaments=("Ariz",)))
     with pytest.raises(ValueError, match="share"):
-        plan_round([round_db], "Brisbane", RoundOptions(val_tournament="B"))
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournaments=("B",)))
 
 
 def test_guardrails_apply_before_upload():
@@ -533,12 +533,17 @@ def test_every_video_in_the_round_needs_a_box(blank_round, capsys):
 def test_multi_tournament_validation_normalizes_and_splits_both_tournaments(
     round_db: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert RoundOptions(val_tournament=("Arizona",)).val_tournament == "Arizona"
-    assert RoundOptions(val_tournament=("Zion", "Arizona", "Arizona")).val_tournament == (
+    assert RoundOptions(val_tournaments=("Arizona",)).val_tournaments == ("Arizona",)
+    assert RoundOptions(val_tournaments=("Zion", "Arizona", "Arizona")).val_tournaments == (
         "Arizona",
         "Zion",
     )
-    assert RoundOptions(val_tournament=()).val_tournament is None
+    assert RoundOptions(val_tournaments=()).val_tournaments == ()
+    assert modal_training._canonical_options({"val_tournament": "Arizona", "seed": 294}) == {
+        "val_tournaments": ["Arizona"],
+        "seed": 294,
+    }
+    assert modal_training._canonical_options({"val_tournament": None}) == {"val_tournaments": []}
 
     with duckdb.connect(round_db) as db:
         db.execute("insert into tournaments values (3, 'Arizona'), (4, 'Orlando')")
@@ -548,7 +553,7 @@ def test_multi_tournament_validation_normalizes_and_splits_both_tournaments(
         store.add_clip("f" * 64, LabelClip(10, 10))
         store.put_labels("f" * 64, {10: visible(10)})
 
-    plan = plan_round([round_db], "Brisbane", RoundOptions(val_tournament=("Orlando", "Arizona")))
+    plan = plan_round([round_db], "Brisbane", RoundOptions(val_tournaments=("Orlando", "Arizona")))
     clips = [c for group in plan.values() for c in group]
     by_sha = {c.video_sha256: (c.split, c.tournament) for c in clips}
     assert by_sha["a" * 64] == (Split.TEST, "Brisbane")
@@ -557,9 +562,9 @@ def test_multi_tournament_validation_normalizes_and_splits_both_tournaments(
     assert by_sha["f" * 64] == (Split.VAL, "Orlando")
 
     with pytest.raises(ValueError, match="validate"):
-        plan_round([round_db], "Brisbane", RoundOptions(val_tournament=("Arizona", "Missing")))
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournaments=("Arizona", "Missing")))
     with pytest.raises(ValueError, match="share"):
-        plan_round([round_db], "Brisbane", RoundOptions(val_tournament=("Arizona", "B")))
+        plan_round([round_db], "Brisbane", RoundOptions(val_tournaments=("Arizona", "B")))
 
     monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
     args = [
@@ -593,11 +598,11 @@ def test_macro_raw_f1_weights_validation_tournaments_equally() -> None:
     assert score == pytest.approx(0.5)
 
 
-def test_evaluate_reports_event_zone_recall_and_absent_fp_when_present() -> None:
+def test_evaluate_event_zone_checked_only_radius_boundary_30fps_and_omitted_keys() -> None:
     def pos(f: int) -> ImagePoint:
         return ImagePoint(0.2 + 0.03 * f, 0.5)
 
-    labels = tuple(
+    checked_labels = tuple(
         BallLabel(
             f,
             LabelState.ABSENT if f >= 12 else LabelState.VISIBLE,
@@ -609,24 +614,57 @@ def test_evaluate_reports_event_zone_recall_and_absent_fp_when_present() -> None
         )
         for f in range(16)
     )
-    clip = TrainingClip("c", "key", 0, LabelledClip(LabelClip(0, 15), labels), Split.TEST)
+    checked_clip = TrainingClip(
+        "checked",
+        "key",
+        0,
+        LabelledClip(LabelClip(0, 15), checked_labels, events_checked=True),
+        Split.TEST,
+    )
+    # Unchecked clip carrying a fill-in mark must NOT contribute to event_zone (ADR 0030).
+    unchecked_labels = tuple(
+        BallLabel(
+            f,
+            LabelState.VISIBLE,
+            pos(f),
+            LabelSource.CHANGED,
+            None,
+            None,
+            BallMark.CONTACT if f == 5 else None,
+        )
+        for f in range(10)
+    )
+    unchecked_clip = TrainingClip(
+        "unchecked",
+        "key",
+        0,
+        LabelledClip(LabelClip(0, 9), unchecked_labels, events_checked=False),
+        Split.TEST,
+    )
     # Miss 3..5 around contact@4, hit 6..11 around bounce@9, plus 1 FP on absent@14.
-    points: list[BallPoint | None] = [
+    # Miss frame 0 (distance 4 > radius 3 from contact@4) and hit frame 1 (distance 3 == radius 3).
+    checked_points: list[BallPoint | None] = [
         None
-        if f in (3, 4, 5, 12, 13, 15)
+        if f in (0, 3, 4, 5, 12, 13, 15)
         else BallPoint(0.85, 0.2, 0.95)
         if f == 14
         else BallPoint(pos(f).x, pos(f).y, 0.95)
         for f in range(16)
     ]
-    scores = evaluate([clip], {"c": points})
+    # Unchecked clip misses every frame; if it leaked into event_zone, contact recall would drop.
+    unchecked_points: list[BallPoint | None] = [None] * 10
+    scores = evaluate(
+        [checked_clip, unchecked_clip],
+        {"checked": checked_points, "unchecked": unchecked_points},
+    )
     ez = scores["main"]["event_zone"]
     assert ez["radius_frames"] == 3
     assert ez["marks"] == {"contact": 1, "bounce": 1}
-    # Contact zone = frames 1..7 (7 visible): raw misses 3..5 (4/7), tracked bridges gap -> 7/7.
+    # Contact zone = frames 1..7 (frame 0 at distance 4 is outside; frame 1 at distance 3 is in).
+    assert ez["by_mark"]["contact"]["raw"]["visible"] == 7
     assert ez["by_mark"]["contact"]["raw"]["recall"] == pytest.approx(4 / 7)
     assert ez["by_mark"]["contact"]["tracked"]["recall"] == pytest.approx(1.0)
-    # Bounce zone = frames 6..11 (6 visible, 12 is absent -> 6 visible): raw & tracked hit all 6!
+    # Bounce zone = frames 6..11 (6 visible, 12 is absent): raw & tracked hit all 6.
     assert ez["by_mark"]["bounce"]["raw"]["recall"] == pytest.approx(1.0)
     assert ez["by_mark"]["bounce"]["tracked"]["recall"] == pytest.approx(1.0)
 
@@ -634,9 +672,50 @@ def test_evaluate_reports_event_zone_recall_and_absent_fp_when_present() -> None
     assert ab["frames"] == 4
     assert ab["raw_fp"] == 1
     assert ab["raw_fp_rate"] == pytest.approx(0.25)
-    # Isolated 1-frame FP on frame 14 is dropped by Layer 2 min_track_detections -> 0 tracked FP!
+    # Isolated 1-frame FP on frame 14 is dropped by Layer 2 min_track_detections -> 0 tracked FP.
     assert ab["tracked_fp"] == 0
     assert ab["tracked_fp_rate"] == 0.0
+
+    # Clip with no checked marks and no absent frames omits event_zone and absent keys entirely.
+    plain_scores = evaluate([unchecked_clip], {"unchecked": unchecked_points})
+    assert "event_zone" not in plain_scores["main"]
+    assert "absent" not in plain_scores["main"]
+
+    # 30 fps subsampling preserves an odd-frame mark onto its nearest kept frame (even if
+    # interpolated) and scores with the scaled radius (EVENT_ZONE_RADIUS_FRAMES // 2 == 1).
+    odd_mark_labels = tuple(
+        BallLabel(
+            f,
+            LabelState.VISIBLE,
+            pos(f),
+            LabelSource.CHANGED if f == 5 else LabelSource.INTERPOLATED,
+            None,
+            None,
+            BallMark.BOUNCE if f == 5 else None,
+        )
+        for f in range(12)
+    )
+    odd_clip = TrainingClip(
+        "odd",
+        "key",
+        0,
+        LabelledClip(LabelClip(0, 11), odd_mark_labels, events_checked=True),
+        Split.TEST,
+    )
+    halved = ball_round.every_second_frame(odd_clip)
+    assert [label.mark for label in halved.labelled.labels].count(BallMark.BOUNCE) == 1
+    # Source frame 5 drops; nearest kept index is 2 (source frame 4, renumbered frame 2).
+    assert halved.labelled.labels[2].mark is BallMark.BOUNCE
+    # Miss kept frame 0 (distance 2 > radius 1) and hit kept frames 1, 2, 3 (within ±1).
+    halved_points: list[BallPoint | None] = [
+        None if i == 0 else BallPoint(pos(2 * i).x, pos(2 * i).y, 0.95) for i in range(6)
+    ]
+    scores_30 = evaluate([halved], {"odd": halved_points}, event_zone_radius=1)
+    ez_30 = scores_30["main"]["event_zone"]
+    assert ez_30["radius_frames"] == 1
+    assert ez_30["marks"] == {"contact": 0, "bounce": 1}
+    assert ez_30["raw"]["visible"] == 3
+    assert ez_30["raw"]["recall"] == pytest.approx(1.0)
 
 
 def test_streaming_round_allows_large_frame_counts_in_12gb_ram_and_checks_disk_budget(

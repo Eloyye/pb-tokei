@@ -1886,3 +1886,41 @@ def test_oracle_solved_segment_bridges_short_occlusions_and_splits_absent() -> N
     # 2-frame occlusion > bridge_occluded_frames=1 -> not bridged, new track_id
     assert solved.point_at(15) is None and solved.point_at(16) is None
     assert pt17 is not None and pt17.track_id == 3
+
+
+def test_f1_bootstrap_ci_spans_strict_interval_across_mixed_clips() -> None:
+    import re
+
+    clips: list[LabelledClip] = []
+    events: list[ContactEvent] = []
+    tracked: set[int] = set()
+    # 12 clips: 6 perfect (1/1 R, 1/1 P) and 6 complete misses with 1 FP (0/1 R, 0/1 P) ->
+    # pooled F1 = 50.0%, with clip-level bootstrap CI strictly straddling 50.0%.
+    for idx in range(12):
+        base = idx * 30
+        clips.append(
+            LabelledClip(
+                LabelClip(base, base + 20),
+                (_mark(base + 10, BallMark.CONTACT),),
+                events_checked=True,
+            )
+        )
+        tracked.update(range(base, base + 21))
+        events.append(_contact(base + 10 if idx % 2 == 0 else base + 19))
+
+    ev = evaluate_label_clips(
+        tuple(clips),
+        (PlaySegment(0, 400, CameraView.MAIN),),
+        tuple(events),
+        tracked_frames=tracked,
+        tolerance_frames=2,
+    )
+    report = format_evaluation(ev)
+    match = re.search(
+        r"Contacts: .*?F1 ([0-9.]+)% \[95% CI ([0-9.]+)% to ([0-9.]+)%\]",
+        report,
+    )
+    assert match is not None, report
+    point, lo, hi = (float(match.group(i)) for i in (1, 2, 3))
+    assert point == pytest.approx(50.0)
+    assert lo < point < hi

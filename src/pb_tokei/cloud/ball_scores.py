@@ -202,23 +202,33 @@ def paired_difference(
     return result
 
 
+class _ViewTally:
+    """Per-view score accumulators for `evaluate`."""
+
+    def __init__(self) -> None:
+        self.frames: int = 0
+        self.raw: list[Counts] = []
+        self.tracked: list[Counts] = []
+        self.ez_raw: list[Counts] = []
+        self.ez_tracked: list[Counts] = []
+        self.ez_mark_raw: dict[str, list[Counts]] = defaultdict(list)
+        self.ez_mark_tracked: dict[str, list[Counts]] = defaultdict(list)
+        self.ez_marks: Counter[str] = Counter()
+        self.absent_frames: int = 0
+        self.absent_raw_fp: int = 0
+        self.absent_tracked_fp: int = 0
+        self.on_cluster_raw: int = 0
+        self.on_cluster_tracked: int = 0
+
+
 def evaluate(
     clips: list[TrainingClip],
     predictions: dict[str, list[BallPoint | None]],
     clusters: dict[str, list[ImagePoint]] | None = None,
+    *,
+    event_zone_radius: int = EVENT_ZONE_RADIUS_FRAMES,
 ) -> dict:
-    frames: Counter[str] = Counter()
-    on_cluster: Counter[tuple[str, str]] = Counter()
-    raw: dict[str, list[Counts]] = {}
-    tracked: dict[str, list[Counts]] = {}
-    ez_raw: dict[str, list[Counts]] = defaultdict(list)
-    ez_tracked: dict[str, list[Counts]] = defaultdict(list)
-    ez_mark_raw: dict[tuple[str, str], list[Counts]] = defaultdict(list)
-    ez_mark_tracked: dict[tuple[str, str], list[Counts]] = defaultdict(list)
-    ez_marks: Counter[tuple[str, str]] = Counter()
-    absent_frames: Counter[str] = Counter()
-    absent_raw_fp: Counter[str] = Counter()
-    absent_tracked_fp: Counter[str] = Counter()
+    tallies: dict[str, _ViewTally] = {}
 
     for item in clips:
         if item.split is not Split.TEST:
@@ -233,83 +243,99 @@ def evaluate(
         solved = solve_segment_ball(segment, camera_view=clip.camera_view)
         linked = count_hits(labels, solved.points)
 
-        zone_raw = _count_event_zone(labels, points)
-        zone_tracked = _count_event_zone(labels, solved.points)
-        zone_by_mark = {
-            mark: (
-                _count_event_zone(labels, points, mark),
-                _count_event_zone(labels, solved.points, mark),
-            )
-            for mark in BallMark
-        }
-        clip_contacts = sum(label.mark is BallMark.CONTACT for label in labels)
-        clip_bounces = sum(label.mark is BallMark.BOUNCE for label in labels)
+        zone_raw: Counts | None = None
+        zone_tracked: Counts | None = None
+        zone_by_mark: dict[BallMark, tuple[Counts | None, Counts | None]] = {}
+        clip_contacts = clip_bounces = 0
+        if item.labelled.events_checked:
+            zone_raw = _count_event_zone(labels, points, radius=event_zone_radius)
+            zone_tracked = _count_event_zone(labels, solved.points, radius=event_zone_radius)
+            zone_by_mark = {
+                mark: (
+                    _count_event_zone(labels, points, mark, radius=event_zone_radius),
+                    _count_event_zone(labels, solved.points, mark, radius=event_zone_radius),
+                )
+                for mark in BallMark
+            }
+            clip_contacts = sum(label.mark is BallMark.CONTACT for label in labels)
+            clip_bounces = sum(label.mark is BallMark.BOUNCE for label in labels)
+
         n_absent, raw_fp = _count_absent(labels, points)
         _, tracked_fp = _count_absent(labels, solved.points)
 
+        raw_cluster = tracked_cluster = 0
+        if clusters is not None:
+            clip_clusters = clusters[item.id]
+            raw_cluster = sum(
+                p is not None and any(distance_px(p, c) <= RADIUS_PX for c in clip_clusters)
+                for p in points
+            )
+            tracked_cluster = sum(
+                p is not None and any(distance_px(p, c) <= RADIUS_PX for c in clip_clusters)
+                for p in solved.points
+            )
+
         for group in (clip.camera_view.value, "all"):
-            raw.setdefault(group, []).append(detected)
-            tracked.setdefault(group, []).append(linked)
-            frames[group] += clip.frame_count
+            tally = tallies.setdefault(group, _ViewTally())
+            tally.raw.append(detected)
+            tally.tracked.append(linked)
+            tally.frames += clip.frame_count
+            tally.on_cluster_raw += raw_cluster
+            tally.on_cluster_tracked += tracked_cluster
             if n_absent:
-                absent_frames[group] += n_absent
-                absent_raw_fp[group] += raw_fp
-                absent_tracked_fp[group] += tracked_fp
+                tally.absent_frames += n_absent
+                tally.absent_raw_fp += raw_fp
+                tally.absent_tracked_fp += tracked_fp
             if zone_raw is not None and zone_tracked is not None:
-                ez_raw[group].append(zone_raw)
-                ez_tracked[group].append(zone_tracked)
-                ez_marks[group, BallMark.CONTACT.value] += clip_contacts
-                ez_marks[group, BallMark.BOUNCE.value] += clip_bounces
+                tally.ez_raw.append(zone_raw)
+                tally.ez_tracked.append(zone_tracked)
+                tally.ez_marks[BallMark.CONTACT.value] += clip_contacts
+                tally.ez_marks[BallMark.BOUNCE.value] += clip_bounces
                 for mark, (m_raw, m_tracked) in zone_by_mark.items():
                     if m_raw is not None and m_tracked is not None:
-                        ez_mark_raw[group, mark.value].append(m_raw)
-                        ez_mark_tracked[group, mark.value].append(m_tracked)
-        if clusters is not None:
-            for name, series in (("raw", points), ("tracked", solved.points)):
-                count = sum(
-                    p is not None and any(distance_px(p, c) <= RADIUS_PX for c in clusters[item.id])
-                    for p in series
-                )
-                on_cluster[clip.camera_view.value, name] += count
-                on_cluster["all", name] += count
+                        tally.ez_mark_raw[mark.value].append(m_raw)
+                        tally.ez_mark_tracked[mark.value].append(m_tracked)
 
-    result: dict[str, dict] = {
-        key: {"raw": summary(raw[key]), "tracked": summary(tracked[key])} for key in raw
-    }
-    for view, scores in result.items():
-        if ez_raw[view]:
+    result: dict[str, dict] = {}
+    for view, tally in tallies.items():
+        scores: dict = {"raw": summary(tally.raw), "tracked": summary(tally.tracked)}
+        if tally.ez_raw:
             by_mark: dict[str, dict] = {}
             for mark in BallMark:
-                if ez_mark_raw[view, mark.value]:
+                if tally.ez_mark_raw[mark.value]:
                     by_mark[mark.value] = {
-                        "raw": summary(ez_mark_raw[view, mark.value]),
-                        "tracked": summary(ez_mark_tracked[view, mark.value]),
+                        "raw": summary(tally.ez_mark_raw[mark.value]),
+                        "tracked": summary(tally.ez_mark_tracked[mark.value]),
                     }
             scores["event_zone"] = {
-                "radius_frames": EVENT_ZONE_RADIUS_FRAMES,
+                "radius_frames": event_zone_radius,
                 "marks": {
-                    BallMark.CONTACT.value: ez_marks[view, BallMark.CONTACT.value],
-                    BallMark.BOUNCE.value: ez_marks[view, BallMark.BOUNCE.value],
+                    BallMark.CONTACT.value: tally.ez_marks[BallMark.CONTACT.value],
+                    BallMark.BOUNCE.value: tally.ez_marks[BallMark.BOUNCE.value],
                 },
-                "raw": summary(ez_raw[view]),
-                "tracked": summary(ez_tracked[view]),
+                "raw": summary(tally.ez_raw),
+                "tracked": summary(tally.ez_tracked),
                 "by_mark": by_mark,
             }
-        if absent_frames[view]:
-            n_abs = absent_frames[view]
+        if tally.absent_frames:
+            n_abs = tally.absent_frames
             scores["absent"] = {
                 "frames": n_abs,
-                "raw_fp": absent_raw_fp[view],
-                "raw_fp_rate": absent_raw_fp[view] / n_abs,
-                "tracked_fp": absent_tracked_fp[view],
-                "tracked_fp_rate": absent_tracked_fp[view] / n_abs,
+                "raw_fp": tally.absent_raw_fp,
+                "raw_fp_rate": tally.absent_raw_fp / n_abs,
+                "tracked_fp": tally.absent_tracked_fp,
+                "tracked_fp_rate": tally.absent_tracked_fp / n_abs,
             }
-    if clusters is not None:
-        for view, scores in result.items():
-            for name in ("raw", "tracked"):
-                score = scores[name]
-                count = on_cluster[view, name]
-                score.update(
-                    frames=frames[view], on_cluster=count, cluster_rate=count / frames[view]
-                )
+        if clusters is not None:
+            scores["raw"].update(
+                frames=tally.frames,
+                on_cluster=tally.on_cluster_raw,
+                cluster_rate=tally.on_cluster_raw / tally.frames,
+            )
+            scores["tracked"].update(
+                frames=tally.frames,
+                on_cluster=tally.on_cluster_tracked,
+                cluster_rate=tally.on_cluster_tracked / tally.frames,
+            )
+        result[view] = scores
     return result

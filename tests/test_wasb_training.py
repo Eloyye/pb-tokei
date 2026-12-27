@@ -615,7 +615,7 @@ def test_run_round_selects_epoch_by_macro_val_f1_across_tournaments(monkeypatch)
     monkeypatch.setattr(wasb_training, "_epochs", _epochs)
     monkeypatch.setattr(wasb_training, "_peaks", peaks)
 
-    _, report = run_round(clips, 2, RoundOptions(val_tournament=("Arizona", "Brisbane")))
+    _, report = run_round(clips, 2, RoundOptions(val_tournaments=("Arizona", "Brisbane")))
     assert report["selected"]["epoch"] == 2
     assert set(report["val_f1"]["by_tournament"]["trained"]) == {"Arizona", "Brisbane"}
     assert report["val_f1"]["by_tournament"]["trained"]["Brisbane"] == pytest.approx(1.0)

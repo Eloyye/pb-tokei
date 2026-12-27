@@ -20,6 +20,7 @@ from pb_tokei.ball_labels import (
     BallLabelStore,
     ImagePoint,
     LabelledClip,
+    LabelSource,
     LabelState,
     Split,
     clip_id,
@@ -49,6 +50,8 @@ TIMEOUT_SECONDS = 21600
 MAX_ROUND_USD = 5.0
 HOST_MEMORY_MIB = 12288
 HOST_DISK_MIB = 65536
+BUDGET_FRACTION = 0.75
+"""Headroom factor applied to both the host memory and disk budget checks."""
 WARPED_FRAME_BYTES = INPUT_HEIGHT * INPUT_WIDTH * 3
 SCOREBOARD_MARGIN_PX = 4
 """Keeps the blanked pixels off a labelled ball: a ball's radius plus the box's rounding."""
@@ -82,9 +85,9 @@ type Scoreboards = Mapping[str, ScoreboardBox]
 @dataclass(frozen=True)
 class RoundOptions:
     exclude_tournament: str | None = None
-    val_tournament: str | tuple[str, ...] | None = None
-    """Validate on this whole tournament (or tournaments) and train on every other one. None
-    validates on a hash sample of clips, which shares footage with training."""
+    val_tournaments: tuple[str, ...] = ()
+    """Validate on these whole tournaments and train on every other one. Empty validates on a
+    hash sample of clips, which shares footage with training."""
     seed: int = 294
     decoys: bool = False
     score_decoys: bool = False
@@ -94,12 +97,9 @@ class RoundOptions:
     """Which `ball_architectures.ARCHITECTURES` entry to fine-tune from its own checkpoint."""
 
     def __post_init__(self) -> None:
-        if isinstance(self.val_tournament, (list, tuple)):
-            unique = tuple(sorted(dict.fromkeys(self.val_tournament)))
-            normalized: str | tuple[str, ...] | None = (
-                None if not unique else unique[0] if len(unique) == 1 else unique
-            )
-            object.__setattr__(self, "val_tournament", normalized)
+        unique = tuple(sorted(dict.fromkeys(self.val_tournaments)))
+        if unique != self.val_tournaments:
+            object.__setattr__(self, "val_tournaments", unique)
         if self.architecture not in ARCHITECTURES:
             raise ValueError(
                 f"Unknown architecture {self.architecture!r}: choose from "
@@ -117,15 +117,6 @@ class RoundOptions:
                 "--blank-scoreboards paints ImageNet's mean colour, which TrackNetV3's input "
                 "doesn't use"
             )
-
-
-def val_tournament_names(options: RoundOptions) -> tuple[str, ...]:
-    """The explicit validation tournament names in `options`, or `()` when using hash splits."""
-    if options.val_tournament is None:
-        return ()
-    if isinstance(options.val_tournament, str):
-        return (options.val_tournament,)
-    return options.val_tournament
 
 
 DEFAULT_OPTIONS = RoundOptions()
@@ -177,8 +168,9 @@ def plan_round(
     db_paths: Sequence[Path], tournament: str, options: RoundOptions = DEFAULT_OPTIONS
 ) -> dict[Path, list[TrainingClip]]:
     """Every finished Label Clip in the Rally Logs, by converted video. Clips of `tournament`
-    are `test`. With `options.val_tournament` its clips are `val` and the rest `train`; otherwise
-    the rest are `train` or `val` by `split_of`. The Rally Logs must share one ball labels file."""
+    are `test`. With `options.val_tournaments` their clips are `val` and the rest `train`;
+    otherwise the rest are `train` or `val` by `split_of`. The Rally Logs must share one ball
+    labels file."""
     if not db_paths:
         raise ValueError("A round needs at least one Rally Log")
     labels_paths = {default_ball_labels_path(p).resolve() for p in db_paths}
@@ -216,7 +208,7 @@ def plan_round(
         if test & excluded:
             raise ValueError("The test and excluded tournaments share footage")
         skipped = gold | excluded
-    val_names = val_tournament_names(options)
+    val_names = options.val_tournaments
     val: set[str] | None = None
     if val_names:
         val = set()
@@ -284,12 +276,49 @@ def _held_out_frames(clips: Sequence[TrainingClip]) -> list[int]:
 
 def every_second_frame(item: TrainingClip) -> TrainingClip:
     """`item` as 30 fps footage shows it: its frames 0, 2, 4 and so on, numbered on from its
-    first frame as if they were consecutive."""
+    first frame as if they were consecutive. Any contact or bounce mark on a dropped odd frame is
+    carried onto the nearest kept non-absent frame so 30 fps event-zone scoring keeps every mark."""
     clip = item.labelled.clip
-    labels = tuple(
-        replace(label, frame=clip.start_frame + i)
-        for i, label in enumerate(item.labelled.labels[::2])
-    )
+    source = item.labelled.labels
+    kept = [replace(label, frame=clip.start_frame + i) for i, label in enumerate(source[::2])]
+    for i, dropped in enumerate(source[1::2]):
+        if dropped.mark is None:
+            continue
+        neighbors = [idx for idx in (i, i + 1) if idx < len(kept)]
+        target_idx = next(
+            (
+                idx
+                for idx in neighbors
+                if kept[idx].mark is None
+                and kept[idx].state is not LabelState.ABSENT
+                and kept[idx].is_keyframe
+            ),
+            None,
+        )
+        if target_idx is None:
+            target_idx = next(
+                (
+                    idx
+                    for idx in neighbors
+                    if kept[idx].mark is None and kept[idx].state is not LabelState.ABSENT
+                ),
+                None,
+            )
+        if target_idx is None:
+            continue
+        target = kept[target_idx]
+        kept[target_idx] = (
+            replace(target, mark=dropped.mark)
+            if target.is_keyframe
+            else replace(
+                target,
+                source=LabelSource.CHANGED,
+                proposal=None,
+                proposal_model=None,
+                mark=dropped.mark,
+            )
+        )
+    labels = tuple(kept)
     halved = replace(clip, end_frame=clip.start_frame + len(labels) - 1)
     return replace(item, labelled=replace(item.labelled, clip=halved, labels=labels))
 
@@ -388,7 +417,7 @@ def prepare_round(
         peak_disk = (
             max(frames[Split.TRAIN] + frames[Split.VAL], frames[Split.TEST]) * WARPED_FRAME_BYTES
         )
-        if peak_disk > HOST_DISK_MIB * 2**20 * 0.75:
+        if peak_disk > HOST_DISK_MIB * 2**20 * BUDGET_FRACTION:
             raise ValueError("Round frames exceed the Modal worker's disk budget")
     else:
         held_out = windows[Split.TEST] * (2 if options.score_decoys else 1)
@@ -401,7 +430,7 @@ def prepare_round(
             test_windows = sum(_windows(f, wasb) for f in [*_held_out_frames(clips), *halved])
             scoring += test_windows * wasb.window_bytes()
         resident = max(fitting * arch.window_bytes(), scoring)
-    if resident > HOST_MEMORY_MIB * 2**20 * 0.75:
+    if resident > HOST_MEMORY_MIB * 2**20 * BUDGET_FRACTION:
         raise ValueError("Round windows exceed the Modal worker's memory budget")
     test_frames = frames[Split.TEST] * (2 if options.score_decoys else 1) + sum(halved)
     estimate = check_budget(

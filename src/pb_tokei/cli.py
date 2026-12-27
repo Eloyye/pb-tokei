@@ -976,10 +976,10 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
 
     def command(dbs: list[Path]) -> None:
         boxes = args.blank_scoreboards
-        val_tournaments = tuple(args.val_tournament) if args.val_tournament else None
+        val_tournaments = tuple(args.val_tournament or ())
         options = RoundOptions(
             exclude_tournament=args.exclude_tournament,
-            val_tournament=val_tournaments,
+            val_tournaments=val_tournaments,
             seed=RoundOptions.seed if args.seed is None else args.seed,
             decoys=args.decoys,
             score_decoys=args.score_decoys,

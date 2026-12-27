@@ -50,7 +50,13 @@ from pb_tokei.cloud.ball_round import (
     TrainingClip,
     every_second_frame,
 )
-from pb_tokei.cloud.ball_scores import evaluate, macro_raw_f1, paired_difference, select
+from pb_tokei.cloud.ball_scores import (
+    EVENT_ZONE_RADIUS_FRAMES,
+    evaluate,
+    macro_raw_f1,
+    paired_difference,
+    select,
+)
 from pb_tokei.cloud.r2 import R2Config, R2ObjectStore
 from pb_tokei.player_vision import default_model_cache_dir
 from pb_tokei.vision_tasks import ball
@@ -817,12 +823,22 @@ def run_round(
             "reference": evaluate(clips, reference),
             "difference": paired_difference(clips, found, reference),
             "30fps": {
-                "trained": evaluate(halved, found_30fps),
-                "baseline": evaluate(halved, detections(baseline_30fps, baseline_threshold)),
-                "baseline_at_0.5": evaluate(
-                    halved, detections(baseline_30fps, ball.WASB_THRESHOLD)
+                "trained": evaluate(
+                    halved, found_30fps, event_zone_radius=EVENT_ZONE_RADIUS_FRAMES // 2
                 ),
-                "reference": evaluate(halved, reference_half),
+                "baseline": evaluate(
+                    halved,
+                    detections(baseline_30fps, baseline_threshold),
+                    event_zone_radius=EVENT_ZONE_RADIUS_FRAMES // 2,
+                ),
+                "baseline_at_0.5": evaluate(
+                    halved,
+                    detections(baseline_30fps, ball.WASB_THRESHOLD),
+                    event_zone_radius=EVENT_ZONE_RADIUS_FRAMES // 2,
+                ),
+                "reference": evaluate(
+                    halved, reference_half, event_zone_radius=EVENT_ZONE_RADIUS_FRAMES // 2
+                ),
                 "difference": paired_difference(halved, found_30fps, reference_half),
             },
         }

@@ -351,6 +351,24 @@ def _shared_setup(report: dict) -> dict:
     )
 
 
+def _canonical_options(raw: object) -> dict:
+    """Normalises a serialised `RoundOptions` mapping, accepting legacy `val_tournament`."""
+    if not isinstance(raw, dict):
+        return {}
+    normalized = dict(raw)
+    if "val_tournaments" not in normalized and "val_tournament" in normalized:
+        legacy = normalized.pop("val_tournament")
+        if legacy is None:
+            normalized["val_tournaments"] = []
+        elif isinstance(legacy, str):
+            normalized["val_tournaments"] = [legacy]
+        else:
+            normalized["val_tournaments"] = sorted(dict.fromkeys(legacy))
+    elif "val_tournaments" in normalized:
+        normalized["val_tournaments"] = sorted(dict.fromkeys(normalized["val_tournaments"]))
+    return normalized
+
+
 def run(
     db_paths: Sequence[Path],
     tournament: str,
@@ -393,8 +411,8 @@ def run(
         raise RuntimeError(f"Cloud training failed ({type(exc).__name__}): {exc}") from exc
     if report["test_tournament"] != tournament:
         raise ValueError("The resumed job used a different test tournament")
-    if json.dumps(report.get("options", asdict(DEFAULT_OPTIONS)), sort_keys=True) != json.dumps(
-        asdict(options), sort_keys=True
+    if _canonical_options(report.get("options", asdict(DEFAULT_OPTIONS))) != _canonical_options(
+        asdict(options)
     ):
         raise ValueError("The resumed job used different round options")
     path = cache / report["sha256"] / "report.json"
