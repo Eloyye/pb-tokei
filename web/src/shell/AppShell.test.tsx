@@ -117,7 +117,7 @@ describe("rallyLogFileName", () => {
 });
 
 describe("AppShell", () => {
-  it("keeps one current workspace and links each icon to the same match", async () => {
+  it("keeps one current workspace and supplies label text for all five match links", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
     renderShell(undefined, "/matches/m1/annotate");
     const tabs = within(await screen.findByRole("navigation", { name: "Workspaces" }));
@@ -132,15 +132,37 @@ describe("AppShell", () => {
       "/matches/m1/report",
     ]);
     expect(tabs.getByRole("link", { current: "page" })).toBe(links[1]);
+    expect(links.map((link) => link.textContent)).toEqual(names);
     fireEvent.click(tabs.getByRole("link", { name: "Label ball" }));
     await waitFor(() => expect(tabs.getByRole("link", { current: "page" })).toBe(links[3]));
   });
 
-  it("keeps the icon-only Dashboard links named and in navigation order", async () => {
+  it("bounces the ball when it starts moving between tabs", async () => {
+    vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
+    renderShell();
+    const dashboard = await screen.findByRole("navigation", { name: "Dashboard" });
+    const ball = dashboard.querySelector(".tab-ball")!;
+    const animate = vi.fn<Element["animate"]>();
+    Object.defineProperty(ball, "animate", { value: animate });
+    function transition(propertyName: string) {
+      const event = new Event("transitionrun", { bubbles: true });
+      fireEvent(ball, Object.assign(event, { propertyName }));
+    }
+    transition("opacity");
+    expect(animate).not.toHaveBeenCalled();
+    transition("translate");
+    expect(animate).toHaveBeenCalledExactlyOnceWith(expect.any(Array), 520);
+  });
+
+  it("supplies label text for all five Dashboard links in navigation order", async () => {
     vi.mocked(getRallyLog).mockResolvedValue({ path: "demo.duckdb", recent: [] });
     renderShell();
     const dashboard = await screen.findByRole("navigation", { name: "Dashboard" });
     const links = within(dashboard).getAllByRole("link");
+    expect(within(dashboard).getByRole("link", { current: "page" })).toBe(links[0]);
+    expect(links.map((link) => link.textContent)).toEqual(
+      links.map((link) => link.getAttribute("aria-label")),
+    );
     expect(
       links.map((link) => [link.getAttribute("aria-label"), link.getAttribute("href")]),
     ).toEqual([
