@@ -1062,9 +1062,9 @@ def test_detect_landmarks_places_the_courts_landmarks_and_saves_nothing(
     match_id = add_match(db)
     original = footage(tmp_path, converted=False)
     camera = panning_camera(0.0)
-    seen = iter([court_peaks(camera), no_peaks()])
+    peaks = {"seen": court_peaks(camera)}
     client = TestClient(
-        create_app(db, static_dir=static_dir, peaks_of=lambda _bgr: next(seen)),
+        create_app(db, static_dir=static_dir, peaks_of=lambda _bgr: peaks["seen"]),
         base_url=LOCAL,
         headers={"Origin": LOCAL},
     )
@@ -1099,6 +1099,13 @@ def test_detect_landmarks_places_the_courts_landmarks_and_saves_nothing(
         court = Landmark(name).court_point
         assert not camera.in_frame(court.x, court.y), name
 
+    # Peaks with no painted lines under them only suggest where the Landmarks are.
+    unbacked = client.post(url, json={"frame": 3, "hints": {}}).json()
+    assert unbacked["found"] is True and unbacked["landmarks"] == {}
+    in_shot = {lm for lm in Landmark if camera.in_frame(lm.court_point.x, lm.court_point.y)}
+    assert set(unbacked["expected"]) == {lm.value for lm in in_shot}
+
+    peaks["seen"] = no_peaks()
     no_court = client.post(url, json={"frame": 3, "hints": {}}).json()
     assert no_court == {"found": False, "landmarks": {}, "not_visible": [], "expected": {}}
     assert client.post(url, json={"frame": 4, "hints": {}}).status_code == 422
@@ -1131,6 +1138,56 @@ def test_detect_landmarks_says_when_the_model_cannot_be_fetched(
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Could not fetch weights"
+
+
+@pytest.mark.parametrize(
+    ("clicked", "status"),
+    [
+        pytest.param(
+            "near_baseline_left near_baseline_right far_baseline_left far_baseline_right",
+            200,
+            id="four-corners",
+        ),
+        pytest.param("near_baseline_left near_baseline_right far_baseline_left", 503, id="too-few"),
+        pytest.param(
+            "near_baseline_left near_kitchen_left far_kitchen_left far_baseline_left",
+            503,
+            id="all-on-one-line",
+        ),
+    ],
+)
+def test_detect_landmarks_needs_no_model_when_the_clicks_place_the_court(
+    db: Path, static_dir: Path, tmp_path: Path, clicked: str, status: int
+) -> None:
+    from court_render import write_synthetic_video
+    from test_calibration import MAIN
+
+    def no_weights(_bgr: np.ndarray) -> np.ndarray:
+        raise PlayerTrackingError("Could not fetch weights")
+
+    match_id = add_match(db)
+    original = footage(tmp_path, converted=False)
+    write_synthetic_video(tmp_path / "footage" / "abc123.60fps.mp4", [MAIN])
+    set_video(db, match_id, Path("footage") / original.name)
+    client = TestClient(
+        create_app(db, static_dir=static_dir, peaks_of=no_weights),
+        base_url=LOCAL,
+        headers={"Origin": LOCAL},
+    )
+    clicks = MAIN.clicks()
+    hints = {
+        name: {"x": clicks[Landmark(name)].x, "y": clicks[Landmark(name)].y}
+        for name in clicked.split()
+    }
+
+    response = client.post(
+        f"/api/matches/{match_id}/calibrations/main/detect-landmarks",
+        json={"frame": 0, "hints": hints},
+    )
+
+    assert response.status_code == status
+    if status == 200:
+        assert len(response.json()["landmarks"]) >= 6
 
 
 def test_detect_landmarks_needs_the_converted_video(

@@ -16,7 +16,7 @@ from court_render import (
 from test_calibration import MAIN, Camera
 
 from pb_tokei.calibration import Lens
-from pb_tokei.court_fit import COURT, BroadcastLens, fit_peaks, polish, project
+from pb_tokei.court_fit import COURT, BroadcastLens, Polished, fit_peaks, polish, project
 
 ASPECT = 16 / 9
 
@@ -92,15 +92,8 @@ def test_polishing_finds_the_lens() -> None:
     assert polished.lens.k1 == pytest.approx(k1, abs=0.02)
 
 
-@pytest.mark.parametrize(
-    "lens",
-    [
-        BroadcastLens(0.18, ASPECT, k2=-0.13),
-        BroadcastLens(-0.05, ASPECT, k2=0.02, centre=(0.5, 0.0)),
-    ],
-    ids=["two terms", "off centre"],
-)
-def test_polishing_follows_a_lens_one_term_cannot(lens: BroadcastLens) -> None:
+def _polished_through(lens: BroadcastLens) -> Polished:
+    """The court polished on a frame seen through `lens`, checked to lie on the truth."""
     camera, size = panning_camera(0.5), np.array([1920, 1080])
     xs, ys = np.meshgrid(np.arange(1920), np.arange(1080))
     source = lens.undistort(np.column_stack([xs.ravel(), ys.ravel()]) / size) * size
@@ -118,6 +111,20 @@ def test_polishing_follows_a_lens_one_term_cannot(lens: BroadcastLens) -> None:
     assert polished is not None and polished.backed
     found = project(polished.court_to_image, polished.lens, COURT)
     assert np.hypot(*((found - truth)[shown] * size).T).max() < 2
+    return polished
+
+
+def test_polishing_follows_a_lens_of_two_terms() -> None:
+    _polished_through(BroadcastLens(0.18, ASPECT, k2=-0.13))
+
+
+def test_the_lens_centre_moves_only_when_the_tape_insists() -> None:
+    centred = _polished_through(BroadcastLens(0.1, ASPECT, k2=0.02)).lens
+    off_centre = _polished_through(BroadcastLens(-0.05, ASPECT, k2=0.02, centre=(0.5, 0.0))).lens
+
+    assert isinstance(centred, BroadcastLens) and isinstance(off_centre, BroadcastLens)
+    assert centred.centre == (0.5, 0.5)
+    assert off_centre.centre[1] < 0.2
 
 
 def test_a_lens_undoes_itself() -> None:

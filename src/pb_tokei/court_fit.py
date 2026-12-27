@@ -30,7 +30,7 @@ COURT_LINES = ((0, 2), (3, 5), (6, 8), (9, 11), (0, 9), (2, 11), (1, 4), (7, 10)
 """Each painted line's two end Landmarks: four across the court, then four along it."""
 _ACROSS = 4
 
-_WIDTH = 1920
+REFERENCE_WIDTH = 1920
 """Pixel lengths are given for a frame this wide and scale with the frame's width."""
 
 # Fitting peaks: those scoring less are ignored, and those further than this share of the frame's
@@ -185,7 +185,7 @@ class Polished:
 def polish(bgr: np.ndarray, court_to_image: Matrix, k1: float = 0.0) -> Polished | None:
     """The court refitted to the tape beside its lines, or None when too few lines have any."""
     height, width = bgr.shape[:2]
-    size, px = np.array([width, height], dtype=np.float64), width / _WIDTH
+    size, px = np.array([width, height], dtype=np.float64), width / REFERENCE_WIDTH
     bright = _brightness(bgr)
     lens, h = Lens(k1, width / height), court_to_image / np.linalg.norm(court_to_image)
     cover = np.full(len(COURT_LINES), np.nan)
@@ -230,7 +230,7 @@ def _follow_lens(
     """The fit followed along its tape with a two-term lens, and how far `fit` and it lie from that
     tape; None when a line's tape is lost on the way."""
     size = np.array([bright.shape[1], bright.shape[0]], dtype=np.float64)
-    px = size[0] / _WIDTH
+    px = size[0] / REFERENCE_WIDTH
     h, lens = fit.court_to_image, BroadcastLens(fit.lens.k1, fit.lens.aspect)
     before = after = np.inf
     for reach, bend in _LENS_PASSES:
@@ -260,7 +260,9 @@ def _residual(
     normal: np.ndarray,
 ) -> float:
     """How far court points lie sideways of their tape, root mean square, per 1920 of width."""
-    off = np.sum((project(h, lens, court) * size - seen) * normal, axis=1) * _WIDTH / size[0]
+    off = (
+        np.sum((project(h, lens, court) * size - seen) * normal, axis=1) * REFERENCE_WIDTH / size[0]
+    )
     return float(np.sqrt(np.mean(np.clip(off, -5, 5) ** 2)))
 
 
@@ -288,7 +290,7 @@ def _find_tape(
     The tape may stray `bend` pixels from a straight run beside the line, besides its own width.
     """
     height, width = bright.shape
-    size, px = np.array([width, height], dtype=np.float64), width / _WIDTH
+    size, px = np.array([width, height], dtype=np.float64), width / REFERENCE_WIDTH
     start, end = (COURT[i] for i in COURT_LINES[line])
     share = np.linspace(0, 1, 400)[:, None]
     court = start * (1 - share) + end * share
@@ -389,7 +391,7 @@ def _refit(
     loose, such as a baseline's place when only the kitchen is seen.
     """
     aspect = float(size[0] / size[1])
-    px = size[0] / _WIDTH
+    px = size[0] / REFERENCE_WIDTH
     points = np.column_stack([court, np.ones(len(court))])
     now = project(h, lens, COURT)
     held = _in_shot(now, margin=0.2)
@@ -424,7 +426,7 @@ def _refit_lens(
     free_centre: bool,
 ) -> tuple[Matrix, BroadcastLens]:
     """As `_refit`, with both terms of the lens free, and its centre if asked."""
-    px = size[0] / _WIDTH
+    px = size[0] / REFERENCE_WIDTH
     points = np.column_stack([court, np.ones(len(court))])
     now = project(h, lens, COURT)
     held = _in_shot(now, margin=0.2)

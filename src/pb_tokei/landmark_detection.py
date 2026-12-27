@@ -36,7 +36,7 @@ from pb_tokei.camera_motion import (
     _subpixel_offsets,
     _white_score,
 )
-from pb_tokei.court_fit import COURT, fit_peaks, polish
+from pb_tokei.court_fit import COURT, REFERENCE_WIDTH, fit_peaks, polish
 from pb_tokei.court_fit import project as _project
 from pb_tokei.rally_log import CameraView, ImagePoint, Landmark
 
@@ -59,19 +59,16 @@ class LandmarkDetection:
     expected: Mapping[Landmark, ImagePoint]
 
 
-# Pixel lengths are given for a frame this wide and scale with the frame's width.
-_REFERENCE_WIDTH = 960
-
-# Placing, in frame pixels per `_REFERENCE_WIDTH` of frame width: each court line is sampled from
+# Placing, in pixels of a frame `REFERENCE_WIDTH` wide: each court line is sampled from
 # `_PLACE_GAP_PX` to `_PLACE_REACH_PX` from the Landmark (skipping the blob where the lines cross),
 # searched this far either side of where the fit puts it, and fitted to at least
 # `_PLACE_MIN_SAMPLES` points within `_PLACE_INLIER_PX` of a straight line.
-_PLACE_GAP_PX = 6.0
-_PLACE_REACH_PX = 60.0
-_PLACE_SEARCH_PX = 3.0
+_PLACE_GAP_PX = 12.0
+_PLACE_REACH_PX = 120.0
+_PLACE_SEARCH_PX = 6.0
 _PLACE_SAMPLES = 24
 _PLACE_MIN_SAMPLES = 6
-_PLACE_INLIER_PX = 1.0
+_PLACE_INLIER_PX = 2.0
 # A Landmark the fit puts within this fraction of the frame of its edge is out of shot unless its
 # lines are seen there.
 _EDGE_MARGIN = 0.01
@@ -85,11 +82,12 @@ def detect_landmarks(
     view: CameraView,
     hints: Mapping[Landmark, ImagePoint],
     prior: Mapping[Landmark, ImagePoint] | None,
-    peaks: np.ndarray,
+    peaks: np.ndarray | None,
 ) -> LandmarkDetection | None:
     """Finds the court on a BGR frame and places every Landmark in shot, or None if no court.
 
-    `peaks` are the Landmark network's for this frame (`landmark_model.landmark_peaks`).
+    `peaks` are the Landmark network's for this frame (`landmark_model.landmark_peaks`), or None
+    without its weights: then only hints can find the court.
 
     `hints` are Landmarks the operator clicked on this frame: four or more say where the court is
     before the network does, and any decide which way round it is. `prior` are Landmarks of an
@@ -98,7 +96,7 @@ def detect_landmarks(
     height, width = bgr.shape[:2]
     lens = Lens(0.0, width / height)
     hinted = fit_landmarks(hints) if len(hints) >= MIN_LANDMARKS else None
-    seen = fit_peaks(peaks, width / height)
+    seen = None if peaks is None else fit_peaks(peaks, width / height)
     courts = [] if hinted is None else [hinted.court_to_image]
     if seen is not None:
         courts.append(seen.court_to_image)
@@ -130,7 +128,7 @@ def _expect(court_to_image: Matrix, lens: Lens) -> LandmarkDetection:
 
 def _flank(width: int) -> int:
     """How far either side of a painted line its ridge is looked for, in a frame `width` px wide."""
-    return max(3, round(5 * width / _REFERENCE_WIDTH))
+    return max(3, round(10 * width / REFERENCE_WIDTH))
 
 
 # --- Orient ---------------------------------------------------------------------------------
@@ -206,7 +204,7 @@ def _crossing(
     None when either line has too little ridge near the Landmark, or the crossing is further from
     where the court fit puts it than the search reaches.
     """
-    px = score.shape[1] / _REFERENCE_WIDTH
+    px = score.shape[1] / REFERENCE_WIDTH
     lines = []
     for direction in ((1.0, 0.0), (0.0, 1.0)):
         line = _local_line(score, court_to_image, lens, landmark, direction)
@@ -246,7 +244,7 @@ def _local_line(
     """
     height, width = score.shape
     size = np.array([width, height], dtype=np.float64)
-    px = width / _REFERENCE_WIDTH
+    px = width / REFERENCE_WIDTH
     flank = _flank(width)
     court = landmark.court_point
     reach = np.arange(-8.0, 8.0001, 0.05)

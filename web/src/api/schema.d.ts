@@ -563,7 +563,7 @@ export interface paths {
     /**
      * Detect Calibration Landmarks
      * @description Finds the court on a frame and says where each Landmark is. 503 if the Landmark model's
-     *     weights can't be fetched.
+     *     weights can't be fetched and the hints don't place the court without it.
      *
      *     Writes nothing: the operator's Calibration is saved by `replaceCalibrations`. An earlier
      *     Calibration of the view decides which way round the court is when no hints do.

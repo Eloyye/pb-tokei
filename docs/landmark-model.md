@@ -61,4 +61,4 @@ python benchmark.py FRAMES DATASET val RUN/val.json RUN/predictions.json
 
 Choose with `val`. Score `test` once, at the end. To label a new broadcast, add it to `broadcasts.py`, run `train.py --weights KEY` to predict its frames, then `auto_labels.py`, and check the result with `check_page.py`. For a frame it gets wrong, add clicks to `LABELS/clicks.json`, or the name of a clean frame from the same unmoving camera.
 
-To ship a model, put its sha256 in `src/pb_tokei/landmark_model.py`. `train.py` has already stored the weights at `landmark-training/<sha256>/weights.pth` in private R2.
+To ship a model, put its sha256 in `src/pb_tokei/landmark_model.py`. If the network itself changed, update the fingerprint in `tests/test_landmark_model.py` too. `train.py` has already stored the weights at `landmark-training/<sha256>/weights.pth` in private R2.

@@ -12,7 +12,7 @@ ADR 0031 searched each frame for the court from its white lines alone. It worked
 - **No tape, no placed Landmark.** If the tape of a line in shot isn't where the fit puts it, no Landmark is placed. When the network is sure of the court, each Landmark is only expected there, for the operator to click. When it isn't, no court is found. Wrong points cost the operator more than missing ones.
 - **Either end is right.** The court looks the same turned 180°. Training scores the better of the two namings, and ADR 0031's rules (clicks, then an earlier Calibration, then the Camera View) name the ends afterwards.
 - **It runs on the CPU, one frame per click.** A click takes about 2.5 s on an M-series Mac. It never uses MPS, uploads nothing and needs no GPU, so there is still no `landmarks` Task Kind.
-- **The weights are pinned and private.** `landmark_model` names them by sha256 and fetches them (111 MB) from private R2 into the model cache on first use, as ball weights are. If they can't be fetched, Auto-detect says so and places nothing.
+- **The weights are pinned and private.** `landmark_model` names them by sha256 and fetches them (111 MB) from private R2 into the model cache on first use, as ball weights are. If they can't be fetched, Auto-detect works only from four or more clicks that place the court; with fewer it says so and places nothing.
 - **Tournaments are split, not frames.** The dataset holds 39 broadcasts, one per tournament. Nine are for testing only. A model is judged on courts and cameras it never saw.
 
 ## Considered Options
@@ -24,6 +24,6 @@ ADR 0031 searched each frame for the court from its white lines alone. It worked
 
 ## Consequences
 
-- A checkout without R2 access has no Auto-detect. Landmarks can still be clicked.
+- Without R2 access, the operator clicks at least four Landmarks before Auto-detect can fill in the rest.
 - Training frames come from public broadcasts. The footage and weights stay private.
 - A new model means a new sha256 in `landmark_model`. Score it first: [the Landmark model](../landmark-model.md) has the benchmark and the commands.
