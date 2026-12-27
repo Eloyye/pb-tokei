@@ -26,7 +26,7 @@ from pb_tokei.annotate.motion import CameraMotionStatus
 from pb_tokei.camera_motion import default_cache_dir
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import PlayerTrackingCache, default_player_cache_dir
-from pb_tokei.player_vision import DeviceKind
+from pb_tokei.player_vision import DeviceKind, PlayerTrackingError
 from pb_tokei.rally_log import (
     AnnotationMode,
     Calibration,
@@ -1055,13 +1055,19 @@ def test_calibrations_api_registers_off_reference_landmarks_on_panning_video(
 
 
 def test_detect_landmarks_places_the_courts_landmarks_and_saves_nothing(
-    client: TestClient, db: Path, tmp_path: Path
+    db: Path, static_dir: Path, tmp_path: Path
 ) -> None:
-    from court_render import panning_camera, write_synthetic_video
+    from court_render import court_peaks, no_peaks, panning_camera, write_synthetic_video
 
     match_id = add_match(db)
     original = footage(tmp_path, converted=False)
     camera = panning_camera(0.0)
+    seen = iter([court_peaks(camera), no_peaks()])
+    client = TestClient(
+        create_app(db, static_dir=static_dir, peaks_of=lambda _bgr: next(seen)),
+        base_url=LOCAL,
+        headers={"Origin": LOCAL},
+    )
     # Frames 0-2 show the court; frame 3 is a replay with no court in it.
     write_synthetic_video(tmp_path / "footage" / "abc123.60fps.mp4", [camera] * 3 + [None])
     set_video(db, match_id, Path("footage") / original.name)
@@ -1098,6 +1104,33 @@ def test_detect_landmarks_places_the_courts_landmarks_and_saves_nothing(
     assert client.post(url, json={"frame": 4, "hints": {}}).status_code == 422
     assert client.post(url, json={"frame": -1, "hints": {}}).status_code == 422
     assert client.get(f"/api/matches/{match_id}/calibrations").json() == saved
+
+
+def test_detect_landmarks_says_when_the_model_cannot_be_fetched(
+    db: Path, static_dir: Path, tmp_path: Path
+) -> None:
+    from court_render import panning_camera, write_synthetic_video
+
+    def no_weights(_bgr: np.ndarray) -> np.ndarray:
+        raise PlayerTrackingError("Could not fetch weights")
+
+    match_id = add_match(db)
+    original = footage(tmp_path, converted=False)
+    write_synthetic_video(tmp_path / "footage" / "abc123.60fps.mp4", [panning_camera(0.0)])
+    set_video(db, match_id, Path("footage") / original.name)
+    client = TestClient(
+        create_app(db, static_dir=static_dir, peaks_of=no_weights),
+        base_url=LOCAL,
+        headers={"Origin": LOCAL},
+    )
+
+    response = client.post(
+        f"/api/matches/{match_id}/calibrations/main/detect-landmarks",
+        json={"frame": 0, "hints": {}},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Could not fetch weights"
 
 
 def test_detect_landmarks_needs_the_converted_video(

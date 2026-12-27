@@ -562,7 +562,8 @@ export interface paths {
     put?: never;
     /**
      * Detect Calibration Landmarks
-     * @description Finds the court's painted lines on a frame and says where each Landmark is.
+     * @description Finds the court on a frame and says where each Landmark is. 503 if the Landmark model's
+     *     weights can't be fetched.
      *
      *     Writes nothing: the operator's Calibration is saved by `replaceCalibrations`. An earlier
      *     Calibration of the view decides which way round the court is when no hints do.
