@@ -23,7 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_calibration import MAIN, SIDELINE
 
-from pb_tokei import main
+from pb_tokei import main, player_tracking
 from pb_tokei.annotate import players
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.layer2 import solve_and_encode, solve_in_child_process
@@ -656,6 +656,21 @@ def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
     for f in range(0, 101):
         assert missed.frame_state(f).detections == without.frame_state(f).detections, f
         assert positions_at(missed, f) == positions_at(without, f), f
+
+
+def test_layer2_cache_key_follows_the_calibration_fit_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, _, roster = _make_roster()
+    seg = PlaySegment(0, 40, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+
+    def key() -> str:
+        return layer2_cache_key(roster, [seg], {(0, 40): "l1"}, [cal], None, [], [])
+
+    before = key()
+    monkeypatch.setattr(player_tracking, "FIT_VERSION", player_tracking.FIT_VERSION + 1)
+    assert key() != before
 
 
 def test_layer2_cache_key_follows_ignore_anchors_not_their_order() -> None:

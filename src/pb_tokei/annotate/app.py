@@ -96,6 +96,7 @@ from pb_tokei.annotate.motion import (
     CameraMotionFramesOut,
     CameraMotionOut,
     CameraMotionService,
+    LensOut,
     TrackCameraMotionIn,
 )
 from pb_tokei.annotate.players import (
@@ -646,13 +647,18 @@ class LandmarkErrorOut(BaseModel):
 
 
 class CalibrationOut(CalibrationIn):
-    """A Calibration with its fit. The matrices are None while it is incomplete."""
+    """A Calibration with its fit. The matrices are None while it is incomplete.
+
+    The matrices relate the court to the undistorted image, and `lens` bends that into the frame;
+    a null lens means there is none.
+    """
 
     camera_view: CameraView
     not_visible: list[Landmark]
     complete: bool
     image_to_court: list[list[float]] | None
     court_to_image: list[list[float]] | None
+    lens: LensOut | None
     errors: dict[Landmark, LandmarkErrorOut]
     # Placed Landmarks mapped into `reference_frame` coordinates (used by the fit).
     resolved_landmarks: dict[Landmark, ImagePointIO]
@@ -670,7 +676,8 @@ class CalibrationOut(CalibrationIn):
         frame_to_ref: Mapping[int, Matrix] | None = None,
     ) -> CalibrationOut:
         fit = assess(calibration, frame_to_ref=frame_to_ref)
-        homography = fit.homography
+        homography = fit.lens_homography
+        lens = None if homography is None else homography.lens
         return CalibrationOut(
             camera_view=calibration.camera_view,
             effective_from_frame=calibration.effective_from_frame,
@@ -683,6 +690,7 @@ class CalibrationOut(CalibrationIn):
             complete=fit.complete,
             image_to_court=None if homography is None else _rows(homography.image_to_court),
             court_to_image=None if homography is None else _rows(homography.court_to_image),
+            lens=None if lens is None else LensOut.from_domain(lens),
             errors={
                 lm: LandmarkErrorOut(
                     residual_ft=_finite(e.residual_ft),

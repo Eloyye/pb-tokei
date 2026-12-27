@@ -1591,6 +1591,9 @@ export interface components {
     /**
      * CalibrationOut
      * @description A Calibration with its fit. The matrices are None while it is incomplete.
+     *
+     *     The matrices relate the court to the undistorted image, and `lens` bends that into the frame;
+     *     a null lens means there is none.
      */
     CalibrationOut: {
       camera_view: components["schemas"]["CameraView"];
@@ -1610,6 +1613,7 @@ export interface components {
       landmarks: {
         [key: string]: components["schemas"]["PlacedLandmarkIO"];
       };
+      lens: components["schemas"]["LensOut"] | null;
       /** Needs Attention */
       needs_attention: boolean;
       /** Not Visible */
@@ -2702,7 +2706,7 @@ export interface components {
     };
     /**
      * LensOut
-     * @description One-coefficient radial lens distortion about the frame centre (ADR 0011).
+     * @description One-coefficient radial lens distortion about the frame centre (ADR 0011, ADR 0033).
      *
      *     A court point maps through the frame's `court_to_image` matrix into the undistorted image,
      *     then appears in the frame at `c + (p - c) * s` with `c = (0.5, 0.5)`, where `s` solves

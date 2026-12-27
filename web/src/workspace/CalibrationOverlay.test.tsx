@@ -53,6 +53,7 @@ function makeFit(
     complete: true,
     image_to_court: COURT_MATRIX,
     court_to_image: COURT_MATRIX,
+    lens: null,
     errors: {
       near_kitchen_left: {
         residual_ft: 0.9,
@@ -135,6 +136,27 @@ describe("CalibrationOverlay", () => {
     expect(notVisibleGhost?.dataset.highlight).toBe("ghost");
     expect(notVisibleGhost?.style.left).toBe("50%");
     expect(notVisibleGhost?.style.top).toBe("36%");
+  });
+
+  it("bends the court template of a static fit through the fit's own lens", () => {
+    const calibration = makeCalibration();
+    const lens = { k1: 0.09, aspect: 16 / 9 };
+    const template = (fit: CalibrationOut, props: Partial<OverlayProps> = {}) => {
+      const { container, unmount } = renderOverlay({ calibration, fit, ...props });
+      const points = [...container.querySelectorAll("polyline")].map((l) =>
+        l.getAttribute("points"),
+      );
+      unmount();
+      expect(points.length).toBeGreaterThan(0);
+      return points;
+    };
+    const straight = template(makeFit(calibration));
+    const bent = template(makeFit(calibration, { lens }));
+    expect(bent).not.toEqual(straight);
+    // A tracked frame brings its own lens, or none: the static fit's doesn't leak into it.
+    const tracked = { frameMatrix: COURT_MATRIX };
+    expect(template(makeFit(calibration, { lens }), tracked)).toEqual(straight);
+    expect(template(makeFit(calibration), { ...tracked, frameLens: lens })).toEqual(bent);
   });
 
   it("rings where Auto-detect expects a Landmark it left to click", () => {

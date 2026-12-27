@@ -22,7 +22,14 @@ from pb_tokei.annotate.jobs import (
     TrackingItemState,
     TrackingSegment,
 )
-from pb_tokei.calibration import CourtMapping, Homography, Lens, Matrix, assess
+from pb_tokei.calibration import (
+    CourtMapping,
+    Homography,
+    Lens,
+    Matrix,
+    fit_landmarks,
+    resolve_landmarks,
+)
 from pb_tokei.camera_motion import (
     CalibrationSpan,
     CameraMotionCache,
@@ -111,7 +118,7 @@ class CameraMotionOut(BaseModel):
 
 
 class LensOut(BaseModel):
-    """One-coefficient radial lens distortion about the frame centre (ADR 0011).
+    """One-coefficient radial lens distortion about the frame centre (ADR 0011, ADR 0033).
 
     A court point maps through the frame's `court_to_image` matrix into the undistorted image,
     then appears in the frame at `c + (p - c) * s` with `c = (0.5, 0.5)`, where `s` solves
@@ -182,7 +189,7 @@ def _make_fits_court(
     def fits_court(cal: Calibration) -> bool:
         key = (cal.camera_view, cal.effective_from_frame)
         if key not in fits:
-            fits[key] = assess(cal, frame_to_ref=reg_map.get(key)).homography is not None
+            fits[key] = fit_landmarks(resolve_landmarks(cal, reg_map.get(key))[0]) is not None
         return fits[key]
 
     return fits_court

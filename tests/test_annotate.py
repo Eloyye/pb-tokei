@@ -16,13 +16,14 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from test_calibration import MAIN, SIDELINE
+from test_calibration import BROADCAST_LENS, MAIN, SIDELINE, bowed_clicks
 
 from pb_tokei import camera_motion, main
 from pb_tokei.annotate import server
 from pb_tokei.annotate.app import CalibrationOut, _prior_landmarks, _VideoHasher, create_app
 from pb_tokei.annotate.frontend import source_hash, stamp_bundle
 from pb_tokei.annotate.motion import CameraMotionStatus
+from pb_tokei.calibration import Lens
 from pb_tokei.camera_motion import default_cache_dir
 from pb_tokei.convert import video_sha256
 from pb_tokei.player_tracking import PlayerTrackingCache, default_player_cache_dir
@@ -652,6 +653,27 @@ def test_calibrations_are_saved_per_view_and_returned_with_their_fit(
         ("main", True),
         ("sideline", False),
     ]
+
+
+def test_a_calibration_clicked_through_a_lens_is_returned_with_it(
+    client: TestClient, db: Path
+) -> None:
+    match_id = add_match(db)
+    clicks = bowed_clicks(MAIN)
+    landmarks = {lm.value: {"x": p.x, "y": p.y, "frame": 0} for lm, p in clicks.items()}
+    calibration = {"effective_from_frame": 0, "reference_frame": 0, "landmarks": landmarks}
+
+    (saved,) = client.put(f"/api/matches/{match_id}/calibrations/main", json=[calibration]).json()
+
+    assert saved["lens"]["k1"] == pytest.approx(BROADCAST_LENS.k1, abs=0.01)
+    assert saved["lens"]["aspect"] == pytest.approx(16 / 9)
+    # The matrix maps the court into the undistorted image; the lens bends it back onto the clicks.
+    lens = Lens(saved["lens"]["k1"], saved["lens"]["aspect"])
+    for landmark, click in clicks.items():
+        court = landmark.court_point
+        u, v, w = np.array(saved["court_to_image"]) @ [court.x, court.y, 1.0]
+        at = lens.distort(np.array([[u / w, v / w]]))[0]
+        assert tuple(at) == pytest.approx((click.x, click.y), abs=1e-3)
 
 
 def test_replacing_one_views_calibrations_keeps_the_others(client: TestClient, db: Path) -> None:
