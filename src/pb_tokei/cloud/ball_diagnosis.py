@@ -307,8 +307,8 @@ def _diagnose_clip(c: _Clip, spots: Sequence[BallPoint]) -> tuple[dict, list[dic
     previous = c.solve(detections, without_jump_rule(params))
     current = c.solve(detections, params)
     topk_only = c.solve_candidates(replace(params, hysteresis_min_confidence=math.inf))
-    hysteresis_bridge = c.solve_candidates(replace(params, hysteresis_max_tail_steps=0))
-    hysteresis = c.solve_candidates(params)
+    hysteresis_bridge = c.solve_candidates(params)
+    hysteresis = c.solve_candidates(replace(params, hysteresis_max_tail_steps=2))
 
     def off_spots(p: BallPoint | None) -> bool:
         return p is not None and all(distance_px(p, s) > SPOT_RADIUS_PX for s in spots)

@@ -61,7 +61,8 @@ LAYER2_PAYLOAD_VERSION = 1
 """Bump whenever the Layer 2 cache layout changes, so older files are rejected."""
 
 LAYER2_METHOD_VERSION = 2
-"""Bump whenever the Layer 2 solver changes, so cached ball tracks rebuild."""
+"""Bump whenever the Layer 2 solver changes (including once `BallTrackingCache` wires persisted
+top-K `candidates` into `solve_segment_ball`), so cached ball tracks rebuild."""
 
 MAX_STEP_PER_FRAME = 0.08
 """Maximum normalised image distance per 60 fps frame when linking detections."""
@@ -96,7 +97,7 @@ HYSTERESIS_SPEED_FACTOR = 0.12
 HYSTERESIS_MAX_STEP = 2
 """Maximum frame step during unanchored hysteresis tail extension."""
 
-HYSTERESIS_MAX_TAIL_STEPS = 2
+HYSTERESIS_MAX_TAIL_STEPS = 0
 """Maximum sub-threshold detections kept on an unanchored track end that does not merge."""
 
 HYSTERESIS_MAX_BRIDGE_STEPS = 25
@@ -490,7 +491,7 @@ def _candidate_static_spots(
         for run in active:
             if offset - int(run[4]) <= max_dt:
                 still_active.append(run)
-            elif int(run[2]) >= 2:
+            elif int(run[2]) >= 2 and run[4] > run[3]:
                 cnt = int(run[2])
                 runs.append((run[0] / cnt, run[1] / cnt, cnt, int(run[3]), int(run[4])))
         active = still_active
@@ -518,9 +519,10 @@ def _candidate_static_spots(
                 used.add(best_idx)
             else:
                 active.append([cand.x, cand.y, 1.0, float(offset), float(offset)])
+                used.add(len(active) - 1)
 
     for run in active:
-        if int(run[2]) >= 2:
+        if int(run[2]) >= 2 and run[4] > run[3]:
             cnt = int(run[2])
             runs.append((run[0] / cnt, run[1] / cnt, cnt, int(run[3]), int(run[4])))
 
@@ -1234,6 +1236,13 @@ def _project_to_court(
     return court_point
 
 
+def _drop_static(tracks: Sequence[_Track], params: BallSolverParams) -> list[_Track]:
+    split: list[_Track] = []
+    for track in tracks:
+        split.extend(_strip_static_sub_slices(track, params))
+    return _drop_recurring_static_spots(split, params)
+
+
 def solve_segment_ball(
     segment: SegmentBall,
     court_mapping: CourtMapping | None = None,
@@ -1250,7 +1259,9 @@ def solve_segment_ball(
     linking uses all strong peaks above `high_threshold` (with secondary peaks rescuing off-path
     frames without spawning rival tracks), then bridges gaps between resolved tracks via Viterbi
     kinematic hysteresis while requiring at least `params.min_track_detections` strong detections
-    per surviving track.
+    per surviving track. Currently called only by `cloud/ball_diagnosis.py`; wiring this into
+    `BallTrackingCache` requires persisting top-K peaks in Layer 1 and bumping
+    `LAYER2_METHOD_VERSION`.
     """
     params = params or SOLVER_PARAMS.get(camera_view)
     if params is None:
@@ -1272,10 +1283,7 @@ def solve_segment_ball(
         linked = _link_strong_candidates(
             segment.start_frame, candidates, high_threshold, params, static_spots
         )
-        split: list[_Track] = []
-        for track in linked:
-            split.extend(_strip_static_sub_slices(track, params))
-        non_static = _drop_recurring_static_spots(split, params)
+        non_static = _drop_static(linked, params)
         surviving = [
             track
             for track in non_static
@@ -1296,10 +1304,7 @@ def solve_segment_ball(
         if not segment.points:
             return SolvedBallSegment(segment.start_frame, segment.end_frame, (None,) * n)
         linked = _link_detections(segment, params)
-        split = []
-        for track in linked:
-            split.extend(_strip_static_sub_slices(track, params))
-        non_static = _drop_recurring_static_spots(split, params)
+        non_static = _drop_static(linked, params)
         surviving = [track for track in non_static if len(track) >= params.min_track_detections]
         accepted = _resolve_overlaps(surviving, params)
 
