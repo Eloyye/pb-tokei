@@ -98,6 +98,33 @@ Brisbane raw F1 rose unevenly, from 87.9% after epoch 1 to 89.3% after epoch 8. 
 
 An earlier round (`ball-training/94eea4a0…/`) sampled the background from only the first 64 frames of any clip under 128 frames, because of a bug. It scored 81.0% tracked F1 on both views, kept threshold 0.35, and was never shipped. This round, with the fix and otherwise identical settings, replaced it before merge.
 
+## TrackNetV3 v2
+
+`tracknetv3/pickleball-v2` retrains v1's architecture on the same split with `--loss wbce --sigma 2.5 --augment --lr-schedule cosine --epochs 12`. The round kept epoch 6 at threshold 0.20 and took 1,842 GPU-seconds, about $0.41. Its private report is under `ball-training/ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8/`.
+
+Ball tracking now reads each frame's five highest heatmap peaks, not only the detection. This Layer 2 change applies to every model. Tracked F1 on Greater Zion at 60 fps:
+
+| View | TrackNetV3 v1, detections only | TrackNetV3 v1, all peaks | TrackNetV3 v2, detections only | TrackNetV3 v2, all peaks |
+| --- | ---: | ---: | ---: | ---: |
+| Main | 79.5% | 80.1% | 80.6% | 81.7% |
+| Sideline | 86.0% | 86.7% | 87.9% | 88.7% |
+| Both | 82.2% | 82.9% | 83.7% | 84.6% |
+
+**v2 does not improve ball events yet.** Its extra recall comes with noisier positions. These scores use the 12 Main View test clips with full ball labels (59 contacts), which is too few to rank the two models, at ±5 frames:
+
+| Ball positions | Contact recall | Contact precision | Contact F1 | False contacts per minute |
+| --- | ---: | ---: | ---: | ---: |
+| TrackNetV3 v1, all peaks | 52.5% | 47.7% | 50.0% | 39 |
+| TrackNetV3 v2, all peaks | 61.0% | 39.1% | 47.7% | 64 |
+| Labels | 79.7% | 81.0% | 80.3% | 12 |
+| Labels rounded to the 512 × 288 grid | 81.4% | 66.7% | 73.3% | 27 |
+| Labels with 0.5 px of noise | 83.1% | 48.5% | 61.3% | 59 |
+| Labels with 1 px of noise | 83.1% | 33.3% | 47.6% | 111 |
+
+Noise is the standard deviation on each axis, in 512 × 288 pixels. On Main View hits, v1's error is 0.8 px on each axis and v2's is 0.9. The median second difference of consecutive hits, which event rules are sensitive to, is 1.0 px for v1, 1.4 for v2 and 0.2 for the labels. So event precision depends on where the detector puts the ball, more than on how often it finds it. A heatmap peak is a whole pixel. v2's wider training targets may also flatten its peaks, which is untested.
+
+v2 is registered so it can be compared end to end. The default does not change.
+
 ## BlurBall
 
 BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic block, trained on table tennis. Its code is vendored (`WasbHRNet(squeeze_excite=True)`) and `--architecture blurball` is ready, with a $1.17 dry-run estimate on the same split. Its weights come only from the authors' Nextcloud share (`cloud.cs.uni-tuebingen.de/index.php/s/6Z8TpM3sXRKHzGC`). On 16 and 17 December 2026, that host timed out from a workstation, from a browser and from Modal, so `ball-labels fetch-base blurball` could not copy them. With a copy downloaded by hand, run `ball-labels fetch-base blurball --file <path>`, pin the printed sha256 in `ball_architectures.py`, and then run the round.
@@ -179,5 +206,6 @@ BlurBall's code (cogsys-tuebingen/blurball, vendored from commit 2f0f549) carrie
 | `wasb-sbdt/pickleball-v1` (default) | private R2 `ball-training/ff353907…/weights.pth` | `ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759` | 0.30 |
 | `wasb-sbdt/tennis` | WASB-SBDT MODEL_ZOO.md, Google Drive | `9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb` | 0.50 |
 | `tracknetv3/pickleball-v1` | private R2 `ball-training/09726938…/weights.pth` | `09726938eac794f39eff5842f02033ad4809dbf9ff52ca344fffaa5b95c6a88a` | 0.25 |
+| `tracknetv3/pickleball-v2` | private R2 `ball-training/ff76ca2c…/weights.pth` | `ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8` | 0.20 |
 
 Run `pb-tokei ball-model use wasb-sbdt/tennis` to go back to the tennis checkpoint. Cached ball points are kept per model, so switching never mixes them.

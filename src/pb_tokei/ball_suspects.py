@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from pb_tokei.ball_labels import BallLabel, LabelledClip, LabelSource
-from pb_tokei.ball_tracking import SOLVER_PARAMS, solve_segment_ball
+from pb_tokei.ball_tracking import SOLVER_PARAMS, solve_layer1
 from pb_tokei.rally_log import CameraView, PlaySegment
 from pb_tokei.vision_tasks.ball import SegmentBall
 
@@ -54,7 +54,7 @@ type FrameSuspects = tuple[frozenset[SuspectReason], ...]
 def tracker_suspects(layer1: SegmentBall, camera_view: CameraView) -> FrameSuspects:
     """Each frame's reasons to doubt `layer1`'s proposal there, from a Layer 2 solve."""
     params = SOLVER_PARAMS[camera_view]
-    solved = solve_segment_ball(layer1, camera_view=camera_view).points
+    solved = solve_layer1(layer1, camera_view=camera_view).points
     reasons: list[set[SuspectReason]] = [set() for _ in layer1.points]
 
     detections = Counter(p.track_id for p in solved if p is not None and not p.interpolated)
@@ -75,7 +75,7 @@ def tracker_suspects(layer1: SegmentBall, camera_view: CameraView) -> FrameSuspe
             continue
         first, _ = spans.get(point.track_id, (i, i))
         spans[point.track_id] = (first, i)
-        if point.interpolated:
+        if point.interpolated or layer1.points[i] is None:
             reasons[i].add(SuspectReason.FILLED_IN)
         if detections[point.track_id] < SHORT_TRACK_DETECTIONS:
             reasons[i].add(SuspectReason.SHORT_TRACK)
@@ -87,7 +87,9 @@ def tracker_suspects(layer1: SegmentBall, camera_view: CameraView) -> FrameSuspe
                 reasons[i].add(SuspectReason.TRACK_SWITCH)
 
     for i, (detected, kept) in enumerate(zip(layer1.points, solved, strict=True)):
-        if detected is not None and (kept is None or kept.interpolated):
+        if detected is not None and (
+            kept is None or kept.interpolated or (kept.x, kept.y) != (detected.x, detected.y)
+        ):
             reasons[i].add(SuspectReason.DROPPED_BY_TRACKER)
 
     for start, end in _still_runs(layer1, params.static_max_diameter):

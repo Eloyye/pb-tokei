@@ -35,20 +35,20 @@ from pb_tokei.cloud.ball_scores import (
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import (
+    CANDIDATE_FLOOR,
+    CANDIDATE_SEPARATION_PX,
     INPUT_HEIGHT,
     INPUT_WIDTH,
+    MAX_CANDIDATES,
     WASB_THRESHOLD,
     BallPoint,
     SegmentBall,
+    detection,
 )
 
-REPLAY_PEAKS = 5
-REPLAY_FLOOR = 0.05
-REPLAY_SEPARATION_PX = 2 * RADIUS_PX
-"""Far enough apart that two peaks never describe the same object."""
 REPEATED_FRAME_STEP = 0.0026
 """Mean change per normalised channel below which a frame repeats the last: 0.15 of 255 levels."""
-REPLAY_SETTINGS = (REPLAY_PEAKS, REPLAY_FLOOR, REPLAY_SEPARATION_PX, REPEATED_FRAME_STEP)
+REPLAY_SETTINGS = (MAX_CANDIDATES, CANDIDATE_FLOOR, CANDIDATE_SEPARATION_PX, REPEATED_FRAME_STEP)
 """Everything that shapes a replay besides its clips and checkpoints, so it keys the cache."""
 
 SPOT_RADIUS_PX = 2 * RADIUS_PX
@@ -67,6 +67,10 @@ COUNTERS = (
     "lag",
 )
 """What each clip counts, summed and printed per model and Camera View."""
+
+
+PRODUCTION_SERIES = "hysteresis_bridge_solver"
+"""The series `solve_layer1` gives, so the one a round's tracked scores must match."""
 
 
 class Outcome(StrEnum):
@@ -149,10 +153,7 @@ class _Clip:
 
     @property
     def detections(self) -> list[BallPoint | None]:
-        return [
-            peaks[0] if peaks and peaks[0].confidence > self.threshold else None
-            for peaks in self.peaks
-        ]
+        return [detection(peaks, self.threshold) for peaks in self.peaks]
 
     def solve(
         self, points: Sequence[BallPoint | None], params: BallSolverParams
@@ -279,7 +280,7 @@ def report_differences(diagnosis: dict, published: dict) -> list[str]:
     scoring must then have changed. Tracked counts compare only under the same solver version."""
     series = {"raw": "raw"}
     if published["layer2_version"] == LAYER2_METHOD_VERSION:
-        series["tracked"] = "jump_rule_solver"
+        series["tracked"] = PRODUCTION_SERIES
     differences = []
     for view, models in diagnosis["views"].items():
         for model, d in models.items():

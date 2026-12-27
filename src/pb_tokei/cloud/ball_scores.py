@@ -10,7 +10,7 @@ from typing import NamedTuple
 import numpy as np
 
 from pb_tokei.ball_labels import BallLabel, BallMark, ImagePoint, LabelState, Split
-from pb_tokei.ball_tracking import TrackedBallPoint, solve_segment_ball
+from pb_tokei.ball_tracking import TrackedBallPoint, solve_layer1
 from pb_tokei.cloud.ball_round import TrainingClip
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.vision_tasks.ball import INPUT_HEIGHT, INPUT_WIDTH, BallPoint, SegmentBall
@@ -20,6 +20,33 @@ EVENT_ZONE_RADIUS_FRAMES = 3
 """Frames within ±3 of a contact or bounce mark, where tracking dropouts break event detection."""
 
 type Point = BallPoint | TrackedBallPoint | ImagePoint
+type Points = Mapping[str, Sequence[BallPoint | None]]
+"""Each clip's point or None on every frame."""
+type Peaks = Mapping[str, Sequence[Sequence[BallPoint]]]
+"""Each clip's heatmap peaks on every frame, highest first."""
+
+
+class Detector(NamedTuple):
+    """What a checkpoint found: its peaks, and the threshold a detection exceeds."""
+
+    peaks: Peaks
+    threshold: float
+
+
+def _segment(item: TrainingClip, predictions: Points | Detector) -> SegmentBall:
+    """`item`'s predictions as the Layer 1 result that production tracking would solve."""
+    clip = item.labelled.clip
+    if isinstance(predictions, Detector):
+        return SegmentBall.from_candidates(
+            clip.start_frame,
+            clip.end_frame,
+            "round",
+            predictions.peaks[item.id],
+            predictions.threshold,
+            DeviceKind.CUDA,
+        )
+    points = tuple(predictions[item.id])
+    return SegmentBall(clip.start_frame, clip.end_frame, "round", points, DeviceKind.CUDA)
 
 
 class Counts(NamedTuple):
@@ -108,9 +135,7 @@ def summary(counts: list[Counts]) -> dict:
     }
 
 
-def raw_f1(
-    clips: Sequence[TrainingClip], predictions: Mapping[str, Sequence[BallPoint | None]]
-) -> float:
+def raw_f1(clips: Sequence[TrainingClip], predictions: Points) -> float:
     """F1 of the detections on `clips`, pooled over every frame."""
     hits = detections = visible = 0
     for c in clips:
@@ -122,7 +147,7 @@ def raw_f1(
 
 
 def macro_raw_f1(
-    clips: Sequence[TrainingClip], predictions: Mapping[str, Sequence[BallPoint | None]]
+    clips: Sequence[TrainingClip], predictions: Points
 ) -> tuple[float, dict[str, float]]:
     """Macro-averaged `raw_f1` across distinct tournaments in `clips`, plus per-tournament scores.
 
@@ -154,7 +179,7 @@ def select(f1: Sequence[Mapping[float, float]]) -> tuple[int, float]:
 
 
 def _clip_counts(
-    clips: Sequence[TrainingClip], predictions: Mapping[str, Sequence[BallPoint | None]]
+    clips: Sequence[TrainingClip], predictions: Points | Detector
 ) -> dict[str, dict[str, list[Counts]]]:
     """Each test clip's raw and tracked counts, by Camera View and for "all", in clip order."""
     result: dict[str, dict[str, list[Counts]]] = {}
@@ -162,15 +187,12 @@ def _clip_counts(
         if item.split is not Split.TEST:
             continue
         clip = item.labelled.clip
-        points = predictions[item.id]
-        segment = SegmentBall(
-            clip.start_frame, clip.end_frame, "round", tuple(points), DeviceKind.CUDA
-        )
-        solved = solve_segment_ball(segment, camera_view=clip.camera_view)
+        segment = _segment(item, predictions)
+        solved = solve_layer1(segment, camera_view=clip.camera_view)
         labels = item.labelled.labels
         for group in (clip.camera_view.value, "all"):
             scores = result.setdefault(group, {"raw": [], "tracked": []})
-            scores["raw"].append(count_hits(labels, points))
+            scores["raw"].append(count_hits(labels, segment.points))
             scores["tracked"].append(count_hits(labels, solved.points))
     return result
 
@@ -181,8 +203,8 @@ def _f1(counts: np.ndarray) -> np.ndarray:
 
 def paired_difference(
     clips: Sequence[TrainingClip],
-    candidate: Mapping[str, Sequence[BallPoint | None]],
-    reference: Mapping[str, Sequence[BallPoint | None]],
+    candidate: Points | Detector,
+    reference: Points | Detector,
 ) -> dict:
     """The candidate's F1 minus the reference's on the same test clips, raw and tracked, by
     Camera View, with a 95% interval that resamples whole clips 2,000 times, the same clips for
@@ -223,7 +245,7 @@ class _ViewTally:
 
 def evaluate(
     clips: list[TrainingClip],
-    predictions: dict[str, list[BallPoint | None]],
+    predictions: Points | Detector,
     clusters: dict[str, list[ImagePoint]] | None = None,
     *,
     event_zone_radius: int = EVENT_ZONE_RADIUS_FRAMES,
@@ -234,13 +256,11 @@ def evaluate(
         if item.split is not Split.TEST:
             continue
         clip = item.labelled.clip
-        points = predictions[item.id]
-        segment = SegmentBall(
-            clip.start_frame, clip.end_frame, "round", tuple(points), DeviceKind.CUDA
-        )
+        segment = _segment(item, predictions)
+        points = segment.points
         labels = item.labelled.labels
         detected = count_hits(labels, points)
-        solved = solve_segment_ball(segment, camera_view=clip.camera_view)
+        solved = solve_layer1(segment, camera_view=clip.camera_view)
         linked = count_hits(labels, solved.points)
 
         zone_raw: Counts | None = None

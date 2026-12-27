@@ -58,7 +58,7 @@ from pb_tokei.player_vision import DeviceKind, PlayerTrackingError, RawDetection
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, new_id
 from pb_tokei.state import state_dir
 from pb_tokei.vision_tasks import ball
-from pb_tokei.vision_tasks.ball import BallPoint
+from pb_tokei.vision_tasks.ball import BallPoint, Candidates
 from pb_tokei.vision_tasks.platform import ComputeBackend, JobState, JobStatus, ObjectStore
 from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
 from pb_tokei.vision_tasks.request import (
@@ -97,6 +97,7 @@ class _FakeBall:
     """Finds the ball in the middle of every frame."""
 
     device = DeviceKind.CPU
+    threshold = 0.5
 
     def __init__(self) -> None:
         self.windows = 0
@@ -104,11 +105,9 @@ class _FakeBall:
     def load(self) -> None:
         pass
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         self.windows += len(windows)
-        return [[BallPoint(0.5, 0.5, 0.9) for _ in window] for window in windows]
+        return [[(BallPoint(0.5, 0.5, 0.9),) for _ in window] for window in windows]
 
 
 class GatedPlatform(FakeComputePlatform):
@@ -915,9 +914,7 @@ def test_a_local_ball_item_runs_on_the_ball_backend_only(harness: Harness) -> No
 
 
 class _FailingBall(_FakeBall):
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         raise RuntimeError("Ball weights sha256 mismatch")
 
 
@@ -929,9 +926,7 @@ class _BlockingBall(_FakeBall):
         self.blocked = threading.Event()
         self.release = threading.Event()
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         if self.windows:
             self.blocked.set()
             assert self.release.wait(timeout=10)
@@ -946,9 +941,7 @@ class _GatedBall(_FakeBall):
         self.started = threading.Event()
         self.release = threading.Event()
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         self.started.set()
         assert self.release.wait(timeout=10)
         return super().detect_windows(windows)
@@ -998,14 +991,12 @@ def test_cloud_ball_tracking_runs_on_sideline_view_play_segments(tmp_path: Path)
         log.replace_play_segments(match_id, (main_seg, sideline))
 
     class _MovingBall(_FakeBall):
-        def detect_windows(
-            self, windows: Sequence[Sequence[np.ndarray]]
-        ) -> list[list[BallPoint | None]]:
-            out: list[list[BallPoint | None]] = []
+        def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
+            out: list[list[Candidates]] = []
             for idx, window in enumerate(windows):
                 base = (self.windows + idx) * 3
                 out.append(
-                    [BallPoint(0.10 + 0.03 * (base + j), 0.5, 0.9) for j in range(len(window))]
+                    [(BallPoint(0.10 + 0.03 * (base + j), 0.5, 0.9),) for j in range(len(window))]
                 )
             self.windows += len(windows)
             return out

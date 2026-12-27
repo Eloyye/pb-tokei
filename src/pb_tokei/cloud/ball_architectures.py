@@ -2,7 +2,7 @@
 checkpoint (#250).
 
 Every architecture reads the same 512x288 input geometry (`ball.warp_frame`) and writes one
-heatmap per frame, so labels, scores and `ball.heatmap_argmax` are shared. They differ in how
+heatmap per frame, so labels, scores and `ball.heatmap_candidates` are shared. They differ in how
 many frames a window holds, how the frames are normalised, and where training starts.
 """
 

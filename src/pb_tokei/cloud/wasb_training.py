@@ -35,12 +35,7 @@ from pb_tokei.cloud.ball_architectures import (
     windows_per_batch,
 )
 from pb_tokei.cloud.ball_decoys import training_decoys, validation_decoys
-from pb_tokei.cloud.ball_diagnosis import (
-    REPEATED_FRAME_STEP,
-    REPLAY_FLOOR,
-    REPLAY_PEAKS,
-    REPLAY_SEPARATION_PX,
-)
+from pb_tokei.cloud.ball_diagnosis import REPEATED_FRAME_STEP
 from pb_tokei.cloud.ball_round import (
     DEFAULT_OPTIONS,
     DEFAULT_SIGMA_PX,
@@ -57,6 +52,8 @@ from pb_tokei.cloud.ball_round import (
 )
 from pb_tokei.cloud.ball_scores import (
     EVENT_ZONE_RADIUS_FRAMES,
+    Detector,
+    Peaks,
     evaluate,
     macro_raw_f1,
     paired_difference,
@@ -77,8 +74,6 @@ _BN_EPS = 1e-5
 
 type State = dict[str, torch.Tensor]
 type Predictions = dict[str, list[ball.BallPoint | None]]
-type Peaks = dict[str, list[ball.BallPoint]]
-"""Each clip's heatmap maximum on every frame, whatever its confidence."""
 
 
 def _input_xy(width: int, height: int, point: ImagePoint) -> tuple[float, float]:
@@ -338,10 +333,13 @@ def _memmap_windows(
     step: int,
     arch: Architecture,
     box: ScoreboardBox | None,
+    phase: int = 0,
 ) -> Iterator[MemmapWindow]:
-    stepped_indices = range(0, len(cached.frames), step)
-    stepped_labels = cached.item.labelled.labels[::step]
-    backdrop = background(cached.frames[::step]) if arch.background else None
+    stepped_indices = range(phase, len(cached.frames), step)
+    if not stepped_indices:
+        return
+    stepped_labels = cached.item.labelled.labels[phase::step]
+    backdrop = background(cached.frames[phase::step]) if arch.background else None
     size = arch.frames
     recent = deque[int](maxlen=size)
     for batch in batched(zip(stepped_indices, stepped_labels, strict=True), size, strict=False):
@@ -375,8 +373,9 @@ def _load(
     scoreboards: Scoreboards | None,
     step: int = 1,
     arch: Architecture = _WASB,
+    phase: int = 0,
 ) -> list[WindowLike]:
-    """Each clip's windows from every `step`th frame, starting with its first. An architecture
+    """Each clip's windows from every `step`th frame, starting `phase` frames in. An architecture
     that reads a background takes it from those same frames. Uses disk-backed `uint8` memmaps
     when `_memmap_cache()` is active."""
     cache = _MEMMAP_CACHE.get()
@@ -390,6 +389,7 @@ def _load(
                 step,
                 arch,
                 None if scoreboards is None else scoreboards[cached.item.video_sha256],
+                phase,
             )
         ]
 
@@ -407,9 +407,9 @@ def _load(
                 model=ball.TENNIS_MODEL_ID,
                 method_version=ball.METHOD_VERSION,
             )
-            frames = warp(islice(read_frames(request, video, None), 0, None, step))
-            labels = item.labelled.labels[::step]
-            if arch.background:
+            frames = warp(islice(read_frames(request, video, None), phase, None, step))
+            labels = item.labelled.labels[phase::step]
+            if arch.background and labels:
                 warped = list(frames)
                 backdrop = background([image for _, _, image in warped])
                 clip_windows = warped_windows(item.id, warped, labels, arch, backdrop)
@@ -719,34 +719,18 @@ def _heatmaps(
 
 
 def _peaks(net: torch.nn.Module, data: Sequence[WindowLike]) -> Peaks:
-    peaks: Peaks = {}
+    peaks: dict[str, list[ball.Candidates]] = {}
     for w, heatmap in _heatmaps(net, data):
-        peaks.setdefault(w.clip_id, []).append(ball.heatmap_argmax(heatmap, w.width, w.height))
+        peaks.setdefault(w.clip_id, []).append(ball.heatmap_candidates(heatmap, w.width, w.height))
     return peaks
 
 
-def detections(peaks: Mapping[str, Sequence[ball.BallPoint]], threshold: float) -> Predictions:
-    """The detector's points at `threshold`: each peak that exceeds it."""
+def detections(peaks: Peaks, threshold: float) -> Predictions:
+    """The detector's points at `threshold`: each frame's highest peak, if it exceeds that."""
     return {
-        clip: [p if p.confidence > threshold else None for p in frames]
+        clip: [ball.detection(frame, threshold) for frame in frames]
         for clip, frames in peaks.items()
     }
-
-
-def top_peaks(heatmap: np.ndarray, width: int, height: int) -> list[ball.BallPoint]:
-    """Up to `REPLAY_PEAKS` separate peaks above `REPLAY_FLOOR`, highest first. The first is the
-    detector's own point whenever it exceeds the detection threshold."""
-    rest = heatmap.copy()
-    peaks: list[ball.BallPoint] = []
-    while len(peaks) < REPLAY_PEAKS:
-        peak = ball.heatmap_argmax(rest, width, height)
-        if peak.confidence <= REPLAY_FLOOR:
-            break
-        peaks.append(peak)
-        row, col = np.unravel_index(int(np.argmax(rest)), rest.shape)
-        r = REPLAY_SEPARATION_PX
-        rest[max(0, row - r) : row + r + 1, max(0, col - r) : col + r + 1] = 0
-    return peaks
 
 
 _UNIT_REPEATED_FRAME_STEP = 0.15 / 255.0
@@ -846,7 +830,10 @@ def replay_checkpoints(
             frames = models.setdefault(name, {})
             for w, heatmap in _heatmaps(net, data):
                 frames.setdefault(w.clip_id, []).append(
-                    [[p.x, p.y, p.confidence] for p in top_peaks(heatmap, w.width, w.height)]
+                    [
+                        [p.x, p.y, p.confidence]
+                        for p in ball.heatmap_candidates(heatmap, w.width, w.height)
+                    ]
                 )
 
         record("baseline")
@@ -941,6 +928,23 @@ def run_round(
             train = train_eager
         else:
             augmented = 0
+        if options.half_rate:
+            # Both halves, so every labelled frame trains at 30 fps as well as at 60.
+            train = [
+                *train,
+                *(
+                    window
+                    for phase in (0, 1)
+                    for window in _load(
+                        store,
+                        by_split[Split.TRAIN],
+                        options.scoreboards,
+                        step=2,
+                        arch=arch,
+                        phase=phase,
+                    )
+                ),
+            ]
         val = _load(store, by_split[Split.VAL], options.scoreboards, arch=arch)
         test: Sequence[WindowLike] | None = None
         pasted: list[Window] = []
@@ -1016,11 +1020,11 @@ def run_round(
         reference_net = _reference_net()
         reference_threshold = ball.BALL_WEIGHTS[ball.PICKLEBALL_V1_MODEL_ID].threshold
         reference_start = time.monotonic()
-        reference = detections(_peaks(reference_net, reference_test), reference_threshold)
+        reference = Detector(_peaks(reference_net, reference_test), reference_threshold)
         reference_seconds = time.monotonic() - reference_start
-        reference_half = detections(_peaks(reference_net, reference_30fps), reference_threshold)
+        reference_half = Detector(_peaks(reference_net, reference_30fps), reference_threshold)
         test_frames = sum(c.labelled.clip.frame_count for c in by_split[Split.TEST])
-        found, found_30fps = detections(trained, threshold), detections(trained_30fps, threshold)
+        found, found_30fps = Detector(trained, threshold), Detector(trained_30fps, threshold)
         val_report: dict = {
             "trained": [{f"{t:.2f}": f1 for t, f1 in scores.items()} for scores in history],
             "baseline": {f"{t:.2f}": f1 for t, f1 in baseline_val.items()},
@@ -1036,8 +1040,8 @@ def run_round(
             "baseline_threshold": baseline_threshold,
             "val_f1": val_report,
             "trained": evaluate(clips, found),
-            "baseline": evaluate(clips, detections(baseline, baseline_threshold)),
-            "baseline_at_0.5": evaluate(clips, detections(baseline, ball.WASB_THRESHOLD)),
+            "baseline": evaluate(clips, Detector(baseline, baseline_threshold)),
+            "baseline_at_0.5": evaluate(clips, Detector(baseline, ball.WASB_THRESHOLD)),
             "reference": evaluate(clips, reference),
             "difference": paired_difference(clips, found, reference),
             "30fps": {
@@ -1046,12 +1050,12 @@ def run_round(
                 ),
                 "baseline": evaluate(
                     halved,
-                    detections(baseline_30fps, baseline_threshold),
+                    Detector(baseline_30fps, baseline_threshold),
                     event_zone_radius=EVENT_ZONE_RADIUS_FRAMES // 2,
                 ),
                 "baseline_at_0.5": evaluate(
                     halved,
-                    detections(baseline_30fps, ball.WASB_THRESHOLD),
+                    Detector(baseline_30fps, ball.WASB_THRESHOLD),
                     event_zone_radius=EVENT_ZONE_RADIUS_FRAMES // 2,
                 ),
                 "reference": evaluate(
@@ -1062,15 +1066,15 @@ def run_round(
         }
         if arch.name == TRACKNETV3:
             report["rectified"] = {
-                "60fps": _rectified(store, clips, found),
-                "30fps": _rectified(store, halved, found_30fps),
+                "60fps": _rectified(store, clips, detections(trained, threshold)),
+                "30fps": _rectified(store, halved, detections(trained_30fps, threshold)),
             }
         if options.score_decoys:
             report["pasted"] = {
                 "baseline": evaluate(
-                    clips, detections(_peaks(baseline_net, pasted), baseline_threshold), clusters
+                    clips, Detector(_peaks(baseline_net, pasted), baseline_threshold), clusters
                 ),
-                "trained": evaluate(clips, detections(_peaks(net, pasted), threshold), clusters),
+                "trained": evaluate(clips, Detector(_peaks(net, pasted), threshold), clusters),
             }
         report["settings"] = {
             "architecture": arch.name,
@@ -1090,6 +1094,7 @@ def run_round(
             "loss": options.loss,
             "augment": options.augment,
             "event_zone_weight": options.event_zone_weight,
+            "half_rate": options.half_rate,
             "batch_windows": arch.batch_windows,
             "sigma_px": options.sigma_px,
             "positive_weight": _POSITIVE_WEIGHT,

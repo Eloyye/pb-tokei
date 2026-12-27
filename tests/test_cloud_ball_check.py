@@ -26,6 +26,7 @@ from pb_tokei.vision_tasks.ball import (
     TENNIS_MODEL_ID,
     TRACKNETV3_PICKLEBALL_V1_MODEL_ID,
     BallPoint,
+    Candidates,
 )
 from pb_tokei.vision_tasks.platform import JobState, JobStatus
 from pb_tokei.vision_tasks.stored import WorkerVersion, worker_version
@@ -37,6 +38,7 @@ class _Ball:
     """Finds the ball at `x` on every other frame."""
 
     device = DeviceKind.CPU
+    threshold = 0.5
 
     def __init__(self, x: float) -> None:
         self.x = x
@@ -44,11 +46,10 @@ class _Ball:
     def load(self) -> None:
         pass
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         return [
-            [BallPoint(self.x, 0.5, 0.9) if i % 2 else None for i in range(len(w))] for w in windows
+            [(BallPoint(self.x, 0.5, 0.9),) if i % 2 else () for i in range(len(w))]
+            for w in windows
         ]
 
 

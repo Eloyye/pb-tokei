@@ -1,14 +1,15 @@
 """`ball` Task Kind: the ball's image point on every frame of one Play Segment (ADR 0019,
 ADR 0022).
 
-Runs the model on non-overlapping windows of consecutive frames and keeps each frame's heatmap
-peak above the model's threshold: WASB-SBDT's HRNet on 3 frames, or TrackNetV3 on 8 frames and
-the segment's background. `BALL_WEIGHTS` pins each ball model by ID, and
-`active_ball_model` says which one runs: `DEFAULT_BALL_MODEL_ID` unless another is chosen with
-`pb-tokei ball-model use`. The payload is a single compressed `.npz` file holding one point
-or no detection per frame, with a `meta` that records the payload version, the request fields
-that key it, and the device that produced it. Calibration-free: the points are in normalised
-image coordinates of the original frame.
+Runs the model on non-overlapping windows of consecutive frames and keeps each frame's few
+highest heatmap peaks: WASB-SBDT's HRNet on 3 frames, or TrackNetV3 on 8 frames and the segment's
+background. A frame's detection is its highest peak when that exceeds the model's threshold.
+Layer 2 reads the rest to follow the ball where the detector alone loses it. `BALL_WEIGHTS` pins
+each ball model by ID, and `active_ball_model` says which one runs: `DEFAULT_BALL_MODEL_ID` unless
+another is chosen with `pb-tokei ball-model use`. The payload is a single compressed `.npz` file
+holding each frame's peaks, with a `meta` that records the payload version, the request fields
+that key it, the threshold and the device that produced it. Calibration-free: the points are in
+normalised image coordinates of the original frame.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import urllib.request
 import zipfile
 import zlib
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, runtime_checkable
@@ -50,10 +51,10 @@ if TYPE_CHECKING:
     import torch
     from torch import nn
 
-PAYLOAD_VERSION = 1
+PAYLOAD_VERSION = 2
 """Bump whenever the payload layout changes, so payloads in the old layout are rejected."""
 
-METHOD_VERSION = 2
+METHOD_VERSION = 3
 """Bump whenever how points are computed changes, so cached ball points rebuild."""
 
 BALL = "ball"
@@ -72,6 +73,10 @@ TRACKNETV3_PICKLEBALL_V1_MODEL_ID = "tracknetv3/pickleball-v1"
 """TrackNetV3's badminton checkpoint fine-tuned on pickleball Label Clips
 (docs/ball-model-choice.md)."""
 
+TRACKNETV3_PICKLEBALL_V2_MODEL_ID = "tracknetv3/pickleball-v2"
+"""`tracknetv3/pickleball-v1` retrained with a focal loss, wider targets and augmentation
+(docs/ball-model-choice.md)."""
+
 DEFAULT_BALL_MODEL_ID = PICKLEBALL_V1_MODEL_ID
 
 WASB_THRESHOLD = 0.5
@@ -84,6 +89,14 @@ BACKGROUND_SAMPLES = 64
 """Frames TrackNetV3's background is the median of, spread evenly over the segment."""
 INPUT_WIDTH = 512
 INPUT_HEIGHT = 288
+
+MAX_CANDIDATES = 5
+"""Heatmap peaks kept per frame."""
+CANDIDATE_FLOOR = 0.05
+"""A peak must exceed this to be kept, whatever the model's threshold."""
+CANDIDATE_SEPARATION_PX = 8
+"""Input pixels around a kept peak that no other peak may come from, far enough that two never
+describe the same object: twice the 4 px a hit may miss by."""
 
 BALL_MODEL_FILE = "ball_model.json"
 """The saved choice of ball model in `state_dir()`."""
@@ -143,6 +156,9 @@ _PICKLEBALL_V1_SHA256 = "ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de
 _TRACKNETV3_PICKLEBALL_V1_SHA256 = (
     "09726938eac794f39eff5842f02033ad4809dbf9ff52ca344fffaa5b95c6a88a"
 )
+_TRACKNETV3_PICKLEBALL_V2_SHA256 = (
+    "ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8"
+)
 
 BALL_WEIGHTS: Mapping[str, BallWeights] = {
     TENNIS_MODEL_ID: BallWeights(
@@ -167,10 +183,17 @@ BALL_WEIGHTS: Mapping[str, BallWeights] = {
         threshold=0.25,
         architecture=TRACKNETV3_ARCHITECTURE,
     ),
+    TRACKNETV3_PICKLEBALL_V2_MODEL_ID: BallWeights(
+        source=PrivateR2(round_weights_key(_TRACKNETV3_PICKLEBALL_V2_SHA256)),
+        filename="tracknetv3_pickleball_v2.pth",
+        sha256=_TRACKNETV3_PICKLEBALL_V2_SHA256,
+        threshold=0.20,
+        architecture=TRACKNETV3_ARCHITECTURE,
+    ),
 }
 """Every ball model by ID. An entry never changes once used, because cached ball points are keyed
 by the ID. WASB-SBDT's tennis checkpoint comes from its MODEL_ZOO.md (6.1 MB). Each
-`pickleball-v1` is the Training Round of its architecture validated on PPA Brisbane, with the
+pickleball version is a Training Round of its architecture validated on PPA Brisbane, with the
 threshold that round picked."""
 
 
@@ -248,15 +271,54 @@ class BallPoint:
     confidence: float
 
 
+type Candidates = tuple[BallPoint, ...]
+"""One frame's heatmap peaks, highest first."""
+
+
+def detection(candidates: Sequence[BallPoint], threshold: float) -> BallPoint | None:
+    """The detector's point on a frame: its highest peak, if that exceeds `threshold`."""
+    return candidates[0] if candidates and candidates[0].confidence > threshold else None
+
+
 @dataclass(frozen=True)
 class SegmentBall:
-    """The `ball` cache unit: `points[i]` is frame `start_frame + i`, or None with no detection."""
+    """The `ball` cache unit: `points[i]` is frame `start_frame + i`, or None with no detection.
+
+    `candidates[i]` holds that frame's heatmap peaks and `threshold` what a detection exceeds.
+    Leave both out for points that come without a heatmap: each is then its frame's only peak.
+    """
 
     start_frame: int
     end_frame: int
     model: str
     points: tuple[BallPoint | None, ...]
     device: DeviceKind
+    candidates: tuple[Candidates, ...] = ()
+    threshold: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not self.candidates:
+            object.__setattr__(
+                self, "candidates", tuple(() if p is None else (p,) for p in self.points)
+            )
+        if len(self.candidates) != len(self.points):
+            raise ValueError(
+                f"{len(self.candidates)} frames of candidates for {len(self.points)} points"
+            )
+
+    @classmethod
+    def from_candidates(
+        cls,
+        start_frame: int,
+        end_frame: int,
+        model: str,
+        candidates: Iterable[Sequence[BallPoint]],
+        threshold: float,
+        device: DeviceKind,
+    ) -> SegmentBall:
+        peaks = tuple(tuple(frame) for frame in candidates)
+        points = tuple(detection(frame, threshold) for frame in peaks)
+        return cls(start_frame, end_frame, model, points, device, peaks, threshold)
 
 
 @runtime_checkable
@@ -264,13 +326,13 @@ class BallBackend(Protocol):
     """Finds the ball in windows of 3 consecutive BGR frames, oldest first."""
 
     device: DeviceKind
+    threshold: float
+    """What a frame's highest peak must exceed to count as a detection."""
 
     def load(self) -> None: ...
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
-        """One point or None per frame of each window."""
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
+        """The heatmap peaks on each frame of each window."""
         ...
 
 
@@ -371,7 +433,7 @@ def extract(
     cancel: threading.Event | None = None,
 ) -> SegmentBall:
     """Runs `backend` over windows of 3 frames starting at `start_frame`, every 3 frames, so each
-    frame of the range gets exactly one point or None.
+    frame of the range is read exactly once.
 
     When 1 or 2 frames are left over, the last window is the range's last 3 frames and only its
     new frames are kept. A range shorter than 3 frames repeats its last frame to fill the window.
@@ -383,7 +445,7 @@ def extract(
             request, video_path, backend, on_progress=on_progress, cancel=cancel
         )
     n = request.end_frame - request.start_frame + 1
-    points: list[BallPoint | None] = []
+    candidates: list[Candidates] = []
     windows: list[list[np.ndarray]] = []
     kept: list[slice] = []
 
@@ -392,12 +454,12 @@ def extract(
             return
         raise_if_cancelled(cancel)
         found = backend.detect_windows(windows)
-        for window_points, keep in zip(found, kept, strict=True):
-            points.extend(window_points[keep])
+        for window_candidates, keep in zip(found, kept, strict=True):
+            candidates.extend(window_candidates[keep])
         windows.clear()
         kept.clear()
         if on_progress is not None:
-            on_progress(len(points), n)
+            on_progress(len(candidates), n)
 
     pending: list[np.ndarray] = []
     recent: deque[np.ndarray] = deque(maxlen=FRAMES_PER_WINDOW)
@@ -420,18 +482,19 @@ def extract(
             windows.append(pending + [pending[-1]] * (FRAMES_PER_WINDOW - left))
             kept.append(slice(0, left))
     flush()
-    return SegmentBall(
-        start_frame=request.start_frame,
-        end_frame=request.end_frame,
-        model=request.models[BALL],
-        points=tuple(points),
-        device=backend.device,
+    return SegmentBall.from_candidates(
+        request.start_frame,
+        request.end_frame,
+        request.models[BALL],
+        candidates,
+        backend.threshold,
+        backend.device,
     )
 
 
 def window_spans(n: int, size: int) -> list[tuple[list[int], slice]]:
     """`extract`'s windows over `n` frames as frame indices, each with the part of it whose
-    points are kept: every `size` frames, then the last `size` frames for the remainder, or the
+    results are kept: every `size` frames, then the last `size` frames for the remainder, or the
     frames repeating the last one when there are fewer than `size`."""
     spans = [(list(range(i, i + size)), slice(0, size)) for i in range(0, n - size + 1, size)]
     left = n % size
@@ -464,6 +527,8 @@ class BackgroundBallBackend(Protocol):
     """Finds the ball in windows of warped RGB frames given the segment's background."""
 
     device: DeviceKind
+    threshold: float
+    """What a frame's highest peak must exceed to count as a detection."""
     frames_per_window: int
 
     def load(self) -> None: ...
@@ -474,7 +539,7 @@ class BackgroundBallBackend(Protocol):
         background: np.ndarray,
         width: int,
         height: int,
-    ) -> list[list[BallPoint | None]]: ...
+    ) -> list[list[Candidates]]: ...
 
 
 def extract_with_background(
@@ -491,7 +556,7 @@ def extract_with_background(
     takes the background from those frames and runs the windows of `window_spans`."""
     n = request.end_frame - request.start_frame + 1
     size = backend.frames_per_window
-    points: list[BallPoint | None] = []
+    candidates: list[Candidates] = []
     with tempfile.TemporaryDirectory(prefix="pb-tokei-ball-") as tmp:
         frames = np.lib.format.open_memmap(
             Path(tmp) / "frames.npy",
@@ -511,17 +576,18 @@ def extract_with_background(
             found = backend.detect_with_background(
                 [[frames[i] for i in indices] for indices, _ in batch], backdrop, width, height
             )
-            for window_points, (_, keep) in zip(found, batch, strict=True):
-                points.extend(window_points[keep])
+            for window_candidates, (_, keep) in zip(found, batch, strict=True):
+                candidates.extend(window_candidates[keep])
             if on_progress is not None:
-                on_progress(len(points), n)
+                on_progress(len(candidates), n)
         del frames
-    return SegmentBall(
-        start_frame=request.start_frame,
-        end_frame=request.end_frame,
-        model=request.models[BALL],
-        points=tuple(points),
-        device=backend.device,
+    return SegmentBall.from_candidates(
+        request.start_frame,
+        request.end_frame,
+        request.models[BALL],
+        candidates,
+        backend.threshold,
+        backend.device,
     )
 
 
@@ -538,21 +604,19 @@ def _meta(request: VisionTaskRequest) -> dict[str, object]:
 
 
 def encode_payload(request: VisionTaskRequest, ball: SegmentBall) -> bytes:
-    """Serialises `ball` for `request` to one compressed `.npz` file."""
-    found = np.array([p is not None for p in ball.points], dtype=bool)
-    points = np.array(
-        [(math.nan, math.nan) if p is None else (p.x, p.y) for p in ball.points], dtype=np.float32
-    ).reshape(-1, 2)
-    confidence = np.array([0.0 if p is None else p.confidence for p in ball.points], np.float32)
-    meta = _meta(request) | {"device": ball.device.value}
+    """Serialises `ball` for `request` to one compressed `.npz` file. `candidates` holds each
+    frame's `(x, y, confidence)` rows, highest peak first and padded with NaN."""
+    candidates = np.full((len(ball.candidates), MAX_CANDIDATES, 3), math.nan, dtype=np.float32)
+    for i, frame in enumerate(ball.candidates):
+        for j, p in enumerate(frame):
+            candidates[i, j] = p.x, p.y, p.confidence
+    meta = _meta(request) | {"device": ball.device.value, "threshold": ball.threshold}
     out = io.BytesIO()
     np.savez_compressed(
         out,
         allow_pickle=False,
         meta=np.frombuffer(json.dumps(meta, sort_keys=True).encode("utf-8"), dtype=np.uint8),
-        found=found,
-        points=points,
-        confidence=confidence,
+        candidates=candidates,
     )
     return out.getvalue()
 
@@ -563,13 +627,13 @@ def decode_payload(request: VisionTaskRequest, data: bytes) -> SegmentBall:
         with np.load(io.BytesIO(data), allow_pickle=False) as npz:
             meta = json.loads(bytes(npz["meta"].tolist()).decode("utf-8"))
             device = DeviceKind(meta.pop("device"))
-            found = npz["found"]
-            points = npz["points"]
-            confidence = npz["confidence"]
+            threshold = float(meta.pop("threshold"))
+            candidates = npz["candidates"]
     except (
         OSError,
         ValueError,
         KeyError,
+        TypeError,
         AttributeError,
         EOFError,
         zipfile.BadZipFile,
@@ -580,31 +644,30 @@ def decode_payload(request: VisionTaskRequest, data: bytes) -> SegmentBall:
     if meta != _meta(request):
         raise InvalidPayloadError(f"Payload is for {meta}, not {_meta(request)}")
     n = request.end_frame - request.start_frame + 1
-    if (
-        found.dtype != np.bool_
-        or found.shape != (n,)
-        or points.shape != (n, 2)
-        or confidence.shape != (n,)
-    ):
-        raise InvalidPayloadError("Payload arrays do not hold one entry per frame")
-    hits_xy = points[found]
-    hits_conf = confidence[found]
-    if not (
-        np.all(np.isfinite(hits_xy))
-        and np.all((hits_xy >= 0) & (hits_xy <= 1))
-        and np.all(np.isfinite(hits_conf))
-        and np.all((hits_conf >= 0) & (hits_conf <= 1))
-    ):
+    if not 0 <= threshold < 1:
+        raise InvalidPayloadError(f"Payload has a detection threshold of {threshold}")
+    if candidates.dtype != np.float32 or candidates.shape != (n, MAX_CANDIDATES, 3):
+        raise InvalidPayloadError("Payload does not hold one row of candidates per frame")
+    kept = ~np.isnan(candidates).all(axis=2)
+    if np.any(kept[:, 1:] & ~kept[:, :-1]):
+        raise InvalidPayloadError("Payload skips a candidate")
+    values = candidates[kept]
+    if not np.all((values >= 0) & (values <= 1)):
         raise InvalidPayloadError("Payload has a ball point outside the frame")
-    return SegmentBall(
-        start_frame=request.start_frame,
-        end_frame=request.end_frame,
-        model=request.models[BALL],
-        points=tuple(
-            BallPoint(float(xy[0]), float(xy[1]), float(c)) if hit else None
-            for hit, xy, c in zip(found.tolist(), points, confidence, strict=True)
+    confidence = np.where(kept, candidates[..., 2], 0.0)
+    if np.any(confidence[:, 1:] > confidence[:, :-1]):
+        raise InvalidPayloadError("Payload candidates are not highest first")
+    counts = kept.sum(axis=1).tolist()
+    return SegmentBall.from_candidates(
+        request.start_frame,
+        request.end_frame,
+        request.models[BALL],
+        (
+            [BallPoint(*row) for row in rows[:count]]
+            for rows, count in zip(candidates.tolist(), counts, strict=True)
         ),
-        device=device,
+        threshold,
+        device,
     )
 
 
@@ -652,29 +715,28 @@ def normalise_window(frames_rgb: Sequence[np.ndarray]) -> np.ndarray:
     return np.ascontiguousarray(np.concatenate(channels, axis=0), dtype=np.float32)
 
 
-def heatmap_peaks(
-    heatmaps: np.ndarray, width: int, height: int, threshold: float
-) -> list[BallPoint | None]:
-    return [heatmap_peak(heatmap, width, height, threshold) for heatmap in heatmaps]
+def heatmap_candidates(heatmap: np.ndarray, width: int, height: int) -> Candidates:
+    """The ball's possible places on a frame of `width` x `height` from its (288, 512) sigmoid
+    heatmap: up to `MAX_CANDIDATES` peaks above `CANDIDATE_FLOOR`, highest first."""
+    rest = heatmap.copy()
+    peaks: list[BallPoint] = []
+    while len(peaks) < MAX_CANDIDATES:
+        row, col = divmod(int(np.argmax(rest)), rest.shape[1])
+        score = float(rest[row, col])
+        if score <= CANDIDATE_FLOOR:
+            break
+        peaks.append(_heatmap_point(row, col, score, width, height))
+        r = CANDIDATE_SEPARATION_PX
+        rest[max(0, row - r) : row + r + 1, max(0, col - r) : col + r + 1] = 0
+    return tuple(peaks)
 
 
-def heatmap_peak(
-    heatmap: np.ndarray, width: int, height: int, threshold: float
-) -> BallPoint | None:
-    """The ball on a frame of `width` x `height` from its (288, 512) sigmoid heatmap: the peak,
-    if it exceeds `threshold`."""
-    peak = heatmap_argmax(heatmap, width, height)
-    return peak if peak.confidence > threshold else None
-
-
-def heatmap_argmax(heatmap: np.ndarray, width: int, height: int) -> BallPoint:
-    """The heatmap's highest point, mapped back through the inverse of the input affine.
+def _heatmap_point(row: int, col: int, score: float, width: int, height: int) -> BallPoint:
+    """A heatmap pixel mapped back through the inverse of the input affine.
 
     Heatmap pixel `(col, row)` maps to frame pixel `(x, y)`, and its centre to `(x + 0.5) /
     width, (y + 0.5) / height` in normalised coordinates.
     """
-    row, col = np.unravel_index(int(np.argmax(heatmap)), heatmap.shape)
-    score = float(heatmap[row, col])
     k = _scale(width, height)
     x = (float(col) - INPUT_WIDTH / 2) / k + width / 2
     y = (float(row) - INPUT_HEIGHT / 2) / k + height / 2
@@ -775,6 +837,7 @@ class WasbBallBackend:
         self._weights = BALL_WEIGHTS[check_ball_model(model)]
         self.device = select_device(device)
         self.model = model
+        self.threshold = self._weights.threshold
         self._cache_dir = default_model_cache_dir() if model_cache_dir is None else model_cache_dir
         self._net: Any = None
 
@@ -790,9 +853,7 @@ class WasbBallBackend:
         load_checkpoint(net, path, self.device.value)
         self._net = net.to(torch.device(self.device.value)).eval()
 
-    def detect_windows(
-        self, windows: Sequence[Sequence[np.ndarray]]
-    ) -> list[list[BallPoint | None]]:
+    def detect_windows(self, windows: Sequence[Sequence[np.ndarray]]) -> list[list[Candidates]]:
         import torch
 
         self.load()
@@ -802,10 +863,7 @@ class WasbBallBackend:
             logits = self._net(batch.to(torch.device(self.device.value)))
             heatmaps = torch.sigmoid(logits).float().cpu().numpy()
         return [
-            [
-                heatmap_peak(heatmaps[b, j], width, height, self._weights.threshold)
-                for j in range(FRAMES_PER_WINDOW)
-            ]
+            [heatmap_candidates(heatmaps[b, j], width, height) for j in range(FRAMES_PER_WINDOW)]
             for b, (height, width) in enumerate(sizes)
         ]
 
@@ -828,6 +886,7 @@ class TrackNetBallBackend:
             raise ValueError(f"{model} is not a TrackNetV3 model")
         self.device = select_device(device)
         self.model = model
+        self.threshold = self._weights.threshold
         self._cache_dir = default_model_cache_dir() if model_cache_dir is None else model_cache_dir
         self._net: Any = None
 
@@ -849,7 +908,7 @@ class TrackNetBallBackend:
         background: np.ndarray,
         width: int,
         height: int,
-    ) -> list[list[BallPoint | None]]:
+    ) -> list[list[Candidates]]:
         import torch
 
         self.load()
@@ -857,4 +916,4 @@ class TrackNetBallBackend:
         with torch.inference_mode():
             logits = self._net(batch.to(torch.device(self.device.value)))
             heatmaps = torch.sigmoid(logits).float().cpu().numpy()
-        return [heatmap_peaks(maps, width, height, self._weights.threshold) for maps in heatmaps]
+        return [[heatmap_candidates(m, width, height) for m in maps] for maps in heatmaps]

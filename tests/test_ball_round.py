@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
@@ -553,6 +554,7 @@ def test_multi_tournament_validation_normalizes_and_splits_both_tournaments(
         "augment": False,
         "lr_schedule": "constant",
         "event_zone_weight": 1.0,
+        "half_rate": False,
     }
     assert modal_training._canonical_options({"val_tournament": "Arizona", "seed": 294}) == {
         **expected_v1_base,
@@ -817,6 +819,7 @@ def test_training_recipe_options_validation_budget_and_cli(
         "augment": False,
         "lr_schedule": "constant",
         "event_zone_weight": 1.0,
+        "half_rate": False,
     }
 
     # Calibrated TrackNetV3 cost_factor (0.5x) keeps a 12-epoch round on ~12.6k train frames
@@ -858,4 +861,15 @@ def test_training_recipe_options_validation_budget_and_cli(
         "--dry-run",
     ]
     assert main(args) == 0
-    assert "Estimated L4 GPU cost for tracknetv3" in capsys.readouterr().out
+    plain = capsys.readouterr().out
+    assert "Estimated L4 GPU cost for tracknetv3" in plain
+    assert "train at 60 and 30 fps" not in plain
+
+    assert main([*args, "--half-rate"]) == 0
+    halved = capsys.readouterr().out
+    train = re.search(r"^train: \d+ clips, (\d+) frames", halved, re.MULTILINE)
+    assert train is not None
+    train_frames = int(train[1])
+    assert f"train at 60 and 30 fps: {2 * train_frames} frames" in halved
+    with pytest.raises(ValueError, match="half-rate"):
+        RoundOptions(half_rate=True, decoys=True)
