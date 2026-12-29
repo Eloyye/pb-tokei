@@ -167,6 +167,9 @@ HITTER_MAX_REACH_FT = 6.0
 FORWARD_REACH_FT = 4.0
 """Furthest toward the net from a Player's feet that they can hit the ball."""
 
+PLAYERS_PER_SIDE = 2
+"""People to see on a side before the one nearest the net limits its contacts."""
+
 LANDING_SD_FT = 0.1
 """How closely a recorded landing fixes the position of its bounce. It is tighter than a click is
 accurate, because the many detections around the bounce would otherwise outweigh it."""
@@ -480,6 +483,13 @@ class _People:
     feet: np.ndarray  # (P, 2)
     ids: tuple[PlayerId | None, ...]
 
+    def feet_of(self, player_id: PlayerId) -> CourtPoint | None:
+        """Where a tracked Player's feet are, or None when that Player isn't tracked here."""
+        if player_id not in self.ids:
+            return None
+        x, y = self.feet[self.ids.index(player_id)].tolist()
+        return CourtPoint(x, y)
+
 
 def _people_at(players: FramePlayerLookup | None, frame: int) -> _People:
     """The tracked Players, then the court-area detections that are none of them. A Player with no
@@ -532,17 +542,8 @@ class _Priors:
 
     def keep_in_reach(self, frame: int, contact: _Node, feet_from_net: float) -> None:
         """Keeps a contact no nearer the net than a Player that far from it can reach."""
-        nearest = max(0.0, feet_from_net - FORWARD_REACH_FT)
+        nearest = max(BALL_RADIUS_FT, feet_from_net - FORWARD_REACH_FT)
         self.y_range[frame, contact, 0 if contact.side > 0 else 1] = nearest * contact.side
-
-    def allow_only_hitter(self, frame: int, hitter_y: float) -> None:
-        """Rules out a contact on `frame` by the Team across the net from the hitter, or nearer the
-        net than the hitter can reach."""
-        hitters, others = _Node.NEAR_CONTACT, _Node.FAR_CONTACT
-        if hitter_y > 0:
-            hitters, others = others, hitters
-        self.cost[frame, others] = np.inf
-        self.keep_in_reach(frame, hitters, abs(hitter_y))
 
     def pin_landing(self, frame: int, landing: CourtPoint) -> None:
         """Fixes a bounce on `frame` to a recorded landing, even if the search put it on the other
@@ -562,23 +563,48 @@ def _event_priors(sightings: _Sightings, people: Sequence[_People]) -> _Priors:
         np.zeros((n, 4, 3)), np.zeros((n, 4, 3)), np.zeros((n, 4, 2)), np.zeros((n, 4))
     )
     for node in _Node:
-        # The ball bounces, and is hit, on the event's own side of the net.
-        priors.y_range[:, node] = (-np.inf, 0) if node.side < 0 else (0, np.inf)
+        # The ball bounces, and is hit, on the event's own side of the net. It stays its radius
+        # clear of the net, so that the sign of `y` always gives the side.
+        priors.y_range[:, node] = (
+            (-np.inf, -BALL_RADIUS_FT) if node.side < 0 else (BALL_RADIUS_FT, np.inf)
+        )
         if node.kind is BallFlightEventKind.BOUNCE:
             priors.mean[:, node] = 0, HALF_COURT_LENGTH_FT / 2 * node.side, BALL_RADIUS_FT
             priors.weight[:, node] = 1 / 12, 1 / 9, 1 / 0.06
             priors.cost[:, node] = BOUNCE_COST
             continue
         for frame, present in enumerate(people):
-            mean, weight, cost = _contact_prior(sightings, present, frame, node.side)
-            priors.mean[frame, node] = mean
-            priors.weight[frame, node] = weight
-            priors.cost[frame, node] = CONTACT_COST + cost
+            _expect_contact(priors, sightings, present, frame, node)
             from_net = present.feet[:, 1] * node.side
             from_net = from_net[from_net > 0]
-            if len(from_net):
+            # With a Player missing, the one nearest the net may be the one not seen.
+            if len(from_net) >= PLAYERS_PER_SIDE:
                 priors.keep_in_reach(frame, node, float(from_net.min()))
     return priors
+
+
+def _expect_contact(
+    priors: _Priors, sightings: _Sightings, people: _People, frame: int, contact: _Node
+) -> None:
+    """Expects a contact on `frame` where one of `people` could make it."""
+    mean, weight, cost = _contact_prior(sightings, people, frame, contact.side)
+    priors.mean[frame, contact] = mean
+    priors.weight[frame, contact] = weight
+    priors.cost[frame, contact] = CONTACT_COST + cost
+
+
+def _allow_only_hitter(
+    priors: _Priors, sightings: _Sightings, frame: int, hitter_id: PlayerId, feet: CourtPoint
+) -> None:
+    """Rules out a contact on `frame` by anyone but the recorded hitter, whose feet are at `feet`:
+    neither the other Team nor the hitter's partner."""
+    contact, other = _Node.NEAR_CONTACT, _Node.FAR_CONTACT
+    if feet.y > 0:
+        contact, other = other, contact
+    hitter = _People(np.array([[feet.x, feet.y]]), (hitter_id,))
+    _expect_contact(priors, sightings, hitter, frame, contact)
+    priors.keep_in_reach(frame, contact, abs(feet.y))
+    priors.cost[frame, other] = np.inf
 
 
 type _Vector = tuple[float, float, float]
@@ -741,6 +767,8 @@ def _expected_ends(
 def _solve_in_range(matrix: np.ndarray, right: np.ndarray, y_range: np.ndarray) -> np.ndarray:
     """Solves a batch of least squares for the `(x, y, z)` of `E` events each, keeping every `y` in
     its `(B, E, 2)` range: one that would leave it is held at the limit, and the rest solved again.
+
+    A held `y` is never released, so the result can be slightly off the best one in range.
     """
     solution = np.linalg.solve(matrix, right[..., None])[..., 0]
     held = np.zeros(y_range.shape[:2], dtype=bool)
@@ -1025,6 +1053,8 @@ def _solve_chain(sightings: _Sightings, priors: _Priors, chain: _Chain) -> dict[
         solution = _solve_in_range(matrix[None], right[None], y_range[None])[0]
         ends = np.stack([solution[span] for span in spans])
         batch.place(ends)
+    # Leaves out the `y` ranges on purpose: a `y` held at its limit is no surer than the detections
+    # that pushed it there, so its error stays as large as without the limit.
     covariance = np.linalg.inv(matrix)
 
     fixes: dict[int, _Fix] = {}
@@ -1142,9 +1172,11 @@ def solve_ball_flights(
         priors.allow_only(frame, kind)
     recorded_hitters = {shot.contact_frame - start_frame: shot.hitter_id for shot in recorded}
     for frame, hitter_id in recorded_hitters.items():
-        if frame in fixed and hitter_id is not None and hitter_id in people[frame].ids:
-            hitter_y = float(people[frame].feet[people[frame].ids.index(hitter_id), 1])
-            priors.allow_only_hitter(frame, hitter_y)
+        # Without the hitter's position their side isn't known, so the search picks it.
+        if hitter_id is None or frame not in fixed:
+            continue
+        if (feet := people[frame].feet_of(hitter_id)) is not None:
+            _allow_only_hitter(priors, sightings, frame, hitter_id, feet)
     untimed_landings: dict[int, CourtPoint] = {}
     for shot in recorded:
         if shot.landing is None:
