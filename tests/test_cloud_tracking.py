@@ -911,6 +911,21 @@ def test_a_play_segment_edit_cancels_both_kinds_of_item(harness: Harness) -> Non
     assert h.platform.submitted == 0
 
 
+def test_an_events_item_without_its_tracking_fails_before_anything_is_uploaded(
+    harness: Harness,
+) -> None:
+    h = harness
+    (done,) = h.track(h.segments[:1], task_kind=TaskKind.BALL_EVENTS)
+
+    assert done.wait(timeout=10)
+    span = h.status().ball_event_spans[0]
+    assert (span.status, span.ready) == ("error", False)
+    assert "Track the ball and the Players" in (span.error or "")
+    assert h.platform.submitted == 0
+    assert h.uploads.started == []
+    assert h.store.objects == {}
+
+
 def test_a_local_ball_item_runs_on_the_ball_backend_only(harness: Harness) -> None:
     h = harness
     done = h.track(h.segments[:1], ComputeBackend.LOCAL, task_kind=BALL)

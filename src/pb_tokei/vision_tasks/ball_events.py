@@ -51,7 +51,8 @@ MAX_SCORED_FRAMES = 600
 their accuracy was measured on Label Clips of up to about this length."""
 
 SCORE_CONTEXT_FRAMES = 64
-"""Frames either side of a stretch that the networks see and don't score: they look 62 away."""
+"""Frames either side of a stretch that the networks see and don't score. At least their
+`event_networks.REACH_FRAMES`, which a test checks, as importing it here would load PyTorch."""
 
 
 @dataclass(frozen=True)

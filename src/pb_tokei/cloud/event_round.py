@@ -25,10 +25,12 @@ from pb_tokei.ball_labels import BallLabelStore, BallMark, LabelledClip, default
 from pb_tokei.ball_tracking import BallTrackingCache, default_ball_cache_dir
 from pb_tokei.camera_motion import CameraMotionCache, default_cache_dir
 from pb_tokei.cloud.cost import (
+    CPU_CORE_PRICE_PER_SECOND_USD,
     DEFAULT_COLD_START_SECONDS,
     DEFAULT_GPU,
     FIXED_GPU_SECONDS_PER_FRAME,
     GPU_PRICE_PER_SECOND_USD,
+    MEMORY_GIB_PRICE_PER_SECOND_USD,
 )
 from pb_tokei.cloud.event_options import (
     CPU_CORES,
@@ -47,12 +49,10 @@ from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog, resol
 from pb_tokei.repeated_frames import RepeatedFramesCache, default_repeated_frames_dir
 from pb_tokei.vision_tasks.request import TaskKind
 
-CPU_CORE_PRICE_PER_SECOND_USD = 0.0000131
-MEMORY_GIB_PRICE_PER_SECOND_USD = 0.00000222
-"""Modal's published Function prices, read on 27 December 2026."""
-
 TRACKNET_GPU_SECONDS_PER_FRAME = 754 / (2 * 33_319)
-"""Measured re-tracking Greater Zion with two TrackNetV3 models (docs/ball-model-choice.md)."""
+"""Measured re-tracking Greater Zion with two TrackNetV3 models (docs/ball-model-choice.md). A round
+trains on TrackNetV3 tracks, while `FIXED_GPU_SECONDS_PER_FRAME` holds WASB-SBDT's slightly higher
+figure."""
 
 TOLERANCES = (2, 5)
 """Frames an event may be off by. The threshold is chosen at the last."""

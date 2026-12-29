@@ -3,29 +3,41 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from fake_cloud import FakeComputePlatform, FakeObjectStore
 from fastapi.testclient import TestClient
+from test_ball_events import _player_state
 from test_cloud_tracking import Uploads, wait_for
 from test_player_tracking import LOCAL, _FakeVisionBackend, _setup_api_match, _write_dummy_video
 
+from pb_tokei import ball_event_scores
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.cloud_tracking import CloudServices
 from pb_tokei.ball_event_crops import CROP_PX
 from pb_tokei.ball_event_model import FEATURE_COUNT, MARKS, MAX_BOXES, EventTrack
+from pb_tokei.ball_event_scores import BallEventScoresCache, learned_events
 from pb_tokei.ball_labels import BallMark
+from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment, TrackedBallPoint
 from pb_tokei.cli import main
 from pb_tokei.cloud.r2 import R2ObjectStore
-from pb_tokei.player_vision import DeviceKind
-from pb_tokei.rally_log import CameraView, PlaySegment, RallyLog
+from pb_tokei.player_tracking import FramePlayerState, PlayerTrackingCache
+from pb_tokei.player_vision import DeviceKind, PlayerTrackingCancelledError
+from pb_tokei.rally_log import CameraView, CourtPoint, PlayerId, PlaySegment, RallyLog, new_id
+from pb_tokei.repeated_frames import RepeatedFramesCache
 from pb_tokei.vision_tasks import ball_events, event_networks
 from pb_tokei.vision_tasks.ball import BallPoint, Candidates
-from pb_tokei.vision_tasks.ball_events import DEFAULT_EVENT_MODEL_ID, EVENT_MODELS
+from pb_tokei.vision_tasks.ball_events import (
+    DEFAULT_EVENT_MODEL_ID,
+    EVENT_MODELS,
+    SegmentEventScores,
+)
 from pb_tokei.vision_tasks.request import InvalidPayloadError, VisionTaskRequest
 from pb_tokei.vision_tasks.stored import inputs_key, worker_version
 
@@ -262,3 +274,172 @@ def test_publish_model_joins_two_rounds_and_uploads_them_once(
     assert "Already uploaded" in capsys.readouterr().out
 
     assert main([*command[:2], str(tmp_path), str(rounds["images"])]) == 1
+
+
+def test_the_context_covers_all_the_networks_can_see() -> None:
+    network = event_networks.EventNetwork().eval()
+    frames = 2 * event_networks.REACH_FRAMES + 41
+    middle = frames // 2
+    inputs = torch.zeros(1, FEATURE_COUNT, frames, requires_grad=True)
+    # Without the normalisation, which looks at the whole stretch, only the convolutions reach.
+    for module in network.modules():
+        if isinstance(module, torch.nn.GroupNorm):
+            module.forward = lambda x: x  # ty: ignore[invalid-assignment]
+    network(inputs)[0, :, middle].sum().backward()
+    assert inputs.grad is not None
+    seen = inputs.grad.abs().sum(dim=(0, 1)).nonzero().flatten()
+    assert middle - int(seen.min()) == event_networks.REACH_FRAMES
+    assert int(seen.max()) - middle == event_networks.REACH_FRAMES
+    assert ball_events.SCORE_CONTEXT_FRAMES >= event_networks.REACH_FRAMES
+
+
+class RowNumbers(FakeEvents):
+    """Scores each row by its place in the stretch it was given."""
+
+    def score_events(self, inputs: np.ndarray, crops: np.ndarray) -> np.ndarray:
+        self.seen.append((inputs.shape, crops.shape))
+        rows = np.arange(len(inputs), dtype=np.float32) / 1000
+        return np.column_stack([rows, rows])
+
+
+def test_a_long_play_segment_is_joined_from_stretches_without_their_context(
+    tmp_path: Path,
+) -> None:
+    frames = 1300
+    video = tmp_path / "long.mp4"
+    _write_dummy_video(video, n_frames=frames)
+    request, inputs = _request(frames), ball_events.encode_inputs(_track(frames))
+    progress: list[tuple[int, int]] = []
+
+    payload = ball_events.run(
+        request,
+        video,
+        inputs=inputs,
+        backend=RowNumbers(),
+        on_progress=lambda done, total: progress.append((done, total)),
+    )
+
+    rows = np.rint(ball_events.decode_payload(request, payload).scores[:, 0] * 1000).astype(int)
+    assert rows.tolist() == [*range(600), *range(64, 664), *range(64, 164)]
+    assert progress == [(600, frames), (1200, frames), (frames, frames)]
+
+    cancel = threading.Event()
+    stopped = RowNumbers()
+    with pytest.raises(PlayerTrackingCancelledError):
+        ball_events.run(
+            request,
+            video,
+            inputs=inputs,
+            backend=stopped,
+            on_progress=lambda _done, _total: cancel.set(),
+            cancel=cancel,
+        )
+    assert len(stopped.seen) == 1
+
+
+def _scores(rows: dict[int, tuple[float, float]], *, frames: int = 40) -> SegmentEventScores:
+    """Scores of 0 but for `rows`, a contact and a bounce score by frame, from frame 100."""
+    scores = np.zeros((frames, len(MARKS)), dtype=np.float32)
+    for frame, (contact, bounce) in rows.items():
+        scores[frame - 100, CONTACT], scores[frame - 100, BOUNCE] = contact, bounce
+    return SegmentEventScores(100, 100 + frames - 1, DEFAULT_EVENT_MODEL_ID, scores, DeviceKind.CPU)
+
+
+def _solved(*, lost: Sequence[int] = (), frames: int = 40) -> SolvedBallSegment:
+    """A ball crossing the picture from frame 100, always on the court point (its x, 5)."""
+    return SolvedBallSegment(
+        100,
+        100 + frames - 1,
+        tuple(
+            None
+            if 100 + i in lost
+            else TrackedBallPoint(
+                x=0.1 + 0.02 * i,
+                y=0.5,
+                confidence=0.9,
+                interpolated=False,
+                court_point=CourtPoint(0.1 + 0.02 * i, 5.0),
+                track_id=1,
+            )
+            for i in range(frames)
+        ),
+    )
+
+
+class _OnePlayer:
+    """One Player whose box is around the ball at frame 110 and nowhere near it elsewhere."""
+
+    def __init__(self, player: PlayerId) -> None:
+        self.player = player
+
+    def frame_state(self, frame: int) -> FramePlayerState:
+        x = 0.3 if frame == 110 else 0.95
+        return FramePlayerState(
+            frame=frame,
+            players={self.player: _player_state(self.player, bbox=(x - 0.04, 0.4, x + 0.04, 0.6))},
+            detections=(),
+            near_team_id=None,
+        )
+
+
+def test_learned_events_apply_each_marks_own_threshold() -> None:
+    contact, bounce = EVENT_MODELS[DEFAULT_EVENT_MODEL_ID].thresholds
+    assert contact < bounce
+    between = (contact + bounce) / 2
+    found = learned_events(
+        _scores({105: (contact - 0.01, 0), 115: (between, 0), 125: (0, between), 135: (0, 0.9)}),
+        _solved(),
+    )
+    assert [(e.mark, e.frame) for e in found] == [(BallMark.CONTACT, 115), (BallMark.BOUNCE, 135)]
+    assert found[0].score == pytest.approx(between)
+
+
+def test_learned_events_give_contacts_a_hitter_and_bounces_a_court_point() -> None:
+    player = PlayerId(new_id())
+    found = learned_events(_scores({110: (0.9, 0.9), 130: (0.9, 0)}), _solved(), _OnePlayer(player))
+
+    # Contact before bounce on the same frame.
+    assert [(e.mark, e.frame, e.hitter_id) for e in found] == [
+        (BallMark.CONTACT, 110, player),
+        (BallMark.BOUNCE, 110, None),
+        (BallMark.CONTACT, 130, None),
+    ]
+    assert found[0].hitter_confidence > 0
+    assert (found[0].court_point, found[2].court_point) == (None, None)
+    landing = found[1].court_point
+    assert landing is not None
+    assert (landing.x, landing.y) == (pytest.approx(0.3), 5.0)
+    assert (found[0].x, found[0].y) == (pytest.approx(0.3), pytest.approx(0.5))
+
+
+def test_learned_events_place_a_lost_ball_between_its_neighbours() -> None:
+    scores = _scores({120: (0, 0.9)})
+    (bounce,) = learned_events(scores, _solved(lost=range(118, 123)))
+    assert bounce.x == pytest.approx(0.5, abs=0.01)
+    assert bounce.court_point is None
+    assert learned_events(scores, _solved(lost=range(100, 140))) == ()
+
+
+def test_cached_scores_stop_matching_when_what_they_came_from_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha, segment = "a" * 64, PlaySegment(0, 16, CameraView.MAIN)
+    repeats = RepeatedFramesCache(tmp_path / "repeated")
+
+    def cache(ball_model: str = "ball-a", detector: str = "people-a") -> BallEventScoresCache:
+        return BallEventScoresCache(
+            BallTrackingCache(tmp_path / "ball", model=ball_model),
+            PlayerTrackingCache(tmp_path / "players", detector_model=detector, pose_model="pose"),
+            repeats,
+        )
+
+    request = cache().request(sha, segment)
+    payload = ball_events.encode_payload(request, np.zeros((17, 2)), DeviceKind.CPU)
+    cache().put(sha, segment, payload)
+
+    assert cache().get(sha, segment) is not None
+    assert cache(ball_model="ball-b").get(sha, segment) is None
+    assert cache(detector="people-b").get(sha, segment) is None
+    assert cache().get(sha, PlaySegment(0, 16, CameraView.SIDELINE)) is None
+    monkeypatch.setattr(ball_event_scores, "LAYER2_METHOD_VERSION", -1)
+    assert cache().get(sha, segment) is None

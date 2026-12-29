@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -319,6 +320,15 @@ class _Lru[V]:
                 self._items.popitem(last=False)
 
 
+@dataclass(frozen=True)
+class _SegmentEvents:
+    """One Play Segment's events, in frame order, and whether its contacts and bounces are
+    learned."""
+
+    events: list[BallEventOut]
+    learned: bool
+
+
 class BallTrackingService:
     """Serves windowed Layer 2 ball tracks, detected ball events and the ball's Flights with bounded
     in-memory LRUs."""
@@ -504,50 +514,47 @@ class BallTrackingService:
                     self._events_lru.put(ev_key, found)
             return found
 
-        events_out: list[BallEventOut] = []
-        loaded_any = False
-        learned_segments = rule_segments = 0
-        for seg in tracked:
+        def segment_events(seg: PlaySegment) -> _SegmentEvents | None:
+            """The events of `seg`, or None where neither the networks nor the rules give any."""
             scores = scored.get(seg)
-            if scores is None and seg.camera_view is not CameraView.MAIN:
-                continue
+            is_main = seg.camera_view is CameraView.MAIN
+            if scores is None and not is_main:
+                return None
             l2_key = cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
-            learned: list[BallEventOut] | None = None
-            if scores is not None:
-                solved = self._solved_ball(
+            rules = rule_events(seg, l2_key) if is_main else None
+            from_rules = () if rules is None else rules.events
+            solved = (
+                None
+                if scores is None
+                else self._solved_ball(
                     cache, video_sha256, seg, calibrations, motion, reg_map, l2_key
                 )
-                if solved is not None:
-                    learned = [
-                        _learned_event_out(event)
-                        for event in learned_events(scores, solved, player_tracking)
-                    ]
-            rules = rule_events(seg, l2_key) if seg.camera_view is CameraView.MAIN else None
-            if learned is None and rules is None:
-                continue
-            loaded_any = True
-            # The networks don't find net crossings, so those always come from the rules.
-            from_rules = [
-                _event_out(event)
-                for event in (() if rules is None else rules.events)
-                if learned is None or isinstance(event, NetCrossingEvent)
+            )
+            if scores is None or solved is None:
+                if rules is None:
+                    return None
+                return _SegmentEvents([_event_out(event) for event in from_rules], learned=False)
+            learned = [
+                _learned_event_out(event)
+                for event in learned_events(scores, solved, player_tracking)
             ]
-            if learned is None:
-                rule_segments += 1
-                events_out.extend(from_rules)
-            else:
-                learned_segments += 1
-                events_out.extend(sorted((*learned, *from_rules), key=lambda event: event.frame))
+            # The networks don't find net crossings, so those always come from the rules.
+            crossings = [_event_out(e) for e in from_rules if isinstance(e, NetCrossingEvent)]
+            return _SegmentEvents(
+                sorted((*learned, *crossings), key=lambda event: event.frame), learned=True
+            )
 
+        found = [result for seg in tracked if (result := segment_events(seg)) is not None]
+        learned_segments = sum(result.learned for result in found)
         return BallTrackingEventsOut(
-            events=events_out,
+            events=[event for result in found for event in result.events],
             player_solve=player_solve,
-            model=cache.model if loaded_any else None,
+            model=cache.model if found else None,
             event_model=(
                 scores_cache.model if scores_cache is not None and learned_segments else None
             ),
             learned_segments=learned_segments,
-            rule_segments=rule_segments,
+            rule_segments=len(found) - learned_segments,
         )
 
     def flights(

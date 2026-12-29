@@ -26,6 +26,10 @@ DEFAULT_TASK_TIMEOUT_SECONDS = 300
 GPU_PRICE_PER_SECOND_USD: Mapping[str, float] = {"L4": 0.000222}
 """Published per-second GPU rates on Modal (`L4`: $0.80/hr)."""
 
+CPU_CORE_PRICE_PER_SECOND_USD = 0.0000131
+MEMORY_GIB_PRICE_PER_SECOND_USD = 0.00000222
+"""Modal's published Function prices, read on 27 December 2026."""
+
 FIXED_GPU_SECONDS_PER_FRAME: Mapping[TaskKind, float] = {
     TaskKind.PLAYER_LAYER1: 0.070,
     TaskKind.BALL: 0.014,

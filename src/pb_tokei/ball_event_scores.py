@@ -157,7 +157,8 @@ class LearnedEvent:
     x: float
     y: float
     court_point: CourtPoint | None
-    """Where a bounce landed, or None without a Calibration or where the ball is lost."""
+    """Where a bounce landed. In a short gap in the track it comes from the interpolated ball. None
+    for a contact, without a Calibration, or where the track has no ball at all."""
     hitter_id: PlayerId | None = None
     hitter_confidence: float = 0.0
 

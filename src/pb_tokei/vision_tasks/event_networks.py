@@ -16,8 +16,11 @@ from pb_tokei.ball_event_model import FEATURE_COUNT, MARKS
 
 WIDTH = 32
 _DILATIONS = (1, 2, 4, 8, 16)
-"""Dilations of the five blocks. With two size-3 convolutions each, a frame sees 62 frames either
-side, about a second: the hit before a bounce and the one after."""
+"""Dilations of the five blocks, each with two size-3 convolutions."""
+
+REACH_FRAMES = sum(2 * dilation for dilation in _DILATIONS)
+"""How far either side of a frame the networks look, about a second: the hit before a bounce and
+the one after. `ball_events.SCORE_CONTEXT_FRAMES` must cover it."""
 
 
 class _Block(nn.Module):

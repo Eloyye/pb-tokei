@@ -573,6 +573,8 @@ const SAMPLE_EVENTS: readonly BallEventOut[] = [
   },
 ];
 
+const NONE: never[] = [];
+const FOUND_SPANS = [ballSpan(MAIN_SEG, true)];
 const FROM_RULES = { learned: 0, rules: 0 };
 
 describe("useBallEvents", () => {
@@ -836,6 +838,41 @@ describe("useBallEvents", () => {
       }),
     );
     expect(getBallTrackingEvents).toHaveBeenCalledTimes(8);
+  });
+
+  it("counts learned Play Segments, and fetches again once more events are found", async () => {
+    vi.mocked(getBallTrackingEvents).mockResolvedValue({
+      events: [...SAMPLE_EVENTS],
+      model: MODEL_A,
+      player_solve: "idle",
+      event_model: "ball-events/pickleball-v1",
+      learned_segments: 2,
+      rule_segments: 1,
+    });
+    const ballSpans = [ballSpan(MAIN_SEG, true)];
+    const { result, rerender } = renderHook(
+      ({ found }: { found: boolean }) =>
+        useBallEvents(
+          "match-1",
+          true,
+          SAVED,
+          SEGMENTS,
+          CALIBRATIONS,
+          NONE,
+          NONE,
+          1,
+          NONE,
+          "idle",
+          ballSpans,
+          found ? FOUND_SPANS : NONE,
+        ),
+      { initialProps: { found: false } },
+    );
+    await waitFor(() => expect(result.current.from).toEqual({ learned: 2, rules: 1 }));
+    expect(getBallTrackingEvents).toHaveBeenCalledTimes(1);
+
+    rerender({ found: true });
+    await waitFor(() => expect(getBallTrackingEvents).toHaveBeenCalledTimes(2));
   });
 
   it("retries transient errors, stops on 4xx, and polls while player_solve is solving", async () => {
