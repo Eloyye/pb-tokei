@@ -44,11 +44,17 @@ export interface BallTrackingState {
 export interface BallEventsState {
   events: readonly BallEventOut[];
   model: string | null;
+  /** Play Segments whose contacts and bounces are learned, and those that follow the rules. */
+  from: { learned: number; rules: number };
 }
 
 const EMPTY_TRAIL: readonly BallTrackingFrameOut[] = [];
 const EMPTY_EVENTS: readonly BallEventOut[] = [];
-const EMPTY_BALL_EVENTS_STATE: BallEventsState = { events: EMPTY_EVENTS, model: null };
+const EMPTY_BALL_EVENTS_STATE: BallEventsState = {
+  events: EMPTY_EVENTS,
+  model: null,
+  from: { learned: 0, rules: 0 },
+};
 
 export function trackedSpansKey(
   spans: readonly (PlaySegment & { tracked: boolean })[] | undefined,
@@ -225,7 +231,7 @@ export function useBallTracking(
 }
 
 /**
- * Fetches detected ball contacts, bounces, and net crossings across tracked Main View segments.
+ * Fetches ball contacts, bounces, and net crossings across tracked Play Segments.
  * Refetches when tracking inputs or player Layer 2 solve state change, and polls while the
  * server reports `player_solve === "solving"` so hitter attribution appears once ready.
  */
@@ -241,6 +247,7 @@ export function useBallEvents(
   playerSpans: readonly PlayerTrackingSpanOut[] | undefined,
   playerSolveState: Layer2SolveState | null,
   ballSpans: readonly TrackingSpanOut[] | undefined,
+  ballEventSpans: readonly TrackingSpanOut[] | undefined,
   ballModel?: string | null,
 ): BallEventsState {
   const [loaded, setLoaded] = useState<{
@@ -260,14 +267,15 @@ export function useBallEvents(
     () => trackedSpansKey(ballSpans?.filter((span) => span.camera_view === "main")),
     [ballSpans],
   );
+  const learnedKey = useMemo(() => trackedSpansKey(ballEventSpans), [ballEventSpans]);
   const trackedPlayerKey = useMemo(() => trackedSpansKey(playerSpans), [playerSpans]);
   const saved = saveStatus.state === "saved";
-  const hasTrackedBallSpans = trackedBallKey !== "";
+  const hasTrackedBallSpans = trackedBallKey !== "" || learnedKey !== "";
 
   const scope = useMemo(
     () =>
       enabled && saved && segments !== null && hasTrackedBallSpans
-        ? `${matchId}:${ballModel ?? ""}:${trackedMotionSpans}:${trackedBallKey}:${trackedPlayerKey}:${playerSolveState ?? ""}:${JSON.stringify(
+        ? `${matchId}:${ballModel ?? ""}:${trackedMotionSpans}:${trackedBallKey}:${learnedKey}:${trackedPlayerKey}:${playerSolveState ?? ""}:${JSON.stringify(
             {
               segments,
               calibrations,
@@ -287,6 +295,7 @@ export function useBallEvents(
       teamEnds,
       trackedMotionSpans,
       trackedBallKey,
+      learnedKey,
       trackedPlayerKey,
       playerSolveState,
       hasTrackedBallSpans,
@@ -307,7 +316,14 @@ export function useBallEvents(
       void getBallTrackingEvents(matchId).then(
         (data) => {
           if (cancelled || !mountedRef.current || scopeRef.current !== requestScope) return;
-          setLoaded({ scope: requestScope, state: { events: data.events, model: data.model } });
+          setLoaded({
+            scope: requestScope,
+            state: {
+              events: data.events,
+              model: data.model,
+              from: { learned: data.learned_segments, rules: data.rule_segments },
+            },
+          });
           if (data.player_solve === "solving") {
             retryTimer = setTimeout(load, BALL_RETRY_MS);
           }

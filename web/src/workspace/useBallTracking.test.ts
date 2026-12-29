@@ -113,6 +113,9 @@ beforeEach(() => {
     events: [],
     model: null,
     player_solve: "idle",
+    event_model: null,
+    learned_segments: 0,
+    rule_segments: 0,
   });
 });
 
@@ -570,12 +573,19 @@ const SAMPLE_EVENTS: readonly BallEventOut[] = [
   },
 ];
 
+const NONE: never[] = [];
+const FOUND_SPANS = [ballSpan(MAIN_SEG, true)];
+const FROM_RULES = { learned: 0, rules: 0 };
+
 describe("useBallEvents", () => {
   it("fetches only when enabled, saved, segments loaded, and at least one ball span is tracked", async () => {
     vi.mocked(getBallTrackingEvents).mockResolvedValue({
       events: [...SAMPLE_EVENTS],
       model: MODEL_A,
       player_solve: "idle",
+      event_model: null,
+      learned_segments: 0,
+      rule_segments: 0,
     });
     const trackedBall = [ballSpan(MAIN_SEG, true)];
     const untrackedBall = [ballSpan(MAIN_SEG, false)];
@@ -601,6 +611,7 @@ describe("useBallEvents", () => {
           [],
           "idle",
           ballSpans,
+          undefined,
         ),
       {
         initialProps: {
@@ -613,15 +624,15 @@ describe("useBallEvents", () => {
     );
 
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ events: [], model: null });
+    expect(result.current).toEqual({ events: [], model: null, from: FROM_RULES });
 
     rerender({ enabled: true, saveStatus: SAVED, segments: null, ballSpans: trackedBall });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ events: [], model: null });
+    expect(result.current).toEqual({ events: [], model: null, from: FROM_RULES });
 
     rerender({ enabled: true, saveStatus: SAVED, segments: SEGMENTS, ballSpans: untrackedBall });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ events: [], model: null });
+    expect(result.current).toEqual({ events: [], model: null, from: FROM_RULES });
 
     rerender({
       enabled: true,
@@ -630,25 +641,34 @@ describe("useBallEvents", () => {
       ballSpans: [ballSpan(MAIN_SEG, false), ballSpan(SIDELINE_SEG, true)],
     });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ events: [], model: null });
+    expect(result.current).toEqual({ events: [], model: null, from: FROM_RULES });
 
     rerender({ enabled: true, saveStatus: SAVING, segments: SEGMENTS, ballSpans: trackedBall });
     expect(getBallTrackingEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ events: [], model: null });
+    expect(result.current).toEqual({ events: [], model: null, from: FROM_RULES });
 
     rerender({ enabled: true, saveStatus: SAVED, segments: SEGMENTS, ballSpans: trackedBall });
-    await waitFor(() => expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A }));
+    await waitFor(() =>
+      expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A, from: FROM_RULES }),
+    );
     expect(getBallTrackingEvents).toHaveBeenCalledExactlyOnceWith("match-1");
 
     rerender({ enabled: false, saveStatus: SAVED, segments: SEGMENTS, ballSpans: trackedBall });
-    expect(result.current).toEqual({ events: [], model: null });
+    expect(result.current).toEqual({ events: [], model: null, from: FROM_RULES });
   });
 
   it("refetches when Calibration, Camera Motion, anchors, teamEnds, player spans, player solve state, or ballModel change and ignores stale responses", async () => {
     const stale = deferred<BallTrackingEventsOut>();
     vi.mocked(getBallTrackingEvents)
       .mockReturnValueOnce(stale.promise)
-      .mockResolvedValue({ events: [...SAMPLE_EVENTS], model: MODEL_A, player_solve: "idle" });
+      .mockResolvedValue({
+        events: [...SAMPLE_EVENTS],
+        model: MODEL_A,
+        player_solve: "idle",
+        event_model: null,
+        learned_segments: 0,
+        rule_segments: 0,
+      });
 
     interface Props {
       calibrations: Calibration[];
@@ -658,6 +678,7 @@ describe("useBallEvents", () => {
       playerSpans: PlayerTrackingSpanOut[];
       playerSolveState: Layer2SolveState | null;
       ballSpans: TrackingSpanOut[];
+      ballEventSpans: readonly TrackingSpanOut[] | undefined;
       ballModel: string;
     }
     const initialBall = [ballSpan(MAIN_SEG, true)];
@@ -670,6 +691,7 @@ describe("useBallEvents", () => {
       playerSpans: initialPlayers,
       playerSolveState: "solving",
       ballSpans: initialBall,
+      ballEventSpans: undefined,
       ballModel: MODEL_A,
     };
 
@@ -687,6 +709,7 @@ describe("useBallEvents", () => {
           props.playerSpans,
           props.playerSolveState,
           props.ballSpans,
+          props.ballEventSpans,
           props.ballModel,
         ),
       { initialProps },
@@ -696,7 +719,9 @@ describe("useBallEvents", () => {
 
     const nextCalibrations: Calibration[] = [{ ...CALIBRATIONS[0]!, reference_frame: 12 }];
     rerender({ ...initialProps, calibrations: nextCalibrations });
-    await waitFor(() => expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A }));
+    await waitFor(() =>
+      expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A, from: FROM_RULES }),
+    );
     expect(getBallTrackingEvents).toHaveBeenCalledTimes(2);
 
     stale.resolve({
@@ -712,9 +737,12 @@ describe("useBallEvents", () => {
       ],
       model: MODEL_A,
       player_solve: "idle",
+      event_model: null,
+      learned_segments: 0,
+      rule_segments: 0,
     });
     await Promise.resolve();
-    expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A });
+    expect(result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A, from: FROM_RULES });
 
     const anchor: PlayerAnchor = {
       frame: 20,
@@ -786,6 +814,9 @@ describe("useBallEvents", () => {
       events: [SAMPLE_EVENTS[0]!],
       model: MODEL_B,
       player_solve: "idle",
+      event_model: null,
+      learned_segments: 0,
+      rule_segments: 0,
     });
     rerender({
       ...initialProps,
@@ -798,11 +829,50 @@ describe("useBallEvents", () => {
       ballSpans: [ballSpan(MAIN_SEG, true), ballSpan(otherMain, false)],
       ballModel: MODEL_B,
     });
-    expect(result.current).toEqual({ events: [], model: null });
+    expect(result.current).toEqual({ events: [], model: null, from: FROM_RULES });
     await waitFor(() =>
-      expect(result.current).toEqual({ events: [SAMPLE_EVENTS[0]!], model: MODEL_B }),
+      expect(result.current).toEqual({
+        events: [SAMPLE_EVENTS[0]!],
+        model: MODEL_B,
+        from: FROM_RULES,
+      }),
     );
     expect(getBallTrackingEvents).toHaveBeenCalledTimes(8);
+  });
+
+  it("counts learned Play Segments, and fetches again once more events are found", async () => {
+    vi.mocked(getBallTrackingEvents).mockResolvedValue({
+      events: [...SAMPLE_EVENTS],
+      model: MODEL_A,
+      player_solve: "idle",
+      event_model: "ball-events/pickleball-v1",
+      learned_segments: 2,
+      rule_segments: 1,
+    });
+    const ballSpans = [ballSpan(MAIN_SEG, true)];
+    const { result, rerender } = renderHook(
+      ({ found }: { found: boolean }) =>
+        useBallEvents(
+          "match-1",
+          true,
+          SAVED,
+          SEGMENTS,
+          CALIBRATIONS,
+          NONE,
+          NONE,
+          1,
+          NONE,
+          "idle",
+          ballSpans,
+          found ? FOUND_SPANS : NONE,
+        ),
+      { initialProps: { found: false } },
+    );
+    await waitFor(() => expect(result.current.from).toEqual({ learned: 2, rules: 1 }));
+    expect(getBallTrackingEvents).toHaveBeenCalledTimes(1);
+
+    rerender({ found: true });
+    await waitFor(() => expect(getBallTrackingEvents).toHaveBeenCalledTimes(2));
   });
 
   it("retries transient errors, stops on 4xx, and polls while player_solve is solving", async () => {
@@ -826,11 +896,17 @@ describe("useBallEvents", () => {
           events: intermediateEvents,
           model: MODEL_A,
           player_solve: "solving",
+          event_model: null,
+          learned_segments: 0,
+          rule_segments: 0,
         })
         .mockResolvedValueOnce({
           events: [...SAMPLE_EVENTS],
           model: MODEL_A,
           player_solve: "idle",
+          event_model: null,
+          learned_segments: 0,
+          rule_segments: 0,
         });
 
       const hook = renderHook(() =>
@@ -846,25 +922,34 @@ describe("useBallEvents", () => {
           [],
           "idle",
           trackedBall,
+          undefined,
         ),
       );
       await act(async () => {
         await Promise.resolve();
       });
       expect(getBallTrackingEvents).toHaveBeenCalledTimes(1);
-      expect(hook.result.current).toEqual({ events: [], model: null });
+      expect(hook.result.current).toEqual({ events: [], model: null, from: FROM_RULES });
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(BALL_RETRY_MS);
       });
       expect(getBallTrackingEvents).toHaveBeenCalledTimes(2);
-      expect(hook.result.current).toEqual({ events: intermediateEvents, model: MODEL_A });
+      expect(hook.result.current).toEqual({
+        events: intermediateEvents,
+        model: MODEL_A,
+        from: FROM_RULES,
+      });
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(BALL_RETRY_MS);
       });
       expect(getBallTrackingEvents).toHaveBeenCalledTimes(3);
-      expect(hook.result.current).toEqual({ events: SAMPLE_EVENTS, model: MODEL_A });
+      expect(hook.result.current).toEqual({
+        events: SAMPLE_EVENTS,
+        model: MODEL_A,
+        from: FROM_RULES,
+      });
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(BALL_RETRY_MS * 3);
@@ -886,6 +971,7 @@ describe("useBallEvents", () => {
           [],
           "idle",
           trackedBall,
+          undefined,
         ),
       );
       await act(async () => {
@@ -902,6 +988,9 @@ describe("useBallEvents", () => {
         events: intermediateEvents,
         model: MODEL_A,
         player_solve: "solving",
+        event_model: null,
+        learned_segments: 0,
+        rule_segments: 0,
       });
       const cancelled = renderHook(() =>
         useBallEvents(
@@ -916,6 +1005,7 @@ describe("useBallEvents", () => {
           [],
           "idle",
           trackedBall,
+          undefined,
         ),
       );
       await act(async () => {

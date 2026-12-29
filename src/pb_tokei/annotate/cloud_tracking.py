@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -33,7 +33,7 @@ from pb_tokei.vision_tasks.request import (
     TaskKind,
     VisionTaskRequest,
 )
-from pb_tokei.vision_tasks.stored import WorkerVersion, result_key
+from pb_tokei.vision_tasks.stored import WorkerVersion, inputs_key, result_key
 from pb_tokei.vision_tasks.worker import TASK_KINDS
 
 MAX_CLOUD_ITEMS = 4
@@ -104,6 +104,13 @@ class TaskCache(Protocol):
     def put(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
         """Atomically stores `segment`'s payload."""
         ...
+
+
+@runtime_checkable
+class InputsCache(Protocol):
+    """A `TaskCache` whose Task Kind also needs inputs worked out here (`needs_inputs`)."""
+
+    def inputs(self, video_path: Path, video_sha256: str, segment: PlaySegment) -> bytes: ...
 
 
 class ClipUploader(Protocol):
@@ -390,7 +397,7 @@ class CloudDispatcher:
                 return CloudItemResult(_checked(request, cloud.store.get(key)), run=None)
             else:
                 self._check_worker(cloud)
-                self._submit(item, cloud, request, key)
+                self._submit(item, cloud, cache, request, key)
 
         job = item.job
         assert job is not None
@@ -439,12 +446,21 @@ class CloudDispatcher:
         return None
 
     def _submit(
-        self, item: CloudWork, cloud: CloudServices, request: VisionTaskRequest, key: str
+        self,
+        item: CloudWork,
+        cloud: CloudServices,
+        cache: TaskCache,
+        request: VisionTaskRequest,
+        key: str,
     ) -> None:
-        """Uploads the Play Segment's clip unless it is in the store already, then submits the
-        job and saves its id before the item counts as submitted."""
+        """Uploads the Task Kind's inputs, if it has any, and the Play Segment's clip unless it is
+        in the store already, then submits the job and saves its id before the item counts as
+        submitted."""
         segment = item.segment
         sha256 = request.video_sha256
+        if isinstance(cache, InputsCache):
+            inputs = cache.inputs(item.video_path, sha256, segment)
+            cloud.store.put(inputs_key(request), inputs)
         video_key = clip_key(sha256, segment.start_frame, segment.end_frame)
         if cloud.store.exists(video_key):
             frame_offset = clip_frame_offset(segment.start_frame)
@@ -567,7 +583,7 @@ class CloudDispatcher:
                             payload_version=TASK_KINDS[kind].version.payload_version,
                             models=dict(cache.worker_models),
                         )
-                        for kind in (TaskKind.PLAYER_LAYER1, TaskKind.BALL)
+                        for kind in TaskKind
                         for cache in (self._cache_for(kind, None),)
                     }
                 )

@@ -401,9 +401,11 @@ def test_stored_task_prepares_models_before_starting_inference_timer(
         assert req == request
         events.append("prepare")
 
-    def fake_run(req: VisionTaskRequest, _video: Path, *, backend: object = None) -> bytes:
+    def fake_run(
+        req: VisionTaskRequest, _video: Path, *, inputs: object = None, backend: object = None
+    ) -> bytes:
         assert req == request
-        assert backend is None
+        assert inputs is None and backend is None
         events.append("run")
         return b"payload"
 

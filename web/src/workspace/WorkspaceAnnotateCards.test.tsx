@@ -244,6 +244,7 @@ beforeEach(() => {
     error: null,
     opposite_end_flip_y_ft: 2.0,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_event_spans: [],
     ball_model: "wasb-sbdt/pickleball-v1",
     ball_model_warning: null,
     ball_spans: [],
@@ -264,6 +265,9 @@ beforeEach(() => {
     events: [],
     model: null,
     player_solve: "idle",
+    event_model: null,
+    learned_segments: 0,
+    rule_segments: 0,
   });
 });
 

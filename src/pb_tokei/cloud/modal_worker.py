@@ -76,6 +76,20 @@ def ball(request: dict[str, Any], video_key: str) -> dict[str, Any]:
     return _run(request, video_key, "ball")
 
 
+@app.function(
+    image=image,
+    gpu=GPU,
+    secrets=[modal.Secret.from_name(WORKER_SECRET)],
+    max_containers=MAX_CONTAINERS,
+    scaledown_window=IDLE_SECONDS,
+    timeout=TASK_TIMEOUT_SECONDS,
+)
+def ball_events(request: dict[str, Any], video_key: str) -> dict[str, Any]:
+    """Runs one `ball_events` request on the clip at `video_key` and the inputs the app stored;
+    returns the result key and measured GPU time."""
+    return _run(request, video_key, "ball_events")
+
+
 def _run(request: dict[str, Any], video_key: str, kind: str) -> dict[str, Any]:
     """Runs `request` if it is of the function's Task Kind `kind`."""
     from pb_tokei.cloud.r2 import R2Config, R2ObjectStore

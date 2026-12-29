@@ -25,8 +25,12 @@ function renderTimeline(
     segments = SEGMENTS,
     ballEvents,
     ballEventsModel,
+    ballEventsFrom,
   }: Partial<
-    Pick<TimelineProps, "rallyLog" | "totalFrames" | "segments" | "ballEvents" | "ballEventsModel">
+    Pick<
+      TimelineProps,
+      "rallyLog" | "totalFrames" | "segments" | "ballEvents" | "ballEventsModel" | "ballEventsFrom"
+    >
   > = {},
 ) {
   const onViewChange = vi.fn<TimelineProps["onViewChange"]>();
@@ -61,6 +65,7 @@ function renderTimeline(
         rallyLog={rallyLog}
         ballEvents={ballEvents}
         ballEventsModel={ballEventsModel}
+        ballEventsFrom={ballEventsFrom}
       />
     );
   }
@@ -1331,4 +1336,39 @@ describe("Timeline Ball events lane", () => {
       }),
     ).toBeTruthy();
   });
+});
+
+it.each([
+  { from: { learned: 0, rules: 3 }, label: "tracknet", title: "Ball events from tracknet" },
+  {
+    from: { learned: 2, rules: 0 },
+    label: "tracknet · learned",
+    title: "Ball events from tracknet. Learned contacts and bounces",
+  },
+  {
+    from: { learned: 1, rules: 2 },
+    label: "tracknet · learned on 1/3",
+    title:
+      "Ball events from tracknet. Learned contacts and bounces on 1 of 3 Play Segments, and the older rules on the rest",
+  },
+])("says which Play Segments have learned events: $label", ({ from, label, title }) => {
+  const { container } = renderTimeline(undefined, {
+    ballEvents: [
+      {
+        kind: "contact",
+        frame: 800,
+        x: 0.5,
+        y: 0.5,
+        confidence: 0.9,
+        hitter_id: null,
+        hitter_confidence: 0,
+      },
+    ],
+    ballEventsModel: "tracknet",
+    ballEventsFrom: from,
+  });
+
+  const shown = container.querySelector<HTMLElement>(".ball-events-model")!;
+  expect(shown.textContent).toBe(label);
+  expect(shown.title).toBe(title);
 });

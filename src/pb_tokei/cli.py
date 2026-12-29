@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shlex
 import subprocess
 import sys
@@ -501,6 +502,52 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     eval_cmd.set_defaults(handler=_ball_events_eval)
+    train_events = ball_events_commands.add_parser(
+        "train",
+        help=(
+            "Train the contact and bounce network on Modal from checked Label Clips, and compare "
+            "it with the event rules on tournaments it never saw. Leaves out the test video."
+        ),
+    )
+    _db_argument(train_events, repeat=True)
+    train_events.add_argument(
+        "--ball-model",
+        metavar="ID",
+        help="Train on this registered model's cached ball tracks (default: the chosen model).",
+    )
+    train_events.add_argument(
+        "--images",
+        action="store_true",
+        help="Train the network that also sees a small picture around the ball (needs a GPU).",
+    )
+    train_events.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the clips, what still needs tracking and the estimated cost, then stop.",
+    )
+    train_events.add_argument(
+        "--drafts",
+        action="store_true",
+        help="With --dry-run, also count clips whose events aren't checked yet.",
+    )
+    train_events.set_defaults(handler=_ball_events_train)
+    publish_events = ball_events_commands.add_parser(
+        "publish-model",
+        help=(
+            "Join the networks of a path round and an image round into one event model, and "
+            "upload its weights to R2 for the cloud worker."
+        ),
+    )
+    publish_events.add_argument(
+        "path_round", type=Path, help="Folder of a `ball-events train` round."
+    )
+    publish_events.add_argument(
+        "image_round", type=Path, help="Folder of a `ball-events train --images` round."
+    )
+    publish_events.add_argument(
+        "--dry-run", action="store_true", help="Print the weights' sha256 and size, then stop."
+    )
+    publish_events.set_defaults(handler=_ball_events_publish_model)
 
     cloud = subparsers.add_parser(
         "cloud", help="Deploy and check the cloud GPU worker for Vision Tasks (Modal)."
@@ -1334,6 +1381,58 @@ class _EvalMatchInputs:
     games: tuple[Game, ...]
     clips: tuple[LabelledClip, ...] = ()
     """The video's Label Clips whose events are checked, for `--source labels`."""
+
+
+def _ball_events_train(
+    args: argparse.Namespace, *, parser: argparse.ArgumentParser | None = None
+) -> int:
+    from pb_tokei.cloud.event_options import DEFAULT_OPTIONS, ImageOptions
+    from pb_tokei.cloud.modal_events import run
+
+    options = ImageOptions() if args.images else DEFAULT_OPTIONS
+    model = _ball_model(args.ball_model)
+    if model is None:
+        return 1
+    return _ball_training(
+        args, lambda dbs: run(dbs, model, options, dry_run=args.dry_run, drafts=args.drafts)
+    )
+
+
+def _ball_events_publish_model(
+    args: argparse.Namespace, *, parser: argparse.ArgumentParser | None = None
+) -> int:
+    from pb_tokei.cloud.r2 import R2ConfigError, R2ObjectStore, R2SettingsError
+    from pb_tokei.vision_tasks.ball_events import EVENT_MODELS, event_weights_key
+    from pb_tokei.vision_tasks.event_networks import bundle_weights
+
+    rounds = []
+    for folder in (args.path_round, args.image_round):
+        files = sorted(folder.glob("weights-*.pth"))
+        if not files:
+            print(f"No weights-*.pth in {folder}", file=sys.stderr)
+            return 1
+        rounds.append([file.read_bytes() for file in files])
+    data = bundle_weights(*rounds)
+    sha256 = hashlib.sha256(data).hexdigest()
+    key = event_weights_key(sha256)
+    pinned = [model for model, spec in EVENT_MODELS.items() if spec.sha256 == sha256]
+    print(f"{key}  {len(data) / 1e6:.1f} MB")
+    print(
+        f"Pinned as {pinned[0]}" if pinned else "No event model in this version pins these weights"
+    )
+    if args.dry_run:
+        return 0
+    try:
+        store = R2ObjectStore.from_settings()
+    except (R2ConfigError, R2SettingsError) as exc:
+        print(f"Set up Cloud storage in Settings first. {exc}".strip(), file=sys.stderr)
+        return 1
+    if store.exists(key):
+        print("Already uploaded")
+        return 0
+    store.put(key, data)
+    print("Uploaded")
+    return 0
 
 
 def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentParser) -> int:

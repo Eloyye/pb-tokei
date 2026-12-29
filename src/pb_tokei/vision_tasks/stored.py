@@ -17,11 +17,16 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from pb_tokei.player_vision import VisionBackend
-from pb_tokei.vision_tasks.ball import AnyBallBackend
 from pb_tokei.vision_tasks.platform import ObjectStore
 from pb_tokei.vision_tasks.request import KindVersion, TaskKind, VisionTaskRequest
-from pb_tokei.vision_tasks.worker import TASK_KINDS, cache_key, prepare_vision_task, run_vision_task
+from pb_tokei.vision_tasks.worker import (
+    TASK_KINDS,
+    AnyBackend,
+    cache_key,
+    needs_inputs,
+    prepare_vision_task,
+    run_vision_task,
+)
 
 
 @dataclass(frozen=True)
@@ -75,12 +80,17 @@ def result_key(request: VisionTaskRequest) -> str:
     return f"results/{request.task_kind.value}/{cache_key(request)}"
 
 
+def inputs_key(request: VisionTaskRequest) -> str:
+    """Where the app stores the inputs of a Task Kind that `needs_inputs`."""
+    return f"inputs/{request.task_kind.value}/{cache_key(request)}"
+
+
 def run_stored_task(
     store: ObjectStore,
     request: VisionTaskRequest,
     video_key: str,
     *,
-    backend: VisionBackend | AnyBallBackend | None = None,
+    backend: AnyBackend | None = None,
     device: str | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> StoredTaskResult:
@@ -95,10 +105,11 @@ def run_stored_task(
     with tempfile.TemporaryDirectory(prefix="pb-tokei-task-") as tmp:
         video = Path(tmp) / "clip.mp4"
         video.write_bytes(store.get(video_key))
+        inputs = store.get(inputs_key(request)) if needs_inputs(request.task_kind) else None
         if backend is None:
             prepare_vision_task(request)
         started = clock()
-        payload = run_vision_task(request, video, backend=backend)
+        payload = run_vision_task(request, video, inputs=inputs, backend=backend)
         elapsed = clock() - started
     store.put(key, payload)
     measured = elapsed if math.isfinite(elapsed) and elapsed > 0 else None

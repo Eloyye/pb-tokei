@@ -117,7 +117,11 @@ export function BallOverlay({
             const cx = bounce.x * rect.width;
             const cy = bounce.y * rect.height;
             const ringRadius = isCurrent ? 10 : 8;
-            const bounceLabel = `Bounce at frame ${bounce.frame} (${bounce.court_x.toFixed(1)}, ${bounce.court_y.toFixed(1)} ft)`;
+            const landing =
+              bounce.court_x === null || bounce.court_y === null
+                ? ""
+                : ` (${bounce.court_x.toFixed(1)}, ${bounce.court_y.toFixed(1)} ft)`;
+            const bounceLabel = `Bounce at frame ${bounce.frame}${landing}`;
             return (
               <g
                 key={`bounce-${bounce.frame}-${index}`}

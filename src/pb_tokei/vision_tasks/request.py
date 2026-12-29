@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict
 class TaskKind(StrEnum):
     PLAYER_LAYER1 = "player_layer1"
     BALL = "ball"
+    BALL_EVENTS = "ball_events"
 
 
 class KindVersion(BaseModel):
@@ -47,7 +48,8 @@ class VisionTaskRequest:
 
     The input video's first frame is absolute frame `frame_offset`: 0 for the whole converted
     video, or the keyframe a stream-copied range starts on, which may sit before `start_frame`.
-    `models` maps each model role of the Task Kind to its model ID.
+    `models` maps each model role of the Task Kind to its model ID. `inputs` names what a Task Kind
+    that builds on other results was given, such as their cache keys.
     """
 
     task_kind: TaskKind
@@ -58,6 +60,7 @@ class VisionTaskRequest:
     stride: int
     models: Mapping[str, str]
     method_version: int
+    inputs: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not 0 <= self.frame_offset <= self.start_frame <= self.end_frame:
@@ -83,7 +86,7 @@ class VisionTaskRequest:
             "stride": self.stride,
             "models": dict(self.models),
             "method_version": self.method_version,
-        }
+        } | ({"inputs": dict(self.inputs)} if self.inputs else {})
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> VisionTaskRequest:
@@ -97,4 +100,5 @@ class VisionTaskRequest:
             stride=int(data["stride"]),
             models={str(role): str(model) for role, model in data["models"].items()},
             method_version=int(data["method_version"]),
+            inputs={str(name): str(key) for name, key in data.get("inputs", {}).items()},
         )

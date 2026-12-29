@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  BallEventSpanOut,
   ComputeBackend,
   PlayerTrackingOut,
   PlaySegment,
@@ -45,6 +46,7 @@ function tracking(
     total_segments: 0,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_event_spans: [],
     ball_model: "wasb-sbdt/pickleball-v1",
     ball_model_warning: null,
     spans: [],
@@ -70,6 +72,8 @@ function renderPanel(ballSpans: TrackingSpanOut[], overrides: Partial<PlayerTrac
   const onTrack =
     vi.fn<(segments: PlaySegment[], backend: ComputeBackend, onQueued: () => void) => void>();
   const openSettings = vi.fn<OpenSettings>();
+  const onFindEvents = vi.fn<(segments: PlaySegment[]) => void>();
+  const onCancelEvents = vi.fn<(ids: string[]) => void>();
   const panel = (status: PlayerTrackingOut | null) => (
     <OpenSettingsContext.Provider value={openSettings}>
       <BallPanel
@@ -81,6 +85,8 @@ function renderPanel(ballSpans: TrackingSpanOut[], overrides: Partial<PlayerTrac
         onCancel={vi.fn<(id: string) => void>()}
         onReorder={vi.fn<(id: string, order: ReorderTrackingIn) => void>()}
         onSeek={vi.fn<(frame: number) => void>()}
+        onFindEvents={onFindEvents}
+        onCancelEvents={onCancelEvents}
       />
     </OpenSettingsContext.Provider>
   );
@@ -88,6 +94,8 @@ function renderPanel(ballSpans: TrackingSpanOut[], overrides: Partial<PlayerTrac
   return {
     onTrack,
     openSettings,
+    onFindEvents,
+    onCancelEvents,
     rerender: (status: PlayerTrackingOut | null) => rerender(panel(status)),
   };
 }
@@ -215,6 +223,7 @@ it("shows an empty Play Segments message when there are no spans", () => {
 it("shows the active ball model, opens Settings > Ball model, and displays any warning", () => {
   const warning = "The saved ball model 'old-model' is not known. Using wasb-sbdt/pickleball-v1.";
   const { openSettings } = renderPanel([ballSpan(0, "pending")], {
+    ball_event_spans: [],
     ball_model: "wasb-sbdt/pickleball-v1",
     ball_model_warning: warning,
   });
@@ -272,4 +281,49 @@ it("tracks the selection on the chosen Compute Backend", () => {
     [{ start_frame: 0, end_frame: 9, camera_view: "main" }],
     "cloud",
   ]);
+});
+
+const eventSpan = (
+  start: number,
+  status: TrackingSpanOut["status"],
+  ready = true,
+): BallEventSpanOut => ({ ...ballSpan(start, status), ready });
+const findButton = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: /^Find .*on cloud$/ });
+
+describe("contacts and bounces", () => {
+  it("finds only the Play Segments that are ready and not found yet", () => {
+    const { onFindEvents } = renderPanel([], {
+      ball_event_spans: [
+        eventSpan(0, "done"),
+        eventSpan(10, "pending"),
+        eventSpan(20, "pending", false),
+        eventSpan(30, "error"),
+      ],
+    });
+
+    expect(screen.getByText("1/4 found")).toBeTruthy();
+    expect(findButton().textContent).toBe("Find 2 on cloud");
+    fireEvent.click(findButton());
+    expect(onFindEvents).toHaveBeenCalledExactlyOnceWith([
+      { start_frame: 10, end_frame: 19, camera_view: "main" },
+      { start_frame: 30, end_frame: 39, camera_view: "main" },
+    ]);
+  });
+
+  it("says what to do first when no Play Segment is ready", () => {
+    renderPanel([], { ball_event_spans: [eventSpan(0, "pending", false)] });
+
+    expect(findButton().disabled).toBe(true);
+    expect(findButton().title).toBe("Track the ball and the Players first");
+  });
+
+  it("cancels every item in progress", () => {
+    const { onCancelEvents } = renderPanel([], {
+      ball_event_spans: [eventSpan(0, "running"), eventSpan(10, "queued"), eventSpan(20, "done")],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel 2 in progress" }));
+    expect(onCancelEvents).toHaveBeenCalledExactlyOnceWith(["item-0", "item-10"]);
+  });
 });

@@ -29,16 +29,25 @@ type SubmitState = { kind: "idle" } | { kind: "submitting" } | { kind: "error"; 
 const ALL_UNTRACKED = {
   player_layer1: "All untracked mapped Play Segments",
   ball: "Ball on all untracked Play Segments",
+  ball_events: "Contacts and bounces on every Play Segment with the ball and Players tracked",
 } satisfies Record<TaskKind, string>;
 
 const NONE_READY = {
   player_layer1: "No untracked mapped Play Segments are ready to run on cloud.",
   ball: "No untracked Play Segments are ready to run on cloud.",
+  ball_events: "No Play Segments are waiting. Track the ball and the Players first.",
 } satisfies Record<TaskKind, string>;
 
 const TITLES = {
   player_layer1: "Track Players on cloud",
   ball: "Track ball on cloud",
+  ball_events: "Find contacts and bounces on cloud",
+} satisfies Record<TaskKind, string>;
+
+const TARGET_PREFIX = {
+  player_layer1: "",
+  ball: "Ball on ",
+  ball_events: "Contacts and bounces on ",
 } satisfies Record<TaskKind, string>;
 
 function estimateRequest(target: CloudTrackTarget): CloudTrackEstimateIn {
@@ -61,7 +70,7 @@ function targetDescription({ taskKind, segments }: CloudTrackTarget): string {
     segments.length === 1 && only
       ? `${VIEW_LABELS[only.camera_view]} · ${only.start_frame}–${only.end_frame}`
       : `${segments.length} selected Play Segments`;
-  return taskKind === "ball" ? `Ball on ${what}` : what;
+  return `${TARGET_PREFIX[taskKind]}${what}`;
 }
 
 function EstimateSummary({ estimate }: { estimate: CloudBatchEstimate }) {
@@ -327,7 +336,11 @@ export function CloudTrackConfirmDialog({
                 disabled={submitting}
                 onClick={() => void handleConfirm()}
               >
-                {submitting ? "Starting…" : "Track on cloud"}
+                {submitting
+                  ? "Starting…"
+                  : target.taskKind === "ball_events"
+                    ? "Find on cloud"
+                    : "Track on cloud"}
               </button>
               <button type="button" className="button" disabled={submitting} onClick={close}>
                 Cancel

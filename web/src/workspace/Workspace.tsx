@@ -518,6 +518,7 @@ export function Workspace({
     playerTracking.status?.spans,
     playerTracking.windowSolve ?? playerTracking.status?.solve.state ?? null,
     playerTracking.status?.ball_spans,
+    playerTracking.status?.ball_event_spans,
     playerTracking.status?.ball_model,
   );
   const ballFlights = useBallFlights({
@@ -1731,7 +1732,7 @@ export function Workspace({
       />
     ) : null;
   const activeBounces: BounceBallEventOut[] = [];
-  if (showBallOverlay && segment?.camera_view === "main") {
+  if (showBallOverlay && segment) {
     const minBounceFrame = Math.max(segment.start_frame, frame - BALL_TRAIL_FRAMES);
     for (const ev of ballEvents.events) {
       if (ev.kind === "bounce" && ev.frame >= minBounceFrame && ev.frame <= frame) {
@@ -1993,6 +1994,13 @@ export function Workspace({
                   onCancel={playerTracking.cancelTracking}
                   onReorder={playerTracking.reorderTracking}
                   onSeek={controls.seek}
+                  onFindEvents={(eventSegments) =>
+                    requestTrack(
+                      { taskKind: "ball_events", segments: eventSegments, priorityFrame: frame },
+                      "cloud",
+                    )
+                  }
+                  onCancelEvents={playerTracking.cancelItems}
                 />
               }
               playersPanel={
@@ -2165,6 +2173,7 @@ export function Workspace({
           }}
           ballEvents={ballEvents.events}
           ballEventsModel={ballEvents.model}
+          ballEventsFrom={ballEvents.from}
           rallyLog={{
             games,
             selection: current,

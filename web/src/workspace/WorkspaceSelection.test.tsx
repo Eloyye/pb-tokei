@@ -400,6 +400,7 @@ beforeEach(() => {
     error: null,
     opposite_end_flip_y_ft: 2.0,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_event_spans: [],
     ball_model: "wasb-sbdt/pickleball-v1",
     ball_model_warning: null,
     ball_spans: [],
@@ -415,6 +416,9 @@ beforeEach(() => {
     events: [],
     model: null,
     player_solve: "idle",
+    event_model: null,
+    learned_segments: 0,
+    rule_segments: 0,
   });
   apiMocks.getBallFlights.mockImplementation(async (_id, start_frame) => ({
     start_frame,
@@ -631,6 +635,7 @@ describe("Court Player Tracking banner", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_event_spans: [],
     ball_model: "wasb-sbdt/pickleball-v1",
     ball_model_warning: null,
     ball_spans: [],
@@ -3540,6 +3545,7 @@ describe("Cloud Player Tracking confirmation in Workspace", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_event_spans: [],
     ball_model: "wasb-sbdt/pickleball-v1",
     ball_model_warning: null,
     ball_spans: [],
@@ -3706,6 +3712,7 @@ describe("Monitor Ball overlay", () => {
       error: null,
       opposite_end_flip_y_ft: 2,
       solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+      ball_event_spans: [],
       ball_model: "wasb-sbdt/pickleball-v1",
       ball_model_warning: null,
       ball_spans: [
@@ -3903,6 +3910,9 @@ describe("Monitor Ball overlay", () => {
       ],
       model: "wasb-sbdt/pickleball-v1",
       player_solve: "idle",
+      event_model: null,
+      learned_segments: 0,
+      rule_segments: 0,
     });
 
     const { container } = renderWorkspace("annotate", []);
@@ -3966,6 +3976,7 @@ describe("Monitor Ball overlay", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_event_spans: [],
     ball_model: ballModel,
     ball_model_warning: warning,
     ball_spans: [
@@ -4008,6 +4019,9 @@ describe("Monitor Ball overlay", () => {
       ],
       model: "wasb-sbdt/pickleball-v1",
       player_solve: "idle",
+      event_model: null,
+      learned_segments: 0,
+      rule_segments: 0,
     });
 
     const { container, video } = renderWorkspace("annotate", []);
@@ -4055,6 +4069,9 @@ describe("Monitor Ball overlay", () => {
       ],
       model: "tracknetv3/pickleball-v1",
       player_solve: "idle",
+      event_model: null,
+      learned_segments: 0,
+      rule_segments: 0,
     });
     act(() => notifyBallModelChanged());
 
@@ -4131,6 +4148,7 @@ describe("Monitor Ball overlay", () => {
       error: null,
       opposite_end_flip_y_ft: 2,
       solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+      ball_event_spans: [],
       ball_model: "wasb-sbdt/pickleball-v1",
       ball_model_warning: warning,
       ball_spans: [
@@ -4198,6 +4216,7 @@ describe("Calibrate Ball tab", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_event_spans: [],
     ball_model: "wasb-sbdt/pickleball-v1",
     ball_model_warning: null,
   };
@@ -4423,6 +4442,7 @@ describe("Calibrate Players tab selection", () => {
     error: null,
     opposite_end_flip_y_ft: 2,
     solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+    ball_event_spans: [],
     ball_model: "wasb-sbdt/pickleball-v1",
     ball_model_warning: null,
   };

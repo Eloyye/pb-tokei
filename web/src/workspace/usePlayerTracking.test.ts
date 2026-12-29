@@ -70,6 +70,7 @@ const IDLE_STATUS: PlayerTrackingOut = {
   total_segments: 1,
   opposite_end_flip_y_ft: 2.0,
   solve: { state: "idle", solved_segments: 0, total_segments: 0, error: null },
+  ball_event_spans: [],
   ball_model: "wasb-sbdt/pickleball-v1",
   ball_model_warning: null,
   ball_spans: [],
@@ -952,6 +953,7 @@ describe("usePlayerTracking", () => {
 
     vi.mocked(getPlayerTracking).mockResolvedValue({
       ...READY_STATUS,
+      ball_event_spans: [],
       ball_model: "tracknetv3/pickleball-v1",
     });
     act(() => notifyBallModelChanged());

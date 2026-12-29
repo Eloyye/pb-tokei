@@ -266,6 +266,7 @@ export function Timeline({
   rallyLog,
   ballEvents,
   ballEventsModel,
+  ballEventsFrom,
 }: {
   view: FrameRange;
   onViewChange: (view: FrameRange) => void;
@@ -293,6 +294,8 @@ export function Timeline({
   /** Detected ball contacts, bounces, and net crossings across tracked Main View segments. */
   ballEvents?: readonly BallEventOut[];
   ballEventsModel?: string | null;
+  /** How many Play Segments' contacts and bounces are learned, and how many follow the rules. */
+  ballEventsFrom?: { learned: number; rules: number };
 }) {
   const whole = fullView(totalFrames);
   const ticks = rulerTicks(view);
@@ -302,6 +305,7 @@ export function Timeline({
   const gameEdgeSource = rallyLog?.onMoveGameEdge ? games : undefined;
   const canMoveContact = Boolean(rallyLog?.onMoveContact);
   const showBallEvents = Boolean(ballEvents && ballEvents.length > 0);
+  const eventSource = ballEventsFrom ? describeEventSource(ballEventsFrom) : null;
   const showIssues = rallyLog?.issues !== undefined;
 
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -1012,9 +1016,10 @@ export function Timeline({
               {track.id === "ball" && ballEventsModel && (
                 <span
                   className="ball-events-model mono"
-                  title={`Ball events from ${ballEventsModel}`}
+                  title={`Ball events from ${ballEventsModel}${eventSource ? `. ${eventSource.title}` : ""}`}
                 >
                   {ballEventsModel}
+                  {eventSource && ` · ${eventSource.label}`}
                 </span>
               )}
               {track.id === "ball" && ballEvents && ballEvents.length > 0 && (
@@ -1474,6 +1479,18 @@ export function useWidthRem(element: HTMLElement | null): number {
   return rem;
 }
 
+/** Which Play Segments' contacts and bounces are learned; null while all follow the rules. */
+function describeEventSource({ learned, rules }: { learned: number; rules: number }) {
+  if (learned === 0) return null;
+  const total = learned + rules;
+  return rules === 0
+    ? { label: "learned", title: "Learned contacts and bounces" }
+    : {
+        label: `learned on ${learned}/${total}`,
+        title: `Learned contacts and bounces on ${learned} of ${total} Play Segments, and the older rules on the rest`,
+      };
+}
+
 function ballEventLabel(
   event: BallEventOut,
   roster: Roster | undefined,
@@ -1493,7 +1510,11 @@ function ballEventLabel(
     return `${base}${suffix}`;
   }
   if (event.kind === "bounce") {
-    return `Bounce at frame ${event.frame} (${event.court_x.toFixed(1)}, ${event.court_y.toFixed(1)} ft, ${pct}%)${suffix}`;
+    const landing =
+      event.court_x === null || event.court_y === null
+        ? ""
+        : `${event.court_x.toFixed(1)}, ${event.court_y.toFixed(1)} ft, `;
+    return `Bounce at frame ${event.frame} (${landing}${pct}%)${suffix}`;
   }
   const direction = event.direction === "near_to_far" ? "near to far" : "far to near";
   return `Net crossing (${direction}) at frame ${event.frame} (${pct}%)${suffix}`;

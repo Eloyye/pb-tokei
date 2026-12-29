@@ -78,7 +78,14 @@ CURRENT_PLAYER = KindVersion(
     models={DETECTOR: DETECTOR_MODEL, POSE: POSE_MODEL},
 )
 CURRENT_BALL = worker_version().kinds[TaskKind.BALL]
-CURRENT = WorkerVersion(kinds={TaskKind.PLAYER_LAYER1: CURRENT_PLAYER, TaskKind.BALL: CURRENT_BALL})
+CURRENT_EVENTS = worker_version().kinds[TaskKind.BALL_EVENTS]
+CURRENT = WorkerVersion(
+    kinds={
+        TaskKind.PLAYER_LAYER1: CURRENT_PLAYER,
+        TaskKind.BALL: CURRENT_BALL,
+        TaskKind.BALL_EVENTS: CURRENT_EVENTS,
+    }
+)
 CLOUD = ComputeBackend.CLOUD
 STORAGE = R2Config(
     account_id="a" * 32, access_key_id="key", secret_access_key="secret", bucket="footage"
@@ -641,6 +648,7 @@ def test_failed_job_errors_its_item_and_the_dispatcher_carries_on(tmp_path: Path
                         update={"method_version": METHOD_VERSION - 1}
                     ),
                     TaskKind.BALL: CURRENT_BALL,
+                    TaskKind.BALL_EVENTS: CURRENT_EVENTS,
                 }
             ),
             "out of date for player_layer1",
@@ -652,6 +660,7 @@ def test_failed_job_errors_its_item_and_the_dispatcher_carries_on(tmp_path: Path
                         update={"models": {DETECTOR: "other", POSE: POSE_MODEL}}
                     ),
                     TaskKind.BALL: CURRENT_BALL,
+                    TaskKind.BALL_EVENTS: CURRENT_EVENTS,
                 }
             ),
             "out of",
@@ -900,6 +909,21 @@ def test_a_play_segment_edit_cancels_both_kinds_of_item(harness: Harness) -> Non
     assert all(event.wait(timeout=10) for event in done)
     assert h.status().queue == []
     assert h.platform.submitted == 0
+
+
+def test_an_events_item_without_its_tracking_fails_before_anything_is_uploaded(
+    harness: Harness,
+) -> None:
+    h = harness
+    (done,) = h.track(h.segments[:1], task_kind=TaskKind.BALL_EVENTS)
+
+    assert done.wait(timeout=10)
+    span = h.status().ball_event_spans[0]
+    assert (span.status, span.ready) == ("error", False)
+    assert "Track the ball and the Players" in (span.error or "")
+    assert h.platform.submitted == 0
+    assert h.uploads.started == []
+    assert h.store.objects == {}
 
 
 def test_a_local_ball_item_runs_on_the_ball_backend_only(harness: Harness) -> None:

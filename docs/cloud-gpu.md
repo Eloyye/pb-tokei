@@ -97,7 +97,7 @@ The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch n
 
 The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/<Task Kind>/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
 
-The deploy is tagged with each Task Kind's method version and payload version, then a hash of the model IDs, for example `ball.m1.p1-player_layer1.m2.p1-27f88fe3121f0d56a89`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
+The deploy is tagged with each Task Kind's method version and payload version, then a hash of the model IDs, for example `ball.3.2-ball_events.1.1-player_layer1.2.1-2efb15b`. The App's `version` function returns the same values from the deployed code. The app compares them with its own before it submits, and refuses an outdated worker.
 
 The `ball` function runs the `ball` Task Kind on every frame of a Main View or Sideline View Play Segment, with the ball model that the request names. It serves every model in `BALL_WEIGHTS` in `src/pb_tokei/vision_tasks/ball.py` ([ADR 0028](adr/0028-ball-model-versions-are-pinned-in-a-registry-and-served-from-private-r2.md)). A container fetches a model's weights into `/models/ball` on first use, from a public URL or from private R2 with the worker's R2 key, and refuses a file whose sha256 differs from the pin. The worker's version lists every registered model with its sha256, so registering a model needs a redeploy.
 
@@ -252,3 +252,43 @@ uv run pb-tokei ball-labels compare --db databases/ball_training.duckdb \
 ```
 
 The command stops if the rounds differ in clips, test tournament, scoreboard boxes or training settings. It ignores the seed and the decoys, which it prints with each round's epoch losses and F1. A Modal worker without a GPU then checks each checkpoint's hash and measures how far its weights and BatchNorm statistics moved from the tennis checkpoint and from the other rounds.
+
+## Train the event network
+
+Networks that find contacts and first bounces from the tracked ball path, the people near it and small pictures around the ball. The app's Timeline uses them where they have run ([ADR 0035](adr/0035-contacts-and-bounces-are-learned-and-run-on-cloud.md)). `ball-events eval` still scores the event rules.
+
+```bash
+uv run pb-tokei ball-events train --db databases/ball_training.duckdb --db databases/demo.duckdb \
+  --ball-model tracknetv3/pickleball-v2 --dry-run
+```
+
+`--dry-run` lists the clips, what still needs tracking and the estimated cost, and starts nothing. Add `--drafts` to include clips whose events aren't checked yet. Without `--dry-run` the command trains on Modal, using only checked clips, and refuses to start until every Play Segment holding one has ball tracks and Player Tracking.
+
+- **Input:** ball positions and motion, tracking confidence, repeated frames and the nearest person's box, in image coordinates. It needs no Calibration, so it covers Sideline View. No footage is uploaded for training, except with `--images`.
+- **Test:** each tournament is scored by networks that never trained on it, beside the event rules on the same tracks and clips. The thresholds come from the other tournaments' scores. The test video is always left out.
+- **Limit of that test:** the ball models learned from some of these videos, so their tracks are cleaner here than on a new tournament. Training hides stretches of track and adds noise to compensate, but only a new tournament gives a fair final score.
+- **Clip edges:** an unmatched detection within three frames of a clip's first or last frame isn't counted, for the network or the rules. Many clips were cut right beside a hit, which nobody could mark.
+- **Hardware:** one CPU core per network, up to eight side by side. A network this small gains nothing from a GPU.
+- **Output:** weights and a report in `.pb-tokei-cache/event-rounds`, on this computer only.
+
+### Let it see the ball
+
+Add `--images` to train a network that also gets a small picture around the ball on every frame: a square 192 pixels wide at 1080p, enough to show the paddle or the court under the ball. This computer cuts the pictures on the CPU, keeps them in `.pb-tokei-cache/event-crops` and uploads them with the job. The job downloads ResNet-18's ImageNet weights (`microsoft/resnet-18`, Apache-2.0, 47 MB, pinned) and fine-tunes its middle layers.
+
+It trains one network after another on one L4. The estimate allows 0.2 seconds for a step of 768 pictures. Counting the work (0.76 billion operations a picture) suggests less, but nobody has measured it yet. If the first network shows that the rest won't fit the 90-minute limit, the job stops there.
+
+### Use a trained event model
+
+An event model joins the final networks of one path round and one `--images` round. Their scores are averaged.
+
+```bash
+uv run pb-tokei ball-events publish-model <path round folder> <image round folder> --dry-run
+```
+
+This prints the weights' SHA-256 and size. Add an entry with that hash to `EVENT_MODELS` in `vision_tasks/ball_events.py`, with the thresholds the held-out scores give. Then run it again without `--dry-run` to upload the weights to R2, and run `pb-tokei cloud deploy`. Never change an entry once it has been used: cached scores are keyed by its ID.
+
+## Find contacts and bounces
+
+Track the ball and the Players first. Then open the Ball panel and choose **Find … on cloud**. The dialog shows the estimated cost before anything runs. It works on Main View and Sideline View Play Segments, and it never runs on this computer.
+
+The app uploads the Play Segment's clip and the ball track and people it already worked out. The worker returns a score for every frame, cached beside the ball tracks. Tracking the ball or the Players again, or choosing another ball model, makes the scores out of date, and the Timeline goes back to the event rules for that Play Segment.

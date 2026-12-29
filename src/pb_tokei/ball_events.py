@@ -981,6 +981,18 @@ def _player_in_reach(x: float, y: float, boxes: Sequence[_PlayerBox]) -> _Player
     return prox if prox is not None and prox.d_rel <= 1.0 else None
 
 
+def player_in_reach_at(
+    frame: int, x: float, y: float, player_tracking: FramePlayerLookup | None
+) -> tuple[PlayerId | None, float]:
+    """The Player near enough to have hit the ball at `(x, y)`, with a confidence, or None."""
+    if player_tracking is None:
+        return None, 0.0
+    prox = _player_in_reach(x, y, _collect_frame_boxes(player_tracking.frame_state(frame)))
+    if prox is None or prox.hitter_id is None:
+        return None, 0.0
+    return prox.hitter_id, prox.hitter_confidence
+
+
 def _bounce_gate(
     kin: _Kinematics,
     court_point: CourtPoint,
@@ -1801,7 +1813,7 @@ def _span_frame_count(spans: Sequence[tuple[int, int]]) -> int:
     return total + (cur_hi - cur_lo + 1)
 
 
-def _match_frames(
+def match_frames(
     truth: Sequence[int], predictions: Sequence[int], tolerance: int
 ) -> dict[int, int]:
     """Match as many events as possible, then minimize total frame error."""
@@ -1832,7 +1844,7 @@ def _timing[E: ContactEvent | BounceEvent](
         for idx, label in labels.items()
         if label.value is not None and _in_spans(label.value, spans)
     ]
-    pairs = _match_frames(
+    pairs = match_frames(
         [frame for _, frame, _ in known], [p.frame for p in predictions], tolerance
     )
     errors: list[tuple[Certainty, int]] = []
