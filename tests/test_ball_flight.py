@@ -29,6 +29,7 @@ from pb_tokei.annotate.games import games_from_domain
 from pb_tokei.ball_flight import (
     BALL_FLIGHTS_METHOD_VERSION,
     BALL_FLIGHTS_PAYLOAD_VERSION,
+    FORWARD_REACH_FT,
     BallFlightEvent,
     BallFlightEventKind,
     BallFlightPoint,
@@ -412,6 +413,36 @@ def test_a_recorded_contact_stays_on_its_frame_with_its_hitter(clean_image: np.n
     assert (event.frame, event.kind, event.hitter_id) == (recorded, CONTACT, FAR_PARTNER)
     assert sum(e.recorded for e in flights.events) == 1
     assert not [e for e in flights.events if 0 < abs(e.frame - recorded) <= 4]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "late"),
+    [
+        pytest.param(6, 6, 0, id="looks like the other Team's contact"),
+        pytest.param(6, 2, 3, id="pulled over the net"),
+    ],
+)
+def test_a_volley_hidden_by_its_hitter_stays_on_their_side(
+    clean_image: np.ndarray, before: int, after: int, late: int
+) -> None:
+    """While the near Player hides the ball, it is detected on their head. The line of sight through
+    their head meets the ball's height past the net."""
+    volley, _, (_, y, _) = RALLY[7]
+    image = clean_image.copy()
+    image[volley - before : volley + after + 1] = _seen_by(LOW, np.array([[2.0, y, 5.0]]))
+    flights = _solve(image, recorded=[RecordedShot(SEGMENT_START + volley + late, NEAR)])
+
+    event = next(e for e in flights.events if e.recorded)
+    assert event.hitter_id == NEAR
+    assert event.point.y == pytest.approx(y, abs=FORWARD_REACH_FT)
+    assert event.point.height > 2
+
+
+def test_a_recorded_hitter_decides_the_side_of_the_contact(clean_image: np.ndarray) -> None:
+    far_volley = SEGMENT_START + RALLY[8][0]
+    flights = _solve(clean_image, recorded=[RecordedShot(far_volley, NEAR)])
+
+    assert next(e for e in flights.events if e.recorded).point.y < 0
 
 
 @pytest.mark.parametrize("late", [-8, 8])
