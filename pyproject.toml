@@ -9,34 +9,34 @@ requires-python = ">=3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "boto3>=1.44.18",
-    "duckdb>=2.0.0",
-    "fastapi>=0.165.0",
-    "modal>=1.7.0",
-    "numpy>=2.5.5",
+    "boto3>=1.45.9",
+    "duckdb>=2.0.1",
+    "fastapi>=0.170.1",
+    "modal>=1.7.1",
+    "numpy>=2.6.0",
     "opencv-python-headless>=5.1.0.95",
     "pillow>=11.0",
-    "platformdirs>=4.14.5",
+    "platformdirs>=4.16.0",
     "scipy>=1.15",
     "torch>=2.10",
     "transformers>=5.0",
-    "uvicorn>=0.54.0",
+    "uvicorn>=0.58.0",
 ]
 
 [project.scripts]
 pb-tokei = "pb_tokei:main"
 
 [build-system]
-requires = ["uv_build>=0.13.7,<0.14.0"]
+requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
+    "httpx>=0.29.0",
     "pytest>=9.2.0",
-    "pytest-xdist>=3.8.0",
-    "ruff>=0.17.3",
-    "ty>=0.0.97",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
 ]
 
 [tool.ruff]

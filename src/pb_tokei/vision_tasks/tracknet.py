@@ -54,7 +54,7 @@ class Conv2DBlock(nn.Module):
         self.bn = nn.BatchNorm2d(out_dim)
         self.relu = nn.ReLU()
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.relu(self.bn(self.conv(x)))
 
 
@@ -64,7 +64,7 @@ class Double2DConv(nn.Module):
         self.conv_1 = Conv2DBlock(in_dim, out_dim)
         self.conv_2 = Conv2DBlock(out_dim, out_dim)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.conv_2(self.conv_1(x))
 
 
@@ -75,7 +75,7 @@ class Triple2DConv(nn.Module):
         self.conv_2 = Conv2DBlock(out_dim, out_dim)
         self.conv_3 = Conv2DBlock(out_dim, out_dim)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.conv_3(self.conv_2(self.conv_1(x)))
 
 
@@ -96,7 +96,7 @@ class TrackNet(nn.Module):
         self.pool = nn.MaxPool2d((2, 2), stride=(2, 2))
         self.up = nn.Upsample(scale_factor=2)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         x1 = self.down_block_1(x)
         x2 = self.down_block_2(self.pool(x1))
         x3 = self.down_block_3(self.pool(x2))
@@ -113,7 +113,7 @@ class Conv1DBlock(nn.Module):
         self.conv = nn.Conv1d(in_dim, out_dim, kernel_size=3, padding=1, bias=True)
         self.relu = nn.LeakyReLU()
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.relu(self.conv(x))
 
 
@@ -123,7 +123,7 @@ class Double1DConv(nn.Module):
         self.conv_1 = Conv1DBlock(in_dim, out_dim)
         self.conv_2 = Conv1DBlock(out_dim, out_dim)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.conv_2(self.conv_1(x))
 
 
@@ -142,7 +142,7 @@ class InpaintNet(nn.Module):
         self.predictor = nn.Conv1d(32, 2, 3, padding=1)
         self.sigmoid = nn.Sigmoid()
 
-    def forward(self, x: torch.Tensor, m: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
         x = torch.cat([x, m], dim=2).permute(0, 2, 1)
         x1 = self.down_1(x)
         x2 = self.down_2(x1)

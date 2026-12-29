@@ -63,7 +63,7 @@ class SEBlock(nn.Module):
             nn.Sigmoid(),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         gate = self.fc(self.pool(x).flatten(1))
         return x * gate[:, :, None, None]
 
@@ -78,7 +78,7 @@ class BasicBlock(nn.Module):
         self.bn2 = nn.BatchNorm2d(planes)
         self.se = SEBlock(planes) if squeeze_excite else nn.Identity()
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         out = self.relu(self.bn1(self.conv1(x)))
         out = self.se(self.bn2(self.conv2(out)))
         return self.relu(out + x)
@@ -102,7 +102,7 @@ class Bottleneck(nn.Module):
             nn.BatchNorm2d(out_planes),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         out = self.relu(self.bn1(self.conv1(x)))
         out = self.relu(self.bn2(self.conv2(out)))
         out = self.bn3(self.conv3(out))
@@ -151,7 +151,7 @@ class HighResolutionModule(nn.Module):
         )
         self.relu = nn.ReLU(inplace=True)
 
-    def forward(self, xs: list[torch.Tensor]) -> list[torch.Tensor]:  # ty: ignore[invalid-mutable-override]
+    def forward(self, xs: list[torch.Tensor]) -> list[torch.Tensor]:
         xs = [branch(x) for branch, x in zip(self.branches, xs, strict=True)]
         fused: list[torch.Tensor] = []
         for layers in self.fuse_layers:
@@ -211,7 +211,7 @@ class WasbHRNet(nn.Module):
         self.stage4 = nn.Sequential(HighResolutionModule(stage4, squeeze_excite))
         self.final_layers = nn.ModuleList([nn.Conv2d(stage4[0], FRAMES_PER_WINDOW, kernel_size=1)])
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.relu(self.bn1(self.conv1(x)))
         x = self.relu(self.bn2(self.conv2(x)))
         xs = [self.layer1(x)]

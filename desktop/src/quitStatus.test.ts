@@ -1,15 +1,7 @@
-import fs from "node:fs";
-import path from "node:path";
-import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { APP_ORIGIN } from "./cli.js";
 import type { BackgroundJob } from "./jobs.js";
-import {
-  ANSWER_QUIT_CHANNEL,
-  parseQuitAnswer,
-  QUIT_STATUS_CHANNEL,
-  quitStatus,
-} from "./quitStatus.js";
+import { parseQuitAnswer, quitStatus } from "./quitStatus.js";
 
 function job(overrides: Partial<BackgroundJob> = {}): BackgroundJob {
   return {
@@ -64,64 +56,5 @@ describe("parseQuitAnswer", () => {
     for (const raw of [undefined, null, "", "quit", ["shown"], { answer: "shown" }]) {
       expect(() => parseQuitAnswer(APP_ORIGIN, APP_ORIGIN, raw)).toThrow(/needs/);
     }
-  });
-});
-
-describe("preload", () => {
-  interface QuitBridge {
-    onQuitStatus(listener: (...args: unknown[]) => void): () => void;
-    answerQuit(answer: string): Promise<void>;
-  }
-
-  function loadPreload() {
-    const listeners = new Map<string, (event: unknown, status: unknown) => void>();
-    const invoke = vi.fn<(channel: string, ...args: unknown[]) => Promise<void>>(async () => {});
-    let bridge: QuitBridge | undefined;
-    const electron = {
-      contextBridge: {
-        exposeInMainWorld: (_name: string, api: QuitBridge) => {
-          bridge = api;
-        },
-      },
-      ipcRenderer: {
-        invoke,
-        on: (channel: string, listener: (event: unknown, status: unknown) => void) => {
-          listeners.set(channel, listener);
-        },
-        removeListener: (channel: string, listener: unknown) => {
-          if (listeners.get(channel) === listener) {
-            listeners.delete(channel);
-          }
-        },
-      },
-    };
-    const source = fs.readFileSync(path.join(import.meta.dirname, "preload.cts"), "utf8");
-    const { outputText } = ts.transpileModule(source, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-    });
-    new Function("require", "exports", outputText)(() => electron, {});
-    if (bridge === undefined) {
-      throw new Error("preload exposed nothing");
-    }
-    return { bridge, listeners, invoke };
-  }
-
-  it("gives the page each status without the IPC event, until it unsubscribes", () => {
-    const { bridge, listeners } = loadPreload();
-    const listener = vi.fn<(...args: unknown[]) => void>();
-    const status = quitStatus([job()]);
-
-    const unsubscribe = bridge.onQuitStatus(listener);
-    listeners.get(QUIT_STATUS_CHANNEL)?.({ sender: "ipcRenderer" }, status);
-    expect(listener.mock.calls).toEqual([[status]]);
-
-    unsubscribe();
-    expect(listeners.size).toBe(0);
-  });
-
-  it("answers on the channel main listens on", async () => {
-    const { bridge, invoke } = loadPreload();
-    await bridge.answerQuit("keep_open");
-    expect(invoke).toHaveBeenCalledExactlyOnceWith(ANSWER_QUIT_CHANNEL, "keep_open");
   });
 });

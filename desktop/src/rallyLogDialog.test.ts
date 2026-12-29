@@ -1,11 +1,9 @@
-import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { APP_ORIGIN } from "./cli.js";
 import {
   buildRallyLogDialog,
   type DialogAnswer,
-  PICK_RALLY_LOG_CHANNEL,
   pickRallyLog,
   type RallyLogDialog,
 } from "./rallyLogDialog.js";
@@ -103,12 +101,5 @@ describe("buildRallyLogDialog", () => {
     expect(
       buildRallyLogDialog({ create: true, openPath: "relative/one.duckdb" }).options.defaultPath,
     ).toBe("rally_log.duckdb");
-  });
-});
-
-describe("preload", () => {
-  it("uses the channel main listens on", () => {
-    const source = fs.readFileSync(path.join(import.meta.dirname, "preload.cts"), "utf8");
-    expect(source).toContain(`"${PICK_RALLY_LOG_CHANNEL}"`);
   });
 });

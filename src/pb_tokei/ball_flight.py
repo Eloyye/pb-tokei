@@ -600,7 +600,7 @@ class _FlightBatch:
         frames = np.minimum(start[:, None] + offsets, len(sightings) - 1)
         last = length if use_end else length - 1
         self.inside = (offsets > 0) & (offsets < length[:, None])
-        self.used = (offsets > 0) & (offsets <= last[:, None]) & sightings.seen[frames]
+        self.used: np.ndarray = (offsets > 0) & (offsets <= last[:, None]) & sightings.seen[frames]
         self.length = length
         self.duration = length / BROADCAST_FPS
         self.share = offsets / length[:, None]

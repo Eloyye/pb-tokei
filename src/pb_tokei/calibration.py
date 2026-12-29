@@ -551,7 +551,8 @@ def _normalise(points: np.ndarray) -> tuple[Matrix | None, np.ndarray]:
         return None, points
     scale = math.sqrt(2) / spread
     transform = np.array(
-        [[scale, 0, -scale * centroid[0]], [0, scale, -scale * centroid[1]], [0, 0, 1]]
+        [[scale, 0, -scale * centroid[0]], [0, scale, -scale * centroid[1]], [0, 0, 1]],
+        dtype=np.float64,
     )
     return transform, (points - centroid) * scale
 
