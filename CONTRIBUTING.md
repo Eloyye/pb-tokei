@@ -20,6 +20,24 @@ uv run pb-tokei dev update
 
 CI also runs `dev update` twice to verify that the first run builds the front end and the second skips the build.
 
+## Updating Poteto agent skills
+
+From the repository root, use uv and Git to preview or apply changes from
+[backnotprop/pstack](https://github.com/backnotprop/pstack) on `main`.
+
+```bash
+./update-skills --check
+./update-skills
+```
+
+The shortcut runs `uv run scripts/update_agent_skills.py` with no project dependencies.
+
+The updater uses the source revision in `docs/agents/pstack-models.md` to compute
+changes to shared skills, Claude Code links, and the license. It skips unrelated
+upstream commits and leaves project settings and custom skills such as `deliver`
+in place. If a patch conflicts, review the reported paths and reconcile local
+edits before retrying. Review `git status` for new files before committing.
+
 ## Checks
 
 The same checks run in CI (the `checks` workflow) on every pull request and on every push to `main`.
