@@ -62,6 +62,7 @@ from pb_tokei.annotate.ball_labels import (
     LabelClipTagsIn,
     TestVideoIn,
     ball_label_target,
+    match_name,
 )
 from pb_tokei.annotate.ball_model_settings import router as ball_model_settings_router
 from pb_tokei.annotate.cloud_gpu_settings import Deployer
@@ -1163,15 +1164,13 @@ class _OpenRallyLog:
         summary = next((s for s in summaries if s.source_video_sha256 == video_sha256), None)
         if summary is None:
             return None
-        return (
-            f"{' / '.join(summary.team_a)} vs {' / '.join(summary.team_b)} ({summary.tournament})"
-        )
+        return match_name(summary)
 
     def ball_label_target(self, match_id: UUID) -> BallLabelTarget:
         summary, video = self.lookup(match_id)
-        gold_set_videos = self.run(lambda log: log.gold_set_videos())
+        gold_set_videos, matches = self.run(lambda log: (log.gold_set_videos(), log.list_matches()))
         return ball_label_target(
-            summary, video.status is VideoStatus.READY, video.sha256, gold_set_videos
+            summary, video.status is VideoStatus.READY, video.sha256, gold_set_videos, matches
         )
 
     def motion_inputs(self, match_id: UUID) -> _MatchVideoInputs:

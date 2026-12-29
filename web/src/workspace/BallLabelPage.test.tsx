@@ -18,6 +18,7 @@ import type {
   TrackingSpanOut,
   TrackPlayersIn,
 } from "../api/client";
+import { ApiError } from "../api/client";
 import { FPS, timeToFrame } from "../lib/frames";
 import { fitRange } from "../lib/timeline";
 import { setComputeBackend, setShowAcceptPreview } from "../lib/settings";
@@ -158,16 +159,31 @@ function clipOut(start: number, end: number, more: Partial<LabelClipOut> = {}): 
 
 function overview(more: Partial<BallLabels> = {}): BallLabels {
   return {
-    segments: [{ start_frame: 0, end_frame: 600, camera_view: "main", ball_tracked: true }],
+    segments: [
+      {
+        start_frame: 0,
+        end_frame: 600,
+        camera_view: "main",
+        ball_tracked: true,
+        other_match: null,
+      },
+    ],
     clips: [clipOut(10, 12)],
     test_video: "none",
     test_video_match: null,
+    other_matches: 0,
     ...more,
   };
 }
 
 const UNTRACKED_SEGMENTS = [
-  { start_frame: 0, end_frame: 600, camera_view: "main" as const, ball_tracked: false },
+  {
+    start_frame: 0,
+    end_frame: 600,
+    camera_view: "main" as const,
+    ball_tracked: false,
+    other_match: null,
+  },
 ];
 
 function renderPage(match: MatchDetail = MATCH) {
@@ -879,6 +895,7 @@ it("offers Track ball for pending, error, cancelled, and cancelling spans, and h
         end_frame: c.end,
         camera_view: "main" as const,
         ball_tracked: false,
+        other_match: null,
       })),
       clips: [],
     }),
@@ -1309,8 +1326,8 @@ it("shows Sideline View Play Segments in the timeline and Monitor and tracks the
   api.getBallLabels.mockResolvedValue(
     overview({
       segments: [
-        { ...SEGMENT, ball_tracked: true },
-        { ...SIDELINE_SEGMENT, ball_tracked: false },
+        { ...SEGMENT, ball_tracked: true, other_match: null },
+        { ...SIDELINE_SEGMENT, ball_tracked: false, other_match: null },
       ],
       clips: [],
     }),
@@ -1389,8 +1406,8 @@ it("draws a Label Clip on a tracked Sideline View Play Segment, tags it SIDE, an
   api.getBallLabels.mockResolvedValue(
     overview({
       segments: [
-        { ...SEGMENT, ball_tracked: true },
-        { ...SIDELINE_SEGMENT, ball_tracked: true },
+        { ...SEGMENT, ball_tracked: true, other_match: null },
+        { ...SIDELINE_SEGMENT, ball_tracked: true, other_match: null },
       ],
       clips: [],
     }),
@@ -1801,3 +1818,132 @@ it.each([5, 99])(
     expect(screen.getByText("All Label Clips checked")).toBeTruthy();
   },
 );
+
+it("reviews another Match's clips on a shared video and says the queue is shared", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: [
+        ...overview().segments,
+        {
+          start_frame: 700,
+          end_frame: 800,
+          camera_view: "main",
+          ball_tracked: false,
+          other_match: "Game 2",
+        },
+      ],
+      clips: [clipOut(700, 702, { events_only: true })],
+      // More than the timeline names: a Match whose segments all overlap others isn't on it.
+      other_matches: 2,
+    }),
+  );
+  api.setLabelClipEventsChecked.mockResolvedValue(
+    clipOut(700, 702, { events_only: true, events_checked: true }),
+  );
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+  expect(screen.getByText(/Same queue in all 3 Matches on this video/)).toBeTruthy();
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+  await waitFor(() =>
+    expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
+      { frame: 700, label: expect.objectContaining({ mark: "contact", consulted: false }) },
+    ]),
+  );
+});
+
+it("saves the other clips when one is refused, warns, and saves the rest on Try again", async () => {
+  const refusal = new ApiError(409, "Frame 10 can't be labelled");
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: [
+        { ...overview().segments[0]!, start_frame: 10, end_frame: 12 },
+        { ...overview().segments[0]!, start_frame: 20, end_frame: 22 },
+      ],
+      clips: [clipOut(10, 12, { events_only: true }), clipOut(20, 22, { events_only: true })],
+    }),
+  );
+  api.putBallLabels.mockImplementation(async (_id, frames) => {
+    if (frames.some((f) => f.frame === 10)) throw refusal;
+  });
+  api.setLabelClipEventsChecked.mockImplementation(async (_id, start, checked) =>
+    clipOut(start, start + 2, { events_only: true, events_checked: checked }),
+  );
+  renderPage();
+  const video = await openVideo();
+  vi.spyOn(video, "play").mockResolvedValue();
+  fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+  fireEvent.keyDown(window, { key: "e" });
+  expect((await screen.findByRole("alert")).textContent).toContain("Frame 10 can't be labelled");
+  expect(timeToFrame(video.currentTime)).toBe(20);
+  fireEvent.keyDown(window, { key: "B", shiftKey: true });
+  fireEvent.keyDown(window, { key: "e" });
+
+  await waitFor(() =>
+    expect(api.setLabelClipEventsChecked).toHaveBeenCalledWith("match-ball", 20, true),
+  );
+  expect(api.setLabelClipEventsChecked).not.toHaveBeenCalledWith("match-ball", 10, true);
+  const alert = await screen.findByRole("alert");
+
+  api.putBallLabels.mockClear();
+  api.putBallLabels.mockResolvedValue();
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  await screen.findByText("Saved");
+  expect(api.putBallLabels.mock.calls.map(([, frames]) => frames.map((f) => f.frame))).toEqual([
+    [10],
+  ]);
+  expect(api.setLabelClipEventsChecked).toHaveBeenLastCalledWith("match-ball", 10, true);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("leaves tracking another Match's Play Segment to that Match", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: [
+        { ...SEGMENT, ball_tracked: false, other_match: null },
+        { ...SIDELINE_SEGMENT, ball_tracked: false, other_match: "Game 2" },
+      ],
+      other_matches: 1,
+    }),
+  );
+  api.getPlayerTracking.mockResolvedValue(UNTRACKED);
+  renderPage();
+  await openVideo();
+  await screen.findByRole("button", { name: "Track ball (0–600)" });
+  expect(screen.queryByRole("button", { name: "Track ball (601–900)" })).toBeNull();
+
+  fireEvent.contextMenu(screen.getByTitle(/^Sideline View Play Segment 601–900/));
+  const item = await screen.findByRole("menuitem", { name: /^Track ball/ });
+  expect(item.title).toBe("Track the ball from Game 2");
+});
+
+it("reloads which Play Segments are tracked only when the ball model changes", async () => {
+  const { queryClient } = renderPage();
+  await openVideo();
+  await screen.findByTitle(/^Main View Play Segment 0–600: Ball tracked/);
+  expect(api.getBallLabels).toHaveBeenCalledTimes(1);
+
+  await act(() => queryClient.invalidateQueries({ queryKey: ["ball-tracking", "match-ball"] }));
+  expect(api.getPlayerTracking).toHaveBeenCalledTimes(2);
+  expect(api.getBallLabels).toHaveBeenCalledTimes(1);
+
+  api.getPlayerTracking.mockResolvedValue(ballTracking({}, { ball_model: "tracknetv3/other" }));
+  await act(() => queryClient.invalidateQueries({ queryKey: ["ball-tracking", "match-ball"] }));
+  await waitFor(() => expect(api.getBallLabels).toHaveBeenCalledTimes(2));
+});
+
+it("retries a server error without calling the edit refused", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({ clips: [clipOut(10, 12, { events_only: true })] }),
+  );
+  api.putBallLabels.mockRejectedValueOnce(new ApiError(503, "Busy"));
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+  await screen.findByText("Save failed, retrying: Busy");
+  expect(screen.queryByRole("alert")).toBeNull();
+  await screen.findByText("Saved", {}, { timeout: 3000 });
+  expect(api.putBallLabels).toHaveBeenCalledTimes(2);
+});

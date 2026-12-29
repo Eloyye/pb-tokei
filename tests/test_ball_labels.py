@@ -14,7 +14,7 @@ from test_player_tracking import _make_roster, _setup_api_match, _write_dummy_vi
 
 from pb_tokei import main
 from pb_tokei.annotate.app import create_app
-from pb_tokei.annotate.ball_labels import BallLabelService, BallLabelTarget
+from pb_tokei.annotate.ball_labels import BallLabelService, BallLabelTarget, LabelSegment
 from pb_tokei.ball_labels import (
     BALL_LABELS_FILE_NAME,
     SCHEMA_VERSION,
@@ -725,17 +725,20 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
                     "end_frame": 16,
                     "camera_view": "main",
                     "ball_tracked": True,
+                    "other_match": None,
                 },
                 {
                     "start_frame": 20,
                     "end_frame": 36,
                     "camera_view": "sideline",
                     "ball_tracked": False,
+                    "other_match": None,
                 },
             ],
             "clips": [],
             "test_video": "none",
             "test_video_match": None,
+            "other_matches": 0,
         }
         proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 5})
         assert proposals.json()["proposals"] == [PROPOSED, None, PROPOSED, None]
@@ -1127,7 +1130,7 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
         )
         before = client.get(url).json()["clips"]
 
-    target = BallLabelTarget(sha256, (MAIN_SEGMENT,))
+    target = BallLabelTarget(sha256, (LabelSegment(MAIN_SEGMENT),))
     bumped_cache = BallTrackingCache(
         default_ball_cache_dir(db),
         model=DEFAULT_BALL_MODEL_ID,
@@ -1508,6 +1511,74 @@ def test_a_label_on_a_frame_no_longer_in_a_main_view_segment_is_refused(tmp_path
     assert cleared.status_code == 204
 
 
+def test_matches_sharing_a_video_label_all_its_play_segments_from_any_of_them(
+    tmp_path: Path,
+) -> None:
+    db, first, sha256 = _labelling_match(tmp_path)
+    tournament, team_a, team_b, roster = _make_roster()
+    with RallyLog.open(db) as log:
+        source = log.get_match_summary(first).source_video
+        log.save_tournament(tournament)
+        for player in roster.players:
+            log.save_player(player)
+        log.save_team(team_a)
+        log.save_team(team_b)
+        log.save_match(
+            Match(
+                id=roster.match_id,
+                tournament_id=tournament.id,
+                team_a_id=team_a.id,
+                team_b_id=team_b.id,
+                source_video=source,
+            )
+        )
+        log.set_match_video_sha256(roster.match_id, sha256, expected_source=source)
+        log.replace_play_segments(first, (PlaySegment(0, 4, CameraView.MAIN),))
+        log.replace_play_segments(
+            roster.match_id,
+            (PlaySegment(3, 5, CameraView.MAIN), PlaySegment(6, 9, CameraView.MAIN)),
+        )
+    contact = {
+        "state": "visible",
+        "point": {"x": 0.5, "y": 0.5},
+        "mark": "contact",
+        "consulted": False,
+    }
+
+    with _client(db, tmp_path) as client:
+        url = f"/api/matches/{first}/ball-labels"
+        clip = client.post(
+            f"{url}/clips", json={"start_frame": 6, "end_frame": 8, "events_only": True}
+        )
+        saved = client.put(f"{url}/frames", json=[{"frame": 7, "label": contact}])
+        seen = client.get(url).json()
+        other = client.get(f"/api/matches/{roster.match_id}/ball-labels").json()
+        # A clip made in the hidden (3, 5) from its own Match still saves from this one.
+        client.post(
+            f"/api/matches/{roster.match_id}/ball-labels/clips",
+            json={"start_frame": 5, "end_frame": 5, "events_only": True},
+        )
+        hidden = client.put(f"{url}/frames", json=[{"frame": 5, "label": contact}])
+        with RallyLog.open(db) as log:
+            log.replace_play_segments(roster.match_id, (PlaySegment(3, 5, CameraView.MAIN),))
+        all_hidden = client.get(url).json()
+
+    assert hidden.status_code == 204
+    # The other Match counts even when every one of its Play Segments is hidden.
+    assert [s["other_match"] for s in all_hidden["segments"]] == [None]
+    assert all_hidden["other_matches"] == 1
+    assert (clip.status_code, saved.status_code) == (200, 204)
+    # The open Match's Play Segment wins where another Match's overlaps it.
+    assert [(s["start_frame"], s["end_frame"]) for s in seen["segments"]] == [(0, 4), (6, 9)]
+    assert (seen["other_matches"], other["other_matches"]) == (1, 1)
+    assert seen["segments"][0]["other_match"] is None
+    assert tournament.name in seen["segments"][1]["other_match"]
+    assert [s["start_frame"] for s in other["segments"]] == [3, 6]
+    assert [s["other_match"] for s in other["segments"]] == [None, None]
+    assert seen["clips"] == other["clips"]
+    assert [label["mark"] for label in seen["clips"][0]["labels"]] == ["contact"]
+
+
 def test_a_match_sharing_its_video_with_a_gold_set_match_is_refused(tmp_path: Path) -> None:
     db, match_id, sha256 = _labelling_match(tmp_path)
     tournament, team_a, team_b, roster = _make_roster()
@@ -1602,8 +1673,20 @@ def test_http_labels_resizes_and_exports_sideline_view_clips(
     with _client(db, tmp_path) as client:
         overview = client.get(url).json()
         assert overview["segments"] == [
-            {"start_frame": 0, "end_frame": 16, "camera_view": "main", "ball_tracked": True},
-            {"start_frame": 20, "end_frame": 36, "camera_view": "sideline", "ball_tracked": True},
+            {
+                "start_frame": 0,
+                "end_frame": 16,
+                "camera_view": "main",
+                "ball_tracked": True,
+                "other_match": None,
+            },
+            {
+                "start_frame": 20,
+                "end_frame": 36,
+                "camera_view": "sideline",
+                "ball_tracked": True,
+                "other_match": None,
+            },
         ]
 
         with RallyLog.open(db) as log:

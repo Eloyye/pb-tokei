@@ -5729,10 +5729,15 @@ svg.stroke-icon {
   padding-top: 0.5rem;
 }
 .event-review section:last-child {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+}
+.event-review section:last-child .ball-hint {
+  margin: 0 0 0.25rem;
 }
 .event-queue {
+  flex: 1;
+  min-height: 0;
   margin-top: 0.375rem;
   overflow: auto;
 }
@@ -6171,6 +6176,17 @@ svg.stroke-icon {
 
 .ball-events-checked:has(input:checked) {
   color: var(--ok);
+}
+
+.ball-unsaved {
+  padding: 0.5rem 0.625rem;
+  border-bottom: 1px solid var(--fail);
+  background: var(--fail-soft);
+}
+
+.ball-unsaved .button {
+  display: block;
+  margin-top: 0.375rem;
 }
 
 .ball-hint {

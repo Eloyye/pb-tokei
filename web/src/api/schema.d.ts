@@ -1540,6 +1540,11 @@ export interface components {
       camera_view: components["schemas"]["CameraView"];
       /** End Frame */
       end_frame: number;
+      /**
+       * Other Match
+       * @description The other Match on this video whose Play Segment it is, null for this Match's.
+       */
+      other_match: string | null;
       /** Start Frame */
       start_frame: number;
     };
@@ -1547,6 +1552,11 @@ export interface components {
     BallLabelsOut: {
       /** Clips */
       clips: components["schemas"]["LabelClipOut"][];
+      /**
+       * Other Matches
+       * @description How many other Matches share this Match's video.
+       */
+      other_matches: number;
       /** Segments */
       segments: components["schemas"]["BallLabelSegmentOut"][];
       test_video: components["schemas"]["TestVideoState"];

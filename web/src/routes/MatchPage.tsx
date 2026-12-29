@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi } from "@tanstack/react-router";
+import { getRouteApi, useBlocker } from "@tanstack/react-router";
 import { getMatch } from "../api/client";
+import { tabSaveStatus } from "../lib/unsavedChanges";
 import { isWorkspace, type OperatorWorkspace } from "../lib/workspaces";
 import { BallLabelPage } from "../workspace/BallLabelPage";
 import { Workspace } from "../workspace/Workspace";
@@ -53,6 +54,13 @@ function AnnotationPage({
 }
 
 function LabelPage({ matchId }: { matchId: string }) {
+  // `unsavedChanges` guards closing the tab; this guards moving to another page in the app.
+  useBlocker({
+    shouldBlockFn: () =>
+      tabSaveStatus().state === "refused" &&
+      !window.confirm("Your latest ball labels aren't saved. Leave and lose them?"),
+    enableBeforeUnload: false,
+  });
   const match = useQuery({ queryKey: ["matches", matchId], queryFn: () => getMatch(matchId) });
   if (match.isPending) return <p className="notice">Loading Match…</p>;
   if (match.isError) return <p className="notice error">{match.error.message}</p>;
