@@ -9,12 +9,14 @@ import {
   clearLabel,
   deleteClip,
   type FrameLabel,
+  framesByClip,
   fromServer,
   isFinished,
   isKeyframe,
   type Labelling,
   labelledCount,
   labelsOutside,
+  MAX_CLIP_FRAMES,
   markAbsent,
   markCounts,
   markOccluded,
@@ -846,6 +848,7 @@ describe("syncing to the server", () => {
       segments: [],
       test_video: "none",
       test_video_match: null,
+      other_matches: 0,
       clips: [
         {
           start_frame: 10,
@@ -887,5 +890,30 @@ describe("syncing to the server", () => {
       mark: "contact",
     });
     expect(labelling.labels.get(11)?.source).toBe("interpolated");
+  });
+});
+
+function clears(from: number, count: number) {
+  return Array.from({ length: count }, (_, i) => ({ frame: from + i, label: null }));
+}
+
+describe("framesByClip", () => {
+  it("groups frames by Label Clip, with frames outside every clip on their own", () => {
+    const labelling = addClip(withClip(), { ...CLIP, start_frame: 14, end_frame: 20 });
+    if (typeof labelling === "string") throw new Error(labelling);
+    const groups = framesByClip(labelling, [...clears(5, 2), ...clears(12, 4), ...clears(30, 1)]);
+    expect(groups.map((g) => [g.clip?.start_frame, g.frames.map((f) => f.frame)])).toEqual([
+      [undefined, [5, 6]],
+      [10, [12, 13]],
+      [14, [14, 15]],
+      [undefined, [30]],
+    ]);
+  });
+
+  it("sends at most MAX_CLIP_FRAMES frames together and drops none", () => {
+    const frames = clears(100, MAX_CLIP_FRAMES + 5);
+    const groups = framesByClip(withClip(), frames);
+    expect(groups.map((g) => g.frames.length)).toEqual([MAX_CLIP_FRAMES, 5]);
+    expect(groups.flatMap((g) => g.frames)).toEqual(frames);
   });
 });

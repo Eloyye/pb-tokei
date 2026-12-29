@@ -738,6 +738,7 @@ def test_http_labels_a_clip_with_proposals_from_the_ball_cache(tmp_path: Path) -
             "clips": [],
             "test_video": "none",
             "test_video_match": None,
+            "other_matches": 0,
         }
         proposals = client.get(f"{url}/proposals", params={"start_frame": 2, "end_frame": 5})
         assert proposals.json()["proposals"] == [PROPOSED, None, PROPOSED, None]
@@ -1552,10 +1553,24 @@ def test_matches_sharing_a_video_label_all_its_play_segments_from_any_of_them(
         saved = client.put(f"{url}/frames", json=[{"frame": 7, "label": contact}])
         seen = client.get(url).json()
         other = client.get(f"/api/matches/{roster.match_id}/ball-labels").json()
+        # A clip made in the hidden (3, 5) from its own Match still saves from this one.
+        client.post(
+            f"/api/matches/{roster.match_id}/ball-labels/clips",
+            json={"start_frame": 5, "end_frame": 5, "events_only": True},
+        )
+        hidden = client.put(f"{url}/frames", json=[{"frame": 5, "label": contact}])
+        with RallyLog.open(db) as log:
+            log.replace_play_segments(roster.match_id, (PlaySegment(3, 5, CameraView.MAIN),))
+        all_hidden = client.get(url).json()
 
+    assert hidden.status_code == 204
+    # The other Match counts even when every one of its Play Segments is hidden.
+    assert [s["other_match"] for s in all_hidden["segments"]] == [None]
+    assert all_hidden["other_matches"] == 1
     assert (clip.status_code, saved.status_code) == (200, 204)
     # The open Match's Play Segment wins where another Match's overlaps it.
     assert [(s["start_frame"], s["end_frame"]) for s in seen["segments"]] == [(0, 4), (6, 9)]
+    assert (seen["other_matches"], other["other_matches"]) == (1, 1)
     assert seen["segments"][0]["other_match"] is None
     assert tournament.name in seen["segments"][1]["other_match"]
     assert [s["start_frame"] for s in other["segments"]] == [3, 6]

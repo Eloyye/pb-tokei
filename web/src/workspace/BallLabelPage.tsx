@@ -344,6 +344,7 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
     <BallLabeller
       match={match}
       segments={overview.data.segments}
+      otherMatches={overview.data.other_matches}
       initial={fromServer(overview.data)}
       initialClipMeta={clipMetaOf(overview.data.clips)}
       initialTestVideo={testVideoOf(overview.data)}
@@ -472,12 +473,14 @@ function useLabelSync(
 function BallLabeller({
   match,
   segments,
+  otherMatches,
   initial,
   initialClipMeta,
   initialTestVideo,
 }: {
   match: MatchDetail;
   segments: BallLabelSegment[];
+  otherMatches: number;
   initial: Labelling;
   initialClipMeta: ClipMetaMap;
   initialTestVideo: TestVideo;
@@ -976,7 +979,6 @@ function BallLabeller({
       track: offered ? { label: trackLabel, disabled: blocker !== null } : null,
     };
   });
-  const otherMatches = new Set(segments.flatMap((s) => s.other_match ?? [])).size;
   const segmentOf = (range: ClipRange) => segments.find((s) => s.start_frame === range.start_frame);
   const timelineClips = labelling.clips.map((c): TimelineClip => ({
     start_frame: c.start_frame,

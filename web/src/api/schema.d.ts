@@ -1552,6 +1552,11 @@ export interface components {
     BallLabelsOut: {
       /** Clips */
       clips: components["schemas"]["LabelClipOut"][];
+      /**
+       * Other Matches
+       * @description How many other Matches share this Match's video.
+       */
+      other_matches: number;
       /** Segments */
       segments: components["schemas"]["BallLabelSegmentOut"][];
       test_video: components["schemas"]["TestVideoState"];

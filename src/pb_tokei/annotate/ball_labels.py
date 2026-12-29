@@ -236,6 +236,7 @@ class BallLabelsOut(BaseModel):
     test_video_match: str | None = Field(
         description="A Match using the test video when it is another video's, else null."
     )
+    other_matches: int = Field(description="How many other Matches share this Match's video.")
 
 
 class BallProposalsOut(BaseModel):
@@ -275,9 +276,11 @@ class BallLabelTarget:
 
     video_sha256: str
     segments: tuple[LabelSegment, ...]
+    other_matches: int = 0
 
     def segment_of(self, start_frame: int, end_frame: int) -> PlaySegment | None:
-        """The Play Segment holding all of `start_frame..end_frame`."""
+        """The Play Segment holding all of `start_frame..end_frame`. It also looks in the ones
+        `timeline` leaves out, so a Label Clip made in one from its own Match still saves here."""
         return next(
             (
                 s.segment
@@ -330,6 +333,7 @@ def ball_label_target(
             for s in m.play_segments
             if s.camera_view in BALL_TRACKABLE_VIEWS
         ),
+        other_matches=len(others),
     )
 
 
@@ -375,6 +379,7 @@ class BallLabelService:
             ],
             test_video=state,
             test_video_match=other,
+            other_matches=target.other_matches,
         )
 
     def set_test_video(self, target: BallLabelTarget, test: bool) -> BallLabelsOut:
