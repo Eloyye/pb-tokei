@@ -124,7 +124,7 @@ export function BallOverlay({
               style={{ strokeOpacity: seg.opacity }}
             />
           ))}
-          {events.map((event) => {
+          {events.map((event, index) => {
             const isCurrent = event.frame === frame;
             const age = Math.max(0, frame - event.frame);
             const opacity = Math.max(0.3, 1 - (age / BALL_TRAIL_FRAMES) * 0.7);
@@ -135,7 +135,7 @@ export function BallOverlay({
             const ringRadius = isCurrent ? 10 : 8;
             return (
               <g
-                key={`${event.kind}-${event.frame}`}
+                key={`${event.kind}-${event.frame}-${index}`}
                 className={`ball-${event.kind}-marker`}
                 data-frame={event.frame}
                 data-current={String(isCurrent)}

@@ -287,11 +287,17 @@ describe("BallOverlay", () => {
         frame={40}
         currentPoint={point(40, 0.5, 0.5)}
         trail={[]}
-        events={[contact(40 - BALL_TRAIL_FRAMES, 0.2), contact(40, 0.5)]}
+        events={[
+          contact(40 - BALL_TRAIL_FRAMES, 0.2),
+          contact(40 - BALL_TRAIL_FRAMES / 2, 0.3),
+          contact(40, 0.5),
+        ]}
       />,
     );
 
-    const [older, current] = [...container.querySelectorAll<SVGGElement>(".ball-contact-marker")];
+    const [older, middle, current] = [
+      ...container.querySelectorAll<SVGGElement>(".ball-contact-marker"),
+    ];
     expect(container.querySelector(".ball-bounce-ring")).toBeNull();
     expect(current?.dataset.current).toBe("true");
     expect(current?.getAttribute("aria-label")).toBe("Contact at frame 40");
@@ -301,6 +307,8 @@ describe("BallOverlay", () => {
     );
     expect(older?.querySelector(".ball-contact-burst")?.getAttribute("d")).toMatch(/^M209 250L/);
     expect(Number(older?.style.opacity)).toBeCloseTo(0.3);
+    expect(Number(middle?.style.opacity)).toBeCloseTo(0.65);
+    expect(Number(current?.style.opacity)).toBeCloseTo(1);
   });
 
   it("displays the producing model ID and any unknown-model warning while remaining read-only", () => {
