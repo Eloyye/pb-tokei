@@ -89,6 +89,8 @@ Then open <http://localhost:5173>. A stale-bundle warning from `annotate` is exp
 
 ## Changing the API
 
+The web app uses TypeScript 6 because `openapi-typescript` 7.13 relies on compiler APIs removed in TypeScript 7. The desktop app uses TypeScript 7. When upgrading the web compiler, run `bun run gen:api` and check the generated diff.
+
 The front end's API types in `web/src/api/schema.d.ts` are generated from the FastAPI app. After changing the API, regenerate them from `web/`:
 
 ```bash

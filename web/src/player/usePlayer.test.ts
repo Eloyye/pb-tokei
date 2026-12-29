@@ -343,3 +343,11 @@ describe("usePlayer", () => {
     expect(video.muted).toBe(true);
   });
 });
+
+it("reuses the playback controls when only the current frame changes", () => {
+  const { controls, state } = renderPlayer();
+  const initial = controls();
+  act(() => initial.seek(12));
+  expect(state().frame).toBe(12);
+  expect(controls()).toBe(initial);
+});
