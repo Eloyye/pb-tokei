@@ -46,8 +46,16 @@ def project_tree(repo: Path, revision: str, settings: bytes) -> str:
         entries.append(mode.encode() + b" " + blob + b"\t" + path.encode() + b"\n")
 
     add("100644", SETTINGS, settings)
-    names = git(repo, "ls-tree", "-z", "--name-only", f"{revision}:skills")
-    for name in names.decode().rstrip("\0").split("\0"):
+    for entry in git(repo, "ls-files", "--stage", "-z").split(b"\0"):
+        if not entry:
+            continue
+        metadata, path = entry.split(b"\t", 1)
+        if metadata.split()[0] not in (b"100644", b"100755"):
+            raise ValueError(f"Unsupported upstream file mode for {path!r}")
+        relative = path.removeprefix(b".agents/skills/")
+        if relative.count(b"/") != 1 or not relative.endswith(b"/SKILL.md"):
+            continue
+        name = relative.split(b"/")[0].decode()
         if not re.fullmatch(r"[a-z0-9_-]+", name):
             raise ValueError(f"Unexpected upstream skill name: {name!r}")
         add("120000", f".claude/skills/{name}", f"../../.agents/skills/{name}".encode())
@@ -66,7 +74,13 @@ def update(root: Path, source: str, check: bool) -> None:
         repo = Path(directory)
         git(root, "clone", "-q", "--no-checkout", "-b", "main", source, directory)
         new = git(repo, "rev-parse", "HEAD").decode().strip()
-        git(repo, "merge-base", "--is-ancestor", old, new)
+        try:
+            git(repo, "merge-base", "--is-ancestor", old, new)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(
+                f"Pinned revision {old[:10]} is missing from upstream main's history. "
+                f"Verify the source revision in {SETTINGS} before retrying."
+            ) from error
         if not git(repo, "diff", "--name-only", old, new, "--", "skills", "LICENSE"):
             print(f"Poteto skills are up to date with main ({new[:10]}).")
             return
@@ -75,7 +89,18 @@ def update(root: Path, source: str, check: bool) -> None:
         after = project_tree(
             repo, new, PIN.sub(b"# Source: backnotprop/pstack at " + new.encode(), settings)
         )
-        patch = git(repo, "diff", "--binary", "--no-renames", before, after)
+        patch = git(
+            repo,
+            "diff",
+            "--binary",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            before,
+            after,
+        )
 
     print(f"Poteto skills {old[:10]} -> {new[:10]}")
     print(git(root, "apply", "--stat", data=patch).decode(), end="", flush=True)
