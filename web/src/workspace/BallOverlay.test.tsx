@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { BallTrackingFrameOut, BounceBallEventOut } from "../api/client";
+import type { BallTrackingFrameOut, BounceBallEventOut, ContactBallEventOut } from "../api/client";
 import { BallOverlay } from "./BallOverlay";
 import { BALL_TRAIL_FRAMES } from "./useBallTracking";
 
@@ -42,6 +42,16 @@ function point(
     ...overrides,
   };
 }
+
+const contact = (frame: number, x: number): ContactBallEventOut => ({
+  kind: "contact",
+  frame,
+  x,
+  y: 0.5,
+  confidence: 0.9,
+  hitter_id: null,
+  hitter_confidence: 0,
+});
 
 describe("BallOverlay", () => {
   it("renders nothing when there is no picture rect or no ball points", () => {
@@ -231,7 +241,7 @@ describe("BallOverlay", () => {
         frame={40}
         currentPoint={null}
         trail={[]}
-        bounces={[oldestBounce, olderBounce, bounceAtCurrent]}
+        events={[oldestBounce, olderBounce, bounceAtCurrent]}
       />,
     );
 
@@ -240,7 +250,7 @@ describe("BallOverlay", () => {
     expect(layer?.querySelectorAll("button")).toHaveLength(0);
 
     const svg = container.querySelector<SVGSVGElement>("svg.ball-track-svg");
-    expect(svg?.getAttribute("aria-label")).toBe("Ball bounces");
+    expect(svg?.getAttribute("aria-label")).toBe("Ball events");
 
     const markers = [...container.querySelectorAll<SVGGElement>(".ball-bounce-marker")];
     expect(markers).toHaveLength(3);
@@ -268,6 +278,37 @@ describe("BallOverlay", () => {
     expect(Number(oldest?.style.opacity)).toBeCloseTo(0.3);
     expect(Number(current?.style.opacity)).toBeGreaterThan(Number(older?.style.opacity));
     expect(Number(older?.style.opacity)).toBeGreaterThan(Number(oldest?.style.opacity));
+  });
+
+  it("marks a contact with a burst around the ball, apart from a bounce's ring", () => {
+    const { container } = render(
+      <BallOverlay
+        videoRef={makeVideoRef()}
+        frame={40}
+        currentPoint={point(40, 0.5, 0.5)}
+        trail={[]}
+        events={[
+          contact(40 - BALL_TRAIL_FRAMES, 0.2),
+          contact(40 - BALL_TRAIL_FRAMES / 2, 0.3),
+          contact(40, 0.5),
+        ]}
+      />,
+    );
+
+    const [older, middle, current] = [
+      ...container.querySelectorAll<SVGGElement>(".ball-contact-marker"),
+    ];
+    expect(container.querySelector(".ball-bounce-ring")).toBeNull();
+    expect(current?.dataset.current).toBe("true");
+    expect(current?.getAttribute("aria-label")).toBe("Contact at frame 40");
+    // The rays start outside the ball's dot, so the dot doesn't cover them.
+    expect(current?.querySelector(".ball-contact-burst")?.getAttribute("d")).toMatch(
+      /^M511 250L517\.5 250M/,
+    );
+    expect(older?.querySelector(".ball-contact-burst")?.getAttribute("d")).toMatch(/^M209 250L/);
+    expect(Number(older?.style.opacity)).toBeCloseTo(0.3);
+    expect(Number(middle?.style.opacity)).toBeCloseTo(0.65);
+    expect(Number(current?.style.opacity)).toBeCloseTo(1);
   });
 
   it("displays the producing model ID and any unknown-model warning while remaining read-only", () => {

@@ -3878,12 +3878,12 @@ describe("Monitor Ball overlay", () => {
     },
   );
 
-  it("renders Timeline ball event ticks and Monitor bounce markers, keeping ticks visible when Ball overlay is toggled off", async () => {
+  it("renders Timeline ball event ticks and Monitor contact and bounce markers, keeping ticks visible when Ball overlay is toggled off", async () => {
     apiMocks.getBallTrackingEvents.mockResolvedValue({
       events: [
         {
           kind: "contact",
-          frame: 0,
+          frame: 1,
           x: 0.25,
           y: 0.5,
           confidence: 0.92,
@@ -3926,7 +3926,7 @@ describe("Monitor Ball overlay", () => {
     expect(apiMocks.getBallTrackingEvents).toHaveBeenCalledExactlyOnceWith(MATCH.id);
 
     const contactTick = within(timeline).getByRole("button", {
-      name: "Contact at frame 0, Anna Bright (92%) · wasb-sbdt/pickleball-v1",
+      name: "Contact at frame 1, Anna Bright (92%) · wasb-sbdt/pickleball-v1",
     });
     const bounceTick = within(timeline).getByRole("button", {
       name: "Bounce at frame 2 (-2.4, 8.5 ft, 85%) · wasb-sbdt/pickleball-v1",
@@ -3941,7 +3941,16 @@ describe("Monitor Ball overlay", () => {
     expect(bounceTick.dataset.kind).toBe("bounce");
     expect(netTick.dataset.kind).toBe("net_crossing");
 
-    expect(monitor.querySelector(".ball-bounce-marker")).toBeNull();
+    const markedFrames = () =>
+      [...monitor.querySelectorAll<SVGGElement>(".ball-track-svg [data-frame]")].map(
+        (marker) => marker.dataset.frame,
+      );
+    expect(markedFrames()).toEqual([]);
+    fireEvent.click(contactTick);
+    await waitFor(() => expect(markedFrames()).toEqual(["1"]));
+    expect(monitor.querySelector(".ball-contact-marker")?.getAttribute("aria-label")).toBe(
+      "Contact at frame 1",
+    );
 
     fireEvent.click(bounceTick);
     await waitFor(() => expect(monitor.querySelector(".ball-bounce-marker")).not.toBeNull());
@@ -3949,6 +3958,11 @@ describe("Monitor Ball overlay", () => {
     expect(bounceMarker.dataset.frame).toBe("2");
     expect(bounceMarker.dataset.current).toBe("true");
     expect(bounceMarker.getAttribute("aria-label")).toBe("Bounce at frame 2 (-2.4, 8.5 ft)");
+
+    // A net crossing gets a tick but no mark: only the events before it stay on the picture.
+    fireEvent.click(netTick);
+    await waitFor(() => expect(bounceMarker.dataset.current).toBe("false"));
+    expect(markedFrames()).toEqual(["1", "2"]);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("false");

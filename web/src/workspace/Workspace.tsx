@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
-  type BounceBallEventOut,
   type Calibration,
   type CalibrationOut,
   type ComputeBackend,
@@ -171,7 +170,7 @@ import { RuleIssueAction } from "./RuleIssueBadge";
 import { Monitor } from "./Monitor";
 import { Icon } from "./icons";
 import type { PanelId } from "./Panel";
-import { BallOverlay } from "./BallOverlay";
+import { BallOverlay, type MarkedBallEvent } from "./BallOverlay";
 import { BallPanel } from "./BallPanel";
 import { CalibrationOverlay } from "./CalibrationOverlay";
 import { type AutoDetectStatus, type CalibrateTab, CalibrationPanel } from "./CalibrationPanel";
@@ -1731,12 +1730,12 @@ export function Workspace({
         onBackgroundClick={annotating ? togglePlayAnnotate : undefined}
       />
     ) : null;
-  const activeBounces: BounceBallEventOut[] = [];
+  const markedBallEvents: MarkedBallEvent[] = [];
   if (showBallOverlay && segment) {
-    const minBounceFrame = Math.max(segment.start_frame, frame - BALL_TRAIL_FRAMES);
+    const firstMarked = Math.max(segment.start_frame, frame - BALL_TRAIL_FRAMES);
     for (const ev of ballEvents.events) {
-      if (ev.kind === "bounce" && ev.frame >= minBounceFrame && ev.frame <= frame) {
-        activeBounces.push(ev);
+      if (ev.kind !== "net_crossing" && ev.frame >= firstMarked && ev.frame <= frame) {
+        markedBallEvents.push(ev);
       }
     }
   }
@@ -1804,7 +1803,7 @@ export function Workspace({
           frame={frame}
           currentPoint={ballTracking.currentPoint}
           trail={ballTracking.trail}
-          bounces={activeBounces}
+          events={markedBallEvents}
           model={ballTracking.model}
           warning={playheadTracking?.ball_model_warning ?? null}
         />

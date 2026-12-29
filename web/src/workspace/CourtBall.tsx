@@ -1,3 +1,4 @@
+import { burstPath } from "../lib/burst";
 import type { Point } from "../lib/calibrations";
 import type { BallMark, BallNow, BallRing, BallStep } from "../lib/courtBall";
 import { COURT_UNITS_PER_FT, type courtTransform } from "../lib/courtView";
@@ -6,12 +7,6 @@ type ToSvg = ReturnType<typeof courtTransform>["toSvg"];
 
 /** How far up the screen one foot of height lifts the ball, in SVG units. */
 const LIFT_PER_FT = COURT_UNITS_PER_FT / 2;
-
-const BURST_RAYS = Array.from({ length: 8 }, (_, i) => ({
-  x: Math.cos((i * Math.PI) / 4),
-  y: Math.sin((i * Math.PI) / 4),
-  length: i % 2 === 0 ? 6.5 : 4,
-}));
 
 /** The ball's path: a dark line along the ground and a lifted one at its height. */
 export function CourtBallPath({
@@ -99,10 +94,7 @@ export function CourtBallMarks({
         const hitterDot = hitter && dots.find(({ player }) => player.id === hitter.playerId);
         const name = dots.find(({ player }) => player.id === event.hitter_id)?.player.name;
         const label = `Contact${name ? ` by ${name}` : ""} at frame ${event.frame} (${feet(event)})`;
-        const rays = BURST_RAYS.map((ray) => {
-          const end = burst.radius + ray.length;
-          return `M${x + ray.x * burst.radius} ${y + ray.y * burst.radius}L${x + ray.x * end} ${y + ray.y * end}`;
-        }).join("");
+        const rays = burstPath(x, y, burst.radius);
         return (
           <g key={key} className="court-contact" aria-label={label}>
             <title>{label}</title>
