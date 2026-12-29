@@ -1,5 +1,5 @@
 # pstack model configuration for Codex, Claude Code, and Antigravity
-# Source: backnotprop/pstack at 940b566aa2e4443507342e225640a2c7bc4f0377
+# Source: backnotprop/pstack at d15665c4fc8429eb8d2a365e9f669aad5217ec65
 # defaults: 3
 # `inherit-parent` uses the parent session’s model and reasoning settings.
 
