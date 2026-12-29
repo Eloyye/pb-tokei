@@ -3942,6 +3942,8 @@ describe("Monitor Ball overlay", () => {
     expect(netTick.dataset.kind).toBe("net_crossing");
 
     expect(monitor.querySelector(".ball-bounce-marker")).toBeNull();
+    fireEvent.click(contactTick);
+    await waitFor(() => expect(monitor.querySelector(".ball-contact-marker")).not.toBeNull());
 
     fireEvent.click(bounceTick);
     await waitFor(() => expect(monitor.querySelector(".ball-bounce-marker")).not.toBeNull());

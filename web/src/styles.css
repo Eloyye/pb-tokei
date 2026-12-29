@@ -3562,6 +3562,22 @@ button.panel-tab {
   stroke-dasharray: 3 2;
 }
 
+.ball-contact-burst-halo,
+.ball-contact-burst {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.ball-contact-burst-halo {
+  stroke: var(--media-halo);
+  stroke-width: 5;
+}
+
+.ball-contact-burst {
+  stroke: var(--media-text);
+  stroke-width: 2.5;
+}
+
 .ball-bounce-ring-halo {
   fill: none;
   stroke: var(--media-halo);

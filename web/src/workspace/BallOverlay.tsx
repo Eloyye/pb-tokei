@@ -1,9 +1,13 @@
 import type { RefObject } from "react";
-import type { BallTrackingFrameOut, BounceBallEventOut } from "../api/client";
+import type { BallTrackingFrameOut, BounceBallEventOut, ContactBallEventOut } from "../api/client";
+import { burstPath } from "../lib/burst";
 import { BALL_TRAIL_FRAMES } from "./useBallTracking";
 import { usePictureRect } from "./usePictureRect";
 
-const EMPTY_BOUNCES: readonly BounceBallEventOut[] = [];
+/** The ball events marked on the picture. */
+export type MarkedBallEvent = ContactBallEventOut | BounceBallEventOut;
+
+const NO_EVENTS: readonly MarkedBallEvent[] = [];
 
 interface TrailSegment {
   key: string;
@@ -15,17 +19,26 @@ interface TrailSegment {
   interpolated: boolean;
 }
 
+function markLabel(event: MarkedBallEvent): string {
+  if (event.kind === "contact") return `Contact at frame ${event.frame}`;
+  const landing =
+    event.court_x === null || event.court_y === null
+      ? ""
+      : ` (${event.court_x.toFixed(1)}, ${event.court_y.toFixed(1)} ft)`;
+  return `Bounce at frame ${event.frame}${landing}`;
+}
+
 /**
  * Read-only Layer 2 ball overlay over the Monitor picture. Draws a ~0.5 s fading trail broken
  * across frame gaps and track splits, plus a solid dot for detected frames or a hollow dashed
- * circle for interpolated frames.
+ * circle for interpolated frames. Marks a contact with a burst and a bounce with a ring.
  */
 export function BallOverlay({
   videoRef,
   frame,
   currentPoint,
   trail,
-  bounces = EMPTY_BOUNCES,
+  events = NO_EVENTS,
   model = null,
   warning = null,
 }: {
@@ -33,7 +46,8 @@ export function BallOverlay({
   frame: number;
   currentPoint: BallTrackingFrameOut | null;
   trail: readonly BallTrackingFrameOut[];
-  bounces?: readonly BounceBallEventOut[];
+  /** Contacts and bounces at the playhead or just before it. */
+  events?: readonly MarkedBallEvent[];
   model?: string | null;
   warning?: string | null;
 }) {
@@ -58,7 +72,7 @@ export function BallOverlay({
     });
   }
 
-  const hasGeometry = currentPoint !== null || segments.length > 0 || bounces.length > 0;
+  const hasGeometry = currentPoint !== null || segments.length > 0 || events.length > 0;
   if (!hasGeometry && !model && !warning) return null;
 
   const label = currentPoint
@@ -67,7 +81,7 @@ export function BallOverlay({
       : "Ball track"
     : segments.length > 0
       ? "Ball trail"
-      : "Ball bounces";
+      : "Ball events";
 
   const dotX = currentPoint !== null ? currentPoint.x * rect.width : 0;
   const dotY = currentPoint !== null ? currentPoint.y * rect.height : 0;
@@ -110,31 +124,37 @@ export function BallOverlay({
               style={{ strokeOpacity: seg.opacity }}
             />
           ))}
-          {bounces.map((bounce, index) => {
-            const isCurrent = bounce.frame === frame;
-            const age = Math.max(0, frame - bounce.frame);
+          {events.map((event) => {
+            const isCurrent = event.frame === frame;
+            const age = Math.max(0, frame - event.frame);
             const opacity = Math.max(0.3, 1 - (age / BALL_TRAIL_FRAMES) * 0.7);
-            const cx = bounce.x * rect.width;
-            const cy = bounce.y * rect.height;
+            const cx = event.x * rect.width;
+            const cy = event.y * rect.height;
+            const eventLabel = markLabel(event);
+            const rays = burstPath(cx, cy, isCurrent ? 11 : 9);
             const ringRadius = isCurrent ? 10 : 8;
-            const landing =
-              bounce.court_x === null || bounce.court_y === null
-                ? ""
-                : ` (${bounce.court_x.toFixed(1)}, ${bounce.court_y.toFixed(1)} ft)`;
-            const bounceLabel = `Bounce at frame ${bounce.frame}${landing}`;
             return (
               <g
-                key={`bounce-${bounce.frame}-${index}`}
-                className="ball-bounce-marker"
-                data-frame={bounce.frame}
+                key={`${event.kind}-${event.frame}`}
+                className={`ball-${event.kind}-marker`}
+                data-frame={event.frame}
                 data-current={String(isCurrent)}
-                aria-label={bounceLabel}
+                aria-label={eventLabel}
                 style={{ opacity }}
               >
-                <title>{bounceLabel}</title>
-                <circle className="ball-bounce-ring-halo" cx={cx} cy={cy} r={ringRadius} />
-                <circle className="ball-bounce-ring" cx={cx} cy={cy} r={ringRadius} />
-                <circle className="ball-bounce-center" cx={cx} cy={cy} r={2.5} />
+                <title>{eventLabel}</title>
+                {event.kind === "contact" ? (
+                  <>
+                    <path className="ball-contact-burst-halo" d={rays} />
+                    <path className="ball-contact-burst" d={rays} />
+                  </>
+                ) : (
+                  <>
+                    <circle className="ball-bounce-ring-halo" cx={cx} cy={cy} r={ringRadius} />
+                    <circle className="ball-bounce-ring" cx={cx} cy={cy} r={ringRadius} />
+                    <circle className="ball-bounce-center" cx={cx} cy={cy} r={2.5} />
+                  </>
+                )}
               </g>
             );
           })}
