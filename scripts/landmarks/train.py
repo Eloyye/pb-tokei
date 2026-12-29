@@ -28,7 +28,7 @@ TIMEOUT = 3 * 3600
 image = (
     modal.Image.debian_slim(python_version="3.13")
     .uv_pip_install(
-        "torch==2.10.0",
+        "torch==2.16.0",
         "timm",
         "opencv-python-headless",
         "numpy",

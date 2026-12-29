@@ -391,7 +391,7 @@ def _fuse_vitpose_coco_expert(model: Any) -> bool:
                     bias = torch.cat([moe.fc2.bias.detach(), expert.bias.detach()], dim=0)
                     self.fc2.bias.copy_(bias)
 
-        def forward(  # ty: ignore[invalid-mutable-override]
+        def forward(
             self, hidden_state: torch.Tensor, indices: torch.Tensor | None = None
         ) -> torch.Tensor:
             return self.fc2(self.act(self.fc1(hidden_state)))

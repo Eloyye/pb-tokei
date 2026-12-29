@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { APP_ORIGIN } from "./cli.js";
 import type { BackgroundJob } from "./jobs.js";
@@ -95,11 +94,8 @@ describe("preload", () => {
         },
       },
     };
-    const source = fs.readFileSync(path.join(import.meta.dirname, "preload.cts"), "utf8");
-    const { outputText } = ts.transpileModule(source, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-    });
-    new Function("require", "exports", outputText)(() => electron, {});
+    const preload = fs.readFileSync(path.join(import.meta.dirname, "../dist/preload.cjs"), "utf8");
+    new Function("require", "exports", preload)(() => electron, {});
     if (bridge === undefined) {
       throw new Error("preload exposed nothing");
     }

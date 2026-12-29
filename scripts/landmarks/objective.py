@@ -17,7 +17,7 @@ TURN_LINES = [3, 2, 1, 0, 5, 4, 7, 6]
 
 def imagenet_network() -> LandmarkNetwork:
     """A network ready to train: an ImageNet backbone, and a head that starts out seeing nothing."""
-    import timm  # ty: ignore[unresolved-import]
+    import timm  # ty: ignore[import-not-found]
 
     net = LandmarkNetwork()
     backbone = timm.create_model(BACKBONE, features_only=True, pretrained=True)

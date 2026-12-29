@@ -81,14 +81,14 @@ def _canvas(rng: np.random.Generator) -> np.ndarray:
             rng,
             canvas,
             rng.uniform(-24, 24),
-            rng.choice([-1, 1]) * rng.uniform(25, 38),
+            float(rng.choice([-1, 1])) * rng.uniform(25, 38),
             rng.uniform(1, 4),
         )
     for _ in range(rng.integers(0, 4)):
         _text(
             rng,
             canvas,
-            rng.choice([-1, 1]) * rng.uniform(13, 25),
+            float(rng.choice([-1, 1])) * rng.uniform(13, 25),
             rng.uniform(-20, 20),
             rng.uniform(1, 3),
         )
@@ -289,7 +289,7 @@ def render(
             borderMode=cv2.BORDER_REFLECT,
         )
     if rng.random() < 0.7:  # a scorebug
-        x, y = rng.choice([20, width - 260]), rng.choice([15, height - 80])
+        x, y = int(rng.choice([20, width - 260])), int(rng.choice([15, height - 80]))
         cv2.rectangle(image, (x, y), (x + 230, y + 60), _colour(rng).tolist(), -1)
         cv2.rectangle(image, (x, y), (x + 230, y + 60), (240, 240, 240), int(rng.integers(1, 3)))
     return np.clip(image, 0, 255).astype(np.uint8), points, k1, ground

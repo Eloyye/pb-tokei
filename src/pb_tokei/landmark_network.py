@@ -38,7 +38,7 @@ class _Mlp(nn.Module):
         self.fc1 = nn.Linear(channels, 4 * channels)
         self.fc2 = nn.Linear(4 * channels, channels)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.fc2(F.gelu(self.fc1(x)))
 
 
@@ -50,7 +50,7 @@ class _Block(nn.Module):
         self.mlp = _Mlp(channels)
         self.gamma = nn.Parameter(torch.ones(channels))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         y = self.mlp(self.norm(self.conv_dw(x).permute(0, 2, 3, 1)))
         return x + (y * self.gamma).permute(0, 3, 1, 2)
 
@@ -65,7 +65,7 @@ class _Stage(nn.Module):
         )
         self.blocks = nn.Sequential(*(_Block(channels) for _ in range(depth)))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.blocks(self.downsample(x))
 
 
@@ -80,7 +80,7 @@ class _Backbone(nn.Module):
         for i, (channels, depth) in enumerate(zip(_WIDTHS, _DEPTHS, strict=True)):
             self.add_module(f"stages_{i}", _Stage(inputs[i], channels, depth, first=i == 0))
 
-    def forward(self, x: torch.Tensor) -> list[torch.Tensor]:  # ty: ignore[invalid-mutable-override]
+    def forward(self, x: torch.Tensor) -> list[torch.Tensor]:
         x = self.stem_1(self.stem_0(x))
         features = []
         for i in range(len(_WIDTHS)):
@@ -117,7 +117,7 @@ class LandmarkNetwork(nn.Module):
         self.register_buffer("mean", torch.tensor(_MEAN).view(1, 3, 1, 1) * 255)
         self.register_buffer("std", torch.tensor(_STD).view(1, 3, 1, 1) * 255)
 
-    def forward(self, bgr: torch.Tensor) -> torch.Tensor:  # ty: ignore[invalid-mutable-override]
+    def forward(self, bgr: torch.Tensor) -> torch.Tensor:
         features = self.backbone((bgr.flip(1) - self.mean) / self.std)
         x = self.smooth[-1](self.lateral[-1](features[-1]) + self.context(features[-1]))
         for i in range(len(features) - 2, -1, -1):
