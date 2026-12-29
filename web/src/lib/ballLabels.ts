@@ -711,6 +711,22 @@ export function syncPlan(
   };
 }
 
+/** A sync plan's frames in frame order, grouped by the Label Clip of `next` holding them: one request each. */
+export function framesByClip(
+  next: Labelling,
+  frames: readonly FrameLabelIn[],
+): { clip: LabelClip | undefined; frames: FrameLabelIn[] }[] {
+  const groups: { clip: LabelClip | undefined; frames: FrameLabelIn[] }[] = [];
+  for (const item of frames) {
+    const clip = clipAt(next, item.frame);
+    const group = groups.at(-1);
+    if (group && group.clip === clip && group.frames.length < MAX_CLIP_FRAMES) {
+      group.frames.push(item);
+    } else groups.push({ clip, frames: [item] });
+  }
+  return groups;
+}
+
 /** `saved` with the given frames' labels taken from `next`: a sent chunk of a sync plan. */
 export function withFramesFrom(
   saved: Labelling,

@@ -83,6 +83,7 @@ export function EventReview({
   clip,
   viewOf,
   match,
+  otherMatches,
   isTest,
   frame,
   storageKey,
@@ -96,6 +97,8 @@ export function EventReview({
   clip: LabelClip | undefined;
   viewOf: (clip: LabelClip) => CameraView | undefined;
   match: MatchDetail;
+  /** How many other Matches share this video, and so this queue. */
+  otherMatches: number;
   isTest: boolean;
   frame: number;
   storageKey: string;
@@ -216,6 +219,9 @@ export function EventReview({
             {clips.filter((c) => c.eventsChecked).length} / {clips.length} checked
           </span>
         </div>
+        {otherMatches > 0 && (
+          <p className="ball-hint">Same queue in all {otherMatches + 1} Matches on this video</p>
+        )}
         <button type="button" className="button" disabled={!onAdd} onClick={onAdd}>
           {onAdd ? "Add events-only clip" : "No uncovered footage"}
         </button>

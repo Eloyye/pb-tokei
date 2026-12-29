@@ -11,7 +11,7 @@ ball models.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
@@ -216,6 +216,9 @@ class BallLabelSegmentOut(BaseModel):
     end_frame: int
     camera_view: CameraView
     ball_tracked: bool = Field(description="Whether its ball points are cached as proposals.")
+    other_match: str | None = Field(
+        description="The other Match on this video whose Play Segment it is, null for this Match's."
+    )
 
 
 class TestVideoState(StrEnum):
@@ -252,19 +255,49 @@ class BallProposalsOut(BaseModel):
     )
 
 
+def match_name(summary: MatchSummary) -> str:
+    teams = f"{' / '.join(summary.team_a)} vs {' / '.join(summary.team_b)}"
+    return f"{teams} ({summary.tournament})"
+
+
+@dataclass(frozen=True)
+class LabelSegment:
+    """A labellable Play Segment, and the name of its Match when that isn't the open one."""
+
+    segment: PlaySegment
+    other_match: str | None = None
+
+
 @dataclass(frozen=True)
 class BallLabelTarget:
-    """A Match's converted video and labellable Play Segments, cleared for labelling."""
+    """A converted video and the labellable Play Segments of every Match on it, the open Match's
+    first, cleared for labelling."""
 
     video_sha256: str
-    segments: tuple[PlaySegment, ...]
+    segments: tuple[LabelSegment, ...]
 
     def segment_of(self, start_frame: int, end_frame: int) -> PlaySegment | None:
         """The Play Segment holding all of `start_frame..end_frame`."""
         return next(
-            (s for s in self.segments if s.start_frame <= start_frame and end_frame <= s.end_frame),
+            (
+                s.segment
+                for s in self.segments
+                if s.segment.start_frame <= start_frame and end_frame <= s.segment.end_frame
+            ),
             None,
         )
+
+    def timeline(self) -> tuple[LabelSegment, ...]:
+        """The Play Segments in frame order. Where two Matches' overlap, the first listed stays."""
+        kept: list[LabelSegment] = []
+        for s in self.segments:
+            if not any(
+                s.segment.start_frame <= k.segment.end_frame
+                and k.segment.start_frame <= s.segment.end_frame
+                for k in kept
+            ):
+                kept.append(s)
+        return tuple(sorted(kept, key=lambda s: s.segment.start_frame))
 
 
 def ball_label_target(
@@ -272,9 +305,11 @@ def ball_label_target(
     video_ready: bool,
     video_sha256: str | None,
     gold_set_videos: frozenset[str],
+    matches: Iterable[MatchSummary] = (),
 ) -> BallLabelTarget:
     """Refuses a Gold Set Match or its video (409) and a Match without converted video (422).
-    Labels are keyed by video, so a Match sharing its video with a Gold Set Match is refused too."""
+    Labels are keyed by video, so a Match sharing its video with a Gold Set Match is refused too,
+    and the Play Segments of all `matches` on the video can be labelled from any of them."""
     if summary.gold_set:
         raise HTTPException(status_code=409, detail=GOLD_SET_REFUSAL)
     if not video_ready:
@@ -285,8 +320,17 @@ def ball_label_target(
         )
     if video_sha256 in gold_set_videos:
         raise HTTPException(status_code=409, detail=GOLD_SET_VIDEO_REFUSAL)
-    trackable = tuple(s for s in summary.play_segments if s.camera_view in BALL_TRACKABLE_VIEWS)
-    return BallLabelTarget(video_sha256, trackable)
+    others = [m for m in matches if m.id != summary.id and m.source_video_sha256 == video_sha256]
+    named = [(summary, None), *((m, match_name(m)) for m in others)]
+    return BallLabelTarget(
+        video_sha256,
+        tuple(
+            LabelSegment(s, name)
+            for m, name in named
+            for s in m.play_segments
+            if s.camera_view in BALL_TRACKABLE_VIEWS
+        ),
+    )
 
 
 class BallLabelService:
@@ -317,12 +361,13 @@ class BallLabelService:
         return BallLabelsOut(
             segments=[
                 BallLabelSegmentOut(
-                    start_frame=s.start_frame,
-                    end_frame=s.end_frame,
-                    camera_view=s.camera_view,
-                    ball_tracked=cache.has(target.video_sha256, s),
+                    start_frame=s.segment.start_frame,
+                    end_frame=s.segment.end_frame,
+                    camera_view=s.segment.camera_view,
+                    ball_tracked=cache.has(target.video_sha256, s.segment),
+                    other_match=s.other_match,
                 )
-                for s in target.segments
+                for s in target.timeline()
             ],
             clips=[
                 LabelClipOut.from_domain(c, split_of(target.video_sha256, c.clip, test_video))

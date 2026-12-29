@@ -52,6 +52,7 @@ import {
   clipFrames,
   deleteClip,
   type FrameLabel,
+  framesByClip,
   fromServer,
   inRange,
   isKeyframe,
@@ -61,7 +62,6 @@ import {
   labelsOutside,
   markCounts,
   markEvent,
-  MAX_CLIP_FRAMES,
   markAbsent,
   markOccluded,
   type ModelView,
@@ -338,7 +338,8 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
     refetchOnWindowFocus: false,
   });
   if (overview.isPending) return <p className="notice">Loading ball labels…</p>;
-  if (overview.isError) return <p className="notice error">{overview.error.message}</p>;
+  // A failed refresh keeps the editor, and the edits in it, open.
+  if (!overview.data) return <p className="notice error">{overview.error.message}</p>;
   return (
     <BallLabeller
       match={match}
@@ -354,8 +355,10 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
  * Saves each Labelling by sending the server what changed since the last one it took, with
  * `consultedAt` and `proposalModelAt` as they stood at the edit: whether each frame was labelled
  * against proposals and which model produced them. The baseline moves on with each request that
- * lands, so a save cut short resumes where it stopped. Frames go in requests of at most
- * `MAX_CLIP_FRAMES`. Each clip the server returns updates `setClipMeta`.
+ * lands, so a save cut short resumes where it stopped. Frames go in one request per Label Clip, so
+ * a clip the server refuses doesn't hold back the others; the refusal is reported once the rest has
+ * landed. Each clip the server returns updates `setClipMeta`. The last function returned sends the
+ * latest Labelling again.
  */
 interface PendingSave {
   labelling: Labelling;
@@ -374,10 +377,12 @@ function useLabelSync(
     consultedAt: (frame: number) => boolean,
     proposalModelAt: (frame: number) => string | null,
   ) => void,
+  () => void,
 ] {
   const [status, setStatus] = useState<SaveStatus>({ state: "saved" });
   const initialRef = useRef(initial);
   const queueRef = useRef<SaveQueue<PendingSave> | null>(null);
+  const latestRef = useRef<PendingSave | null>(null);
   useEffect(() => {
     let cancelled = false;
     const owner = {};
@@ -412,19 +417,28 @@ function useLabelSync(
           clipSaved(await setLabelClipTags(matchId, start_frame, tags));
           saved = withTags(saved, start_frame, tags);
         }
-        for (let i = 0; i < plan.frames.length; i += MAX_CLIP_FRAMES) {
-          const chunk = plan.frames.slice(i, i + MAX_CLIP_FRAMES);
-          await putBallLabels(matchId, chunk);
+        const refused = new Map<number | undefined, Error>();
+        for (const { clip, frames } of framesByClip(next, plan.frames)) {
+          try {
+            await putBallLabels(matchId, frames);
+          } catch (error) {
+            if (isRetryable(error) || !(error instanceof Error)) throw error;
+            refused.set(clip?.start_frame, error);
+            continue;
+          }
           saved = withFramesFrom(
             saved,
             next,
-            chunk.map((f) => f.frame),
+            frames.map((f) => f.frame),
           );
         }
         for (const { start_frame, events_checked } of plan.eventsChecked) {
+          if (refused.has(start_frame)) continue;
           clipSaved(await setLabelClipEventsChecked(matchId, start_frame, events_checked));
           saved = withEventsChecked(saved, start_frame, events_checked);
         }
+        const [refusal] = refused.values();
+        if (refusal) throw refusal;
         saved = next;
       },
       {
@@ -445,8 +459,13 @@ function useLabelSync(
   }, [matchId, setClipMeta]);
   return [
     status,
-    (labelling, consultedAt, proposalModelAt) =>
-      queueRef.current?.push({ labelling, consultedAt, proposalModelAt }),
+    (labelling, consultedAt, proposalModelAt) => {
+      latestRef.current = { labelling, consultedAt, proposalModelAt };
+      queueRef.current?.push(latestRef.current);
+    },
+    () => {
+      if (latestRef.current) queueRef.current?.push(latestRef.current);
+    },
   ];
 }
 
@@ -477,7 +496,7 @@ function BallLabeller({
   const [testBusy, setTestBusy] = useState(false);
   /** While `H` is held the Monitor shows the bare picture, so markers don't hide the ball. */
   const markersHidden = useHeldKey("h");
-  const [saveStatus, save] = useLabelSync(match.id, initial, setClipMeta);
+  const [saveStatus, save, retrySave] = useLabelSync(match.id, initial, setClipMeta);
   /** On the test video the model is never shown, and no Play Segment needs ball tracking. */
   const isTest = testVideo.state === "this";
   const [pendingStart, setPendingStart] = useState<number | null>(null);
@@ -488,6 +507,16 @@ function BallLabeller({
   const { computeBackend, panelSizes, showAcceptPreview } = useSettings();
   const openSettings = useOpenSettings();
   const ballTracking = useBallTracking(match.id);
+  // Other Matches' Play Segments have no live tracking status here, so a new ball model reloads
+  // whether theirs are tracked.
+  const ballModel = ballTracking.model;
+  const loadedModel = useRef<string | null>(null);
+  useEffect(() => {
+    if (loadedModel.current !== null && loadedModel.current !== ballModel) {
+      void queryClient.invalidateQueries({ queryKey: ["ball-labels", match.id] });
+    }
+    loadedModel.current = ballModel;
+  }, [ballModel, match.id, queryClient]);
   const labelling = history.present;
   const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
   const [previousPosition, setPreviousPosition] = useState({ frame, totalFrames });
@@ -926,6 +955,7 @@ function BallLabeller({
     const span = ballSpan(s);
     if (isTest) return "The test video needs no ball tracking";
     if (ballTracked(s)) return "The ball is already tracked here";
+    if (s.other_match !== null) return `Track the ball from ${s.other_match}`;
     if (span && !canQueueSpan(span))
       return `Ball tracking is ${untrackedStatus(span).toLowerCase()}`;
     if (!span) return "Loading ball tracking…";
@@ -935,7 +965,7 @@ function BallLabeller({
     const span = ballSpan(s);
     const tracked = ballTracked(s);
     const blocker = trackBlocker(s);
-    const offered = !tracked && !isTest && (!span || canQueueSpan(span));
+    const offered = !tracked && !isTest && s.other_match === null && (!span || canQueueSpan(span));
     return {
       start_frame: s.start_frame,
       end_frame: s.end_frame,
@@ -946,6 +976,7 @@ function BallLabeller({
       track: offered ? { label: trackLabel, disabled: blocker !== null } : null,
     };
   });
+  const otherMatches = new Set(segments.flatMap((s) => s.other_match ?? [])).size;
   const segmentOf = (range: ClipRange) => segments.find((s) => s.start_frame === range.start_frame);
   const timelineClips = labelling.clips.map((c): TimelineClip => ({
     start_frame: c.start_frame,
@@ -1260,12 +1291,22 @@ function BallLabeller({
             </>
           }
         >
+          {saveStatus.state === "refused" && (
+            <div className="ball-unsaved" role="alert">
+              <strong>Your latest edits aren't saved.</strong> {saveStatus.error}. Leaving this page
+              discards them.
+              <button type="button" className="button" onClick={retrySave}>
+                Try again
+              </button>
+            </div>
+          )}
           {reviewing ? (
             <EventReview
               labelling={labelling}
               clip={clip}
               viewOf={viewOf}
               match={match}
+              otherMatches={otherMatches}
               isTest={isTest}
               frame={frame}
               storageKey={storageKey}
