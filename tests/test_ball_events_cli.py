@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from test_calibration import MAIN
 from test_player_tracking import _det_at_court, _make_roster, _unit_emb
@@ -1073,3 +1074,68 @@ def test_ball_events_eval_skips_the_footages_repeated_frames(
         args = ["ball-events", "eval", "--oracle-tracks", "--db", str(db)]
     assert main(args) == 0
     assert seen == [repeats]
+
+
+def test_ball_events_train_dry_run_prices_checked_clips_and_leaves_out_the_test_video(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pb_tokei.cloud.event_round import collect_round
+
+    db = tmp_path / "log.duckdb"
+    _, _, sha, _ = _add_eval_match(db, "tracked")
+    _, _, untracked, _ = _add_eval_match(
+        db, "untracked", video_bytes=b"other", populate_caches=False
+    )
+    marks = {12: BallMark.CONTACT, 34: BallMark.BOUNCE}
+    clips = [(LabelClip(5, 40), marks, True), (LabelClip(50, 60), {}, False)]
+    _label_ball(db, sha, clips)
+    _label_ball(db, untracked, [(LabelClip(0, 40), marks, True)])
+
+    collected = collect_round([db], DEFAULT_BALL_MODEL_ID)
+    (clip,) = collected.clips
+    assert (clip.start_frame, clip.end_frame, clip.first_frame) == (5, 40, 0)
+    assert clip.marks == {BallMark.CONTACT: (12,), BallMark.BOUNCE: (34,)}
+    assert np.isfinite(clip.boxes[:, 0]).all()
+    assert [abs(f - 12) <= 5 for f in collected.rules[clip.clip_id][BallMark.CONTACT]] == [True]
+    assert [abs(f - 34) <= 5 for f in collected.rules[clip.clip_id][BallMark.BOUNCE]] == [True]
+    assert (collected.untracked.ball_frames, collected.untracked.player_samples) == (81, 21)
+    assert len(collected.labelled) == 2
+    assert len(collect_round([db], DEFAULT_BALL_MODEL_ID, drafts=True).labelled) == 3
+    assert len(collect_round([db, db], DEFAULT_BALL_MODEL_ID).labelled) == 2
+
+    with BallLabelStore.open(default_ball_labels_path(db)) as store:
+        store.set_test_video(untracked, True)
+    assert [c.clip_id for c in collect_round([db], DEFAULT_BALL_MODEL_ID).clips] == [clip.clip_id]
+    assert collect_round([db], DEFAULT_BALL_MODEL_ID).untracked.ball_segments == 0
+
+    footage = tmp_path / "footage" / "tracked.60fps.mp4"
+    footage.rename(footage.with_suffix(".away"))
+    with pytest.raises(ValueError, match="needs the converted footage"):
+        collect_round([db], DEFAULT_BALL_MODEL_ID)
+    footage.with_suffix(".away").rename(footage)
+
+    capsys.readouterr()
+    command = ["ball-events", "train", "--db", str(db)]
+    assert main([*command, "--drafts"]) == 1
+    assert "add --dry-run" in capsys.readouterr().err
+    assert main([*command, "--dry-run"]) == 1
+    assert "two tournaments" in capsys.readouterr().err
+
+
+def test_ball_events_train_refuses_untracked_clips_before_starting_modal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pb_tokei.ball_labels import LabelledClip
+    from pb_tokei.cloud import modal_events
+    from pb_tokei.cloud.event_round import EventRound, Untracked
+
+    clip = LabelledClip(LabelClip(0, 40), (), frozenset())
+    collected = EventRound(labelled=[("A", clip), ("B", clip)], untracked=Untracked(100, 25, 1, 1))
+    monkeypatch.setattr(modal_events, "collect_round", lambda *a, **k: collected)
+    monkeypatch.setattr(modal_events.app, "run", lambda: pytest.fail("Modal started"))
+    db = tmp_path / "log.duckdb"
+    RallyLog.open(db).close()
+    assert main(["ball-events", "train", "--db", str(db), "--dry-run"]) == 0
+    assert "Still to track: ball in 1 Play Segments (100 frames)" in capsys.readouterr().out
+    assert main(["ball-events", "train", "--db", str(db)]) == 1
+    assert "Track the ball" in capsys.readouterr().err

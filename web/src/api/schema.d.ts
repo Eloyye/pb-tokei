@@ -503,7 +503,8 @@ export interface paths {
     };
     /**
      * Get Ball Tracking Events
-     * @description Detected ball contacts, bounces, and net crossings on tracked Main View segments.
+     * @description Contacts, bounces and net crossings on tracked Play Segments: contacts and bounces from
+     *     the learned event model where it has run, and from the Main View event rules elsewhere.
      */
     get: operations["getBallTrackingEvents"];
     put?: never;
@@ -1408,6 +1409,36 @@ export interface components {
      */
     BackgroundJobState: "running" | "queued";
     /**
+     * BallEventSpanOut
+     * @description Whether the learned contacts and bounces of one Play Segment have been found.
+     */
+    BallEventSpanOut: {
+      /** @description The Compute Backend of `item_id`. */
+      backend: components["schemas"]["ComputeBackend"] | null;
+      camera_view: components["schemas"]["CameraView"];
+      /** Cancelling */
+      cancelling: boolean;
+      /** End Frame */
+      end_frame: number;
+      /** Error */
+      error: string | null;
+      /** Item Id */
+      item_id: string | null;
+      /** @description Where an active cloud item is. */
+      phase: components["schemas"]["CloudPhase"] | null;
+      /**
+       * Ready
+       * @description Whether the ball and the Players are tracked here, which finding events needs.
+       */
+      ready: boolean;
+      /** Start Frame */
+      start_frame: number;
+      /** Status */
+      status: components["schemas"]["TrackingItemState"] | "pending";
+      /** Tracked */
+      tracked: boolean;
+    };
+    /**
      * BallFlightEventOut
      * @description A contact or bounce that starts or ends a flight.
      */
@@ -1637,9 +1668,14 @@ export interface components {
     };
     /**
      * BallTrackingEventsOut
-     * @description Detected ball contacts, bounces, and net crossings across tracked Main View segments.
+     * @description Ball contacts, bounces and net crossings across tracked Play Segments.
      */
     BallTrackingEventsOut: {
+      /**
+       * Event Model
+       * @description The learned event model behind the contacts and bounces of `learned_segments`, or null when it has run on none.
+       */
+      event_model: string | null;
       /** Events */
       events: (
         | components["schemas"]["ContactBallEventOut"]
@@ -1647,11 +1683,21 @@ export interface components {
         | components["schemas"]["NetCrossingBallEventOut"]
       )[];
       /**
+       * Learned Segments
+       * @description Play Segments whose contacts and bounces come from `event_model`.
+       */
+      learned_segments: number;
+      /**
        * Model
-       * @description The ball model ID whose detections produced these events, or null when no Main View segment is tracked.
+       * @description The ball model ID whose detections produced these events, or null when there are no Play Segments to find them in.
        */
       model: string | null;
       player_solve: components["schemas"]["Layer2SolveState"];
+      /**
+       * Rule Segments
+       * @description Main View Play Segments whose contacts and bounces come from the event rules.
+       */
+      rule_segments: number;
     };
     /**
      * BallTrackingFrameOut
@@ -1694,15 +1740,16 @@ export interface components {
     };
     /**
      * BounceBallEventOut
-     * @description A detected ground bounce event on a frame, with court landing coordinates.
+     * @description A detected ground bounce event on a frame, with court landing coordinates. A learned bounce
+     *     has none without a Calibration, or where the ball is lost.
      */
     BounceBallEventOut: {
       /** Confidence */
       confidence: number;
       /** Court X */
-      court_x: number;
+      court_x: number | null;
       /** Court Y */
-      court_y: number;
+      court_y: number | null;
       /** Frame */
       frame: number;
       /**
@@ -2000,7 +2047,7 @@ export interface components {
        */
       segments?: components["schemas"]["TrackingSegment"][] | null;
       /**
-       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View and Sideline View Play Segment.
+       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View and Sideline View Play Segment. `ball_events` takes those with both the ball and the Players tracked, and runs on cloud only.
        * @default player_layer1
        */
       task_kind: components["schemas"]["TaskKind"];
@@ -3403,6 +3450,11 @@ export interface components {
      */
     PlayerTrackingOut: {
       /**
+       * Ball Event Spans
+       * @description Where the learned contacts and bounces are found, for the same Play Segments as `ball_spans`.
+       */
+      ball_event_spans: components["schemas"]["BallEventSpanOut"][];
+      /**
        * Ball Model
        * @description The active ball model ID that `ball_spans` reflect.
        */
@@ -3964,7 +4016,7 @@ export interface components {
      * TaskKind
      * @enum {string}
      */
-    TaskKind: "player_layer1" | "ball";
+    TaskKind: "player_layer1" | "ball" | "ball_events";
     /** TeamComparison */
     TeamComparison: {
       a: components["schemas"]["CompareTeamSide"] | null;
@@ -4114,7 +4166,7 @@ export interface components {
        */
       segments?: components["schemas"]["TrackingSegment"][] | null;
       /**
-       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View and Sideline View Play Segment.
+       * @description What to track. Without segments, `player_layer1` takes every mapped Play Segment and `ball` every Main View and Sideline View Play Segment. `ball_events` takes those with both the ball and the Players tracked, and runs on cloud only.
        * @default player_layer1
        */
       task_kind: components["schemas"]["TaskKind"];

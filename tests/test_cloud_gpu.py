@@ -539,7 +539,7 @@ def test_version_tag_names_each_kind_and_hashes_the_models() -> None:
     assert len(tag) == 50
     assert re.fullmatch(r"[A-Za-z0-9._-]+", tag)
     for kind, kind_version in version.kinds.items():
-        assert f"{kind.value}.m{kind_version.method_version}.p{kind_version.payload_version}" in tag
+        assert f"{kind.value}.{kind_version.method_version}.{kind_version.payload_version}" in tag
     assert modal_client.version_tag(other_model) != tag
 
 

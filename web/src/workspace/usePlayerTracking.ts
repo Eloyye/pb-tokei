@@ -45,6 +45,8 @@ export interface PlayerTrackingState {
   cancelTracking: (itemId: string) => void;
   /** Cancels a Play Segment's items in order as one action. */
   cancelSegment: (segment: PlaySegment, itemIds: readonly [string, ...string[]]) => void;
+  /** Cancels several queue items, one after another. */
+  cancelItems: (ids: readonly string[]) => void;
   reorderTracking: (itemId: string, order: ReorderTrackingIn) => void;
   /** The loaded window's Layer 2 solve, or null before a window loads. */
   windowSolve: PlayerTrackingFramesOut["solve"] | null;
@@ -365,6 +367,12 @@ export function usePlayerTracking(
       for (const itemId of rest) next = await cancelPlayerTracking(matchId, itemId);
       return next;
     });
+  const cancelItems = (ids: readonly string[]) =>
+    void mutateQueue(null, async () => {
+      let next: PlayerTrackingOut | null = null;
+      for (const itemId of ids) next = await cancelPlayerTracking(matchId, itemId);
+      return next ?? getPlayerTracking(matchId);
+    });
   const reorderTracking = (itemId: string, order: ReorderTrackingIn) =>
     void mutateQueue({ itemId }, () => reorderPlayerTracking(matchId, itemId, order));
   const retrySolve = () =>
@@ -449,6 +457,7 @@ export function usePlayerTracking(
     trackSegment,
     cancelTracking,
     cancelSegment,
+    cancelItems,
     reorderTracking,
     windowSolve,
     retrySolve,

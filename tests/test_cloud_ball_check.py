@@ -29,6 +29,7 @@ from pb_tokei.vision_tasks.ball import (
     Candidates,
 )
 from pb_tokei.vision_tasks.platform import JobState, JobStatus
+from pb_tokei.vision_tasks.request import TaskKind
 from pb_tokei.vision_tasks.stored import WorkerVersion, worker_version
 
 TRACKNET, V1 = TRACKNETV3_PICKLEBALL_V1_MODEL_ID, DEFAULT_BALL_MODEL_ID
@@ -70,7 +71,7 @@ class _Cloud(FakeComputePlatform):
         self.metrics = metrics
 
     def _run(self, job):
-        self._ball_backend = self.balls[job.request.models[BALL]]
+        self._backends[TaskKind.BALL] = self.balls[job.request.models[BALL]]
         status = super()._run(job)
         return status if self.metrics else replace(status, metrics=None)
 

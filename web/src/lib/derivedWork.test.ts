@@ -25,6 +25,7 @@ const STATUS: PlayerTrackingOut = {
   ball_model: "wasb-sbdt/pickleball-v1",
   ball_model_warning: null,
   ball_spans: [],
+  ball_event_spans: [],
   spans: [],
   queue: [],
 };

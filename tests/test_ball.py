@@ -1921,9 +1921,7 @@ def test_cache_load_or_solve_forwards_camera_view_and_tracked_segments_filters_a
 
     ordered = [side_uncached, main_cached, side_cached]
     assert cache.tracked_segments(sha, ordered) == [side_cached, main_cached]
-    assert cache.tracked_main_segments(sha, ordered) == [main_cached]
     assert cache.tracked_segments(None, ordered) == []
-    assert cache.tracked_main_segments(None, ordered) == []
 
 
 def _warped_number(frame: np.ndarray) -> int:

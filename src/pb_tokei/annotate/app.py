@@ -47,6 +47,7 @@ from pb_tokei.annotate.ball import (
     BallTrackingEventsOut,
     BallTrackingFramesOut,
     BallTrackingService,
+    no_ball_events,
     recorded_shots,
 )
 from pb_tokei.annotate.ball_labels import (
@@ -124,6 +125,7 @@ from pb_tokei.annotate.players import (
     TrackPlayersIn,
 )
 from pb_tokei.annotate.suspended_jobs import SuspendedJobs, SuspendedJobsFile
+from pb_tokei.ball_event_scores import ready_segments
 from pb_tokei.ball_labels import default_ball_labels_path
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, default_ball_cache_dir
 from pb_tokei.calibration import Matrix, assess, calibration_at, fit_landmarks
@@ -257,6 +259,7 @@ from pb_tokei.state import (
     write_last_rally_log,
 )
 from pb_tokei.vision_tasks.ball import BallBackend
+from pb_tokei.vision_tasks.platform import ComputeBackend
 from pb_tokei.vision_tasks.request import TaskKind
 
 # The server binds 127.0.0.1 only. Checking the Host header as well stops DNS rebinding: a page
@@ -898,6 +901,7 @@ class _OpenRallyLog:
     ) -> None:
         self.db_file = db_file
         self.motion = CameraMotionService(default_cache_dir(db_file))
+        repeated_frames = RepeatedFramesCache(default_repeated_frames_dir(db_file))
         self.players = PlayerTrackingService(
             default_player_cache_dir(db_file),
             self.motion.cache,
@@ -905,12 +909,14 @@ class _OpenRallyLog:
             ball_backend_factory=ball_backend_factory,
             cloud_factory=cloud_factory,
             ball_cache_dir=default_ball_cache_dir(db_file),
+            repeated_frames=repeated_frames,
         )
         self.footage = FootageJobService(db_file, runner=footage_runner)
         self.ball = BallTrackingService(
             self.players.ball_cache_for,
             self.motion.cache,
-            RepeatedFramesCache(default_repeated_frames_dir(db_file)),
+            repeated_frames,
+            event_scores=self.players.event_scores_for,
         )
         self.ball_labels = BallLabelService(
             default_ball_labels_path(db_file),
@@ -1569,12 +1575,15 @@ def _resolve_tracking_segments(
     """The Play Segments to run, in timeline order with the playhead's first: the `wanted` ones,
     or all a Task Kind can run on when None. Player Tracking runs on mapped Play Segments, and
     ball tracking on Main View and Sideline View ones, as it works in image space and needs no
-    Calibration."""
+    Calibration. Contacts and bounces are found where both the ball and the Players are tracked."""
     i = rally_log.motion_inputs(match_id)
     segments, video_path = i.segments, i.video_path
     if task_kind is TaskKind.BALL:
         runnable = {s for s in segments if s.camera_view in BALL_TRACKABLE_VIEWS}
         not_runnable = "Ball tracking runs on Main View and Sideline View Play Segments only"
+    elif task_kind is TaskKind.BALL_EVENTS:
+        runnable = ready_segments(rally_log.players.event_scores_for(), i.video_sha256, segments)
+        not_runnable = "Track the ball and the Players on this Play Segment first"
     else:
         runnable = rally_log.motion.mapped_play_segments(video_path, segments, i.calibrations)
         not_runnable = "This Play Segment needs a working Calibration"
@@ -2619,6 +2628,10 @@ def create_app(
     ) -> PlayerTrackingOut:
         """Queues the listed Play Segments or all of the Task Kind's untracked Play Segments."""
         opts = TrackPlayersIn() if body is None else body
+        if opts.task_kind is TaskKind.BALL_EVENTS and opts.backend is ComputeBackend.LOCAL:
+            raise HTTPException(
+                status_code=422, detail="Finding contacts and bounces runs on cloud only"
+            )
         with match_write_lock:
             i, video_path, requested = _resolve_tracking_segments(
                 rally_log, match_id, opts.segments, opts.priority_frame, opts.task_kind
@@ -2741,10 +2754,11 @@ def create_app(
         match_id: UUID,
         rally_log: OpenLog,
     ) -> BallTrackingEventsOut:
-        """Detected ball contacts, bounces, and net crossings on tracked Main View segments."""
+        """Contacts, bounces and net crossings on tracked Play Segments: contacts and bounces from
+        the learned event model where it has run, and from the Main View event rules elsewhere."""
         i = rally_log.player_tracking_inputs(match_id)
         if not rally_log.ball.has_tracked_segments(i.video_sha256, i.segments):
-            return BallTrackingEventsOut(events=[], player_solve=Layer2SolveState.IDLE, model=None)
+            return no_ball_events()
         player_tracking, player_key, player_solve = rally_log.latest_player_layer2(i)
         return rally_log.ball.events(
             i.video_path,

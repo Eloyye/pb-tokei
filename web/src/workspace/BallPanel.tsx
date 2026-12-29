@@ -1,5 +1,6 @@
 import { CalibrateSection } from "./CalibrateSection";
 import type {
+  BallEventSpanOut,
   ComputeBackend,
   PlayerTrackingOut,
   PlaySegment,
@@ -18,6 +19,8 @@ export function BallPanel({
   onCancel,
   onReorder,
   onSeek,
+  onFindEvents,
+  onCancelEvents,
 }: {
   matchId: string;
   tracking: PlayerTrackingOut | null;
@@ -28,6 +31,9 @@ export function BallPanel({
   onCancel: (id: string) => void;
   onReorder: (id: string, order: ReorderTrackingIn) => void;
   onSeek: (frame: number) => void;
+  /** Finds the learned contacts and bounces of these Play Segments on cloud. */
+  onFindEvents: (segments: PlaySegment[]) => void;
+  onCancelEvents: (ids: string[]) => void;
 }) {
   const openSettings = useOpenSettings();
   const spans = tracking?.ball_spans ?? [];
@@ -55,6 +61,14 @@ export function BallPanel({
           </button>
         </div>
       )}
+      {tracking && videoReady && (
+        <BallEventsStatus
+          spans={tracking.ball_event_spans}
+          busy={busy}
+          onFind={onFindEvents}
+          onCancel={onCancelEvents}
+        />
+      )}
       {tracking?.ball_model_warning && (
         <p className="fit-summary flagged" role="alert">
           {tracking.ball_model_warning}
@@ -81,5 +95,76 @@ export function BallPanel({
         onSeek={onSeek}
       />
     </CalibrateSection>
+  );
+}
+
+/** Where the learned contacts and bounces are found, and the button that finds the rest. */
+function BallEventsStatus({
+  spans,
+  busy,
+  onFind,
+  onCancel,
+}: {
+  spans: readonly BallEventSpanOut[];
+  busy: boolean;
+  onFind: (segments: PlaySegment[]) => void;
+  onCancel: (ids: string[]) => void;
+}) {
+  const active = spans.filter((span) => span.status === "queued" || span.status === "running");
+  const activeIds = active.flatMap((span) =>
+    span.item_id === null || span.cancelling ? [] : [span.item_id],
+  );
+  const waiting = spans.filter((span) => span.ready && !span.tracked && !active.includes(span));
+  const found = spans.filter((span) => span.tracked).length;
+  const errors = [...new Set(waiting.flatMap((span) => span.error ?? []))];
+
+  return (
+    <section className="ball-panel-events" aria-label="Contacts and bounces">
+      <div className="ball-panel-model">
+        <span>
+          Contacts and bounces{" "}
+          <span className="mono">
+            {found}/{spans.length} found
+          </span>
+        </span>
+        {active.length > 0 ? (
+          <button
+            type="button"
+            className="button"
+            disabled={busy || activeIds.length === 0}
+            onClick={() => onCancel(activeIds)}
+          >
+            Cancel {active.length} in progress
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="button"
+            disabled={busy || waiting.length === 0}
+            title={
+              waiting.length === 0 && found < spans.length
+                ? "Track the ball and the Players first"
+                : undefined
+            }
+            onClick={() =>
+              onFind(
+                waiting.map(({ start_frame, end_frame, camera_view }) => ({
+                  start_frame,
+                  end_frame,
+                  camera_view,
+                })),
+              )
+            }
+          >
+            {waiting.length > 0 ? `Find ${waiting.length} on cloud` : "Find on cloud"}
+          </button>
+        )}
+      </div>
+      {errors.map((message) => (
+        <p key={message} className="fit-summary flagged" role="alert">
+          {message}
+        </p>
+      ))}
+    </section>
   );
 }

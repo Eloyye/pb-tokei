@@ -161,6 +161,8 @@ uv run pb-tokei ball-events eval [--ball-model <id>] [--db <path>]
 
 Add `--source shots` to score Rally Log Shots instead, with hitter agreement and landing error.
 
+To train the contact and bounce networks on the same clips, see [Train the event network](docs/cloud-gpu.md#train-the-event-network).
+
 #### Import reviewed ball keyframes
 
 In a checkout with Bun, put one object per Label Clip in a JSON array. Use the Match ID and the converted video's SHA-256 from the Rally Log. Use absolute frame numbers and coordinates between 0 and 1, measured from the top left.

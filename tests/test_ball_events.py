@@ -118,6 +118,14 @@ from pb_tokei.vision_tasks.ball import (
 )
 
 LOCAL = "http://127.0.0.1"
+NO_EVENTS = {
+    "events": [],
+    "player_solve": "idle",
+    "model": None,
+    "event_model": None,
+    "learned_segments": 0,
+    "rule_segments": 0,
+}
 
 
 class _StaticPlayerLookup:
@@ -1261,7 +1269,7 @@ def test_http_get_ball_tracking_events_empty_untracked_and_populated_when_tracke
 
         empty = client.get(events_url)
         assert empty.status_code == 200
-        assert empty.json() == {"events": [], "player_solve": "idle", "model": None}
+        assert empty.json() == NO_EVENTS
         assert not default_player_cache_dir(db).exists()
 
         anchor_payload = [
@@ -1653,7 +1661,7 @@ def test_http_ball_events_switch_models_live_without_restart(
         assert client.put("/api/ball-model", json={"model": TENNIS_MODEL_ID}).status_code == 200
         ev_b_empty = client.get(events_url)
         assert ev_b_empty.status_code == 200
-        assert ev_b_empty.json() == {"events": [], "player_solve": "idle", "model": None}
+        assert ev_b_empty.json() == NO_EVENTS
 
         assert client.post(track_url, json={"task_kind": "ball", "wait": True}).status_code == 200
         ev_b = _wait_for_ball_events(client, events_url)

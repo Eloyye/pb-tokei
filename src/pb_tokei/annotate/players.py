@@ -1,5 +1,6 @@
 """Background tracking service and HTTP response models for `pb-tokei annotate`: one queue
-for the Player Tracking (`player_layer1`) and ball (`ball`) Task Kinds."""
+for the Player Tracking (`player_layer1`), ball (`ball`) and ball event (`ball_events`) Task
+Kinds."""
 
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ from pb_tokei.annotate.jobs import (
 )
 from pb_tokei.annotate.layer2 import Layer2SolveOut, Layer2Solver, Layer2SolveState
 from pb_tokei.annotate.suspended_jobs import SuspendedTracking
+from pb_tokei.ball_event_scores import BallEventScoresCache
 from pb_tokei.ball_tracking import BALL_CACHE_DIR_NAME, BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cloud.cost import (
@@ -82,6 +84,8 @@ from pb_tokei.rally_log import (
     TeamId,
     Zone,
 )
+from pb_tokei.repeated_frames import DIR_NAME as REPEATED_FRAMES_DIR_NAME
+from pb_tokei.repeated_frames import RepeatedFramesCache
 from pb_tokei.vision_tasks import ball
 from pb_tokei.vision_tasks.ball import AnyBallBackend, BallBackend
 from pb_tokei.vision_tasks.platform import ComputeBackend
@@ -156,7 +160,8 @@ _TASK_KIND_FIELD = Field(
     default=TaskKind.PLAYER_LAYER1,
     description=(
         "What to track. Without segments, `player_layer1` takes every mapped Play Segment and "
-        "`ball` every Main View and Sideline View Play Segment."
+        "`ball` every Main View and Sideline View Play Segment. `ball_events` takes those with "
+        "both the ball and the Players tracked, and runs on cloud only."
     ),
 )
 _SEGMENTS_FIELD = Field(
@@ -195,6 +200,12 @@ class TrackPlayersIn(BaseModel):
     wait: bool = False
 
 
+_KIND_LABELS = {
+    TaskKind.PLAYER_LAYER1: "Player tracking",
+    TaskKind.BALL: "Ball tracking",
+    TaskKind.BALL_EVENTS: "Contacts and bounces",
+}
+
 _ACTIVE_STATES = (TrackingItemState.QUEUED, TrackingItemState.RUNNING)
 
 
@@ -225,6 +236,14 @@ class PlayerTrackingSpanOut(TrackingSpanOut):
     mapped: bool
 
 
+class BallEventSpanOut(TrackingSpanOut):
+    """Whether the learned contacts and bounces of one Play Segment have been found."""
+
+    ready: bool = Field(
+        description="Whether the ball and the Players are tracked here, which finding events needs."
+    )
+
+
 class PlayerTrackingOut(BaseModel):
     """Player Tracking status, progress %, active device badge, and per-segment spans."""
 
@@ -244,6 +263,12 @@ class PlayerTrackingOut(BaseModel):
         description=(
             "Ball tracking status for each Main View and Sideline View Play Segment, "
             "in timeline order."
+        )
+    )
+    ball_event_spans: list[BallEventSpanOut] = Field(
+        description=(
+            "Where the learned contacts and bounces are found, for the same Play Segments as "
+            "`ball_spans`."
         )
     )
     ball_model: str = Field(description="The active ball model ID that `ball_spans` reflect.")
@@ -358,7 +383,7 @@ class _TrackingItem:
 
     @property
     def label(self) -> str:
-        what = "Ball tracking" if self.task_kind is TaskKind.BALL else "Player tracking"
+        what = _KIND_LABELS[self.task_kind]
         where = " on cloud" if self.backend is ComputeBackend.CLOUD else ""
         return f"{what}{where} ({self.segment.start_frame}-{self.segment.end_frame})"
 
@@ -426,8 +451,13 @@ class PlayerTrackingService:
         detector_model: str | None = None,
         pose_model: str | None = None,
         ball_cache_dir: Path | None = None,
+        repeated_frames: RepeatedFramesCache | None = None,
     ) -> None:
-        """`ball_cache_dir` defaults to `BALL_CACHE_DIR_NAME` beside `cache_dir`."""
+        """`ball_cache_dir` defaults to `BALL_CACHE_DIR_NAME` beside `cache_dir`, and
+        `repeated_frames` to a cache beside it too."""
+        self._repeated_frames = repeated_frames or RepeatedFramesCache(
+            cache_dir.parent / REPEATED_FRAMES_DIR_NAME
+        )
         self._ball_cache_dir = (
             cache_dir.parent / BALL_CACHE_DIR_NAME if ball_cache_dir is None else ball_cache_dir
         )
@@ -497,16 +527,28 @@ class PlayerTrackingService:
     def ball_cache(self) -> BallTrackingCache:
         return self.ball_cache_for()
 
+    def event_scores_for(self, model: str | None = None) -> BallEventScoresCache:
+        """The learned event scores on ball model `model`'s tracks."""
+        return BallEventScoresCache(self.ball_cache_for(model), self._cache, self._repeated_frames)
+
     def _cache_for(self, task_kind: TaskKind, model: str | None = None) -> TaskCache:
         if task_kind is TaskKind.PLAYER_LAYER1:
             return self._cache
+        if task_kind is TaskKind.BALL_EVENTS:
+            return self.event_scores_for(model)
         return self.ball_cache_for(model)
+
+    def _ball_model_for(self, task_kind: TaskKind) -> str | None:
+        """The ball model a new item of `task_kind` runs, or runs on the tracks of."""
+        return None if task_kind is TaskKind.PLAYER_LAYER1 else self.resolve_ball_model().model
 
     def _backend_for(
         self, task_kind: TaskKind, preference: DevicePreference, model: str | None
     ) -> VisionBackend | AnyBallBackend:
         if task_kind is TaskKind.PLAYER_LAYER1:
             return self._player_backend(preference)
+        if task_kind is TaskKind.BALL_EVENTS:
+            raise RuntimeError("Finding contacts and bounces runs on cloud only")
         if self._ball_backend_factory is not None:
             return self._ball_backend_factory(preference)
         assert model is not None
@@ -639,15 +681,17 @@ class PlayerTrackingService:
     ) -> PlayerTrackingOut:
         resolved = self.resolve_ball_model()
         ball_cache = self.ball_cache_for(resolved.model)
+        event_scores = self.event_scores_for(resolved.model)
         with self._lock:
             items = self._items.get(match_id, {})
             queue = self._queue_snapshot()
             local_running = None
             any_running = False
             for (kind, _segment, _model), item in items.items():
-                if kind is not TaskKind.BALL or item.video_path != video_path:
+                if kind is TaskKind.PLAYER_LAYER1 or item.video_path != video_path:
                     continue
-                # Ball items keep the Match tracking, so its status is polled until they finish.
+                # Ball and event items keep the Match tracking, so its status is polled until they
+                # finish.
                 any_running = any_running or item.status in _ACTIVE_STATES
                 if (
                     item.status is TrackingItemState.RUNNING
@@ -691,6 +735,17 @@ class PlayerTrackingService:
                 for segment in ordered
                 if segment.camera_view in BALL_TRACKABLE_VIEWS
             ]
+            ball_event_spans = [
+                _span(
+                    BallEventSpanOut,
+                    segment,
+                    current(TaskKind.BALL_EVENTS, segment, resolved.model),
+                    tracked(event_scores, segment),
+                    ready=event_scores.ready(video_sha256, segment),
+                )
+                for segment in ordered
+                if segment.camera_view in BALL_TRACKABLE_VIEWS
+            ]
 
             tracked_count = sum(span.tracked for span in spans)
             total = len(spans)
@@ -719,6 +774,7 @@ class PlayerTrackingService:
             total_segments=total,
             spans=spans,
             ball_spans=ball_spans,
+            ball_event_spans=ball_event_spans,
             ball_model=resolved.model,
             ball_model_warning=resolved.warning,
             queue=queue,
@@ -796,7 +852,7 @@ class PlayerTrackingService:
     ) -> CloudBatchEstimate:
         guardrails = load_cloud_guardrails()
         runs = self._cloud.run_log.load()
-        model = self.resolve_ball_model().model if task_kind is TaskKind.BALL else None
+        model = self._ball_model_for(task_kind)
         with self._lock:
             return self._cloud_estimate_locked(
                 match_id, video_path, video_sha256, segments, guardrails, runs, task_kind, model
@@ -827,7 +883,7 @@ class PlayerTrackingService:
             if backend is ComputeBackend.CLOUD
             else None
         )
-        model = self.resolve_ball_model().model if task_kind is TaskKind.BALL else None
+        model = self._ball_model_for(task_kind)
         cache = self._cache_for(task_kind, model)
 
         with self._lock:
@@ -904,7 +960,7 @@ class PlayerTrackingService:
             for job in self._cloud.resume_jobs():
                 segment = PlaySegment(job.start_frame, job.end_frame, job.camera_view)
                 model: str | None = None
-                if job.task_kind is TaskKind.BALL:
+                if job.task_kind is not TaskKind.PLAYER_LAYER1:
                     models = job.request.get("models")
                     saved_model = models.get(ball.BALL) if isinstance(models, dict) else None
                     if isinstance(saved_model, str) and saved_model in ball.BALL_WEIGHTS:

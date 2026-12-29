@@ -126,11 +126,11 @@ UNKNOWN_TAG = "unknown"
 
 def version_tag(version: WorkerVersion) -> str:
     """A Modal deployment tag naming each Task Kind's method and payload versions, such as
-    `ball.m1.p1-player_layer1.m2.p1-` followed by a hash of every model ID."""
+    `ball.1.1-player_layer1.2.1-` followed by a hash of every model ID."""
     if not version.kinds:
         return UNKNOWN_TAG
     kinds = sorted(version.kinds.items())
-    names = "-".join(f"{kind.value}.m{v.method_version}.p{v.payload_version}" for kind, v in kinds)
+    names = "-".join(f"{kind.value}.{v.method_version}.{v.payload_version}" for kind, v in kinds)
     models = "\n".join(
         f"{kind.value}/{role}={model}"
         for kind, v in kinds
@@ -138,7 +138,7 @@ def version_tag(version: WorkerVersion) -> str:
     )
     digest = hashlib.sha256(f"{names}\n{models}".encode()).hexdigest()
     prefix = re.sub(r"[^A-Za-z0-9._-]", "_", names) + "-"
-    if len(prefix) > _TAG_LENGTH - 8:
+    if len(prefix) > _TAG_LENGTH - 7:
         return digest[:_TAG_LENGTH]
     return prefix + digest[: _TAG_LENGTH - len(prefix)]
 

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from pb_tokei.player_vision import VisionBackend
 from pb_tokei.vision_tasks.ball import BallBackend
+from pb_tokei.vision_tasks.ball_events import BallEventBackend
 from pb_tokei.vision_tasks.platform import (
     JobNotSucceededError,
     JobRunMetrics,
@@ -22,6 +23,7 @@ from pb_tokei.vision_tasks.platform import (
 )
 from pb_tokei.vision_tasks.request import TaskKind, VisionTaskRequest
 from pb_tokei.vision_tasks.stored import result_key, run_stored_task
+from pb_tokei.vision_tasks.worker import AnyBackend
 
 
 class FakeObjectStore:
@@ -105,13 +107,17 @@ class FakeComputePlatform:
         backend: VisionBackend,
         *,
         ball_backend: BallBackend | None = None,
+        event_backend: BallEventBackend | None = None,
         device: str = "L4",
         clock: Callable[[], float] = time.monotonic,
         job_duration: float | None = None,
     ) -> None:
         self._store = store
-        self._backend = backend
-        self._ball_backend = ball_backend
+        self._backends: dict[TaskKind, AnyBackend | None] = {
+            TaskKind.PLAYER_LAYER1: backend,
+            TaskKind.BALL: ball_backend,
+            TaskKind.BALL_EVENTS: event_backend,
+        }
         self.device = device
         self._clock = clock
         self.job_duration = job_duration
@@ -164,10 +170,12 @@ class FakeComputePlatform:
                 return next(ticks)
 
             clock = _fixed_clock
-        backend = self._ball_backend if job.request.task_kind is TaskKind.BALL else self._backend
+        backend = self._backends[job.request.task_kind]
         if backend is None:
             # Never fall back to the real models: they would download weights.
-            return JobStatus(JobState.FAILED, "The fake platform has no ball backend")
+            return JobStatus(
+                JobState.FAILED, f"The fake platform has no {job.request.task_kind} backend"
+            )
         try:
             result = run_stored_task(
                 self._store,

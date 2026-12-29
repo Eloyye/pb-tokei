@@ -544,6 +544,7 @@ export type PlayerTrackingStatus = Schemas["PlayerTrackingStatus"];
 export type Layer2SolveState = Schemas["Layer2SolveState"];
 export type PlayerTrackingSpanOut = Schemas["PlayerTrackingSpanOut"];
 export type TrackingSpanOut = Schemas["TrackingSpanOut"];
+export type BallEventSpanOut = Schemas["BallEventSpanOut"];
 export type TaskKind = Schemas["TaskKind"];
 export type PlayerTrackingOut = Schemas["PlayerTrackingOut"];
 export type TrackingItemOut = Schemas["TrackingItemOut"];

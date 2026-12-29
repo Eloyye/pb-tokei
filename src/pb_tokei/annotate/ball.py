@@ -12,6 +12,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from pb_tokei.annotate.layer2 import Layer2SolveState
+from pb_tokei.ball_event_scores import BallEventScoresCache, LearnedEvent, learned_events
 from pb_tokei.ball_events import (
     BallEvent,
     BallEventKind,
@@ -29,6 +30,7 @@ from pb_tokei.ball_flight import (
     SolvedBallFlights,
     solve_ball_flights,
 )
+from pb_tokei.ball_labels import BallMark
 from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment
 from pb_tokei.calibration import CourtMapping, Matrix
 from pb_tokei.camera_motion import CameraMotion, CameraMotionCache
@@ -87,15 +89,16 @@ class ContactBallEventOut(BaseModel):
 
 
 class BounceBallEventOut(BaseModel):
-    """A detected ground bounce event on a frame, with court landing coordinates."""
+    """A detected ground bounce event on a frame, with court landing coordinates. A learned bounce
+    has none without a Calibration, or where the ball is lost."""
 
     kind: Literal[BallEventKind.BOUNCE] = BallEventKind.BOUNCE
     frame: int
     confidence: float
     x: float
     y: float
-    court_x: float
-    court_y: float
+    court_x: float | None
+    court_y: float | None
 
 
 class NetCrossingBallEventOut(BaseModel):
@@ -116,15 +119,38 @@ BallEventOut = Annotated[
 
 
 class BallTrackingEventsOut(BaseModel):
-    """Detected ball contacts, bounces, and net crossings across tracked Main View segments."""
+    """Ball contacts, bounces and net crossings across tracked Play Segments."""
 
     events: list[BallEventOut]
     player_solve: Layer2SolveState
     model: str | None = Field(
         description=(
-            "The ball model ID whose detections produced these events, or null when no "
-            "Main View segment is tracked."
+            "The ball model ID whose detections produced these events, or null when there are "
+            "no Play Segments to find them in."
         ),
+    )
+    event_model: str | None = Field(
+        description=(
+            "The learned event model behind the contacts and bounces of `learned_segments`, or "
+            "null when it has run on none."
+        )
+    )
+    learned_segments: int = Field(
+        description="Play Segments whose contacts and bounces come from `event_model`."
+    )
+    rule_segments: int = Field(
+        description="Main View Play Segments whose contacts and bounces come from the event rules."
+    )
+
+
+def no_ball_events(player_solve: Layer2SolveState = Layer2SolveState.IDLE) -> BallTrackingEventsOut:
+    return BallTrackingEventsOut(
+        events=[],
+        player_solve=player_solve,
+        model=None,
+        event_model=None,
+        learned_segments=0,
+        rule_segments=0,
     )
 
 
@@ -193,6 +219,26 @@ def _event_out(event: BallEvent) -> BallEventOut:
                 y=event.image_point.y,
                 direction=event.direction,
             )
+
+
+def _learned_event_out(event: LearnedEvent) -> BallEventOut:
+    if event.mark is BallMark.CONTACT:
+        return ContactBallEventOut(
+            frame=event.frame,
+            confidence=event.score,
+            x=event.x,
+            y=event.y,
+            hitter_id=event.hitter_id,
+            hitter_confidence=event.hitter_confidence,
+        )
+    return BounceBallEventOut(
+        frame=event.frame,
+        confidence=event.score,
+        x=event.x,
+        y=event.y,
+        court_x=None if event.court_point is None else event.court_point.x,
+        court_y=None if event.court_point is None else event.court_point.y,
+    )
 
 
 def _flight_event_out(event: BallFlightEvent) -> BallFlightEventOut:
@@ -283,8 +329,10 @@ class BallTrackingService:
         motion_cache: CameraMotionCache,
         repeated_frames: RepeatedFramesCache,
         *,
+        event_scores: Callable[[], BallEventScoresCache] | None = None,
         max_cached_segments: int = 16,
     ) -> None:
+        self._event_scores = event_scores
         self._ball_cache = ball_cache
         self._motion_cache = motion_cache
         self._repeated_frames = repeated_frames
@@ -299,9 +347,8 @@ class BallTrackingService:
     def has_tracked_segments(
         self, video_sha256: str | None, segments: Sequence[PlaySegment]
     ) -> bool:
-        """Whether any Main View Play Segment has Layer 1 ball tracking cached."""
-        cache = self._ball_cache()
-        return bool(cache.tracked_main_segments(video_sha256, segments))
+        """Whether any Main View or Sideline View Play Segment has Layer 1 ball tracking cached."""
+        return bool(self._ball_cache().tracked_segments(video_sha256, segments))
 
     def _solved_ball(
         self,
@@ -402,61 +449,105 @@ class BallTrackingService:
         player_layer2_key: str | None = None,
         player_solve: Layer2SolveState = Layer2SolveState.IDLE,
     ) -> BallTrackingEventsOut:
-        """Detected ball events across all tracked Main View Play Segments.
+        """Ball events across all tracked Play Segments.
 
-        Caches results on disk and in the bounded in-memory LRU only when `player_solve` is
-        `IDLE`; while a Player Layer 2 solve is running or failed, runs as a non-caching
+        Contacts and bounces come from the learned event scores where they are cached, in either
+        Camera View, and from the event rules on other Main View Play Segments.
+
+        Caches the rules' results on disk and in the bounded in-memory LRU only when `player_solve`
+        is `IDLE`; while a Player Layer 2 solve is running or failed, runs as a non-caching
         pass-through so stale player data is never cached under a current key.
         """
         cache = self._ball_cache()
-        tracked = cache.tracked_main_segments(video_sha256, segments)
+        scores_cache = None if self._event_scores is None else self._event_scores()
+        tracked = cache.tracked_segments(video_sha256, segments)
         if not tracked or video_sha256 is None:
-            return BallTrackingEventsOut(events=[], player_solve=player_solve, model=None)
+            return no_ball_events(player_solve)
+        scored = {
+            seg: scores
+            for seg in tracked
+            if scores_cache is not None
+            and (scores := scores_cache.get(video_sha256, seg)) is not None
+        }
 
         reg_map, motion = self._motion_cache.load_cached_with_registrations(
             video_path, segments, calibrations
         )
         can_cache = _can_cache(player_solve, player_tracking, player_layer2_key)
-        repeats = self._repeated_frames.in_segments(video_path, video_sha256, tracked)
+        main = [seg for seg in tracked if seg.camera_view is CameraView.MAIN]
+        repeats = self._repeated_frames.in_segments(video_path, video_sha256, main)
 
-        events_out: list[BallEventOut] = []
-        loaded_any = False
-        for seg in tracked:
-            l2_key = cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
-            if can_cache:
-                ev_key = cache.events_key(seg, l2_key, player_layer2_key, repeats[seg])
-                solved_events = self._events_lru.get(ev_key)
-                if solved_events is None:
-                    solved_events = cache.load_or_detect_events(
-                        video_sha256,
-                        seg,
-                        calibrations,
-                        motion,
-                        reg_map,
-                        player_tracking=player_tracking,
-                        player_layer2_key=player_layer2_key,
-                        solved_ball=self._segments_lru.get(l2_key),
-                        ball_layer2_key=l2_key,
-                        repeated_frames=repeats[seg],
-                    )
-                    if solved_events is None:
-                        continue
-                    self._events_lru.put(ev_key, solved_events)
-            else:
+        def rule_events(seg: PlaySegment, l2_key: str) -> SolvedBallEvents | None:
+            if not can_cache:
                 solved_ball = self._solved_ball(
                     cache, video_sha256, seg, calibrations, motion, reg_map, l2_key
                 )
                 if solved_ball is None:
-                    continue
-                solved_events = detect_ball_events(solved_ball, player_tracking, repeats[seg])
-            loaded_any = True
+                    return None
+                return detect_ball_events(solved_ball, player_tracking, repeats[seg])
+            ev_key = cache.events_key(seg, l2_key, player_layer2_key, repeats[seg])
+            found = self._events_lru.get(ev_key)
+            if found is None:
+                found = cache.load_or_detect_events(
+                    video_sha256,
+                    seg,
+                    calibrations,
+                    motion,
+                    reg_map,
+                    player_tracking=player_tracking,
+                    player_layer2_key=player_layer2_key,
+                    solved_ball=self._segments_lru.get(l2_key),
+                    ball_layer2_key=l2_key,
+                    repeated_frames=repeats[seg],
+                )
+                if found is not None:
+                    self._events_lru.put(ev_key, found)
+            return found
 
-            events_out.extend(_event_out(ev) for ev in solved_events.events)
+        events_out: list[BallEventOut] = []
+        loaded_any = False
+        learned_segments = rule_segments = 0
+        for seg in tracked:
+            scores = scored.get(seg)
+            if scores is None and seg.camera_view is not CameraView.MAIN:
+                continue
+            l2_key = cache.layer2_key(video_sha256, seg, calibrations, motion, reg_map)
+            learned: list[BallEventOut] | None = None
+            if scores is not None:
+                solved = self._solved_ball(
+                    cache, video_sha256, seg, calibrations, motion, reg_map, l2_key
+                )
+                if solved is not None:
+                    learned = [
+                        _learned_event_out(event)
+                        for event in learned_events(scores, solved, player_tracking)
+                    ]
+            rules = rule_events(seg, l2_key) if seg.camera_view is CameraView.MAIN else None
+            if learned is None and rules is None:
+                continue
+            loaded_any = True
+            # The networks don't find net crossings, so those always come from the rules.
+            from_rules = [
+                _event_out(event)
+                for event in (() if rules is None else rules.events)
+                if learned is None or isinstance(event, NetCrossingEvent)
+            ]
+            if learned is None:
+                rule_segments += 1
+                events_out.extend(from_rules)
+            else:
+                learned_segments += 1
+                events_out.extend(sorted((*learned, *from_rules), key=lambda event: event.frame))
 
         return BallTrackingEventsOut(
             events=events_out,
             player_solve=player_solve,
             model=cache.model if loaded_any else None,
+            event_model=(
+                scores_cache.model if scores_cache is not None and learned_segments else None
+            ),
+            learned_segments=learned_segments,
+            rule_segments=rule_segments,
         )
 
     def flights(

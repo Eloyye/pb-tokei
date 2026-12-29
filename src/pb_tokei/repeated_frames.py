@@ -48,9 +48,12 @@ _SAMPLE_SEGMENTS = 3
 _SAMPLE_FRAMES = 60
 
 
+DIR_NAME = "repeated_frames"
+
+
 def default_repeated_frames_dir(db_path: Path) -> Path:
     """Where rebuildable repeated-frame caches live beside a Rally Log database."""
-    return rally_log_workspace(db_path) / DEFAULT_CACHE_DIR_NAME / "repeated_frames"
+    return rally_log_workspace(db_path) / DEFAULT_CACHE_DIR_NAME / DIR_NAME
 
 
 def repeats_in(changes: Sequence[float]) -> list[int]:

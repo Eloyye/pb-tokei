@@ -1783,13 +1783,6 @@ class BallTrackingCache:
             key=lambda seg: seg.start_frame,
         )
 
-    def tracked_main_segments(
-        self, video_sha256: str | None, segments: Sequence[PlaySegment]
-    ) -> list[PlaySegment]:
-        """Main View Play Segments with cached Layer 1 ball points; ball events stay Main View
-        only until #306."""
-        return self.tracked_segments(video_sha256, segments, views=(CameraView.MAIN,))
-
     def get(self, video_sha256: str, segment: PlaySegment) -> SegmentBall | None:
         """The cached ball points for `segment`, or None if missing or invalid."""
         request = self.request(video_sha256, segment)
