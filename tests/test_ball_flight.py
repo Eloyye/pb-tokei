@@ -9,8 +9,8 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -29,11 +29,13 @@ from pb_tokei.annotate.games import games_from_domain
 from pb_tokei.ball_flight import (
     BALL_FLIGHTS_METHOD_VERSION,
     BALL_FLIGHTS_PAYLOAD_VERSION,
+    FORWARD_REACH_FT,
     BallFlightEvent,
     BallFlightEventKind,
     BallFlightPoint,
     RecordedShot,
     SolvedBallFlights,
+    _solve_in_range,
     camera_centre,
     encode_ball_flights,
     solve_ball_flights,
@@ -173,9 +175,12 @@ def _mapping(camera: Camera, motion: CameraMotion | None = None) -> CourtMapping
 @dataclass(frozen=True)
 class _Players:
     """All four Players, each hitter standing 1.5 ft beside their next or last contact. The
-    `unassigned` ones are only detections, as Players with no anchor are."""
+    `unassigned` ones are only detections, as Players with no anchor are. The `unseen` ones are
+    missing, and the `moved` ones stand elsewhere all along."""
 
     unassigned: frozenset[PlayerId] = frozenset()
+    unseen: frozenset[PlayerId] = frozenset()
+    moved: Mapping[PlayerId, CourtPoint] = field(default_factory=dict)
 
     def frame_state(self, frame: int) -> FramePlayerState:
         at: dict[PlayerId, CourtPoint] = {}
@@ -185,6 +190,7 @@ class _Players:
             x = float(np.interp(frame, frames, [p[0] + 1.5 for _, p in hits]))
             y = float(np.interp(frame, frames, [p[1] for _, p in hits]))
             at[hitter], at[partner] = CourtPoint(x, y), CourtPoint(-7.0 * np.sign(x), 15.0 * side)
+        at = {p: point for p, point in {**at, **self.moved}.items() if p not in self.unseen}
         return FramePlayerState(
             frame=frame,
             players={
@@ -412,6 +418,170 @@ def test_a_recorded_contact_stays_on_its_frame_with_its_hitter(clean_image: np.n
     assert (event.frame, event.kind, event.hitter_id) == (recorded, CONTACT, FAR_PARTNER)
     assert sum(e.recorded for e in flights.events) == 1
     assert not [e for e in flights.events if 0 < abs(e.frame - recorded) <= 4]
+
+
+# --- Where an event can be ----------------------------------------------------------------
+
+
+def _hidden_volley(
+    clean_image: np.ndarray, event: int, seen_height: float, before: int, after: int
+) -> np.ndarray:
+    """Detections of a volley whose hitter hides the ball. Meanwhile it is detected on the hitter,
+    at `seen_height`: on their head it looks further away than it is, and on their feet nearer."""
+    frame, _, (x, y, _) = RALLY[event]
+    image = clean_image.copy()
+    image[frame - before : frame + after + 1] = _seen_by(LOW, np.array([[x, y, seen_height]]))
+    return image
+
+
+@pytest.mark.parametrize(
+    ("event", "seen_height", "before", "after", "late", "hitter"),
+    [
+        pytest.param(7, 5.0, 6, 6, 0, NEAR, id="looks like the other Team's contact"),
+        pytest.param(7, 5.0, 6, 2, 3, NEAR, id="pulled over the net"),
+        pytest.param(7, 5.0, 6, 2, 2, None, id="pulled past the nearest Player's reach"),
+        pytest.param(8, 0.3, 6, 6, -3, FAR, id="far Player, pulled over the net"),
+    ],
+)
+def test_a_volley_hidden_by_its_hitter_stays_within_their_reach(
+    clean_image: np.ndarray,
+    event: int,
+    seen_height: float,
+    before: int,
+    after: int,
+    late: int,
+    hitter: PlayerId | None,
+) -> None:
+    contact, _, (_, y, _) = RALLY[event]
+    side, true_hitter = (-1, NEAR) if y < 0 else (1, FAR)
+    recorded = SEGMENT_START + contact + late
+    flights = _solve(
+        _hidden_volley(clean_image, event, seen_height, before, after),
+        recorded=[RecordedShot(recorded, hitter)],
+    )
+
+    found = next(e for e in flights.events if e.recorded)
+    feet = _Players().frame_state(recorded).players[true_hitter].position.value
+    assert feet is not None
+    assert found.hitter_id == true_hitter
+    assert found.point.y * side >= feet.y * side - FORWARD_REACH_FT - 0.001
+
+
+def test_a_recorded_hitter_decides_the_side_of_the_contact(clean_image: np.ndarray) -> None:
+    far_volley = SEGMENT_START + RALLY[8][0]
+    flights = _solve(clean_image, recorded=[RecordedShot(far_volley, NEAR)])
+
+    assert next(e for e in flights.events if e.recorded).point.y < 0
+
+
+def test_a_recorded_hitter_who_is_not_tracked_leaves_the_side_to_the_detections(
+    clean_image: np.ndarray,
+) -> None:
+    flights = _solve(
+        clean_image,
+        recorded=[RecordedShot(SEGMENT_START + RALLY[7][0], NEAR)],
+        players=_Players(unassigned=frozenset({NEAR})),
+    )
+
+    event = next(e for e in flights.events if e.recorded)
+    assert event.hitter_id == NEAR
+    assert event.point.y == pytest.approx(RALLY[7][2][1], abs=1)
+
+
+def test_a_volley_by_an_unseen_player_is_not_held_back_to_their_partner(
+    clean_image: np.ndarray,
+) -> None:
+    contact, _, (_, y, _) = RALLY[7]
+    # The partner's own reach would end 16 ft from the net.
+    partner_only = _Players(unseen=frozenset({NEAR}), moved={NEAR_PARTNER: CourtPoint(-7, -20)})
+    flights = _solve(clean_image, players=partner_only)
+
+    volley = next(e for e in flights.events if abs(e.frame - SEGMENT_START - contact) <= 3)
+    assert volley.kind is CONTACT
+    assert volley.point.y == pytest.approx(y, abs=1)
+
+
+def test_a_recorded_hitter_is_not_pulled_to_a_partner_nearer_the_ball(
+    clean_image: np.ndarray,
+) -> None:
+    contact, _, (x, y, _) = RALLY[7]
+    flights = _solve(
+        _hidden_volley(clean_image, 7, 5.0, 8, 6),
+        recorded=[RecordedShot(SEGMENT_START + contact, NEAR)],
+        players=_Players(moved={NEAR_PARTNER: CourtPoint(x, -3)}),
+    )
+
+    found = next(e for e in flights.events if e.recorded)
+    assert found.point.y == pytest.approx(y, abs=0.5)
+
+
+BOUNCE_BY_NET = 150
+
+
+def _bounce_by_the_net(y: float) -> np.ndarray:
+    """Detections of `RALLY` with the return's bounce moved to `y`, close to the net."""
+    (hit, _, start), (after, _, end) = RALLY[2], RALLY[4]
+    bounce = (3.0, y, FLOOR)
+    truth = TRUTH.copy()
+    truth[hit : BOUNCE_BY_NET + 1] = _fly(start, bounce, BOUNCE_BY_NET - hit)
+    truth[BOUNCE_BY_NET : after + 1] = _fly(bounce, end, after - BOUNCE_BY_NET)
+    return _noisy(_seen_by(LOW, truth))
+
+
+def _return_bounce(flights: SolvedBallFlights) -> BallFlightEvent:
+    return next(
+        e
+        for e in flights.events
+        if e.kind is BOUNCE and abs(e.frame - SEGMENT_START - BOUNCE_BY_NET) <= 4
+    )
+
+
+def test_a_bounce_just_past_the_net_does_not_fall_back_over_it() -> None:
+    image = _bounce_by_the_net(-0.5)
+    image[BOUNCE_BY_NET - 8 : BOUNCE_BY_NET + 9, 1] -= 12 / FRAME[1]  # Seen too far away.
+
+    # Held clear of the net, not on it, where its side couldn't be told from the sign of `y`.
+    assert _return_bounce(_solve(image)).point.y < 0
+
+
+def test_a_recorded_landing_moves_its_bounce_even_over_the_net() -> None:
+    landing = CourtPoint(3, 2)
+    shot = RecordedShot(SEGMENT_START + RALLY[2][0], None, None, landing)
+
+    bounce = _return_bounce(_solve(_bounce_by_the_net(-1), recorded=[shot]))
+
+    assert (bounce.point.x, bounce.point.y) == pytest.approx((landing.x, landing.y), abs=0.7)
+
+
+def test_solving_in_range_holds_only_what_would_leave_it() -> None:
+    rng = np.random.default_rng(5)
+    design = rng.normal(size=(3, 12, 6))
+    matrix, right = design.transpose(0, 2, 1) @ design, rng.normal(size=(3, 6))
+    free = np.linalg.solve(matrix, right[..., None])[..., 0]
+    y_range = np.tile([-np.inf, np.inf], (3, 2, 1))
+    y_range[1, 0, 0] = free[1, 1] + 1  # The second system's first event is out of range,
+    y_range[2, :, 1] = free[2, [1, 4]] - 1  # and both of the third's.
+
+    solution = _solve_in_range(matrix, right, y_range)
+
+    assert solution[0] == pytest.approx(free[0])
+    assert solution[1, 1] == pytest.approx(y_range[1, 0, 0])
+    assert solution[2, [1, 4]] == pytest.approx(y_range[2, :, 1])
+    # What isn't held is still the least squares solution, given what is.
+    left = (matrix @ solution[..., None])[..., 0] - right
+    assert left[1, [0, 2, 3, 4, 5]] == pytest.approx(0, abs=1e-9)
+    assert left[2, [0, 2, 3, 5]] == pytest.approx(0, abs=1e-9)
+
+
+def test_solving_in_range_holds_an_event_pushed_out_by_another() -> None:
+    matrix, right = np.eye(6)[None].copy(), np.zeros((1, 6))
+    matrix[0, 1, 4] = matrix[0, 4, 1] = -0.9  # The two events' `y` move together.
+    y_range = np.array([[[1.0, np.inf], [-np.inf, 0.5]]])
+
+    # Freely both are 0. Holding the first at 1 moves the second to 0.9, past its own limit.
+    solution = _solve_in_range(matrix, right, y_range)
+
+    assert solution[0] == pytest.approx([0, 1, 0, 0, 0.5, 0])
 
 
 @pytest.mark.parametrize("late", [-8, 8])

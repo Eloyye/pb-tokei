@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 BALL_FLIGHTS_PAYLOAD_VERSION = 1
 """Bump whenever the ball-flights cache JSON layout changes, so older files are rejected."""
 
-BALL_FLIGHTS_METHOD_VERSION = 1
+BALL_FLIGHTS_METHOD_VERSION = 2
 """Bump whenever the Flight solver or its settings change, so cached Flights rebuild."""
 
 # --- The world ----------------------------------------------------------------------------
@@ -163,6 +163,12 @@ UNSEEN_BALL_COST = 1.0
 
 HITTER_MAX_REACH_FT = 6.0
 """Furthest a tracked Player's feet can be from a contact credited to them."""
+
+FORWARD_REACH_FT = 4.0
+"""Furthest toward the net from a Player's feet that they can hit the ball."""
+
+PLAYERS_PER_SIDE = 2
+"""People to see on a side before the one nearest the net limits its contacts."""
 
 LANDING_SD_FT = 0.1
 """How closely a recorded landing fixes the position of its bounce. It is tighter than a click is
@@ -477,6 +483,13 @@ class _People:
     feet: np.ndarray  # (P, 2)
     ids: tuple[PlayerId | None, ...]
 
+    def feet_of(self, player_id: PlayerId) -> CourtPoint | None:
+        """Where a tracked Player's feet are, or None when that Player isn't tracked here."""
+        if player_id not in self.ids:
+            return None
+        x, y = self.feet[self.ids.index(player_id)].tolist()
+        return CourtPoint(x, y)
+
 
 def _people_at(players: FramePlayerLookup | None, frame: int) -> _People:
     """The tracked Players, then the court-area detections that are none of them. A Player with no
@@ -512,20 +525,31 @@ def _people_at(players: FramePlayerLookup | None, frame: int) -> _People:
 class _Priors:
     """Where each event is expected on each frame, before seeing the Flights around it.
 
-    A position is Gaussian: its mean, and one over its standard deviation.
+    A position is Gaussian: its mean, and one over its standard deviation. Its `y` is also bounded,
+    since the detections around an event can outweigh any Gaussian. A ball hidden by the Player who
+    hits it is often detected on their head, whose line of sight meets the ball's height past the
+    net.
     """
 
     mean: np.ndarray  # (N, 4 nodes, 3)
     weight: np.ndarray  # (N, 4 nodes, 3)
+    y_range: np.ndarray  # (N, 4 nodes, 2), lowest and highest
     cost: np.ndarray  # (N, 4 nodes)
 
     def allow_only(self, frame: int, kind: BallFlightEventKind) -> None:
         """Rules out events of the other kind on `frame`."""
         self.cost[frame, [node for node in _Node if node.kind is not kind]] = np.inf
 
+    def keep_in_reach(self, frame: int, contact: _Node, feet_from_net: float) -> None:
+        """Keeps a contact no nearer the net than a Player that far from it can reach."""
+        nearest = max(BALL_RADIUS_FT, feet_from_net - FORWARD_REACH_FT)
+        self.y_range[frame, contact, 0 if contact.side > 0 else 1] = nearest * contact.side
+
     def pin_landing(self, frame: int, landing: CourtPoint) -> None:
-        """Fixes a bounce on `frame` to a recorded landing."""
+        """Fixes a bounce on `frame` to a recorded landing, even if the search put it on the other
+        side of the net."""
         for node in (_Node.NEAR_BOUNCE, _Node.FAR_BOUNCE):
+            self.y_range[frame, node] = -np.inf, np.inf
             self.mean[frame, node, :2] = landing.x, landing.y
             self.weight[frame, node, :2] = 1 / LANDING_SD_FT
 
@@ -535,19 +559,52 @@ _CONTACT_HEIGHTS = np.arange(0.4, 8.6, 0.2)
 
 def _event_priors(sightings: _Sightings, people: Sequence[_People]) -> _Priors:
     n = len(sightings)
-    priors = _Priors(np.zeros((n, 4, 3)), np.zeros((n, 4, 3)), np.zeros((n, 4)))
+    priors = _Priors(
+        np.zeros((n, 4, 3)), np.zeros((n, 4, 3)), np.zeros((n, 4, 2)), np.zeros((n, 4))
+    )
     for node in _Node:
+        # The ball bounces, and is hit, on the event's own side of the net. It stays its radius
+        # clear of the net, so that the sign of `y` always gives the side.
+        priors.y_range[:, node] = (
+            (-np.inf, -BALL_RADIUS_FT) if node.side < 0 else (BALL_RADIUS_FT, np.inf)
+        )
         if node.kind is BallFlightEventKind.BOUNCE:
             priors.mean[:, node] = 0, HALF_COURT_LENGTH_FT / 2 * node.side, BALL_RADIUS_FT
             priors.weight[:, node] = 1 / 12, 1 / 9, 1 / 0.06
             priors.cost[:, node] = BOUNCE_COST
             continue
         for frame, present in enumerate(people):
-            mean, weight, cost = _contact_prior(sightings, present, frame, node.side)
-            priors.mean[frame, node] = mean
-            priors.weight[frame, node] = weight
-            priors.cost[frame, node] = CONTACT_COST + cost
+            _expect_contact(priors, sightings, present, frame, node)
+            from_net = present.feet[:, 1] * node.side
+            from_net = from_net[from_net > 0]
+            # With a Player missing, the one nearest the net may be the one not seen.
+            if len(from_net) >= PLAYERS_PER_SIDE:
+                priors.keep_in_reach(frame, node, float(from_net.min()))
     return priors
+
+
+def _expect_contact(
+    priors: _Priors, sightings: _Sightings, people: _People, frame: int, contact: _Node
+) -> None:
+    """Expects a contact on `frame` where one of `people` could make it."""
+    mean, weight, cost = _contact_prior(sightings, people, frame, contact.side)
+    priors.mean[frame, contact] = mean
+    priors.weight[frame, contact] = weight
+    priors.cost[frame, contact] = CONTACT_COST + cost
+
+
+def _allow_only_hitter(
+    priors: _Priors, sightings: _Sightings, frame: int, hitter_id: PlayerId, feet: CourtPoint
+) -> None:
+    """Rules out a contact on `frame` by anyone but the recorded hitter, whose feet are at `feet`:
+    neither the other Team nor the hitter's partner."""
+    contact, other = _Node.NEAR_CONTACT, _Node.FAR_CONTACT
+    if feet.y > 0:
+        contact, other = other, contact
+    hitter = _People(np.array([[feet.x, feet.y]]), (hitter_id,))
+    _expect_contact(priors, sightings, hitter, frame, contact)
+    priors.keep_in_reach(frame, contact, abs(feet.y))
+    priors.cost[frame, other] = np.inf
 
 
 type _Vector = tuple[float, float, float]
@@ -685,10 +742,12 @@ class _FlightBatch:
 
 
 class _Ends(NamedTuple):
-    """Where the two ends of each Flight of a batch are expected: `(B, 6)` means and weights."""
+    """Where the two ends of each Flight of a batch are expected: `(B, 6)` means and weights, and
+    the `(B, 2, 2)` range of each end's `y`."""
 
     mean: np.ndarray
     weight: np.ndarray
+    y_range: np.ndarray
 
 
 def _expected_ends(
@@ -701,7 +760,34 @@ def _expected_ends(
     return _Ends(
         np.concatenate([priors.mean[start, start_node], priors.mean[end, end_node]], axis=1),
         np.concatenate([priors.weight[start, start_node], priors.weight[end, end_node]], axis=1),
+        np.stack([priors.y_range[start, start_node], priors.y_range[end, end_node]], axis=1),
     )
+
+
+def _solve_in_range(matrix: np.ndarray, right: np.ndarray, y_range: np.ndarray) -> np.ndarray:
+    """Solves a batch of least squares for the `(x, y, z)` of `E` events each, keeping every `y` in
+    its `(B, E, 2)` range: one that would leave it is held at the limit, and the rest solved again.
+
+    A held `y` is never released, so the result can be slightly off the best one in range.
+    """
+    solution = np.linalg.solve(matrix, right[..., None])[..., 0]
+    held = np.zeros(y_range.shape[:2], dtype=bool)
+    for _ in range(held.shape[1]):
+        y = solution[:, 1::3]
+        limit = np.clip(y, y_range[..., 0], y_range[..., 1])
+        out = (y != limit) & ~held
+        if not out.any():
+            break
+        held |= out
+        matrix, right = matrix.copy(), right.copy()
+        system, event = np.nonzero(out)
+        row = 3 * event + 1
+        matrix[system, row] = 0
+        matrix[system, row, row] = 1
+        right[system, row] = limit[system, event]
+        again = np.unique(system)
+        solution[again] = np.linalg.solve(matrix[again], right[again][..., None])[..., 0]
+    return solution
 
 
 def _flight_costs(
@@ -723,7 +809,7 @@ def _flight_costs(
                 batch.bend(batch.dragless_velocity(solution))
             matrix, right = batch.normal_equations()
             matrix[:, range(6), range(6)] += precision
-            solution = np.linalg.solve(matrix, (right + precision * mean)[..., None])[..., 0]
+            solution = _solve_in_range(matrix, right + precision * mean, ends.y_range[part])
             batch.place(solution)
         costs[part] = (
             batch.detection_cost()
@@ -788,6 +874,7 @@ def _candidate_flights(
         anywhere = _Ends(
             np.tile([0.0, 0.0, 3.0], (len(tried), 2)),
             np.tile([1 / 15, 1 / 20, 1 / 4], (len(tried), 2)),
+            np.tile([-np.inf, np.inf], (len(tried), 2, 1)),
         )
         free_cost = _flight_costs(sightings, a, b, anywhere, _SCREENING_ITERATIONS)
         worth = free_cost < IDLE_DETECTION_COST * seen[tried] + FLIGHT_COST_SLACK
@@ -951,6 +1038,7 @@ def _solve_chain(sightings: _Sightings, priors: _Priors, chain: _Chain) -> dict[
     together, so that each Flight also informs its neighbours."""
     frames, nodes = np.array([e.frame for e in chain]), np.array([e.node for e in chain])
     mean, precision = priors.mean[frames, nodes].ravel(), priors.weight[frames, nodes].ravel() ** 2
+    y_range = priors.y_range[frames, nodes]
     batch = _FlightBatch(sightings, frames[:-1], frames[1:], use_end=True)
     spans = [slice(3 * i, 3 * i + 6) for i in range(len(chain) - 1)]
     matrix = np.diag(precision)
@@ -962,9 +1050,11 @@ def _solve_chain(sightings: _Sightings, priors: _Priors, chain: _Chain) -> dict[
         for span, flight_matrix, flight_right in zip(spans, *batch.normal_equations(), strict=True):
             matrix[span, span] += flight_matrix
             right[span] += flight_right
-        solution = np.linalg.solve(matrix, right)
+        solution = _solve_in_range(matrix[None], right[None], y_range[None])[0]
         ends = np.stack([solution[span] for span in spans])
         batch.place(ends)
+    # Leaves out the `y` ranges on purpose: a `y` held at its limit is no surer than the detections
+    # that pushed it there, so its error stays as large as without the limit.
     covariance = np.linalg.inv(matrix)
 
     fixes: dict[int, _Fix] = {}
@@ -1080,6 +1170,13 @@ def solve_ball_flights(
     fixed = _recorded_events(recorded, start_frame, length)
     for frame, kind in fixed.items():
         priors.allow_only(frame, kind)
+    recorded_hitters = {shot.contact_frame - start_frame: shot.hitter_id for shot in recorded}
+    for frame, hitter_id in recorded_hitters.items():
+        # Without the hitter's position their side isn't known, so the search picks it.
+        if hitter_id is None or frame not in fixed:
+            continue
+        if (feet := people[frame].feet_of(hitter_id)) is not None:
+            _allow_only_hitter(priors, sightings, frame, hitter_id, feet)
     untimed_landings: dict[int, CourtPoint] = {}
     for shot in recorded:
         if shot.landing is None:
@@ -1097,7 +1194,6 @@ def solve_ball_flights(
         chains.append(_retime(sightings, priors, fixed, chain, earliest, latest))
     _pin_untimed_landings(priors, chains, untimed_landings)
 
-    recorded_hitters = {shot.contact_frame - start_frame: shot.hitter_id for shot in recorded}
     points: list[BallFlightPoint] = []
     events: list[BallFlightEvent] = []
     for chain in chains:
