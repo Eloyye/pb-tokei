@@ -48,7 +48,12 @@ from pb_tokei.ball_tracking import (
 from pb_tokei.calibration import CourtMapping, Lens
 from pb_tokei.camera_motion import CameraMotion, CameraMotionCache, SpanMotion, default_cache_dir
 from pb_tokei.convert import video_sha256
-from pb_tokei.player_vision import DeviceKind, PlayerTrackingError, RawDetection
+from pb_tokei.player_vision import (
+    DeviceKind,
+    PlayerTrackingCancelledError,
+    PlayerTrackingError,
+    RawDetection,
+)
 from pb_tokei.rally_log import (
     Calibration,
     CameraView,
@@ -2023,6 +2028,61 @@ def test_a_frame_in_several_windows_gets_the_mean_of_their_heatmaps() -> None:
     maps = [np.full((4, 1, 1), value, np.float32) for value in (0.9, 0.3)]
     merged = [float(heatmap[0, 0]) for heatmap in ball.merge_heatmaps(spans, maps)]
     assert merged == pytest.approx([0.9, 0.9, 0.6, 0.6, 0.3, 0.3])
+
+
+@pytest.mark.parametrize(
+    ("n", "values", "means"),
+    [
+        # Windows from 0, 4, 8 and 10: the last is off the step, and 10 and 11 are in three.
+        (18, [8, 4, 2, 1], [8] * 4 + [6] * 4 + [3] * 2 + [7 / 3] * 2 + [1.5] * 4 + [1] * 2),
+        # Fewer frames than a window: the repeats of the last frame are left out.
+        (5, [8], [8] * 5),
+    ],
+)
+def test_every_frame_gets_one_mean_heatmap_whatever_windows_it_is_in(n, values, means) -> None:
+    maps = [np.full((8, 1, 1), value, np.float32) for value in values]
+    merged = [float(m[0, 0]) for m in ball.merge_heatmaps(ball.window_spans(n, 8, 4), maps)]
+    assert merged == pytest.approx(means)
+
+
+def test_a_background_model_reports_progress_and_stops_when_cancelled(tmp_path: Path) -> None:
+    video = tmp_path / "video.mp4"
+    _write_numbered_video(video, 0, 59)
+    request, cancel = _request(0, 39), threading.Event()
+    progress: list[tuple[int, int]] = []
+
+    def run(backend: _FrameNumberBackgroundBall) -> None:
+        run_vision_task(
+            request,
+            video,
+            backend=backend,
+            on_progress=lambda *done: progress.append(done),
+            cancel=cancel,
+        )
+
+    run(_FrameNumberBackgroundBall(1))
+    done = [frames for frames, _ in progress]
+    assert len(done) > 1
+    assert done == sorted(done)
+    assert (done[-1], {total for _, total in progress}) == (40, {40})
+
+    class CancelsInFirstBatch(_FrameNumberBackgroundBall):
+        batches = 0
+
+        def heatmaps(self, windows, background):
+            self.batches += 1
+            cancel.set()
+            return super().heatmaps(windows, background)
+
+    cancelled = CancelsInFirstBatch(1)
+    with pytest.raises(PlayerTrackingCancelledError):
+        run(cancelled)
+    assert cancelled.batches == 1
+
+    never_started = _FrameNumberBackgroundBall(1)
+    with pytest.raises(PlayerTrackingCancelledError):
+        run(never_started)
+    assert never_started.windows == []
 
 
 def test_a_block_that_loses_the_ball_is_rescued_by_the_windows_that_overlap_it(

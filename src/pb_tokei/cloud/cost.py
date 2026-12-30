@@ -19,7 +19,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from pb_tokei.state import atomic_write_text, state_dir
-from pb_tokei.vision_tasks.ball import BALL, TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID
+from pb_tokei.vision_tasks.ball import BALL, BALL_WEIGHTS
 from pb_tokei.vision_tasks.request import TaskKind
 
 DEFAULT_GPU = "L4"
@@ -44,8 +44,8 @@ network on the same input, and its Training Round measured 0.0079 s for the mode
 figure stands. `ball_events` was measured on 11 Play Segments, 15,729 frames."""
 
 OVERLAP_GPU_SECONDS_PER_FRAME = 0.05
-"""Baseline GPU-seconds per frame of a TrackNetV3 model that overlaps every window. Measured on
-11 Play Segments, 8,439 frames (docs/cloud-gpu.md)."""
+"""Baseline GPU-seconds per frame of a ball model that overlaps its windows. Measured with a window
+from every frame on 11 Play Segments, 8,439 frames (docs/cloud-gpu.md)."""
 
 DEFAULT_COLD_START_SECONDS = 25.0
 """Midpoint of the 20-30 s cold start measured in `docs/cloud-gpu.md`."""
@@ -134,8 +134,8 @@ def fixed_gpu_seconds_per_frame(
     task_kind: TaskKind, models: Mapping[str, str] | None = None
 ) -> float:
     """The baseline for `task_kind` run with `models`."""
-    ball_model = (models or {}).get(BALL)
-    if task_kind is TaskKind.BALL and ball_model == TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID:
+    weights = BALL_WEIGHTS.get((models or {}).get(BALL, ""))
+    if task_kind is TaskKind.BALL and weights is not None and weights.overlaps_windows:
         return OVERLAP_GPU_SECONDS_PER_FRAME
     return FIXED_GPU_SECONDS_PER_FRAME[task_kind]
 

@@ -48,7 +48,7 @@ from pb_tokei.convert import playable_path_for
 from pb_tokei.player_tracking import PlayerTrackingCache, default_player_cache_dir
 from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog, resolve_video_path
 from pb_tokei.repeated_frames import RepeatedFramesCache, default_repeated_frames_dir
-from pb_tokei.vision_tasks.ball import TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID
+from pb_tokei.vision_tasks.ball import BALL_WEIGHTS
 from pb_tokei.vision_tasks.request import TaskKind
 
 TRACKNET_GPU_SECONDS_PER_FRAME = 754 / (2 * 33_319)
@@ -250,7 +250,7 @@ def price_round(
     untracked: Untracked, tournaments: int, options: EventOptions, ball_model: str
 ) -> Price:
     gpu = GPU_PRICE_PER_SECOND_USD[DEFAULT_GPU]
-    overlaps = ball_model == TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID
+    overlaps = BALL_WEIGHTS[ball_model].overlaps_windows
     ball_seconds = OVERLAP_GPU_SECONDS_PER_FRAME if overlaps else TRACKNET_GPU_SECONDS_PER_FRAME
 
     def tracking(units: int, seconds: float) -> float:

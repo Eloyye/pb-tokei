@@ -215,6 +215,26 @@ def test_a_track_of_only_unsure_detections_is_dropped() -> None:
     assert all(solved.point_at(i) is not None for i in range(20, 28))
 
 
+@pytest.mark.parametrize(("best", "kept"), [(0.5, True), (0.49, False)])
+def test_a_track_needs_one_detection_at_the_minimum_confidence(best: float, kept: bool) -> None:
+    candidates = [[BallPoint(0.20 + i * 0.02, 0.60, best if i == 3 else 0.30)] for i in range(8)]
+    seg = _segment_from_candidates(candidates, 0.20)
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=0.20)
+    assert [p is not None for p in solved.points] == [kept] * 8
+
+
+@pytest.mark.parametrize(("sure", "kept"), [(0.80, True), (0.40, False)])
+def test_an_unsure_track_is_kept_only_when_bridged_to_a_sure_one(sure: float, kept: bool) -> None:
+    # Frames 0..3 and 12..15 are separate tracks until weak peaks bridge them.
+    candidates = [
+        [BallPoint(0.15 + i * 0.02, 0.50, 0.30 if i < 4 else 0.11 if i < 12 else sure)]
+        for i in range(16)
+    ]
+    seg = _segment_from_candidates(candidates, 0.20)
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=0.20)
+    assert [p is not None for p in solved.points] == [kept] * 16
+
+
 def test_hysteresis_never_bootstraps_sub_threshold_peaks_without_three_strong_anchors() -> None:
     threshold = 0.20
     # Only 2 strong points + 10 aligned weak points: must NOT survive (absent-frame safety).

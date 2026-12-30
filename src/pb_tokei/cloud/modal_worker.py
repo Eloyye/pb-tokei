@@ -25,7 +25,9 @@ IDLE_SECONDS = 60
 TASK_TIMEOUT_SECONDS = 300
 """About 3 times a 60-second Play Segment on a cold worker, measured in docs/cloud-gpu.md."""
 BALL_TIMEOUT_SECONDS = 600
-"""About 3 times a 60-second Play Segment for a ball model that overlaps its windows."""
+"""For every ball model, sized for the slowest: about 3 times a 60-second Play Segment (3,600
+frames) at `cost.OVERLAP_GPU_SECONDS_PER_FRAME`. Worked out from that figure, as the full job hasn't
+been timed with overlapping windows."""
 
 _MODEL_DIR = "/models"
 """The model cache. The image bakes the player models; a ball model's weights are fetched there on

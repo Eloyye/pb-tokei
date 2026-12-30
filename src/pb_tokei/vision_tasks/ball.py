@@ -171,6 +171,10 @@ class BallWeights:
         ):
             raise ValueError("Only TrackNetV3's windows can overlap")
 
+    @property
+    def overlaps_windows(self) -> bool:
+        return self.window_step < TRACKNET_FRAMES_PER_WINDOW
+
 
 _PICKLEBALL_V1_SHA256 = "ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759"
 _TRACKNETV3_PICKLEBALL_V1_SHA256 = (
