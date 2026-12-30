@@ -3,6 +3,7 @@ events they give (ADR 0035)."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,7 @@ import numpy as np
 from pb_tokei.ball_event_crops import crop_centres
 from pb_tokei.ball_event_model import MARKS, build_event_track, pick_events
 from pb_tokei.ball_events import FramePlayerLookup, player_in_reach_at
+from pb_tokei.ball_flight import BallFlightEventKind, LikelyEvent
 from pb_tokei.ball_labels import BallMark
 from pb_tokei.ball_tracking import (
     BALL_TRACKABLE_VIEWS,
@@ -35,6 +37,13 @@ from pb_tokei.vision_tasks.ball_events import (
     SegmentEventScores,
 )
 from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
+
+MIN_LIKELY_SCORE = 0.15
+"""Lowest score at which a peak is still evidence of an event. Below it, 1 in 20 are real."""
+
+_ODDS_FROM_SCORE = {BallMark.CONTACT: (1.9, -0.9), BallMark.BOUNCE: (2.0, -0.4)}
+"""The log odds that a peak is a real event, as a line (slope, offset) in those of its score. Fitted
+to the held-out scores of 264 Label Clips, each scored by networks that never saw its tournament."""
 
 
 class NotReadyForEventsError(RuntimeError):
@@ -203,6 +212,21 @@ def learned_events(
                 )
             )
     return tuple(sorted(found, key=lambda event: (event.frame, MARKS.index(event.mark))))
+
+
+def likely_events(scores: SegmentEventScores) -> tuple[LikelyEvent, ...]:
+    """Every contact and bounce the networks may have seen, for the Flights to weigh. Unlike
+    `learned_events` it keeps the doubtful ones, since the ball's path can confirm them."""
+    found: list[LikelyEvent] = []
+    for channel, mark in enumerate(MARKS):
+        column = scores.scores[:, channel]
+        slope, offset = _ODDS_FROM_SCORE[mark]
+        for frame in pick_events(column, scores.start_frame, MIN_LIKELY_SCORE):
+            score = min(float(column[frame - scores.start_frame]), 0.999)
+            odds = slope * math.log(score / (1 - score)) + offset
+            probability = round(1 / (1 + math.exp(-odds)), 4)
+            found.append(LikelyEvent(BallFlightEventKind(mark.value), frame, probability))
+    return tuple(sorted(found, key=lambda event: (event.frame, event.kind)))
 
 
 def ready_segments(

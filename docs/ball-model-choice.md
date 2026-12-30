@@ -157,7 +157,7 @@ Greater Zion has none, so its scores don't change. To measure the effect, we hel
 | 25 fps | counted as motion | 34.7% | 160 | 75.0% |
 | 25 fps | left out | 78.9% | 8 | 83.0% |
 
-This uses exact ball positions. Tracks from a ball model on padded footage haven't been scored. Ball tracking and Ball Flights still read every frame.
+This uses exact ball positions. Tracks from a ball model on padded footage haven't been scored. Ball tracking still reads every frame. Ball Flights skip the repeated ones.
 
 ### Volleys read as bounces
 

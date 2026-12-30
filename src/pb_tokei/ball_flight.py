@@ -5,13 +5,15 @@ model run. See ADR 0034 for the design and its measurements.
 
 The court homography of a frame, with the camera's position, projects any 3D point into that frame.
 A Flight runs from one contact or bounce to the next. Its path is the straight line between its two
-ends, plus a bend from gravity and drag that is zero at both ends. Each detection is therefore a
-linear constraint on the two ends, so thousands of candidate Flights can be fitted at once.
+ends, plus a bend from gravity, drag and spin that is zero at both ends. Each detection is therefore
+a linear constraint on the two ends and the spin, so thousands of candidate Flights can be fitted at
+once.
 
 Solving has four steps:
 
-1. `_observe` turns the Layer 2 ball track into those linear constraints.
-2. `_find_chains` picks the cheapest sequence of contacts and bounces over a coarse frame grid. It
+1. `_observe` turns the Layer 2 ball track into those linear constraints, one for each picture.
+2. `_find_chains` picks the cheapest sequence of contacts and bounces over a coarse frame grid. The
+   contacts and bounces the event networks saw are evidence it weighs, not events it must use. It
    may leave stretches idle: detections that no Flight explains.
 3. `_retime` moves each event to its best single frame.
 4. `_solve_chain` solves the events of each chain of Flights together, with their uncertainty.
@@ -24,25 +26,27 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
+from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from pydantic import TypeAdapter
 
+from pb_tokei.ball_events import player_in_reach_at
 from pb_tokei.rally_log import BROADCAST_FPS, CourtPoint, PlayerId, PlaySegment
 
 if TYPE_CHECKING:
     from pb_tokei.ball_events import FramePlayerLookup
-    from pb_tokei.ball_tracking import SolvedBallSegment
+    from pb_tokei.ball_tracking import SolvedBallSegment, TrackedBallPoint
     from pb_tokei.calibration import CourtMapping, Homography
 
 BALL_FLIGHTS_PAYLOAD_VERSION = 1
 """Bump whenever the ball-flights cache JSON layout changes, so older files are rejected."""
 
-BALL_FLIGHTS_METHOD_VERSION = 2
+BALL_FLIGHTS_METHOD_VERSION = 3
 """Bump whenever the Flight solver or its settings change, so cached Flights rebuild."""
 
 # --- The world ----------------------------------------------------------------------------
@@ -52,6 +56,14 @@ GRAVITY = 32.174
 
 DRAG_PER_FT = 0.0121
 """Deceleration of a pickleball over its speed squared."""
+
+SPIN_SD = (2.0, 2.0, 8.0)
+"""Usual steady acceleration (ft/s^2) along `x`, `y` and `z` that gravity and drag don't explain.
+It is mostly spin: topspin pulls the ball down and slice holds it up."""
+
+REBOUND_SPEED_SD = (15.0, 40.0, 40.0)
+"""Usual average speed (ft/s) along `x`, `y` and `z` between a bounce and the hit after it. A half
+volley has too few detections for anything else to keep its two ends within reach."""
 
 MAX_DRAG_SPEED = 150.0
 """Speed (ft/s) at which drag stops growing, so that a wild candidate stays finite."""
@@ -103,11 +115,40 @@ RECORDED_GAP_COST = 30.0
 """Cost of an idle stretch that starts or ends at a recorded event. The event did happen, so any
 Flight that passed screening explains the ball better than none."""
 
+UNEXPECTED_EVENT_COST = 10.0
+"""Extra cost of an event where the networks ran and saw none."""
+
+EXPECTED_EVENT_COST = -3.0
+EVIDENCE_WEIGHT = 2.0
+MAX_EVENT_PROBABILITY = 0.98
+"""Extra cost of an event the networks found as likely as not, and how much of the log odds of a
+surer one comes off it. No event is taken to be surer, or less sure, than the maximum."""
+
+EXPECTED_EVENT_REACH_FRAMES = 6
+EXPECTED_EVENT_SHIFT_COST = 0.7
+"""How far from the networks' frame an event can still be the one they saw, and the cost of each
+frame. Measured on held-out Label Clips, where most are within 1 frame and a few are 4 or more
+off, mainly at hits that hide the ball."""
+
+EXPECTED_EVENT_STEPS = (-3, 0, 3)
+"""Frames around a likely event that can hold it before retiming."""
+
 CANDIDATE_STEP_FRAMES = 3
 """Spacing of the frames that can hold an event before retiming."""
 
 MIN_FLIGHT_FRAMES = 5
+MIN_CROSSING_FRAMES = 9
 MAX_FLIGHT_FRAMES = 130
+"""Lengths a Flight can have. One over the net takes longer than one that stays on its side."""
+
+MIN_HOP_FRAMES = 2
+MAX_HOP_FRAMES = 12
+"""A half volley is hit straight after its bounce, so a Flight between two known events may be this
+short, with few detections or none."""
+
+MIN_REPEAT_FRAMES = 12
+"""Shortest time between two bounces in a row, and shortest idle stretch between two events. Any
+shorter and both are the same event, counted twice."""
 
 MIN_FLIGHT_DETECTIONS = 3
 MIN_FLIGHT_DETECTION_SHARE = 0.25
@@ -116,12 +157,19 @@ MIN_FLIGHT_DETECTION_SHARE = 0.25
 FAILED_FITS_BEFORE_GIVING_UP = 3
 """Consecutive ever longer Flights from one frame that may fail before no longer one is tried."""
 
-RETIME_REACH_FRAMES = 6
-RETIME_PASSES = 3
-"""How far one retiming pass can move an event, and the number of passes."""
+RETIME_PASSES = ((6.0, 1.0), (6.0, 1.0), (1.5, 0.5), (0.5, 0.25), (0.5, 0.25))
+"""How far each retiming pass can move an event, and in what steps, in frames. A ball a frame off at
+an event is a few feet off at the far end of the next Flight."""
+
+RECORDED_EVENT_SLACK_FRAMES = 1.0
+"""How far from its recorded frame an event can have happened: the operator picks a whole frame, and
+some footage shows each picture for two."""
 
 RECORDED_EVENT_CLEARANCE_FRAMES = 4
 """Candidate frames this close to a recorded event are dropped: they would be the same event."""
+
+SAME_RECORDED_EVENT_FRAMES = 12
+"""A likely event this close to a recorded one of its kind is that event, so it isn't weighed."""
 
 SAME_CONTACT_FRAMES = 30
 """A side can't hit the ball twice in a row, so a contact found this close to a recorded one on the
@@ -149,6 +197,10 @@ UNDER_NET_COST = 4.0
 DETECTION_SEARCH_FRAMES = 3
 """How far from an event to look for a detection to place its line of sight."""
 
+BOUNCE_HEIGHT_SD_FT = 0.06
+"""How closely a bounce's ball lies at its radius above the court. The slack covers what the
+Calibration and the event's time leave over."""
+
 CONTACT_HEIGHT_FT = 2.8
 CONTACT_HEIGHT_SD_FT = 1.6
 
@@ -159,7 +211,7 @@ MAX_REACH_COST = 12.0
 
 UNSEEN_PLAYER_COST = 3.0
 UNSEEN_BALL_COST = 1.0
-"""Extra cost of a contact with no Player on its side, or with no detection near it."""
+"""Extra cost of a contact by a Player who isn't seen, or with no detection near it."""
 
 HITTER_MAX_REACH_FT = 6.0
 """Furthest a tracked Player's feet can be from a contact credited to them."""
@@ -168,7 +220,7 @@ FORWARD_REACH_FT = 4.0
 """Furthest toward the net from a Player's feet that they can hit the ball."""
 
 PLAYERS_PER_SIDE = 2
-"""People to see on a side before the one nearest the net limits its contacts."""
+"""People to see on a side before a contact there must be by one of them."""
 
 LANDING_SD_FT = 0.1
 """How closely a recorded landing fixes the position of its bounce. It is tighter than a click is
@@ -187,6 +239,9 @@ MIN_INLIER_SHARE = 0.4
 MIN_SUPPORTING_DETECTIONS = 5
 """A Flight is shown only when enough of its detections lie this close to it."""
 
+MAX_HELD_FRAMES = 30
+"""Longest Flight with too few detections that is shown when the Flights on both sides are."""
+
 MODEL_ERROR_SCALE = 1.5
 BASE_ERROR_FT = 0.5
 OUTLIER_ERROR_FT = 6.0
@@ -200,7 +255,8 @@ _MAX_BYTES_PER_FRAME = 256
 _MIN_DEPTH = 1e-6
 _FIT_ITERATIONS = 3
 _SCREENING_ITERATIONS = 2
-_CHAIN_ITERATIONS = 5
+_MEETING_ITERATIONS = 4
+_CHAIN_ITERATIONS = 20
 _MAX_BATCH_CELLS = 100_000
 """Flights times frames fitted at once, which keeps the arrays small enough for the CPU's cache."""
 
@@ -273,6 +329,15 @@ class RecordedShot:
     landing: CourtPoint | None = None
 
 
+@dataclass(frozen=True)
+class LikelyEvent:
+    """A contact or bounce the event networks may have seen, and how likely it is to be real."""
+
+    kind: BallFlightEventKind
+    frame: int
+    probability: float
+
+
 class CameraCentre(NamedTuple):
     """Where the camera stands, in court feet."""
 
@@ -323,11 +388,20 @@ _FLIGHTS: Mapping[tuple[_Node, _Node], float] = {
 """The Flights that can happen, by the events at their ends, and what each costs by itself."""
 
 
+_REBOUNDS = frozenset(
+    {(_Node.NEAR_BOUNCE, _Node.NEAR_CONTACT), (_Node.FAR_BOUNCE, _Node.FAR_CONTACT)}
+)
+"""From a bounce to the hit after it: the only Flights that can be shorter than
+`MIN_FLIGHT_FRAMES`, for a half volley."""
+
+
 class _Event(NamedTuple):
-    """An event at a frame offset within the Play Segment."""
+    """An event at a frame offset within the Play Segment, and the moment it happened, in frames.
+    Pictures are taken before or after a hit or bounce, hardly ever at it."""
 
     frame: int
     node: _Node
+    time: float
 
 
 type _Chain = list[_Event]
@@ -396,6 +470,7 @@ class _Sightings:
     ground: np.ndarray  # (N, 2), where the line of sight meets the court's plane
     ground_depth: np.ndarray  # (N,)
     seen_before: np.ndarray  # (N + 1,), detections on earlier frames
+    pictures: float  # Share of the frames that aren't repeats: the most that can be seen.
 
     def __len__(self) -> int:
         return len(self.seen)
@@ -403,6 +478,10 @@ class _Sightings:
     def seen_between(self, start: np.ndarray, end: np.ndarray) -> np.ndarray:
         """Detections strictly between two frames."""
         return self.seen_before[end] - self.seen_before[start + 1]
+
+    def idle_cost(self, seen: np.ndarray) -> np.ndarray:
+        """Cost of leaving `seen` detections unexplained by any Flight."""
+        return IDLE_DETECTION_COST * seen / self.pictures
 
     def nearest_seen(self, frame: int) -> int | None:
         for distance in range(DETECTION_SEARCH_FRAMES + 1):
@@ -418,15 +497,25 @@ class _Sightings:
         return centre + (self.ground[frame] - centre) * drop[:, None]
 
 
-def _observe(solved: SolvedBallSegment, court_mapping: CourtMapping) -> _Sightings | None:
-    """The segment's detections, or None when none is mapped or the camera can't be real."""
+def _observe(
+    solved: SolvedBallSegment, court_mapping: CourtMapping, repeated_frames: Collection[int] = ()
+) -> _Sightings | None:
+    """The segment's detections, or None when none is mapped or the camera can't be real.
+
+    Each picture counts once: on a frame that repeats it, the ball has moved on but its image
+    hasn't.
+    """
     views: dict[int, Homography] = {}
+    picture_used = False
     for offset, point in enumerate(solved.points):
-        if point is None or point.interpolated:
+        if solved.start_frame + offset not in repeated_frames:
+            picture_used = False
+        if point is None or point.interpolated or picture_used:
             continue
         homography = court_mapping.at(solved.start_frame + offset)
         if homography is not None and homography.court_to_image[2, 2] > 0:
             views[offset] = homography
+            picture_used = True
     if not views:
         return None
 
@@ -473,6 +562,7 @@ def _observe(solved: SolvedBallSegment, court_mapping: CourtMapping) -> _Sightin
         ground=ground,
         ground_depth=np.maximum(np.abs(ground_depth), _MIN_DEPTH),
         seen_before=np.concatenate([[0], np.cumsum(seen)]),
+        pictures=1 - sum(solved.start_frame <= f <= solved.end_frame for f in repeated_frames) / n,
     )
 
 
@@ -482,6 +572,7 @@ class _People:
 
     feet: np.ndarray  # (P, 2)
     ids: tuple[PlayerId | None, ...]
+    at_ball: PlayerId | None = None  # Whose reach the ball is in, in the picture.
 
     def feet_of(self, player_id: PlayerId) -> CourtPoint | None:
         """Where a tracked Player's feet are, or None when that Player isn't tracked here."""
@@ -490,10 +581,17 @@ class _People:
         x, y = self.feet[self.ids.index(player_id)].tolist()
         return CourtPoint(x, y)
 
+    def hitter_in_picture(self, side: int) -> PlayerId | None:
+        """The tracked Player on that side of the net who the ball is at in the picture."""
+        feet = None if self.at_ball is None else self.feet_of(self.at_ball)
+        return self.at_ball if feet is not None and feet.y * side > 0 else None
 
-def _people_at(players: FramePlayerLookup | None, frame: int) -> _People:
+
+def _people_at(
+    players: FramePlayerLookup | None, frame: int, ball: TrackedBallPoint | None
+) -> _People:
     """The tracked Players, then the court-area detections that are none of them. A Player with no
-    anchor has only a detection."""
+    anchor has only a detection. `ball` tells who is at the ball in the picture."""
     feet: list[tuple[float, float]] = []
     ids: list[PlayerId | None] = []
     if players is not None:
@@ -515,7 +613,8 @@ def _people_at(players: FramePlayerLookup | None, frame: int) -> _People:
             ):
                 feet.append((x, y))
                 ids.append(None)
-    return _People(np.array(feet, dtype=np.float64).reshape(-1, 2), tuple(ids))
+    at_ball = None if ball is None else player_in_reach_at(frame, ball.x, ball.y, players)[0]
+    return _People(np.array(feet, dtype=np.float64).reshape(-1, 2), tuple(ids), at_ball)
 
 
 # --- Where events are expected ------------------------------------------------------------
@@ -539,6 +638,23 @@ class _Priors:
     def allow_only(self, frame: int, kind: BallFlightEventKind) -> None:
         """Rules out events of the other kind on `frame`."""
         self.cost[frame, [node for node in _Node if node.kind is not kind]] = np.inf
+
+    def weigh_likely_events(self, likely: Sequence[LikelyEvent], start_frame: int) -> None:
+        """Makes events cheap where the networks saw one, the more so the surer they were, and
+        dear everywhere else."""
+        frames = np.arange(len(self.cost))
+        for kind in BallFlightEventKind:
+            change = np.full(len(frames), UNEXPECTED_EVENT_COST)
+            for event in likely:
+                if event.kind is not kind:
+                    continue
+                p = min(max(event.probability, 1 - MAX_EVENT_PROBABILITY), MAX_EVENT_PROBABILITY)
+                off = np.abs(frames - (event.frame - start_frame))
+                cost = EXPECTED_EVENT_COST - EVIDENCE_WEIGHT * math.log(p / (1 - p))
+                cost_at = cost + EXPECTED_EVENT_SHIFT_COST * off
+                near = off <= EXPECTED_EVENT_REACH_FRAMES
+                change = np.where(near, np.minimum(change, cost_at), change)
+            self.cost[:, [node for node in _Node if node.kind is kind]] += change[:, None]
 
     def keep_in_reach(self, frame: int, contact: _Node, feet_from_net: float) -> None:
         """Keeps a contact no nearer the net than a Player that far from it can reach."""
@@ -570,7 +686,7 @@ def _event_priors(sightings: _Sightings, people: Sequence[_People]) -> _Priors:
         )
         if node.kind is BallFlightEventKind.BOUNCE:
             priors.mean[:, node] = 0, HALF_COURT_LENGTH_FT / 2 * node.side, BALL_RADIUS_FT
-            priors.weight[:, node] = 1 / 12, 1 / 9, 1 / 0.06
+            priors.weight[:, node] = 1 / 12, 1 / 9, 1 / BOUNCE_HEIGHT_SD_FT
             priors.cost[:, node] = BOUNCE_COST
             continue
         for frame, present in enumerate(people):
@@ -616,10 +732,15 @@ def _contact_prior(
     """The mean, weight and extra cost of a contact: near a Player's feet on that side, on the
     ball's line of sight."""
     height_weight = 1 / CONTACT_HEIGHT_SD_FT
-    feet = people.feet[people.feet[:, 1] * side > 0]
+    by_unseen = (
+        (0.0, 14.0 * side, CONTACT_HEIGHT_FT),
+        (1 / 8, 1 / 9, height_weight),
+        UNSEEN_PLAYER_COST,
+    )
+    on_side = people.feet[:, 1] * side > 0
+    feet = people.feet[on_side]
     if not len(feet):
-        mean = (0.0, 14.0 * side, CONTACT_HEIGHT_FT)
-        return mean, (1 / 8, 1 / 9, height_weight), UNSEEN_PLAYER_COST
+        return by_unseen
     seen = sightings.nearest_seen(frame)
     if seen is None or not math.isfinite(sightings.ground[seen, 0]):
         x, y = feet.mean(axis=0).tolist()
@@ -627,18 +748,32 @@ def _contact_prior(
     sight = sightings.along_sight(seen, _CONTACT_HEIGHTS)
     apart = sight[:, None] - feet[None]
     reach = np.sqrt(apart[..., 0] ** 2 + apart[..., 1] ** 2)
+    if (at_ball := people.hitter_in_picture(side)) is not None:
+        others = np.array([person != at_ball for person in people.ids])
+        reach[:, others[on_side]] = np.inf
     awkward = 0.25 * np.abs(_CONTACT_HEIGHTS - CONTACT_HEIGHT_FT)[:, None]
     height, player = np.unravel_index(int((reach + awkward).argmin()), reach.shape)
     beyond = max(0.0, float(reach[height, player]) - CONTACT_FREE_REACH_FT)
+    reach_cost = 2 * (beyond / CONTACT_REACH_FT) ** 2
+    if len(feet) < PLAYERS_PER_SIDE and reach_cost > UNSEEN_PLAYER_COST:
+        return by_unseen  # Too far for the one who is seen, so the other one hit it.
     x, y = sight[height].tolist()
     return (
         (x, y, float(_CONTACT_HEIGHTS[height])),
         (1 / 2.5, 1 / 2.5, height_weight),
-        min(MAX_REACH_COST, 2 * (beyond / CONTACT_REACH_FT) ** 2),
+        min(MAX_REACH_COST, reach_cost),
     )
 
 
 # --- Fitting Flights ----------------------------------------------------------------------
+
+
+class _Equations(NamedTuple):
+    """Least squares for the ends of each Flight of a batch, with the spin already worked out."""
+
+    matrix: np.ndarray  # (B, 6, 6)
+    right: np.ndarray  # (B, 6)
+    spin: np.ndarray  # (B, 3, 7), the spin that suits any ends, as `spin @ (-ends, 1)`.
 
 
 class _FlightBatch:
@@ -650,79 +785,118 @@ class _FlightBatch:
     """
 
     def __init__(
-        self, sightings: _Sightings, start: np.ndarray, end: np.ndarray, *, use_end: bool
+        self,
+        sightings: _Sightings,
+        start: np.ndarray,
+        end: np.ndarray,
+        *,
+        rebound: np.ndarray | bool = False,
     ) -> None:
-        length = end - start
-        offsets = np.arange(int(length.max()) + 1)
-        frames = np.minimum(start[:, None] + offsets, len(sightings) - 1)
-        last = length if use_end else length - 1
-        self.inside = (offsets > 0) & (offsets < length[:, None])
-        self.used: np.ndarray = (offsets > 0) & (offsets <= last[:, None]) & sightings.seen[frames]
-        self.length = length
-        self.duration = length / BROADCAST_FPS
-        self.share = offsets / length[:, None]
-        self._elapsed = offsets / BROADCAST_FPS
+        # Each row holds the start, every frame after it up to the end, and the end itself, which is
+        # then repeated.
+        first = np.floor(start).astype(int) + 1
+        self.last = np.floor(end).astype(int) - first + 2
+        steps = np.arange(int(self.last.max()) + 1)
+        frames = first[:, None] - 1 + steps
+        self.inside = (steps > 0) & (steps < self.last[:, None])
+        time = np.where(self.inside, frames, np.where(steps > 0, end[:, None], start[:, None]))
+        frames = np.clip(frames, 0, len(sightings) - 1)
+        self.used: np.ndarray = self.inside & sightings.seen[frames]
+        self.first = first
+        self.duration = (end - start) / BROADCAST_FPS
+        self._elapsed = (time - start[:, None]) / BROADCAST_FPS
+        self.share = self._elapsed / self.duration[:, None]
         self._pixel_rows = np.where(self.used[..., None, None], sightings.pixel_rows[frames], 0.0)
         self._depth_row = sightings.depth_row[frames]
         self._depth = sightings.ground_depth[frames]
-        self._weight = self.used.astype(np.float64)
+        # A picture shown for two frames counts as two detections.
+        self._picture_weight = 1 / sightings.pictures
+        self._weight = self.used * self._picture_weight
         self._gravity = 0.5 * GRAVITY * self._elapsed * (self.duration[:, None] - self._elapsed)
+        self._spin_bend = 0.5 * self._elapsed * (self._elapsed - self.duration[:, None])
+        self._spin_precision = np.array(SPIN_SD) ** -2.0
+        self._spin = np.zeros((len(start), 3))
+        slowness = 1 / (np.array(REBOUND_SPEED_SD) * self.duration[:, None])
+        self._slowness = np.where(np.reshape(rebound, (-1, 1)), slowness, 0.0)
+        self._speed = np.zeros((len(start), 3))  # Of the rebounds, in `REBOUND_SPEED_SD`.
         self._bend = np.zeros((*frames.shape, 3))
         self._bend[..., 2] = self._gravity
+        self._slowed = np.zeros((*frames.shape, 3))  # The velocity that drag takes away.
         self.position = np.zeros((*frames.shape, 3))
         self.residual = np.zeros(frames.shape)  # In `DETECTION_SIGMA_PX`.
 
-    def normal_equations(self) -> tuple[np.ndarray, np.ndarray]:
-        """The `(B, 6, 6)` matrices and `(B, 6)` right sides of the detections' least squares."""
+    def normal_equations(self) -> _Equations:
+        """The least squares of the detections, and the spin that suits each choice of ends."""
         count, steps = self.used.shape
         scale = np.sqrt(self._weight) / (self._depth * DETECTION_SIGMA_PX)
         rows = self._pixel_rows * scale[..., None, None]
         xyz = rows[..., :3]
         share = self.share[..., None, None]
-        design = np.concatenate([xyz * (1 - share), xyz * share], axis=-1)
+        curve = self._spin_bend[..., None, None]
+        design = np.concatenate([xyz * (1 - share), xyz * share, xyz * curve], axis=-1)
         target = -(rows[..., 3] + (xyz @ self._bend[..., None])[..., 0])
-        design = design.reshape(count, 2 * steps, 6)
+        design = design.reshape(count, 2 * steps, 9)
         transposed = design.transpose(0, 2, 1)
-        return (
-            transposed @ design,
-            (transposed @ target.reshape(count, 2 * steps, 1))[..., 0],
+        matrix = transposed @ design
+        right = transposed @ target.reshape(count, 2 * steps, 1)
+        matrix[:, range(6, 9), range(6, 9)] += self._spin_precision
+        # The best spin is linear in the ends, so it is eliminated from the equations.
+        per_end = np.linalg.solve(
+            matrix[:, 6:, 6:], np.concatenate([matrix[:, 6:, :6], right[:, 6:]], axis=-1)
         )
+        reduced = matrix[:, :6, :6] - matrix[:, :6, 6:] @ per_end[..., :6]
+        reach = self._slowness**2
+        axis = np.arange(3)
+        for one, other in ((axis, axis + 3), (axis + 3, axis)):
+            reduced[:, one, one] += reach
+            reduced[:, one, other] -= reach
+        reduced_right = (right[:, :6] - matrix[:, :6, 6:] @ per_end[..., 6:])[..., 0]
+        return _Equations(reduced, reduced_right, per_end)
 
-    def place(self, ends: np.ndarray) -> None:
-        """Moves the Flights to new ends, and weighs down the detections far from them."""
+    def place(self, ends: np.ndarray, spin: np.ndarray) -> None:
+        """Moves the Flights to new ends, with the `spin` of the equations those ends solve, and
+        weighs down the detections far from them."""
         share = self.share[..., None]
+        self._speed = (ends[:, 3:] - ends[:, :3]) * self._slowness
+        self._spin = (spin[..., 6:] - spin[..., :6] @ ends[..., None])[..., 0]
         self.position = (1 - share) * ends[:, None, :3] + share * ends[:, None, 3:] + self._bend
+        self.position += self._spin_bend[..., None] * self._spin[:, None]
         depth = (self._depth_row[..., :3] * self.position).sum(-1) + self._depth_row[..., 3]
         self._depth = np.maximum(np.abs(depth), _MIN_DEPTH)
         off = (self._pixel_rows[..., :3] @ self.position[..., None])[..., 0]
         off += self._pixel_rows[..., 3]
         self.residual = np.hypot(off[..., 0], off[..., 1]) / (self._depth * DETECTION_SIGMA_PX)
         excess = self.residual**2 / 2 / MAX_DETECTION_COST
-        self._weight = np.where(self.used, 1 / (1 + excess) ** 2, 0.0)
+        self._weight = np.where(self.used, self._picture_weight / (1 + excess) ** 2, 0.0)
 
-    def dragless_velocity(self, ends: np.ndarray) -> np.ndarray:
-        """The velocity along each Flight between `ends` if only gravity bent it."""
-        average = (ends[:, 3:] - ends[:, :3]) / self.duration[:, None]
-        velocity = np.repeat(average[:, None], self.share.shape[1], axis=1)
-        velocity[..., 2] += GRAVITY * (self.duration[:, None] / 2 - self._elapsed)
-        return velocity
-
-    def placed_velocity(self) -> np.ndarray:
-        """The velocity along each Flight as last placed."""
-        return np.gradient(self.position, 1 / BROADCAST_FPS, axis=1)
-
-    def bend(self, velocity: np.ndarray) -> None:
-        """Bends the Flights by gravity and by the drag at `velocity`, keeping their ends."""
+    def bend(self, ends: np.ndarray) -> None:
+        """Bends the Flights between `ends` by gravity and by the drag at their last velocity."""
+        middle = self._elapsed - self.duration[:, None] / 2
+        velocity = ((ends[:, 3:] - ends[:, :3]) / self.duration[:, None])[:, None] + self._slowed
+        velocity = velocity + middle[..., None] * self._spin[:, None]
+        velocity[..., 2] -= GRAVITY * middle
         speed = np.sqrt((velocity**2).sum(-1)).clip(max=MAX_DRAG_SPEED)
-        gained = np.cumsum(-DRAG_PER_FT * speed[..., None] * velocity, axis=1) / BROADCAST_FPS
-        drift = (np.cumsum(gained, axis=1) - gained / 2) / BROADCAST_FPS
-        at_end = drift[np.arange(len(self.length)), self.length][:, None]
+        gained = self._integrated(-DRAG_PER_FT * speed[..., None] * velocity)
+        drift = self._integrated(gained)
+        at_end = drift[:, -1:]
+        self._slowed = gained - at_end / self.duration[:, None, None]
         self._bend = drift - self.share[..., None] * at_end
         self._bend[..., 2] += self._gravity
 
-    def detection_cost(self) -> np.ndarray:
+    def _integrated(self, rate: np.ndarray) -> np.ndarray:
+        """The integral of a `(B, steps, 3)` rate over the time since each start."""
+        total = np.zeros_like(rate)
+        taken = np.diff(self._elapsed, axis=1)[..., None]
+        total[:, 1:] = np.cumsum((rate[:, 1:] + rate[:, :-1]) / 2 * taken, axis=1)
+        return total
+
+    def misfit_cost(self) -> np.ndarray:
+        """What the detections far from each Flight cost, and its unusual spin or speed."""
         excess = self.residual**2 / 2 / MAX_DETECTION_COST
-        return np.where(self.used, MAX_DETECTION_COST * (1 - 1 / (1 + excess)), 0.0).sum(1)
+        most = MAX_DETECTION_COST * self._picture_weight
+        missed = np.where(self.used, most * (1 - 1 / (1 + excess)), 0.0).sum(1)
+        unusual = (self._spin_precision * self._spin**2).sum(1) + (self._speed**2).sum(1)
+        return missed + unusual / 2
 
     def implausibility_cost(self, ends: np.ndarray) -> np.ndarray:
         """What a Flight costs for being too fast, too high, below the court or under the net."""
@@ -801,18 +975,18 @@ def _flight_costs(
     size = max(16, _MAX_BATCH_CELLS // (int((end - start).max()) + 1))
     for low in range(0, len(start), size):
         part = slice(low, low + size)
-        batch = _FlightBatch(sightings, start[part], end[part], use_end=False)
+        batch = _FlightBatch(sightings, start[part], end[part])
         mean, precision = ends.mean[part], ends.weight[part] ** 2
         solution = mean
         for iteration in range(iterations):
             if iteration:
-                batch.bend(batch.dragless_velocity(solution))
-            matrix, right = batch.normal_equations()
+                batch.bend(solution)
+            matrix, right, spin = batch.normal_equations()
             matrix[:, range(6), range(6)] += precision
             solution = _solve_in_range(matrix, right + precision * mean, ends.y_range[part])
-            batch.place(solution)
+            batch.place(solution, spin)
         costs[part] = (
-            batch.detection_cost()
+            batch.misfit_cost()
             + (precision * (solution - mean) ** 2).sum(1) / 2
             + batch.implausibility_cost(solution)
         )
@@ -820,20 +994,24 @@ def _flight_costs(
 
 
 def _missed_cost(sightings: _Sightings, start: np.ndarray, end: np.ndarray) -> np.ndarray:
-    return MISSED_DETECTION_COST * (end - start - 1 - sightings.seen_between(start, end))
+    seen = sightings.seen_between(start, end) / sightings.pictures
+    return MISSED_DETECTION_COST * np.maximum(0, end - start - 1 - seen)
 
 
 # --- Choosing the events ------------------------------------------------------------------
 
 
-def _candidate_frames(length: int, recorded: Mapping[int, BallFlightEventKind]) -> np.ndarray:
-    """The frames that may hold an event: a coarse grid, and every recorded event."""
-    grid = np.arange(0, length, CANDIDATE_STEP_FRAMES)
+def _candidate_frames(
+    length: int, recorded: Mapping[int, BallFlightEventKind], expected: Collection[int]
+) -> np.ndarray:
+    """The frames that may hold an event: a coarse grid, and every recorded or likely event."""
     fixed = np.array(sorted(recorded), dtype=int)
-    if len(fixed):
-        clear = np.abs(grid[:, None] - fixed).min(1) > RECORDED_EVENT_CLEARANCE_FRAMES
-        grid = grid[clear]
-    return np.sort(np.concatenate([grid, fixed]))
+    frames = np.array(sorted(expected), dtype=int)
+    grid = np.arange(0, length, CANDIDATE_STEP_FRAMES)
+    for taken, clearance in ((frames, 1), (fixed, RECORDED_EVENT_CLEARANCE_FRAMES)):
+        if len(taken):
+            grid = grid[np.abs(grid[:, None] - taken).min(1) > clearance]
+    return np.unique(np.concatenate([grid, frames, fixed]))
 
 
 class _CandidateFlights(NamedTuple):
@@ -846,22 +1024,32 @@ class _CandidateFlights(NamedTuple):
 
 
 def _candidate_flights(
-    sightings: _Sightings, priors: _Priors, frames: np.ndarray, is_recorded: np.ndarray
+    sightings: _Sightings,
+    priors: _Priors,
+    frames: np.ndarray,
+    is_recorded: np.ndarray,
+    is_expected: np.ndarray,
 ) -> _CandidateFlights:
     """Every Flight worth considering. Each pair of frames is first fitted once with its ends left
     free, which rules most of them out before they are fitted for each pair of events."""
-    first = np.searchsorted(frames, frames + MIN_FLIGHT_FRAMES)
+    first = np.searchsorted(frames, frames + MIN_HOP_FRAMES)
     count = np.searchsorted(frames, frames + MAX_FLIGHT_FRAMES, side="right") - first
     start = np.arange(len(frames)).repeat(count)
     end = np.arange(len(start)) + (first - np.cumsum(count) + count).repeat(count)
     length = frames[end] - frames[start]
     recorded_before = np.concatenate([[0], np.cumsum(is_recorded)])
     seen = sightings.seen_between(frames[start], frames[end])
+    known = is_recorded | is_expected
+    # Too short to be judged by its detections: believed only between two events known otherwise.
+    hop = (length <= MAX_HOP_FRAMES) & known[start] & known[end]
+    enough = np.maximum(
+        MIN_FLIGHT_DETECTIONS, MIN_FLIGHT_DETECTION_SHARE * sightings.pictures * (length - 1)
+    )
     keep = (
-        (seen >= np.maximum(MIN_FLIGHT_DETECTIONS, MIN_FLIGHT_DETECTION_SHARE * (length - 1)))
+        (hop | ((length >= MIN_FLIGHT_FRAMES) & (seen >= enough)))
         & (recorded_before[end] == recorded_before[start + 1])  # Never spans a recorded event.
     )
-    start, end, seen = start[keep], end[keep], seen[keep]
+    start, end, seen, hop = start[keep], end[keep], seen[keep], hop[keep]
     cost = {pair: np.full(len(start), np.inf) for pair in _FLIGHTS}
     start_nodes, end_nodes = (np.array(nodes) for nodes in zip(*_FLIGHTS, strict=True))
     own_costs = np.array(list(_FLIGHTS.values()))
@@ -877,7 +1065,7 @@ def _candidate_flights(
             np.tile([-np.inf, np.inf], (len(tried), 2, 1)),
         )
         free_cost = _flight_costs(sightings, a, b, anywhere, _SCREENING_ITERATIONS)
-        worth = free_cost < IDLE_DETECTION_COST * seen[tried] + FLIGHT_COST_SLACK
+        worth = hop[tried] | (free_cost < sightings.idle_cost(seen[tried]) + FLIGHT_COST_SLACK)
         tries_left[start[tried[~worth]]] -= 1
         tries_left[start[tried[worth]]] = FAILED_FITS_BEFORE_GIVING_UP
         chosen = tried[worth]
@@ -892,24 +1080,30 @@ def _candidate_flights(
         fitted += _missed_cost(sightings, a, b)
         by_pair = fitted.reshape(len(_FLIGHTS), -1) + own_costs[:, None]
         for pair, pair_costs in zip(_FLIGHTS, by_pair, strict=True):
-            cost[pair][chosen] = pair_costs
+            long_enough = frames[end[chosen]] - frames[start[chosen]] >= _shortest(*pair)
+            cost[pair][chosen] = np.where(long_enough, pair_costs, np.inf)
     return _CandidateFlights(start, end, cost)
 
 
 def _find_chains(
-    sightings: _Sightings, priors: _Priors, recorded: Mapping[int, BallFlightEventKind]
+    sightings: _Sightings,
+    priors: _Priors,
+    recorded: Mapping[int, BallFlightEventKind],
+    expected: Collection[int],
 ) -> list[_Chain]:
     """The cheapest sequence of events and Flights through the segment, by dynamic programming over
     the candidate frames.
 
     After each frame the ball is either in a Flight that starts there, from one of the four
-    `_Node`s, or idle. An idle stretch pays for every detection in it. It can't pass a recorded
-    event: it stops there, at a high cost, and another one may start. So the search always
-    succeeds, and every recorded event is used if any Flight can reach it.
+    `_Node`s, or idle. An idle stretch pays for every detection in it, and lasts at least
+    `MIN_REPEAT_FRAMES`, so the path can't break at an event and start again at the same one. It
+    can't pass a recorded event: it stops there, at a high cost, and another one may start. So the
+    search always succeeds, and every recorded event is used if any Flight can reach it.
     """
-    frames = _candidate_frames(len(sightings), recorded)
+    frames = _candidate_frames(len(sightings), recorded, expected)
     is_recorded = np.array([int(frame) in recorded for frame in frames])
-    flights = _candidate_flights(sightings, priors, frames, is_recorded)
+    is_expected = np.array([int(frame) in expected for frame in frames])
+    flights = _candidate_flights(sightings, priors, frames, is_recorded, is_expected)
     by_end = np.argsort(flights.end, kind="stable")
     first_ending = np.searchsorted(flights.end[by_end], np.arange(len(frames) + 1))
 
@@ -918,9 +1112,12 @@ def _find_chains(
     event_cost = np.full((len(frames), len(_Node)), np.inf)
     # The event before each one, as a candidate index and node, or None after an idle stretch.
     previous: dict[tuple[int, _Node], tuple[int, _Node] | None] = {}
-    idle_cost = np.zeros(len(frames))
-    # The event that each idle frame directly follows, or None if the frame before was idle too.
-    idle_after: list[_Node | None] = [None] * len(frames)
+    # Idling from frame `i` to `j` costs `idled[j] - idled[i]`.
+    idled = sightings.idle_cost(sightings.seen_before[frames])
+    # The idle stretches that can still go on: the event each follows, as a candidate index and
+    # node, or None for the segment's start, and its cost less the `idled` before it.
+    stretches: list[tuple[tuple[int, _Node] | None, float]] = [(None, 0.0)]
+    idle_since: dict[int, tuple[int, _Node] | None] = {}
 
     for j, frame in enumerate(frames):
         ending = by_end[first_ending[j] : first_ending[j + 1]]
@@ -935,8 +1132,16 @@ def _find_chains(
                 previous[j, end_node] = (int(flights.start[ending[best]]), start_node)
 
         gap_cost = RECORDED_GAP_COST if is_recorded[j] else 0.0
-        idle_before = idle_cost[j - 1] if j else 0.0
-        entered = idle_before + entry_cost[j] + gap_cost
+        idle_since[j], idle_before = min(
+            (
+                (since, cost)
+                for since, cost in stretches
+                if since is None or is_recorded[j] or frame - frames[since[0]] >= MIN_REPEAT_FRAMES
+            ),
+            key=lambda stretch: stretch[1],
+            default=(None, np.inf),
+        )
+        entered = idle_before + idled[j] + entry_cost[j] + gap_cost
         cheaper = entered < event_cost[j]
         # Entering and leaving an event with no Flight explains nothing, unless it is recorded.
         leaving = np.minimum(entered, event_cost[j]) if is_recorded[j] else event_cost[j].copy()
@@ -944,31 +1149,77 @@ def _find_chains(
         for node in _Node:
             if cheaper[node]:
                 previous[j, node] = None
-
-        idle_cost[j] = np.inf
-        if not is_recorded[j]:
-            passed = sightings.seen_before[frame] - sightings.seen_before[frames[j - 1]] if j else 0
-            idle_cost[j] = idle_before + IDLE_DETECTION_COST * passed
+        if is_recorded[j]:
+            stretches = []
         left = _Node(int(leaving.argmin()))
-        if leaving[left] + gap_cost < idle_cost[j]:
-            idle_cost[j] = leaving[left] + gap_cost
-            idle_after[j] = left
+        if math.isfinite(leaving[left]):
+            stretches.append(((j, left), float(leaving[left] + gap_cost - idled[j])))
 
     chains: list[_Chain] = []
-    j = len(frames) - 1
-    while j >= 0:
-        node = idle_after[j]
-        if node is None:
-            j -= 1
-            continue
-        chain = [_Event(int(frames[j]), node)]
+    after = min(stretches, key=lambda stretch: stretch[1], default=(None, 0.0))[0]
+    while after is not None:
+        j, node = after
+        chain = [_Event(int(frames[j]), node, float(frames[j]))]
         while (before := previous[j, node]) is not None:
             j, node = before
-            chain.append(_Event(int(frames[j]), node))
-        j -= 1
+            chain.append(_Event(int(frames[j]), node, float(frames[j])))
+        after = idle_since[j]
         if len(chain) > 1:
             chains.append(chain[::-1])
     return chains[::-1]
+
+
+def _shortest(start: _Node, end: _Node) -> int:
+    """The fewest frames a Flight between two events can last."""
+    if (start, end) in _REBOUNDS:
+        return MIN_HOP_FRAMES
+    if start.kind is end.kind is BallFlightEventKind.BOUNCE:
+        return MIN_REPEAT_FRAMES
+    return MIN_FLIGHT_FRAMES if start.side == end.side else MIN_CROSSING_FRAMES
+
+
+def _meeting_costs(
+    sightings: _Sightings, priors: _Priors, before: _Event, moved: Sequence[_Event], after: _Event
+) -> np.ndarray:
+    """How badly the best two Flights that meet at each of the `moved` events explain the detections
+    from `before` to `after`. They share the event's position, which is what fixes its time: only at
+    the right moment do the two paths meet where the ball can be."""
+    count = len(moved)
+    time = np.array([event.time for event in moved])
+    node = moved[0].node
+    into = _FlightBatch(
+        sightings,
+        np.full(count, before.time),
+        time,
+        rebound=(before.node, node) in _REBOUNDS,
+    )
+    out_of = _FlightBatch(
+        sightings, time, np.full(count, after.time), rebound=(node, after.node) in _REBOUNDS
+    )
+    frames = np.array([[before.frame, event.frame, after.frame] for event in moved])
+    nodes = np.array([before.node, node, after.node])
+    mean = priors.mean[frames, nodes].reshape(count, 9)
+    precision = priors.weight[frames, nodes].reshape(count, 9) ** 2
+    y_range = priors.y_range[frames, nodes]
+    solution = mean
+    parts = ((into, slice(0, 6)), (out_of, slice(3, 9)))
+    for iteration in range(_MEETING_ITERATIONS):
+        matrix, right = np.zeros((count, 9, 9)), precision * mean
+        matrix[:, range(9), range(9)] = precision
+        spins: list[np.ndarray] = []
+        for batch, span in parts:
+            if iteration:
+                batch.bend(solution[:, span])
+            flight_matrix, flight_right, spin = batch.normal_equations()
+            spins.append(spin)
+            matrix[:, span, span] += flight_matrix
+            right[:, span] += flight_right
+        solution = _solve_in_range(matrix, right, y_range)
+        for (batch, span), spin in zip(parts, spins, strict=True):
+            batch.place(solution[:, span], spin)
+    return (precision * (solution - mean) ** 2).sum(1) / 2 + sum(
+        batch.misfit_cost() + batch.implausibility_cost(solution[:, span]) for batch, span in parts
+    )
 
 
 def _retime(
@@ -979,45 +1230,58 @@ def _retime(
     earliest: int,
     latest: int,
 ) -> _Chain:
-    """Moves each event that isn't recorded to its best frame, within `earliest` and `latest`."""
+    """Moves each event to its best moment, within `earliest` and `latest`: first by whole frames,
+    then by parts of one. A recorded event keeps its frame, but may have happened just beside it."""
     chain = list(chain)
     earliest = max([earliest, *(f + 1 for f in recorded if f < chain[0].frame)])
     latest = min([latest, *(f - 1 for f in recorded if f > chain[-1].frame)])
-    for _ in range(RETIME_PASSES):
-        moved = False
-        for i, (frame, node) in enumerate(chain):
-            if frame in recorded:
-                continue
+    for reach, step in RETIME_PASSES:
+        moves = np.arange(-reach, reach + step / 2, step)
+        for i, event in enumerate(chain):
+            fixed = event.frame in recorded
             before = chain[i - 1] if i else None
             after = chain[i + 1] if i + 1 < len(chain) else None
-            low = earliest if before is None else before.frame + MIN_FLIGHT_FRAMES
-            high = latest if after is None else after.frame - MIN_FLIGHT_FRAMES
-            frames = np.arange(
-                max(low, frame - RETIME_REACH_FRAMES), min(high, frame + RETIME_REACH_FRAMES) + 1
-            )
-            if len(frames) < 2:
+            if (before is None or after is None) and (fixed or step < 1):
+                continue  # With one Flight, nothing tells the moment more closely.
+            low = earliest if before is None else before.time + _shortest(before.node, event.node)
+            high = latest if after is None else after.time - _shortest(event.node, after.node)
+            if fixed:
+                low = max(low, event.frame - RECORDED_EVENT_SLACK_FRAMES)
+                high = min(high, event.frame + RECORDED_EVENT_SLACK_FRAMES)
+            times = event.time + moves
+            times = times[(times >= low) & (times <= high)]
+            if len(times) < 2:
                 continue
-            cost = priors.cost[frames, node].copy()
-            if before is None:  # Detections left outside the chain are idle.
-                cost += IDLE_DETECTION_COST * sightings.seen_before[frames]
+            frames = np.floor(times + 0.5).astype(int)
+            moved = [
+                _Event(event.frame if fixed else int(frame), event.node, float(time))
+                for frame, time in zip(frames, times, strict=True)
+            ]
+            if fixed:
+                cost = EXPECTED_EVENT_SHIFT_COST * np.abs(times - event.frame)
             else:
+                cost = priors.cost[frames, event.node].copy()
+            if before is not None and after is not None:
+                cost += _meeting_costs(sightings, priors, before, moved, after)
+                cost += _missed_cost(sightings, np.full(len(frames), before.frame), frames)
+                cost += _missed_cost(sightings, frames, np.full(len(frames), after.frame))
+            elif before is not None:  # Detections left outside the chain are idle.
                 start = np.full(len(frames), before.frame)
-                ends = _expected_ends(priors, start, before.node, frames, node)
-                cost += _flight_costs(sightings, start, frames, ends, _FIT_ITERATIONS)
+                ends = _expected_ends(priors, start, before.node, frames, event.node)
+                cost += _flight_costs(
+                    sightings, np.full(len(times), before.time), times, ends, _FIT_ITERATIONS
+                )
                 cost += _missed_cost(sightings, start, frames)
-            if after is None:
-                cost -= IDLE_DETECTION_COST * sightings.seen_before[frames]
-            else:
+                cost -= sightings.idle_cost(sightings.seen_before[frames])
+            elif after is not None:
                 end = np.full(len(frames), after.frame)
-                ends = _expected_ends(priors, frames, node, end, after.node)
-                cost += _flight_costs(sightings, frames, end, ends, _FIT_ITERATIONS)
+                ends = _expected_ends(priors, frames, event.node, end, after.node)
+                cost += _flight_costs(
+                    sightings, times, np.full(len(times), after.time), ends, _FIT_ITERATIONS
+                )
                 cost += _missed_cost(sightings, frames, end)
-            best = int(frames[cost.argmin()])
-            if best != frame:
-                chain[i] = _Event(best, node)
-                moved = True
-        if not moved:
-            break
+                cost += sightings.idle_cost(sightings.seen_before[frames])
+            chain[i] = moved[int(cost.argmin())]
     return chain
 
 
@@ -1039,32 +1303,47 @@ def _solve_chain(sightings: _Sightings, priors: _Priors, chain: _Chain) -> dict[
     frames, nodes = np.array([e.frame for e in chain]), np.array([e.node for e in chain])
     mean, precision = priors.mean[frames, nodes].ravel(), priors.weight[frames, nodes].ravel() ** 2
     y_range = priors.y_range[frames, nodes]
-    batch = _FlightBatch(sightings, frames[:-1], frames[1:], use_end=True)
+    times = np.array([event.time for event in chain])
+    rebound = np.array([(a.node, b.node) in _REBOUNDS for a, b in pairwise(chain)])
+    batch = _FlightBatch(sightings, times[:-1], times[1:], rebound=rebound)
     spans = [slice(3 * i, 3 * i + 6) for i in range(len(chain) - 1)]
     matrix = np.diag(precision)
     ends = np.zeros((len(spans), 6))
     for iteration in range(_CHAIN_ITERATIONS):
         if iteration:
-            batch.bend(batch.placed_velocity())
+            batch.bend(ends)
         matrix, right = np.diag(precision), precision * mean
-        for span, flight_matrix, flight_right in zip(spans, *batch.normal_equations(), strict=True):
+        flights = batch.normal_equations()
+        for span, flight_matrix, flight_right in zip(
+            spans, flights.matrix, flights.right, strict=True
+        ):
             matrix[span, span] += flight_matrix
             right[span] += flight_right
         solution = _solve_in_range(matrix[None], right[None], y_range[None])[0]
         ends = np.stack([solution[span] for span in spans])
-        batch.place(ends)
+        batch.place(ends, flights.spin)
     # Leaves out the `y` ranges on purpose: a `y` held at its limit is no surer than the detections
     # that pushed it there, so its error stays as large as without the limit.
     covariance = np.linalg.inv(matrix)
 
+    detections = batch.used.sum(1)
+    inliers = (batch.used & (batch.residual < INLIER_SIGMAS)).sum(1) / np.maximum(1, detections)
+    needed = MIN_SUPPORTING_DETECTIONS * sightings.pictures
+    supported = (inliers >= MIN_INLIER_SHARE) & (detections >= needed)
+    # A Flight too short or too hidden to be sure of by itself is held by the ones on both sides.
+    held = np.zeros_like(supported)
+    held[1:-1] = (
+        (detections[1:-1] < needed)
+        & (batch.duration[1:-1] <= MAX_HELD_FRAMES / BROADCAST_FPS)
+        & supported[:-2]
+        & supported[2:]
+    )
+
     fixes: dict[int, _Fix] = {}
     for i, span in enumerate(spans):
-        used = batch.used[i]
-        detections = int(used.sum())
-        inliers = float((batch.residual[i][used] < INLIER_SIGMAS).mean()) if detections else 0.0
-        if inliers < MIN_INLIER_SHARE or detections < MIN_SUPPORTING_DETECTIONS:
+        if not (supported[i] or held[i]):
             continue
-        steps = int(batch.length[i]) + 1
+        steps = int(batch.last[i]) + 1
         share = batch.share[i, :steps]
         # Ground variance along the line between the ends, from their joint covariance.
         block = covariance[span, span]
@@ -1076,10 +1355,17 @@ def _solve_chain(sightings: _Sightings, priors: _Priors, chain: _Chain) -> dict[
         error = np.sqrt(
             MODEL_ERROR_SCALE**2 * np.maximum(0, variance)
             + BASE_ERROR_FT**2
-            + (OUTLIER_ERROR_FT * (1 - inliers)) ** 2
+            + (OUTLIER_ERROR_FT * (1 - inliers[i]) * supported[i]) ** 2
         )
         for step in range(steps):
-            frame = chain[i].frame + step
+            # The ends are shown on their events' frames, so a bounce is seen on the ground.
+            frame = int(batch.first[i]) + step - 1
+            if step == 0:
+                frame = chain[i].frame
+            elif step == steps - 1:
+                frame = chain[i + 1].frame
+            elif frame in (chain[i].frame, chain[i + 1].frame):
+                continue
             fix = _Fix(*batch.position[i, step].tolist(), float(error[step]))
             # An event shared by two supported Flights takes the surer one's error.
             if frame not in fixes or fix.error_ft < fixes[frame].error_ft:
@@ -1089,6 +1375,8 @@ def _solve_chain(sightings: _Sightings, priors: _Priors, chain: _Chain) -> dict[
 
 def _hitter_near(people: _People, fix: _Fix, side: int) -> PlayerId | None:
     """The tracked Player who most likely made a contact on their side of the net."""
+    if (at_ball := people.hitter_in_picture(side)) is not None:
+        return at_ball
     reach = [
         (math.hypot(x - fix.x, y - fix.y), player_id)
         for (x, y), player_id in zip(people.feet.tolist(), people.ids, strict=True)
@@ -1132,6 +1420,16 @@ def _recorded_events(
     }
 
 
+def _is_recorded(
+    event: LikelyEvent, recorded: Mapping[int, BallFlightEventKind], start_frame: int
+) -> bool:
+    """Whether a likely event is one of the segment's recorded ones."""
+    return any(
+        kind is event.kind and abs(event.frame - start_frame - frame) <= SAME_RECORDED_EVENT_FRAMES
+        for frame, kind in recorded.items()
+    )
+
+
 def _pin_untimed_landings(
     priors: _Priors, chains: Sequence[_Chain], landings: Mapping[int, CourtPoint]
 ) -> None:
@@ -1153,21 +1451,41 @@ def solve_ball_flights(
     court_mapping: CourtMapping,
     players: FramePlayerLookup | None,
     recorded: Sequence[RecordedShot] = (),
+    *,
+    repeated_frames: Collection[int] = (),
+    likely: Sequence[LikelyEvent] | None = None,
 ) -> SolvedBallFlights:
     """The ball's 3D path through one Play Segment, from either Camera View.
 
-    Recorded Shots fix their contacts, bounces and landings. A segment with no detection on a
-    mapped frame, or whose Calibration puts the camera somewhere impossible, has no Flights.
+    Recorded Shots fix their contacts, bounces and landings. `likely` is what the event networks
+    saw, or None where they haven't run. A repeated frame's detection is left out. A segment with
+    no detection on a mapped frame, or whose Calibration puts the camera somewhere impossible, has
+    no Flights.
     """
     start_frame, length = solved.start_frame, len(solved.points)
     nothing = SolvedBallFlights(start_frame, solved.end_frame, (), ())
-    sightings = _observe(solved, court_mapping)
+    sightings = _observe(solved, court_mapping, repeated_frames)
     if sightings is None:
         return nothing
-    people = [_people_at(players, start_frame + offset) for offset in range(length)]
+    # From beside the court partners stand one behind the other, so the fit confuses them. From
+    # behind it, a ball at someone's box may still be on its way to another.
+    beside = abs(sightings.camera.y) < HALF_COURT_LENGTH_FT
+    people = [
+        _people_at(players, start_frame + offset, ball if beside else None)
+        for offset, ball in enumerate(solved.points)
+    ]
     priors = _event_priors(sightings, people)
-
     fixed = _recorded_events(recorded, start_frame, length)
+    expected: frozenset[int] = frozenset()
+    if likely is not None:
+        unrecorded = [event for event in likely if not _is_recorded(event, fixed, start_frame)]
+        priors.weigh_likely_events(unrecorded, start_frame)
+        expected = frozenset(
+            frame
+            for event in unrecorded
+            for step in EXPECTED_EVENT_STEPS
+            if 0 <= (frame := event.frame - start_frame + step) < length
+        )
     for frame, kind in fixed.items():
         priors.allow_only(frame, kind)
     recorded_hitters = {shot.contact_frame - start_frame: shot.hitter_id for shot in recorded}
@@ -1186,7 +1504,7 @@ def solve_ball_flights(
         elif fixed.get(shot.bounce_frame - start_frame) is BallFlightEventKind.BOUNCE:
             priors.pin_landing(shot.bounce_frame - start_frame, shot.landing)
 
-    found = _find_chains(sightings, priors, fixed)
+    found = _find_chains(sightings, priors, fixed, expected)
     chains: list[_Chain] = []
     for i, chain in enumerate(found):
         earliest = chains[-1][-1].frame + 1 if chains else 0
@@ -1209,7 +1527,7 @@ def solve_ball_flights(
             for frame, fix in sorted(fixes.items())
         }
         points.extend(by_frame.values())
-        for frame, node in chain:
+        for frame, node, _time in chain:
             if frame not in by_frame:
                 continue
             hitter: PlayerId | None = None
@@ -1230,9 +1548,11 @@ def ball_flights_cache_key(
     player_layer2_key: str | None,
     recorded: Sequence[RecordedShot],
     *,
+    repeated_frames: Collection[int] = (),
+    likely: Sequence[LikelyEvent] | None = None,
     method_version: int = BALL_FLIGHTS_METHOD_VERSION,
 ) -> str:
-    """Stable 32-char lowercase sha256 hex keying Flights to Ball L2, Player L2 and Shots."""
+    """Stable 32-char lowercase sha256 hex keying Flights to everything they are fitted from."""
     payload = {
         "kind": "ball_flights",
         "payload_version": BALL_FLIGHTS_PAYLOAD_VERSION,
@@ -1253,6 +1573,10 @@ def ball_flights_cache_key(
             }
             for shot in recorded
         ],
+        "repeated_frames": sorted(repeated_frames),
+        "likely": None
+        if likely is None
+        else [[event.kind.value, event.frame, event.probability] for event in likely],
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:32]

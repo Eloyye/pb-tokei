@@ -195,6 +195,7 @@ A top-down Court with an orientation toggle in its header. Settings stores the o
   - A contact shows a white burst, and a ring around the hitter when the hitter is known. A bounce shows a green ripple, then a ring that fades.
   - A dashed circle shows how far off the spot is likely to be. A doubtful ball fades. The ball disappears where the fit can't support it.
   - A Shot's recorded contact, bounce and landing fix those events, so the path improves as you annotate.
+  - Finding contacts and bounces for the Play Segment also improves the path, most of all in the Sideline View.
 - **Track now.** When the playhead's Play Segment has no Player or ball tracks, a banner names what is missing. Its one **Track now** button queues whatever is missing, Players first.
 - **Header.** Shows what the diagram is drawing: `Shot <N|?> · contact HH:MM:SS:FF` (or `contact Unknown`) with a **Live** button that deselects the Shot when a Shot is selected, or `Live · HH:MM:SS:FF` at the playhead otherwise.
 - **No Shot selected.** The diagram shows live Player Tracking at the playhead with #11's anchor fixes (below). Deselecting a Shot (clicking its selected pin, clicking **Live**, or pressing `Esc`) returns the diagram to live tracking and switches the Inspector to the Rally tab.

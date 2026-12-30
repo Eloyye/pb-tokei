@@ -82,6 +82,7 @@ const INPUTS: Inputs = {
   playerSpans: [],
   playerSolveState: "idle",
   ballSpans: [span(FIRST), span(SIDELINE), span(SECOND)],
+  ballEventSpans: [],
   ballModel: "model-a",
   frame: 10,
 };
@@ -180,6 +181,17 @@ describe("useBallFlights", () => {
     update(change);
     await waitFor(() => expect(height()).toBe(7));
     expect(getBallFlights).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again once contacts and bounces are found, but not while they are", async () => {
+    const { height, update } = renderFlights({ ballEventSpans: [span(FIRST, false)] });
+    await waitFor(() => expect(height()).toBe(4));
+    update({ ballEventSpans: [{ ...span(FIRST, false), status: "running" }] });
+    expect(requests()).toHaveLength(1);
+
+    vi.mocked(getBallFlights).mockResolvedValue(response(0, 7));
+    update({ ballEventSpans: [span(FIRST)] });
+    await waitFor(() => expect(height()).toBe(7));
   });
 
   it("keeps showing the ball while an edit it doesn't depend on saves", async () => {

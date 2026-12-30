@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,11 +30,14 @@ from pb_tokei.ball_flight import (
     BALL_FLIGHTS_METHOD_VERSION,
     BALL_FLIGHTS_PAYLOAD_VERSION,
     FORWARD_REACH_FT,
+    SAME_RECORDED_EVENT_FRAMES,
     BallFlightEvent,
     BallFlightEventKind,
     BallFlightPoint,
+    LikelyEvent,
     RecordedShot,
     SolvedBallFlights,
+    _is_recorded,
     _solve_in_range,
     camera_centre,
     encode_ball_flights,
@@ -164,8 +167,8 @@ def _track(image: np.ndarray, start_frame: int = SEGMENT_START) -> SolvedBallSeg
     )
 
 
-def _noisy(image: np.ndarray, seed: int = 0) -> np.ndarray:
-    return image + np.random.default_rng(seed).normal(0, 1.5, image.shape) / FRAME
+def _noisy(image: np.ndarray, seed: int = 0, pixels: float = 1.5) -> np.ndarray:
+    return image + np.random.default_rng(seed).normal(0, pixels, image.shape) / FRAME
 
 
 def _in_shot(image: np.ndarray) -> np.ndarray:
@@ -185,11 +188,12 @@ def _mapping(
 class _Players:
     """All four Players, each hitter standing 1.5 ft beside their next or last contact. The
     `unassigned` ones are only detections, as Players with no anchor are. The `unseen` ones are
-    missing, and the `moved` ones stand elsewhere all along."""
+    missing, and the `moved` ones stand elsewhere all along. `boxes` in the picture never move."""
 
     unassigned: frozenset[PlayerId] = frozenset()
     unseen: frozenset[PlayerId] = frozenset()
     moved: Mapping[PlayerId, CourtPoint] = field(default_factory=dict)
+    boxes: Mapping[PlayerId, tuple[float, float, float, float]] = field(default_factory=dict)
 
     def frame_state(self, frame: int) -> FramePlayerState:
         at: dict[PlayerId, CourtPoint] = {}
@@ -203,7 +207,7 @@ class _Players:
         return FramePlayerState(
             frame=frame,
             players={
-                p: TrackedPlayerState(p, observed(point), None, UNKNOWN)
+                p: TrackedPlayerState(p, observed(point), None, UNKNOWN, bbox=self.boxes.get(p))
                 for p, point in at.items()
                 if p not in self.unassigned
             },
@@ -223,9 +227,16 @@ def _solve(
     camera: Camera = LOW,
     recorded: Sequence[RecordedShot] = (),
     players: _Players | None = None,
+    repeated_frames: Collection[int] = (),
+    likely: Sequence[LikelyEvent] | None = None,
 ) -> SolvedBallFlights:
     return solve_ball_flights(
-        _track(image), _mapping(camera), players or _Players(), recorded=recorded
+        _track(image),
+        _mapping(camera),
+        players or _Players(),
+        recorded=recorded,
+        repeated_frames=repeated_frames,
+        likely=likely,
     )
 
 
@@ -331,6 +342,23 @@ def test_a_rally_is_followed_from_the_sideline_view() -> None:
     ]
 
 
+def test_from_beside_the_court_the_picture_tells_partners_apart() -> None:
+    contact, _, _ = RALLY[7]
+    image = _in_shot(_noisy(_seen_by(BESIDE, TRUTH)))
+    x, y = image[contact].tolist()
+    # The hitter lunges, so only their arm, and so their box, is at the ball. Their partner's feet
+    # are nearer its line of sight.
+    moved = {NEAR: CourtPoint(6, -12.5), NEAR_PARTNER: CourtPoint(0, -9.5)}
+    lunge = {NEAR: (x - 0.02, y - 0.1, x + 0.1, y + 0.1)}
+
+    def hitter(players: _Players) -> PlayerId | None:
+        events = _solve(image, BESIDE, players=players).events
+        return next(e.hitter_id for e in events if abs(e.frame - SEGMENT_START - contact) <= 2)
+
+    assert hitter(_Players(moved=moved)) == NEAR_PARTNER
+    assert hitter(_Players(moved=moved, boxes=lunge)) == NEAR
+
+
 def test_a_ball_above_the_camera_is_still_placed(clean: SolvedBallFlights) -> None:
     above = [p for p in clean.points if TRUTH[p.frame - SEGMENT_START, 2] > LOW.eye[2] + 0.5]
     assert len(above) > 15
@@ -364,6 +392,47 @@ def test_gaps_and_decoys_do_not_give_confident_wrong_positions(clean_image: np.n
     assert len(off) > 300
     assert np.mean(off <= 2 * claimed) > 0.95
     assert np.percentile(off[claimed < 2], 90) < 1.5
+
+
+@pytest.mark.parametrize("camera", [LOW, BESIDE])
+def test_footage_that_shows_each_picture_twice_is_followed_as_closely(camera: Camera) -> None:
+    pictures = _in_shot(_noisy(_seen_by(camera, TRUTH)))
+    image = pictures[np.arange(RALLY_FRAMES) // 2 * 2]
+    repeats = range(SEGMENT_START + 1, SEGMENT_START + RALLY_FRAMES, 2)
+    flights = _solve(image, camera, repeated_frames=repeats)
+
+    off, claimed = _ground_errors(flights)
+    assert len(off) > 0.85 * (RALLY[-1][0] - RALLY[0][0] + 1)
+    assert np.percentile(off, 50) < 0.5
+    assert np.mean(off <= 2 * claimed) > 0.95
+
+
+@pytest.mark.parametrize("camera", [LOW, BESIDE])
+def test_events_between_two_frames_do_not_move_the_ball(camera: Camera) -> None:
+    between = (TRUTH[:-1] + TRUTH[1:]) / 2
+    flights = _solve(_in_shot(_noisy(_seen_by(camera, between))), camera)
+
+    truth = {f + SEGMENT_START: xyz for f, xyz in enumerate(between) if np.isfinite(xyz[0])}
+    off = [math.dist((p.x, p.y), truth[p.frame][:2]) for p in flights.points if p.frame in truth]
+    assert len(off) > 0.9 * len(truth)
+    assert np.percentile(off, [50, 90]) == pytest.approx([0, 0], abs=1.2)
+    assert np.median(off) < 0.3
+
+
+def test_topspin_does_not_move_a_flight_off_its_court_position() -> None:
+    start, end, frames = (-6.0, -21.0, 2.5), (5.0, 16.0, FLOOR), 60
+    duration = frames / BROADCAST_FPS
+    elapsed = np.arange(frames + 1)[:, None] * duration / frames
+    path = _fly(start, end, frames)
+    path += np.array([0, 0, -10]) / 2 * elapsed * (elapsed - duration)
+    # The hit after the bounce ends the Flight where it lands.
+    ball = np.concatenate([path, _fly(end, (6, 22, 3), 24)[1:]])
+    flights = _solve(_noisy(_seen_by(LOW, ball)), players=_Players(unseen=frozenset({NEAR, FAR})))
+
+    shown = {p.frame - SEGMENT_START: p for p in flights.points}
+    seen = [f for f in range(5, frames) if f in shown]
+    assert len(seen) > 0.9 * (frames - 5)
+    assert np.median([math.dist((shown[f].x, shown[f].y), path[f, :2]) for f in seen]) < 1.5
 
 
 def test_detections_that_follow_no_ball_give_no_flights() -> None:
@@ -544,7 +613,24 @@ def test_a_recorded_hitter_is_not_pulled_to_a_partner_nearer_the_ball(
     )
 
     found = next(e for e in flights.events if e.recorded)
-    assert found.point.y == pytest.approx(y, abs=0.5)
+    assert found.hitter_id == NEAR
+    # The ball is hidden for 14 frames, so its spin leaves the depth unsure by a foot or two, but
+    # not toward the partner, who is nearer the net.
+    assert y - 2 <= found.point.y <= y + 0.5
+
+
+def test_a_likely_event_near_a_recorded_one_of_its_kind_is_that_event() -> None:
+    recorded = {50: CONTACT}
+    reach = SAME_RECORDED_EVENT_FRAMES
+
+    def is_recorded(kind: BallFlightEventKind, offset: int) -> bool:
+        event = LikelyEvent(kind, SEGMENT_START + offset, 0.9)
+        return _is_recorded(event, recorded, SEGMENT_START)
+
+    assert is_recorded(CONTACT, 50 - reach)
+    assert is_recorded(CONTACT, 50 + reach)
+    assert not is_recorded(CONTACT, 50 + reach + 1)
+    assert not is_recorded(BOUNCE, 50)
 
 
 BOUNCE_BY_NET = 150
@@ -684,6 +770,58 @@ def test_recorded_shots_the_detections_cannot_explain_leave_the_rest_of_the_rall
     assert not shown & set(range(243, 270))
 
 
+RALLY_SEEN = [LikelyEvent(kind, SEGMENT_START + frame, 0.95) for frame, kind, _ in RALLY]
+
+
+def test_likely_events_find_the_rally_where_the_detections_are_poor() -> None:
+    blurred = _noisy(_seen_by(LOW, TRUTH), seed=3, pixels=6)
+    nobody = _Players(unseen=frozenset({NEAR, FAR, NEAR_PARTNER, FAR_PARTNER}))
+
+    def matched(likely: Sequence[LikelyEvent] | None) -> int:
+        found = _solve(blurred, players=nobody, likely=likely).events
+        return sum(
+            any(e.kind is kind and abs(e.frame - SEGMENT_START - frame) <= 2 for e in found)
+            for frame, kind, _ in RALLY
+        )
+
+    assert matched(RALLY_SEEN) >= 8
+    assert matched(RALLY_SEEN) >= matched(None) + 2
+
+
+def test_a_clear_path_outweighs_networks_that_saw_nothing(clean_image: np.ndarray) -> None:
+    flights = _solve(clean_image, likely=())
+    bounces = [frame for frame, kind, _ in RALLY if kind is BOUNCE]
+    assert _offsets(flights, BOUNCE)[: len(bounces)] == pytest.approx(bounces, abs=2)
+
+
+@pytest.mark.parametrize(("camera", "hitter_x"), [(LOW, 3), (BESIDE, 3), (BESIDE, -6)])
+def test_a_half_volley_is_a_bounce_and_a_contact_close_together(
+    camera: Camera, hitter_x: float
+) -> None:
+    bounce, hit, end = 60, 63, 118
+    landed, struck = (2, -11, FLOOR), (2.1, -11.6, 0.55)
+    ball = np.concatenate(
+        [
+            _fly((-3, 20, 3), landed, bounce),
+            _fly(landed, struck, hit - bounce)[1:],
+            _fly(struck, (-2, 15, FLOOR), end - hit)[1:],
+        ]
+    )
+    events = ((0, CONTACT), (bounce, BOUNCE), (hit, CONTACT), (end, BOUNCE))
+    flights = _solve(
+        _in_shot(_noisy(_seen_by(camera, ball))),
+        camera,
+        players=_Players(moved={NEAR: CourtPoint(hitter_x, -12.5), FAR: CourtPoint(-3, 21)}),
+        likely=[LikelyEvent(kind, SEGMENT_START + frame, 0.95) for frame, kind in events],
+    )
+
+    pair = [e for e in flights.events if 50 <= e.frame - SEGMENT_START <= 75]
+    assert [(e.frame - SEGMENT_START, e.kind) for e in pair] == [(bounce, BOUNCE), (hit, CONTACT)]
+    # The ball can't get far in 3 frames, even toward a hitter who seems to stand elsewhere.
+    before, after = (e.point for e in pair)
+    assert math.dist((before.x, before.y), (after.x, after.y)) < 1.2
+
+
 def test_only_observed_shots_in_the_segment_are_recorded() -> None:
     landing = CourtPoint(2, 10)
 
@@ -746,8 +884,13 @@ def test_cached_flights_round_trip_and_reject_what_is_not_theirs(tmp_path: Path)
         cache.flights_key(segment, "ball", "players", ()),
         cache.flights_key(segment, "ball", "players", (RecordedShot(100, NEAR, 103),)),
         cache.flights_key(segment, "ball", "players", (RecordedShot(100, FAR, 103, shot.landing),)),
+        cache.flights_key(segment, "ball", "players", (shot,), repeated_frames=(101,)),
+        cache.flights_key(segment, "ball", "players", (shot,), likely=()),
+        cache.flights_key(
+            segment, "ball", "players", (shot,), likely=(LikelyEvent(BOUNCE, 103, 0.9),)
+        ),
     }
-    assert len(others | {key}) == 7
+    assert len(others | {key}) == 10
 
     (path,) = tmp_path.iterdir()
     written = path.read_bytes()

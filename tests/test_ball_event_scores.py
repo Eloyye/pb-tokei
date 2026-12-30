@@ -7,6 +7,7 @@ import threading
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -18,11 +19,13 @@ from test_cloud_tracking import Uploads, wait_for
 from test_player_tracking import LOCAL, _FakeVisionBackend, _setup_api_match, _write_dummy_video
 
 from pb_tokei import ball_event_scores
+from pb_tokei.annotate import ball as annotate_ball
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.cloud_tracking import CloudServices
 from pb_tokei.ball_event_crops import CROP_PX
 from pb_tokei.ball_event_model import FEATURE_COUNT, MARKS, MAX_BOXES, EventTrack
-from pb_tokei.ball_event_scores import BallEventScoresCache, learned_events
+from pb_tokei.ball_event_scores import BallEventScoresCache, learned_events, likely_events
+from pb_tokei.ball_flight import BallFlightEventKind, SolvedBallFlights, solve_ball_flights
 from pb_tokei.ball_labels import BallMark
 from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment, TrackedBallPoint
 from pb_tokei.cli import main
@@ -170,7 +173,16 @@ def test_every_event_model_is_pinned_to_the_weights_its_key_names() -> None:
         assert model.sha256 in str(model.source)
 
 
-def test_learned_events_reach_the_timeline_in_both_camera_views(tmp_path: Path) -> None:
+def test_learned_events_reach_the_timeline_in_both_camera_views(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    weighed: list[object] = []
+
+    def solve(*args: Any, likely: object = None, **kwargs: Any) -> SolvedBallFlights:
+        weighed.append(likely)
+        return solve_ball_flights(*args, likely=likely, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(annotate_ball, "solve_ball_flights", solve)
     db, match_id, _roster, _video = _setup_api_match(tmp_path)
     main, side = PlaySegment(0, 16, CameraView.MAIN), PlaySegment(20, 36, CameraView.SIDELINE)
     with RallyLog.open(db) as log:
@@ -225,6 +237,15 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(tmp_path: Path) 
             assert tracked.status_code == 200
         assert spans() == [("pending", True), ("pending", False)]
         before = timeline()
+
+        def flights_weigh() -> object:
+            """What the Flights of the Main View were last given as likely events."""
+            weighed.clear()
+            params = {"start_frame": 0}
+            assert client.get(f"{match}/ball-tracking/flights", params=params).status_code == 200
+            return weighed[-1] if weighed else "cached"
+
+        assert flights_weigh() is None
         assert (before["learned_segments"], before["rule_segments"]) == (0, 1)
         assert before["event_model"] is None
 
@@ -236,6 +257,10 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(tmp_path: Path) 
         platform.advance()
         wait_for(lambda: spans()[0] == ("done", True))
 
+        # The Flights are fitted again, now with what the networks saw.
+        likely = flights_weigh()
+        assert isinstance(likely, tuple)
+        assert [(event.kind, event.frame) for event in likely] == [("contact", 4), ("bounce", 12)]
         after = timeline()
         assert (after["learned_segments"], after["rule_segments"]) == (1, 0)
         assert after["event_model"] == DEFAULT_EVENT_MODEL_ID
@@ -392,6 +417,35 @@ def test_learned_events_apply_each_marks_own_threshold() -> None:
     )
     assert [(e.mark, e.frame) for e in found] == [(BallMark.CONTACT, 115), (BallMark.BOUNCE, 135)]
     assert found[0].score == pytest.approx(between)
+
+
+def test_likely_events_keep_doubtful_peaks_with_how_probable_each_is() -> None:
+    scores = _scores({105: (0.97, 0.0), 112: (0.0, 0.3), 120: (0.05, 0.0), 130: (0.0, 1.0)})
+
+    likely = likely_events(scores)
+
+    assert [(event.kind, event.frame) for event in likely] == [
+        (BallFlightEventKind.CONTACT, 105),
+        (BallFlightEventKind.BOUNCE, 112),
+        (BallFlightEventKind.BOUNCE, 130),
+    ]
+    sure, doubtful, surest = (event.probability for event in likely)
+    assert doubtful < 0.5 < 0.95 < sure < surest <= 1
+    assert likely_events(_scores({})) == ()
+
+
+def test_a_bounce_is_likelier_than_a_contact_with_the_same_score() -> None:
+    contact, bounce = likely_events(_scores({105: (0.5, 0.0), 120: (0.0, 0.5)}))
+
+    # Even odds before calibration, so these are the offsets of each mark's fitted line.
+    assert (contact.kind, contact.probability) == (
+        BallFlightEventKind.CONTACT,
+        pytest.approx(0.29, abs=0.01),
+    )
+    assert (bounce.kind, bounce.probability) == (
+        BallFlightEventKind.BOUNCE,
+        pytest.approx(0.40, abs=0.01),
+    )
 
 
 def test_learned_events_give_contacts_a_hitter_and_bounces_a_court_point() -> None:

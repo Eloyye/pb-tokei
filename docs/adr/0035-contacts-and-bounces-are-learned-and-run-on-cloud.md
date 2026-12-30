@@ -37,4 +37,4 @@ The thresholds, 0.45 for contacts and 0.50 for bounces, were chosen on these sam
 
 - Until the worker is deployed again, the app refuses every cloud job, as after any change to a Task Kind.
 - `ball-events eval` still scores the rules, so its published baseline stays comparable.
-- Ball Flights ([ADR 0034](0034-the-ball-flight-is-fitted-between-events-from-one-camera.md)) still find their own events.
+- Ball Flights ([ADR 0034](0034-the-ball-flight-is-fitted-between-events-from-one-camera.md)) weigh every contact and bounce the networks may have seen, the doubtful ones too, and can overrule them.
