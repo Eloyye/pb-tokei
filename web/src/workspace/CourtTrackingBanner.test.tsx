@@ -141,7 +141,7 @@ describe("CourtSegmentBanner", () => {
       kinds: "ball",
     },
     {
-      // The Sideline View: the Court doesn't show the ball there.
+      // The ball's status isn't known yet.
       message: "Players not tracked for this Play Segment",
       ballSpan: null,
       kinds: "player_layer1",

@@ -45,7 +45,7 @@ function recordedShotInputs(games: readonly Game[], segment: PlaySegment) {
 }
 
 /**
- * The ball's Flights on the playhead's Main View Play Segment, or null until they load. One
+ * The ball's Flights on the playhead's Play Segment, or null until they load. One
  * request covers a whole Play Segment. Each result is kept under the inputs it was fitted from, so
  * an edit to one of them shows nothing until it is saved and fitted again, and any other edit
  * changes nothing. While the server solves Player positions, it asks again until hitters are known.
@@ -84,7 +84,7 @@ export function useBallFlights({
   const activeSegment = segments ? segmentAt(segments, frame) : undefined;
   const fittable =
     enabled &&
-    activeSegment?.camera_view === "main" &&
+    activeSegment !== undefined &&
     ballSpans?.some((span) => span.tracked && sameSegment(span, activeSegment)) === true;
   // Retrying a failed solve finds hitters the loaded Flights lack.
   const solveFailed = playerSolveState === "error";

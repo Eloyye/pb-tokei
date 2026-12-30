@@ -91,7 +91,7 @@ export function CourtTrackingBanner(props: CourtTrackingBannerProps) {
 
 /**
  * The Court's banner for the playhead Play Segment: one message and one Track now for both its
- * Players and its ball. `ball` is undefined where the Court doesn't show the ball.
+ * Players and its ball. `ball` is undefined until its status is known.
  */
 export function CourtSegmentBanner({
   segment,

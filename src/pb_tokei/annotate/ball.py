@@ -179,8 +179,8 @@ class BallFlightEventOut(BaseModel):
 
 
 class BallFlightsOut(BaseModel):
-    """The ball's fitted 3D path through one Main View Play Segment. Frames the fit can't support
-    are left out."""
+    """The ball's fitted 3D path through one Play Segment. Frames the fit can't support are
+    left out."""
 
     start_frame: int
     end_frame: int
@@ -570,7 +570,7 @@ class BallTrackingService:
         player_layer2_key: str | None = None,
         player_solve: Layer2SolveState = Layer2SolveState.IDLE,
     ) -> BallFlightsOut:
-        """The ball's Flights on the Main View Play Segment `segment`, one of `segments`.
+        """The ball's Flights on the Play Segment `segment`, one of `segments`.
 
         Caches like `events`: on disk only when `player_solve` is `IDLE`. Until then the same
         Player tracking gives the same Flights, so a client that polls doesn't fit them again.

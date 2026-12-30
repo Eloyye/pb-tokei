@@ -1,4 +1,4 @@
-"""The ball's 3D Flights over the court, fitted to its 2D track from one Main View camera.
+"""The ball's 3D Flights over the court, fitted to its 2D track from one camera.
 
 Part of Tracking (ADR 0001): Event Processing never reads this. Pure geometry on the CPU, with no
 model run. See ADR 0034 for the design and its measurements.
@@ -68,7 +68,7 @@ FRAME_SIZE_PX = np.array([1920.0, 1080.0])
 """Frame size in which image distances are measured, whatever the footage's own size."""
 
 CAMERA_HEIGHT_RANGE_FT = (4.0, 150.0)
-"""Heights a Main View camera can really have. Others mean a Calibration that can't be used."""
+"""Heights a broadcast camera can really have. Others mean a Calibration that can't be used."""
 
 CAMERA_SAMPLE_FRAMES = 15
 """Frames spread through the Play Segment whose median gives the camera's position."""
@@ -1154,7 +1154,7 @@ def solve_ball_flights(
     players: FramePlayerLookup | None,
     recorded: Sequence[RecordedShot] = (),
 ) -> SolvedBallFlights:
-    """The ball's 3D path through one Main View Play Segment.
+    """The ball's 3D path through one Play Segment, from either Camera View.
 
     Recorded Shots fix their contacts, bounces and landings. A segment with no detection on a
     mapped frame, or whose Calibration puts the camera somewhere impossible, has no Flights.

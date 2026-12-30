@@ -83,6 +83,8 @@ FRAME = np.array([1920.0, 1080.0])
 
 # As low and close as broadcast Main Views get: 11 ft up, 13 ft behind the baseline.
 LOW = Camera(position=(1, -35, 11), target=(0, -11, 0), fov=72)
+# Where the demo Match's Sideline View camera stands: beside the net, 11 ft off the left sideline.
+BESIDE = Camera(position=(-21.3, 0.5, 9.3), target=(4, 0, 0), fov=90)
 SEGMENT_START = 1_000
 
 CONTACT, BOUNCE = BallFlightEventKind.CONTACT, BallFlightEventKind.BOUNCE
@@ -166,9 +168,16 @@ def _noisy(image: np.ndarray, seed: int = 0) -> np.ndarray:
     return image + np.random.default_rng(seed).normal(0, 1.5, image.shape) / FRAME
 
 
-def _mapping(camera: Camera, motion: CameraMotion | None = None) -> CourtMapping:
-    segment = PlaySegment(SEGMENT_START, SEGMENT_START + RALLY_FRAMES - 1, CameraView.MAIN)
-    calibration = Calibration(CameraView.MAIN, 0, SEGMENT_START, camera.placed(SEGMENT_START))
+def _in_shot(image: np.ndarray) -> np.ndarray:
+    """The image points, NaN where the ball is outside the frame."""
+    return np.where(((image >= 0) & (image <= 1)).all(axis=1, keepdims=True), image, np.nan)
+
+
+def _mapping(
+    camera: Camera, motion: CameraMotion | None = None, view: CameraView = CameraView.MAIN
+) -> CourtMapping:
+    segment = PlaySegment(SEGMENT_START, SEGMENT_START + RALLY_FRAMES - 1, view)
+    calibration = Calibration(view, 0, SEGMENT_START, camera.placed(SEGMENT_START))
     return CourtMapping((segment,), (calibration,), camera_motion=motion)
 
 
@@ -245,7 +254,7 @@ def clean(clean_image: np.ndarray) -> SolvedBallFlights:
 
 
 @pytest.mark.parametrize(
-    "camera", [LOW, MAIN, Camera(position=(-9, -60, 32), target=(1, 0, 0), fov=35)]
+    "camera", [LOW, MAIN, BESIDE, Camera(position=(-9, -60, 32), target=(1, 0, 0), fov=35)]
 )
 def test_camera_centre_is_recovered_from_the_court_homography(camera: Camera) -> None:
     homography = fit_landmarks(camera.clicks())
@@ -259,6 +268,7 @@ def test_camera_centre_is_recovered_from_the_court_homography(camera: Camera) ->
     "camera",
     [
         pytest.param(Camera((0, -40, 2), (0, 0, 0), 60), id="too low"),
+        pytest.param(Camera((-30, 0, 2), (0, 0, 0), 80), id="too low beside the court"),
         pytest.param(Camera((0, -300, 200), (0, 0, 0), 10), id="too high"),
         pytest.param(Camera((2, -4, 40), (0, 0, 0), 70), id="over the court"),
     ],
@@ -297,6 +307,28 @@ def test_contacts_and_bounces_are_found_with_their_hitters(clean: SolvedBallFlig
         None if kind is BOUNCE else NEAR if y < 0 else FAR for _, kind, (_, y, _) in RALLY
     ]
     assert not any(e.recorded for e in clean.events)
+
+
+def test_a_rally_is_followed_from_the_sideline_view() -> None:
+    image = _in_shot(_noisy(_seen_by(BESIDE, TRUTH)))
+    in_shot = int(np.isfinite(image[:, 0]).sum())
+    assert in_shot < 0.9 * np.isfinite(TRUTH[:, 0]).sum()  # The far ends are out of shot.
+
+    flights = solve_ball_flights(
+        _track(image), _mapping(BESIDE, view=CameraView.SIDELINE), _Players()
+    )
+
+    off, _ = _ground_errors(flights)
+    assert len(off) > 0.85 * in_shot
+    assert np.median(off) < 0.5
+    assert np.percentile(off, 90) < 2.5
+    assert [e.kind for e in flights.events] == [kind for _, kind, _ in RALLY]
+    assert [e.frame - SEGMENT_START for e in flights.events] == pytest.approx(
+        [frame for frame, _, _ in RALLY], abs=5
+    )
+    assert [e.hitter_id for e in flights.events] == [
+        None if kind is BOUNCE else NEAR if y < 0 else FAR for _, kind, (_, y, _) in RALLY
+    ]
 
 
 def test_a_ball_above_the_camera_is_still_placed(clean: SolvedBallFlights) -> None:
@@ -708,13 +740,14 @@ def test_cached_flights_round_trip_and_reject_what_is_not_theirs(tmp_path: Path)
     assert cache.get_flights(key, segment) == flights
 
     others = {
+        cache.flights_key(PlaySegment(100, 103, CameraView.SIDELINE), "ball", "players", (shot,)),
         cache.flights_key(segment, "ball 2", "players", (shot,)),
         cache.flights_key(segment, "ball", None, (shot,)),
         cache.flights_key(segment, "ball", "players", ()),
         cache.flights_key(segment, "ball", "players", (RecordedShot(100, NEAR, 103),)),
         cache.flights_key(segment, "ball", "players", (RecordedShot(100, FAR, 103, shot.landing),)),
     }
-    assert len(others | {key}) == 6
+    assert len(others | {key}) == 7
 
     (path,) = tmp_path.iterdir()
     written = path.read_bytes()
@@ -749,22 +782,26 @@ def test_cached_flights_round_trip_and_reject_what_is_not_theirs(tmp_path: Path)
 
 # --- Route --------------------------------------------------------------------------------
 
-MAIN_SEGMENT = PlaySegment(0, 199, CameraView.MAIN)
-SIDELINE_SEGMENT = PlaySegment(210, 260, CameraView.SIDELINE)
+UNTRACKED_SEGMENT = PlaySegment(210, 260, CameraView.SIDELINE)
 
 
-def _app_with_rally(tmp_path: Path, *, tracked: bool = True) -> tuple[Any, str, Path, MatchRoster]:
-    """An app whose first Play Segment shows the start of `RALLY`, with the ball tracked or not."""
+def _app_with_rally(
+    tmp_path: Path, *, tracked: bool = True, view: CameraView = CameraView.MAIN
+) -> tuple[Any, str, Path, MatchRoster]:
+    """An app whose first Play Segment shows the start of `RALLY` from `view`, with the ball
+    tracked or not."""
+    camera = LOW if view is CameraView.MAIN else BESIDE
+    segment = PlaySegment(0, 199, view)
     db, match_id, roster, video = _setup_api_match(tmp_path)
-    _write_dummy_video(video, n_frames=SIDELINE_SEGMENT.end_frame + 1)
+    _write_dummy_video(video, n_frames=UNTRACKED_SEGMENT.end_frame + 1)
     sha = video_sha256(video)
-    calibration = Calibration(CameraView.MAIN, 0, 0, LOW.placed(0))
+    calibration = Calibration(view, 0, 0, camera.placed(0))
     with RallyLog.open(db) as log:
-        log.replace_play_segments(match_id, (MAIN_SEGMENT, SIDELINE_SEGMENT))
-        log.replace_calibrations(match_id, CameraView.MAIN, (calibration,))
+        log.replace_play_segments(match_id, (segment, UNTRACKED_SEGMENT))
+        log.replace_calibrations(match_id, view, (calibration,))
         log.set_match_video_sha256(match_id, sha)
     if tracked:
-        image = _noisy(_seen_by(LOW, TRUTH[:200]))
+        image = _noisy(_seen_by(camera, TRUTH[:200]))
         points = tuple(
             BallPoint(float(x), float(y), 0.9) if 0 <= x <= 1 and 0 <= y <= 1 else None
             for x, y in image
@@ -772,9 +809,9 @@ def _app_with_rally(tmp_path: Path, *, tracked: bool = True) -> tuple[Any, str, 
         cache = BallTrackingCache(default_ball_cache_dir(db), model=DEFAULT_BALL_MODEL_ID)
         cache.put(
             sha,
-            MAIN_SEGMENT,
+            segment,
             encode_payload(
-                cache.request(sha, MAIN_SEGMENT),
+                cache.request(sha, segment),
                 SegmentBall(0, 199, DEFAULT_BALL_MODEL_ID, points, DeviceKind.CPU),
             ),
         )
@@ -788,7 +825,7 @@ def _games_body(*shots: Shot) -> list[dict[str, Any]]:
     return [g.model_dump(mode="json") for g in games_from_domain((game,))]
 
 
-def test_flights_route_needs_a_main_view_segment_and_is_empty_until_the_ball_is_tracked(
+def test_flights_route_needs_a_play_segment_and_is_empty_until_the_ball_is_tracked(
     tmp_path: Path,
 ) -> None:
     app, match, _db, _roster = _app_with_rally(tmp_path, tracked=False)
@@ -799,18 +836,30 @@ def test_flights_route_needs_a_main_view_segment_and_is_empty_until_the_ball_is_
 
         assert status(f"/api/matches/{uuid4()}/ball-tracking/flights", 0) == 404
         assert status(f"{match}/ball-tracking/flights", 1) == 404
-        assert status(f"{match}/ball-tracking/flights", SIDELINE_SEGMENT.start_frame) == 404
 
-        response = client.get(f"{match}/ball-tracking/flights", params={"start_frame": 0})
-        assert response.status_code == 200
-        assert response.json() == {
-            "start_frame": 0,
-            "end_frame": 199,
-            "frames": [],
-            "events": [],
-            "player_solve": "idle",
-            "model": None,
-        }
+        for start_frame, end_frame in ((0, 199), (210, 260)):
+            response = client.get(
+                f"{match}/ball-tracking/flights", params={"start_frame": start_frame}
+            )
+            assert response.status_code == 200
+            assert response.json() == {
+                "start_frame": start_frame,
+                "end_frame": end_frame,
+                "frames": [],
+                "events": [],
+                "player_solve": "idle",
+                "model": None,
+            }
+
+
+def test_flights_route_serves_the_sideline_view(tmp_path: Path) -> None:
+    app, match, _db, _roster = _app_with_rally(tmp_path, view=CameraView.SIDELINE)
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        body = client.get(f"{match}/ball-tracking/flights", params={"start_frame": 0}).json()
+    at = next((f for f in body["frames"] if f["frame"] == 60), None)
+    assert at is not None, "the ball isn't shown on frame 60"
+    assert (at["x"], at["y"], at["height"]) == pytest.approx(tuple(TRUTH[60]), abs=1)
+    assert [e["kind"] for e in body["events"] if abs(e["frame"] - 88) <= 4] == ["bounce"]
 
 
 def test_flights_route_serves_the_path_and_follows_edits_to_shots(

@@ -524,8 +524,8 @@ export interface paths {
     };
     /**
      * Get Ball Flights
-     * @description The ball's fitted 3D path in the Main View Play Segment that starts at `start_frame`.
-     *     404 when there is none.
+     * @description The ball's fitted 3D path in the Play Segment that starts at `start_frame`. 404 when
+     *     there is none.
      */
     get: operations["getBallFlights"];
     put?: never;
@@ -1499,8 +1499,8 @@ export interface components {
     };
     /**
      * BallFlightsOut
-     * @description The ball's fitted 3D path through one Main View Play Segment. Frames the fit can't support
-     *     are left out.
+     * @description The ball's fitted 3D path through one Play Segment. Frames the fit can't support are
+     *     left out.
      */
     BallFlightsOut: {
       /** End Frame */

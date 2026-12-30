@@ -898,7 +898,7 @@ describe("Court Player Tracking banner", () => {
       expect(screen.getByText(/^Anchor Players in Calibrate/)).toBeTruthy();
     });
 
-    it("asks only for the Players in the Sideline View", async () => {
+    it("queues the Players and the ball in the Sideline View too", async () => {
       const sideline = { ...segment, camera_view: "sideline" } as const;
       apiMocks.getPlaySegments.mockResolvedValue([sideline]);
       apiMocks.getPlayerTracking.mockResolvedValue({
@@ -906,8 +906,16 @@ describe("Court Player Tracking banner", () => {
         spans: [{ ...span, ...sideline }],
         ball_spans: [{ ...ballSpan, ...sideline }],
       });
+      apiMocks.trackPlayers.mockResolvedValue(untracked);
       renderWorkspace("annotate");
-      expect(await screen.findByText("Players not tracked for this Play Segment")).toBeTruthy();
+      await screen.findByText("Players and ball not tracked for this Play Segment");
+      fireEvent.click(screen.getByRole("button", { name: "Track now" }));
+      await waitFor(() =>
+        expect(requests()).toEqual([
+          { ...players, segments: [sideline] },
+          { ...ball, segments: [sideline] },
+        ]),
+      );
     });
   });
 
