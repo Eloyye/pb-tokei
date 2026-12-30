@@ -133,6 +133,12 @@ it("offers a checkbox only on rows that can be tracked", () => {
   expect(screen.getByText("1/7 tracked")).toBeTruthy();
 });
 
+it("keeps every row inside the panel's scroll container", () => {
+  renderPanel(Array.from({ length: 12 }, (_, index) => ballSpan(index * 10, "pending")));
+
+  expect(checkbox(110)!.closest(".panel-body")).toBeTruthy();
+});
+
 it("tracks the ticked rows in timeline order and clears the selection once queued", () => {
   const { onTrack } = renderPanel([
     ballSpan(0, "pending"),
