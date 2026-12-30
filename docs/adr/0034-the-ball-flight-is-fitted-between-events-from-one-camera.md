@@ -40,9 +40,11 @@ The Sideline View was added on 2026-12-29 with the same solver and settings. Bot
 | Contact recall | 56% (50 of 89) | 50% (23 of 46) |
 | Bounce precision | 38% (29 of 77) | 36% (14 of 39) |
 | Bounce recall | 57% (29 of 51) | 52% (14 of 27) |
-| Ball shown at labelled bounces | 29 of 51 | 14 of 27 |
+| Ball shown on the labelled bounce's frame | 29 of 51 | 14 of 27 |
 | Error there, median and 90th percentile | 1.5 ft, 3.0 ft | 0.75 ft, 1.0 ft |
 | Frames with the ball shown | 60% | 49% |
+
+Bounces found and bounces with the ball shown have equal counts by coincidence. In each view, 3 bounces were found without the ball shown on the labelled frame, and at 3 others the ball was shown but no bounce was found within ±2 frames.
 
 From beside the court, depth runs across it, so the error is mostly in `x`. From the Main View it is mostly in `y`.
 

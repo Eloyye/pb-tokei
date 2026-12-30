@@ -268,6 +268,7 @@ def test_camera_centre_is_recovered_from_the_court_homography(camera: Camera) ->
     "camera",
     [
         pytest.param(Camera((0, -40, 2), (0, 0, 0), 60), id="too low"),
+        pytest.param(Camera((-30, 0, 2), (0, 0, 0), 80), id="too low beside the court"),
         pytest.param(Camera((0, -300, 200), (0, 0, 0), 10), id="too high"),
         pytest.param(Camera((2, -4, 40), (0, 0, 0), 70), id="over the court"),
     ],
@@ -739,13 +740,14 @@ def test_cached_flights_round_trip_and_reject_what_is_not_theirs(tmp_path: Path)
     assert cache.get_flights(key, segment) == flights
 
     others = {
+        cache.flights_key(PlaySegment(100, 103, CameraView.SIDELINE), "ball", "players", (shot,)),
         cache.flights_key(segment, "ball 2", "players", (shot,)),
         cache.flights_key(segment, "ball", None, (shot,)),
         cache.flights_key(segment, "ball", "players", ()),
         cache.flights_key(segment, "ball", "players", (RecordedShot(100, NEAR, 103),)),
         cache.flights_key(segment, "ball", "players", (RecordedShot(100, FAR, 103, shot.landing),)),
     }
-    assert len(others | {key}) == 6
+    assert len(others | {key}) == 7
 
     (path,) = tmp_path.iterdir()
     written = path.read_bytes()
@@ -854,8 +856,9 @@ def test_flights_route_serves_the_sideline_view(tmp_path: Path) -> None:
     app, match, _db, _roster = _app_with_rally(tmp_path, view=CameraView.SIDELINE)
     with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
         body = client.get(f"{match}/ball-tracking/flights", params={"start_frame": 0}).json()
-    at = next(f for f in body["frames"] if f["frame"] == 60)
-    assert (at["x"], at["y"], at["height"]) == pytest.approx(tuple(TRUTH[60]), abs=2)
+    at = next((f for f in body["frames"] if f["frame"] == 60), None)
+    assert at is not None, "the ball isn't shown on frame 60"
+    assert (at["x"], at["y"], at["height"]) == pytest.approx(tuple(TRUTH[60]), abs=1)
     assert [e["kind"] for e in body["events"] if abs(e["frame"] - 88) <= 4] == ["bounce"]
 
 

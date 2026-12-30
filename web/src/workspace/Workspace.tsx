@@ -586,16 +586,15 @@ export function Workspace({
         onCancel={playerTracking.cancelTracking}
       />
     ) : null;
-  const courtBallSpan = segment?.camera_view === "main" ? playheadBallSpan : undefined;
-  const courtBallMissing = videoReady && courtBallSpan?.tracked === false;
-  const courtSpanErrors = [playheadSpan, courtBallSpan].flatMap((span) => span?.error ?? []);
+  const courtBallMissing = videoReady && playheadBallSpan?.tracked === false;
+  const courtSpanErrors = [playheadSpan, playheadBallSpan].flatMap((span) => span?.error ?? []);
   const courtBanner =
     showTrackingBanner || courtBallMissing ? (
       <CourtSegmentBanner
         segment={segment}
         tracking={playheadTracking}
         players={playheadSpan}
-        ball={courtBallSpan}
+        ball={playheadBallSpan}
         busy={playerTracking.status === null || playerTracking.queueBusy}
         error={playheadTrackingError ?? (courtSpanErrors.join(" · ") || null)}
         onTrackNow={playerTracking.trackSegment}
