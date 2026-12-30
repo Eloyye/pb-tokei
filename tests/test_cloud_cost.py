@@ -30,6 +30,7 @@ from pb_tokei.cloud.cost import (
     save_cloud_guardrails,
 )
 from pb_tokei.state import STATE_FILENAME, state_dir
+from pb_tokei.vision_tasks import ball
 from pb_tokei.vision_tasks.request import TaskKind
 
 MODELS = {
@@ -239,3 +240,14 @@ def test_modal_worker_constants_match_cloud_cost_and_dispatcher_defaults() -> No
     assert modal_worker.GPU == DEFAULT_GPU
     assert modal_worker.MAX_CONTAINERS == MAX_CLOUD_ITEMS
     assert modal_worker.TASK_TIMEOUT_SECONDS == DEFAULT_TASK_TIMEOUT_SECONDS
+
+
+def test_a_ball_model_that_overlaps_its_windows_has_its_own_baseline() -> None:
+    def seconds(model: str) -> float:
+        estimate = estimate_batch([600], task_kind=TaskKind.BALL, models={ball.BALL: model})
+        return estimate.gpu_seconds_per_frame
+
+    assert seconds(ball.TRACKNETV3_PICKLEBALL_V2_MODEL_ID) == 0.014
+    assert seconds(ball.TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID) == 0.05
+    # A 60-second Play Segment has to finish well inside the ball job's time limit.
+    assert modal_worker.BALL_TIMEOUT_SECONDS >= 3 * 3600 * 0.05

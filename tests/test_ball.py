@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -800,6 +801,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
     assert capsys.readouterr().out.splitlines() == [
         "  tracknetv3/pickleball-v1  threshold 0.25",
         "  tracknetv3/pickleball-v2  threshold 0.20",
+        "  tracknetv3/pickleball-v2-overlap  threshold 0.20",
         f"* {default}  threshold 0.30 (chosen, default)",
         f"  {tennis}  threshold 0.50",
     ]
@@ -812,6 +814,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
     assert capsys.readouterr().out.splitlines() == [
         "  tracknetv3/pickleball-v1  threshold 0.25",
         "  tracknetv3/pickleball-v2  threshold 0.20",
+        "  tracknetv3/pickleball-v2-overlap  threshold 0.20",
         f"  {default}  threshold 0.30 (default)",
         f"* {tennis}  threshold 0.50 (chosen)",
     ]
@@ -1938,21 +1941,22 @@ class _FrameNumberBackgroundBall:
     threshold = 0.5
     frames_per_window = 8
 
-    def __init__(self) -> None:
+    def __init__(self, window_step: int = 8) -> None:
+        self.window_step = window_step
         self.windows: list[list[int]] = []
-        self.sizes: set[tuple[int, int]] = set()
 
     def load(self) -> None:
         pass
 
-    def detect_with_background(self, windows, background, width, height):
+    def heatmaps(self, windows, background):
         assert background.shape == (288, 512, 3)
-        self.sizes.add((width, height))
-        out: list[list[Candidates]] = []
-        for window in windows:
+        out = np.zeros((len(windows), 8, 288, 512), np.float32)
+        for maps, window in zip(out, windows, strict=True):
             numbers = [_warped_number(frame) for frame in window]
             self.windows.append(numbers)
-            out.append([(BallPoint(n / 256.0, 0.5, 0.9),) if n % 4 else () for n in numbers])
+            for heatmap, n in zip(maps, numbers, strict=True):
+                if n % 4:
+                    heatmap[144, 2 * n] = 0.9
         return out
 
 
@@ -1965,7 +1969,11 @@ def test_a_background_model_gets_every_frame_once_in_windows_of_eight(
     cut = tmp_path / "cut.mp4"
     _write_numbered_video(cut, 30, 59)
     start, end = 37, 37 + length - 1
-    expected = [BallPoint(f / 256.0, 0.5, 0.9) if f % 4 else None for f in range(start, end + 1)]
+    # Heatmap column 2n is pixel n / 2 of the 128 x 32 frame, and row 144 is pixel 16.
+    expected = [
+        BallPoint((f / 2 + 0.5) / 128, 16.5 / 32, 0.9) if f % 4 else None
+        for f in range(start, end + 1)
+    ]
 
     local_backend = _FrameNumberBackgroundBall()
     local = run_vision_task(_request(start, end), whole, backend=local_backend)
@@ -1974,7 +1982,6 @@ def test_a_background_model_gets_every_frame_once_in_windows_of_eight(
 
     assert local == cloud
     assert _tuples(decode_payload(_request(start, end), local).points) == _approx(expected)
-    assert local_backend.sizes == {(128, 32)}
     for window in local_backend.windows:
         assert len(window) == 8
         if length >= 8:
@@ -1996,6 +2003,68 @@ def test_window_spans_match_extract(n, spans) -> None:
     assert ball.window_spans(n, 3) == spans
 
 
+@pytest.mark.parametrize(
+    ("n", "starts"), [(8, [0]), (9, [0, 1]), (16, [0, 4, 8]), (18, [0, 4, 8, 10])]
+)
+def test_overlapping_windows_reach_the_last_frame_and_are_kept_whole(n, starts) -> None:
+    assert ball.window_spans(n, 8, 4) == [(list(range(i, i + 8)), slice(0, 8)) for i in starts]
+
+
+def test_overlapping_windows_need_a_step_within_the_window() -> None:
+    assert ball.window_spans(5, 8, 4) == ball.window_spans(5, 8)
+    for step in (0, 9):
+        with pytest.raises(ValueError, match="window step"):
+            ball.window_spans(20, 8, step)
+
+
+def test_a_frame_in_several_windows_gets_the_mean_of_their_heatmaps() -> None:
+    spans = ball.window_spans(6, 4, 2)
+    assert [indices for indices, _ in spans] == [[0, 1, 2, 3], [2, 3, 4, 5]]
+    maps = [np.full((4, 1, 1), value, np.float32) for value in (0.9, 0.3)]
+    merged = [float(heatmap[0, 0]) for heatmap in ball.merge_heatmaps(spans, maps)]
+    assert merged == pytest.approx([0.9, 0.9, 0.6, 0.6, 0.3, 0.3])
+
+
+def test_a_block_that_loses_the_ball_is_rescued_by_the_windows_that_overlap_it(
+    tmp_path: Path,
+) -> None:
+    video = tmp_path / "video.mp4"
+    _write_numbered_video(video, 0, 59)
+
+    class LosesOneBlock(_FrameNumberBackgroundBall):
+        def heatmaps(self, windows, background):
+            out = super().heatmaps(windows, background)
+            for maps, numbers in zip(out, self.windows[-len(windows) :], strict=True):
+                if numbers[0] == 9:
+                    maps[:] = 0
+            return out
+
+    def found(step: int) -> list[bool]:
+        request = _request(1, 24)
+        payload = run_vision_task(request, video, backend=LosesOneBlock(step))
+        return [bool(c) for c in decode_payload(request, payload).candidates]
+
+    in_view = [f % 4 != 0 for f in range(1, 25)]
+    assert found(8) == in_view[:8] + [False] * 8 + in_view[16:]
+    assert found(4) == in_view
+
+
+def test_the_overlap_model_runs_v2s_weights_on_a_window_from_every_frame() -> None:
+    v2, overlap = ball.TRACKNETV3_PICKLEBALL_V2_MODEL_ID, "tracknetv3/pickleball-v2-overlap"
+    assert dataclasses.replace(ball.BALL_WEIGHTS[overlap], window_step=8) == ball.BALL_WEIGHTS[v2]
+    steps = {m: ball.TrackNetBallBackend(device="cpu", model=m).window_step for m in (v2, overlap)}
+    assert steps == {v2: 8, overlap: 1}
+
+
+def test_only_a_tracknet_model_can_overlap_its_windows() -> None:
+    v2 = ball.BALL_WEIGHTS[ball.TRACKNETV3_PICKLEBALL_V2_MODEL_ID]
+    for step in (0, 9):
+        with pytest.raises(ValueError, match="window step"):
+            dataclasses.replace(v2, window_step=step)
+    with pytest.raises(ValueError, match="Only TrackNetV3"):
+        dataclasses.replace(ball.BALL_WEIGHTS[ball.TENNIS_MODEL_ID], window_step=1)
+
+
 def test_the_tracknet_model_gets_its_own_backend_and_threshold() -> None:
     model = ball.TRACKNETV3_PICKLEBALL_V1_MODEL_ID
     backend = ball.ball_backend(device="cpu", model=model)
@@ -2015,7 +2084,8 @@ def test_the_tracknet_model_gets_its_own_backend_and_threshold() -> None:
     backend._net = net
     frames = [np.full((288, 512, 3), 51, np.uint8)] * 8
     background = np.full((288, 512, 3), 255, np.uint8)
-    (found,) = backend.detect_with_background([frames], background, 1920, 1080)
+    (maps,) = backend.heatmaps([frames], background)
+    found = [ball.heatmap_candidates(heatmap, 1920, 1080) for heatmap in maps]
     assert [len(frame) for frame in found] == [1] * 8
     assert backend.threshold == 0.25
     assert [ball.detection(frame, backend.threshold) is not None for frame in found] == (

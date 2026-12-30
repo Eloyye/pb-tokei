@@ -24,6 +24,8 @@ IDLE_SECONDS = 60
 
 TASK_TIMEOUT_SECONDS = 300
 """About 3 times a 60-second Play Segment on a cold worker, measured in docs/cloud-gpu.md."""
+BALL_TIMEOUT_SECONDS = 600
+"""About 3 times a 60-second Play Segment for a ball model that overlaps its windows."""
 
 _MODEL_DIR = "/models"
 """The model cache. The image bakes the player models; a ball model's weights are fetched there on
@@ -68,7 +70,7 @@ def player_layer1(request: dict[str, Any], video_key: str) -> dict[str, Any]:
     secrets=[modal.Secret.from_name(WORKER_SECRET)],
     max_containers=MAX_CONTAINERS,
     scaledown_window=IDLE_SECONDS,
-    timeout=TASK_TIMEOUT_SECONDS,
+    timeout=BALL_TIMEOUT_SECONDS,
 )
 def ball(request: dict[str, Any], video_key: str) -> dict[str, Any]:
     """Runs one `ball` request on the clip at `video_key`; returns the result key and measured

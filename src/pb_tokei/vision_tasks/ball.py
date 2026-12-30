@@ -1,15 +1,15 @@
 """`ball` Task Kind: the ball's image point on every frame of one Play Segment (ADR 0019,
 ADR 0022).
 
-Runs the model on non-overlapping windows of consecutive frames and keeps each frame's few
-highest heatmap peaks: WASB-SBDT's HRNet on 3 frames, or TrackNetV3 on 8 frames and the segment's
-background. A frame's detection is its highest peak when that exceeds the model's threshold.
-Layer 2 reads the rest to follow the ball where the detector alone loses it. `BALL_WEIGHTS` pins
-each ball model by ID, and `active_ball_model` says which one runs: `DEFAULT_BALL_MODEL_ID` unless
-another is chosen with `pb-tokei ball-model use`. The payload is a single compressed `.npz` file
-holding each frame's peaks, with a `meta` that records the payload version, the request fields
-that key it, the threshold and the device that produced it. Calibration-free: the points are in
-normalised image coordinates of the original frame.
+Runs the model on windows of consecutive frames and keeps each frame's few highest heatmap peaks:
+WASB-SBDT's HRNet on 3 frames, or TrackNetV3 on 8 frames and the segment's background. A frame's
+detection is its highest peak when that exceeds the model's threshold. Layer 2 reads the rest to
+follow the ball where the detector alone loses it. `BALL_WEIGHTS` pins each ball model by ID, and
+`active_ball_model` says which one runs: `DEFAULT_BALL_MODEL_ID` unless another is chosen with
+`pb-tokei ball-model use`. The payload is a single compressed `.npz` file holding each frame's
+peaks, with a `meta` that records the payload version, the request fields that key it, the
+threshold and the device that produced it. Calibration-free: the points are in normalised image
+coordinates of the original frame.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import urllib.request
 import zipfile
 import zlib
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, runtime_checkable
@@ -76,6 +76,10 @@ TRACKNETV3_PICKLEBALL_V1_MODEL_ID = "tracknetv3/pickleball-v1"
 TRACKNETV3_PICKLEBALL_V2_MODEL_ID = "tracknetv3/pickleball-v2"
 """`tracknetv3/pickleball-v1` retrained with a focal loss, wider targets and augmentation
 (docs/ball-model-choice.md)."""
+
+TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID = "tracknetv3/pickleball-v2-overlap"
+"""`tracknetv3/pickleball-v2`'s weights run on overlapping windows. In separate windows it could
+lose the ball for a whole window at a time (docs/ball-model-choice.md)."""
 
 DEFAULT_BALL_MODEL_ID = PICKLEBALL_V1_MODEL_ID
 
@@ -148,12 +152,24 @@ class BallWeights:
     threshold: float
     architecture: str = WASB_ARCHITECTURE
     """The network the checkpoint loads into: `WASB_ARCHITECTURE` or `TRACKNETV3_ARCHITECTURE`."""
+    window_step: int = TRACKNET_FRAMES_PER_WINDOW
+    """Frames from one TrackNetV3 window to the next. Fewer than a window's frames overlaps them,
+    so each frame is judged beside different neighbours. WASB-SBDT's never overlap."""
 
     def __post_init__(self) -> None:
         if not 0 < self.threshold < 1:
             raise ValueError(f"A detection threshold lies between 0 and 1, not {self.threshold}")
         if self.architecture not in (WASB_ARCHITECTURE, TRACKNETV3_ARCHITECTURE):
             raise ValueError(f"No ball backend for architecture {self.architecture!r}")
+        if not 1 <= self.window_step <= TRACKNET_FRAMES_PER_WINDOW:
+            raise ValueError(
+                f"A window step must be 1 to {TRACKNET_FRAMES_PER_WINDOW}, not {self.window_step}"
+            )
+        if (
+            self.architecture == WASB_ARCHITECTURE
+            and self.window_step != TRACKNET_FRAMES_PER_WINDOW
+        ):
+            raise ValueError("Only TrackNetV3's windows can overlap")
 
 
 _PICKLEBALL_V1_SHA256 = "ff353907cc5b78ae9114795907dae44e01ed9a1b3f31ab4c737a1de8724de759"
@@ -193,6 +209,14 @@ BALL_WEIGHTS: Mapping[str, BallWeights] = {
         sha256=_TRACKNETV3_PICKLEBALL_V2_SHA256,
         threshold=0.20,
         architecture=TRACKNETV3_ARCHITECTURE,
+    ),
+    TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID: BallWeights(
+        source=PrivateR2(round_weights_key(_TRACKNETV3_PICKLEBALL_V2_SHA256)),
+        filename="tracknetv3_pickleball_v2.pth",
+        sha256=_TRACKNETV3_PICKLEBALL_V2_SHA256,
+        threshold=0.20,
+        architecture=TRACKNETV3_ARCHITECTURE,
+        window_step=1,
     ),
 }
 """Every ball model by ID. An entry never changes once used, because cached ball points are keyed
@@ -496,10 +520,22 @@ def extract(
     )
 
 
-def window_spans(n: int, size: int) -> list[tuple[list[int], slice]]:
-    """`extract`'s windows over `n` frames as frame indices, each with the part of it whose
-    results are kept: every `size` frames, then the last `size` frames for the remainder, or the
-    frames repeating the last one when there are fewer than `size`."""
+type WindowSpan = tuple[list[int], slice]
+"""A window's frame indices, and the part of it whose results are kept."""
+
+
+def window_spans(n: int, size: int, step: int | None = None) -> list[WindowSpan]:
+    """The windows over `n` frames: every `size` frames, then the last `size` frames for the
+    remainder, or the frames repeating the last one when there are fewer than `size`. A `step`
+    below `size` overlaps them, and every window is then kept whole."""
+    step = size if step is None else step
+    if not 1 <= step <= size:
+        raise ValueError(f"A window step must be 1 to {size}, got {step}")
+    if step < size <= n:
+        starts = list(range(0, n - size + 1, step))
+        if starts[-1] != n - size:
+            starts.append(n - size)
+        return [(list(range(i, i + size)), slice(0, size)) for i in starts]
     spans = [(list(range(i, i + size)), slice(0, size)) for i in range(0, n - size + 1, size)]
     left = n % size
     if left and n >= size:
@@ -507,6 +543,27 @@ def window_spans(n: int, size: int) -> list[tuple[list[int], slice]]:
     elif left:
         spans.append(([*range(n), *[n - 1] * (size - n)], slice(0, n)))
     return spans
+
+
+def merge_heatmaps(
+    spans: Iterable[WindowSpan], heatmaps: Iterable[np.ndarray]
+) -> Iterator[np.ndarray]:
+    """Each frame's heatmap, in frame order, from each window's `(frames, height, width)` ones.
+    A frame in several windows gets their mean. On Brisbane that beat TrackNetV3's own default,
+    which weights each window by how near its middle the frame is."""
+    waiting: dict[int, list[np.ndarray]] = {}
+
+    def merged(frame: int) -> np.ndarray:
+        found = waiting.pop(frame)
+        return found[0] if len(found) == 1 else np.mean(found, axis=0)
+
+    for (indices, keep), maps in zip(spans, heatmaps, strict=True):
+        for frame in sorted(f for f in waiting if f < indices[0]):
+            yield merged(frame)
+        for frame, heatmap in zip(indices[keep], maps[keep], strict=True):
+            waiting.setdefault(frame, []).append(heatmap)
+    for frame in sorted(waiting):
+        yield merged(frame)
 
 
 def segment_background(
@@ -534,16 +591,35 @@ class BackgroundBallBackend(Protocol):
     threshold: float
     """What a frame's highest peak must exceed to count as a detection."""
     frames_per_window: int
+    window_step: int
+    """Frames from one window to the next; see `window_spans`."""
 
     def load(self) -> None: ...
 
-    def detect_with_background(
-        self,
-        windows: Sequence[Sequence[np.ndarray]],
-        background: np.ndarray,
-        width: int,
-        height: int,
-    ) -> list[list[Candidates]]: ...
+    def heatmaps(
+        self, windows: Sequence[Sequence[np.ndarray]], background: np.ndarray
+    ) -> np.ndarray:
+        """Each window's sigmoid heatmaps, `(windows, frames, height, width)`."""
+        ...
+
+
+def _window_heatmaps(
+    backend: BackgroundBallBackend,
+    frames: np.ndarray,
+    background: np.ndarray,
+    spans: Sequence[WindowSpan],
+    batch_windows: int,
+    on_progress: Callable[[int, int], None] | None,
+    cancel: threading.Event | None,
+) -> Iterator[np.ndarray]:
+    for start in range(0, len(spans), batch_windows):
+        raise_if_cancelled(cancel)
+        batch = spans[start : start + batch_windows]
+        yield from backend.heatmaps(
+            [[frames[i] for i in indices] for indices, _ in batch], background
+        )
+        if on_progress is not None:
+            on_progress(batch[-1][0][-1] + 1, len(frames))
 
 
 def extract_with_background(
@@ -557,7 +633,8 @@ def extract_with_background(
 ) -> SegmentBall:
     """`extract` for a model that reads the segment's background. Decodes the range once,
     keeping each frame warped to the input size in a temporary file (0.44 MB a frame), then
-    takes the background from those frames and runs the windows of `window_spans`."""
+    takes the background from those frames, runs the windows of `window_spans` and reads each
+    frame's peaks from its merged heatmap."""
     n = request.end_frame - request.start_frame + 1
     size = backend.frames_per_window
     candidates: list[Candidates] = []
@@ -573,18 +650,14 @@ def extract_with_background(
             height, width = frame_bgr.shape[:2]
             frames[i] = warp_frame(frame_bgr, width, height)
         backdrop = segment_background(frames)
-        spans = window_spans(n, size)
-        for start in range(0, len(spans), batch_windows):
-            raise_if_cancelled(cancel)
-            batch = spans[start : start + batch_windows]
-            found = backend.detect_with_background(
-                [[frames[i] for i in indices] for indices, _ in batch], backdrop, width, height
-            )
-            for window_candidates, (_, keep) in zip(found, batch, strict=True):
-                candidates.extend(window_candidates[keep])
-            if on_progress is not None:
-                on_progress(len(candidates), n)
-        del frames
+        spans = window_spans(n, size, backend.window_step)
+
+        heatmaps = _window_heatmaps(
+            backend, frames, backdrop, spans, batch_windows, on_progress, cancel
+        )
+        for heatmap in merge_heatmaps(spans, heatmaps):
+            candidates.append(heatmap_candidates(heatmap, width, height))
+        del frames, heatmaps
     return SegmentBall.from_candidates(
         request.start_frame,
         request.end_frame,
@@ -911,6 +984,7 @@ class TrackNetBallBackend:
         self.device = select_device(device)
         self.model = model
         self.threshold = self._weights.threshold
+        self.window_step = self._weights.window_step
         self._cache_dir = default_model_cache_dir() if model_cache_dir is None else model_cache_dir
         self._net: Any = None
 
@@ -926,18 +1000,13 @@ class TrackNetBallBackend:
         load_checkpoint(net, path, self.device.value)
         self._net = net.to(torch.device(self.device.value)).eval()
 
-    def detect_with_background(
-        self,
-        windows: Sequence[Sequence[np.ndarray]],
-        background: np.ndarray,
-        width: int,
-        height: int,
-    ) -> list[list[Candidates]]:
+    def heatmaps(
+        self, windows: Sequence[Sequence[np.ndarray]], background: np.ndarray
+    ) -> np.ndarray:
         import torch
 
         self.load()
         batch = torch.from_numpy(np.stack([background_window(w, background) for w in windows]))
         with torch.inference_mode():
             logits = self._net(batch.to(torch.device(self.device.value)))
-            heatmaps = torch.sigmoid(logits).float().cpu().numpy()
-        return [[heatmap_candidates(m, width, height) for m in maps] for maps in heatmaps]
+            return torch.sigmoid(logits).float().cpu().numpy()

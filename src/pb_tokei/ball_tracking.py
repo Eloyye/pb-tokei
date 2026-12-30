@@ -69,7 +69,7 @@ BALL_CACHE_DIR_NAME = "ball_tracking"
 LAYER2_PAYLOAD_VERSION = 1
 """Bump whenever the Layer 2 cache layout changes, so older files are rejected."""
 
-LAYER2_METHOD_VERSION = 3
+LAYER2_METHOD_VERSION = 4
 """Bump whenever the Layer 2 solver changes, so cached ball tracks rebuild."""
 
 MAX_STEP_PER_FRAME = 0.08
@@ -83,6 +83,12 @@ MAX_GAP_JUMP = 0.28
 
 MIN_TRACK_DETECTIONS = 3
 """Minimum kept detections required for a surviving ball track."""
+
+MIN_TRACK_CONFIDENCE = 0.5
+"""What a track's most confident detection must reach. When the ball is hidden, the model makes
+weak guesses at caps, shoes and hands that can line up for a few frames. A track of only those
+is dropped, which leaves a gap. On Brisbane that dropped 11 wrong frames and no right ones, and on
+190 training clips 31 frames, 11 of them right."""
 
 STATIC_MAX_DIAMETER = 0.015
 """Maximum bounding-box diagonal in normalised coords for stationary detections."""
@@ -132,6 +138,7 @@ class BallSolverParams:
     hysteresis_max_step: int = HYSTERESIS_MAX_STEP
     hysteresis_max_tail_steps: int = HYSTERESIS_MAX_TAIL_STEPS
     hysteresis_max_bridge_steps: int = HYSTERESIS_MAX_BRIDGE_STEPS
+    min_track_confidence: float = MIN_TRACK_CONFIDENCE
 
     def max_jump(self, dt: int) -> float:
         return min(self.max_step_per_frame * dt, self.max_gap_jump)
@@ -1267,8 +1274,9 @@ def solve_segment_ball(
     linking uses all strong peaks above `high_threshold` (with secondary peaks rescuing off-path
     frames without spawning rival tracks), then bridges gaps between resolved tracks via Viterbi
     kinematic hysteresis while requiring at least `params.min_track_detections` strong detections
-    per surviving track. `solve_layer1` calls it that way; without `candidates` it is the older
-    single-peak solver, kept so `cloud/ball_diagnosis.py` can compare the two.
+    per surviving track, one of them reaching `params.min_track_confidence`. `solve_layer1` calls
+    it that way; without `candidates` it is the older single-peak solver, kept so
+    `cloud/ball_diagnosis.py` can compare the two.
     """
     params = params or SOLVER_PARAMS.get(camera_view)
     if params is None:
@@ -1307,6 +1315,12 @@ def solve_segment_ball(
                 params,
                 static_spots,
             )
+        # After bridging, so weak detections that join a confident track are kept.
+        accepted = [
+            track
+            for track in accepted
+            if max(p.confidence for _, p in track) >= params.min_track_confidence
+        ]
     else:
         if not segment.points:
             return SolvedBallSegment(segment.start_frame, segment.end_frame, (None,) * n)

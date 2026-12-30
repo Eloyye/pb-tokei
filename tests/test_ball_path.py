@@ -190,7 +190,7 @@ def test_hysteresis_rescues_two_short_strong_fragments_when_bridged() -> None:
     threshold = 0.20
     # Two 2-frame strong fragments (frames 0..1 and 9..10) separated by 7 weak frames.
     candidates = [
-        [BallPoint(0.20 + i * 0.02, 0.50, 0.45 if i in (0, 1, 9, 10) else 0.11)] for i in range(11)
+        [BallPoint(0.20 + i * 0.02, 0.50, 0.55 if i in (0, 1, 9, 10) else 0.11)] for i in range(11)
     ]
     seg = _segment_from_candidates(candidates, threshold)
 
@@ -200,6 +200,19 @@ def test_hysteresis_rescues_two_short_strong_fragments_when_bridged() -> None:
     for i in range(11):
         pt = solved.point_at(i)
         assert pt is not None and pt.track_id == 1 and not pt.interpolated
+
+
+def test_a_track_of_only_unsure_detections_is_dropped() -> None:
+    # A cap for frames 0..5 while the ball is hidden, then the ball itself from frame 20.
+    cap = [[BallPoint(0.50 + i * 0.01, 0.30, 0.41)] for i in range(6)]
+    ball = [[BallPoint(0.20 + i * 0.02, 0.60, 0.80 if i == 3 else 0.30)] for i in range(8)]
+    candidates = [*cap, *([[]] * 14), *ball]
+    seg = _segment_from_candidates(candidates, 0.20)
+
+    solved = solve_segment_ball(seg, candidates=candidates, high_threshold=0.20)
+    assert all(solved.point_at(i) is None for i in range(20))
+    # One sure detection keeps the unsure ones that join it.
+    assert all(solved.point_at(i) is not None for i in range(20, 28))
 
 
 def test_hysteresis_never_bootstraps_sub_threshold_peaks_without_three_strong_anchors() -> None:
