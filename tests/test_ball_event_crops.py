@@ -27,6 +27,7 @@ from pb_tokei.cloud.event_image_training import (
 from pb_tokei.cloud.event_options import ImageOptions, training_jobs
 from pb_tokei.cloud.event_round import Untracked, price_round
 from pb_tokei.cloud.event_training import Window
+from pb_tokei.vision_tasks.ball import TRACKNETV3_PICKLEBALL_V2_MODEL_ID
 
 
 def test_a_crop_is_centred_on_the_ball_at_any_resolution_and_black_off_screen() -> None:
@@ -146,7 +147,7 @@ def test_the_whole_image_job_runs_and_leaves_the_encoders_first_layers_alone() -
 
 
 def test_the_image_price_includes_the_gpu() -> None:
-    price = price_round(Untracked(), 6, ImageOptions())
+    price = price_round(Untracked(), 6, ImageOptions(), TRACKNETV3_PICKLEBALL_V2_MODEL_ID)
     rate = 0.000222 + 2 * 0.0000131 + 8 * 0.00000222
     assert price.training_usd == pytest.approx((25 + 21 * 800 * 0.2) * rate)
     assert price.training_limit_usd == pytest.approx(5400 * rate)

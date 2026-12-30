@@ -178,6 +178,26 @@ Brisbane's gain is measured on the clips the rule was set on. On Greater Zion th
 
 v2 is registered so it can be compared end to end. On all 63 checked Main View clips, it does not clearly beat v1: contact F1 is lower, bounce F1 is about the same, and the intervals overlap ([scores](#scores-after-re-tracking)). The default model, `wasb-sbdt/pickleball-v1`, does not change.
 
+### Overlapping windows
+
+v2 reads separate windows of 8 frames, so a window that loses the ball loses it for 8 frames at once. On a PPA Daytona Beach match, 12 of the 13 starts and ends of the lost stretches we checked fell on a window's edge. `tracknetv3/pickleball-v2-overlap` runs v2's weights on a window from every frame and takes the mean of each frame's heatmaps.
+
+Ball tracking also changed for every model. When the ball is hidden, a model makes weak guesses at caps, shoes and hands. A track in which no detection reaches 0.5 (`MIN_TRACK_CONFIDENCE`) is now dropped, which leaves a gap.
+
+Tracked F1 at 60 fps:
+
+| Windows | Weak tracks | Brisbane, 10 clips | Daytona, 180 frames labelled by hand |
+| --- | --- | ---: | ---: |
+| Separate (v2) | kept | 92.0% | 86.4% |
+| Overlapping | kept | 94.0% | |
+| Overlapping | dropped | 94.1% | 93.9% |
+
+On Brisbane the gain's 95% interval is about 1 to 3 points, and 9 of 10 clips improve. v2 wasn't trained on Brisbane, but its epoch and threshold were picked there. So were the plain mean, over TrackNetV3's own weighting, and the 0.5 cutoff. Greater Zion hasn't been scored.
+
+The event model (`ball-events/pickleball-v1`) keeps its F1 on the new tracks: 96.1% before and 96.0% after for contacts and bounces together, at ±5 frames on 18 clips from both tournaments. It was trained on those clips with the old tracks, so read only the difference. Contacts drawn more than 40 px from their label, on the 512 × 288 input, fall from 5 to 1.
+
+It takes about 3.5 times v2's GPU time ([ball cost](cloud-gpu.md#ball-cost)).
+
 ## BlurBall
 
 BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic block, trained on table tennis. Its code is vendored (`WasbHRNet(squeeze_excite=True)`) and `--architecture blurball` is ready, with a $1.17 dry-run estimate on the same split. Its weights come only from the authors' Nextcloud share (`cloud.cs.uni-tuebingen.de/index.php/s/6Z8TpM3sXRKHzGC`). On 16 and 17 December 2026, that host timed out from a workstation, from a browser and from Modal, so `ball-labels fetch-base blurball` could not copy them. With a copy downloaded by hand, run `ball-labels fetch-base blurball --file <path>`, pin the printed sha256 in `ball_architectures.py`, and then run the round.
@@ -284,5 +304,6 @@ BlurBall's code (cogsys-tuebingen/blurball, vendored from commit 2f0f549) carrie
 | `wasb-sbdt/tennis` | WASB-SBDT MODEL_ZOO.md, Google Drive | `9d391239ab10c733f8e5bfadf16ab72838e7a8ebc88e8ae2038501c03d42b4bb` | 0.50 |
 | `tracknetv3/pickleball-v1` | private R2 `ball-training/09726938…/weights.pth` | `09726938eac794f39eff5842f02033ad4809dbf9ff52ca344fffaa5b95c6a88a` | 0.25 |
 | `tracknetv3/pickleball-v2` | private R2 `ball-training/ff76ca2c…/weights.pth` | `ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8` | 0.20 |
+| `tracknetv3/pickleball-v2-overlap` | the same file as v2 | the same as v2 | 0.20 |
 
 Run `pb-tokei ball-model use wasb-sbdt/tennis` to go back to the tennis checkpoint. Cached ball points are kept per model, so switching never mixes them.

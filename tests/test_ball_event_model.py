@@ -32,6 +32,10 @@ from pb_tokei.cloud.event_options import EventOptions, mean_scores, training_job
 from pb_tokei.cloud.event_round import Untracked, compare_with_rules, price_round
 from pb_tokei.cloud.event_training import fit
 from pb_tokei.rally_log import CameraView
+from pb_tokei.vision_tasks.ball import (
+    TRACKNETV3_PICKLEBALL_V2_MODEL_ID,
+    TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID,
+)
 
 
 def flight(
@@ -181,11 +185,14 @@ def test_a_threshold_is_chosen_without_the_scored_tournament() -> None:
 
 def test_the_price_covers_only_what_is_still_untracked() -> None:
     options = EventOptions()
-    tracked = price_round(Untracked(), 6, options)
+    v2, overlap = TRACKNETV3_PICKLEBALL_V2_MODEL_ID, TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID
+    tracked = price_round(Untracked(), 6, options, v2)
     assert tracked.ball_usd == tracked.player_usd == 0
-    more = price_round(Untracked(10_000, 2_500, 5, 5), 6, options)
+    more = price_round(Untracked(10_000, 2_500, 5, 5), 6, options, v2)
     assert more.ball_usd == pytest.approx((25 + 10_000 * 0.011315) * 0.000222, rel=1e-3)
     assert more.training_usd == tracked.training_usd > 0
+    overlapped = price_round(Untracked(10_000, 2_500, 5, 5), 6, options, overlap)
+    assert overlapped.ball_usd == pytest.approx((25 + 10_000 * 0.05) * 0.000222)
 
 
 def test_training_refuses_a_single_tournament() -> None:

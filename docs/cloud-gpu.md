@@ -28,7 +28,7 @@ Deploy from a development checkout. The worker image installs the dependencies p
 
 ## Spending guardrails
 
-Two spending guardrails cap cloud costs alongside the 300 s timeout and the 4-container cap. Modal enforces a monthly workspace limit, and pb-tokei enforces a per-batch limit.
+Two spending guardrails cap cloud costs alongside the timeout per job and the 4-container cap. Modal enforces a monthly workspace limit, and pb-tokei enforces a per-batch limit.
 
 ### Platform monthly spend limit
 
@@ -76,6 +76,7 @@ Until enough real runs exist, `estimate_batch` uses fixed Modal L4 baseline figu
 | --- | --- | --- |
 | GPU-seconds per sampled frame for `player_layer1` | 0.070 s | `FIXED_GPU_SECONDS_PER_FRAME` |
 | GPU-seconds per frame for `ball` | 0.014 s | `FIXED_GPU_SECONDS_PER_FRAME` |
+| The same for `tracknetv3/pickleball-v2-overlap` | 0.05 s | `OVERLAP_GPU_SECONDS_PER_FRAME` |
 | Cold start per batch | 25 s | `DEFAULT_COLD_START_SECONDS` |
 | Modal L4 price | $0.000222 per second, or $0.80 per hour | `GPU_PRICE_PER_SECOND_USD` |
 
@@ -92,7 +93,7 @@ The Modal App `pb-tokei-vision` has one GPU function per Task Kind, so a batch n
 | GPU | L4 |
 | Containers at once | at most 4 |
 | Idle time before a container stops | 60 s, so one batch reuses warm containers |
-| Timeout per job | 300 s. A warm worker tracks about 1 s of video per second. A 60-second Play Segment on a cold worker takes about 90 s, so 300 s is about 3 times that. |
+| Timeout per job | 300 s. A warm worker tracks about 1 s of video per second. A 60-second Play Segment on a cold worker takes about 90 s, so 300 s is about 3 times that. `ball` gets 600 s, because `tracknetv3/pickleball-v2-overlap` takes about 180 s for the same segment. |
 | Model weights | player models are downloaded into the image at build time. A ball model's weights are fetched on a container's first ball job, then reused while it stays warm. |
 
 The worker reads a clip from `footage/…`, runs the same `run_vision_task` entry point a local run uses, and writes the payload to `results/<Task Kind>/<cache key>`. A payload already under that key is kept, so a retried job does no GPU work.
@@ -145,6 +146,8 @@ Measured on 3 December 2026 with Modal 1.7 on an L4: ball tracking on cloud for 
 | Wall-clock time for the batch | 283 s |
 
 GPU-seconds time the Vision Task itself, decode included, from after the model loads until the payload is ready, as for `player_layer1`. Cold starts are not in them. The time per frame barely varies with segment length, so `FIXED_GPU_SECONDS_PER_FRAME` uses 0.014 s for `ball`. What bounds it (video decode, preprocessing on the CPU, or the model) was not profiled.
+
+`tracknetv3/pickleball-v2-overlap` runs a window from every frame, eight times as many. On 29 December 2026 it took about 0.05 GPU-seconds per frame over 11 Play Segments (8,439 frames), or about $0.04 per minute of 60 fps footage. That run scored other window steps too, so the figure adds its decode and model times. The full `ball` job hasn't been timed yet.
 
 ## Train the ball detector
 

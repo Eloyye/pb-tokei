@@ -138,7 +138,7 @@ def run(
     tournaments = {name for name, _ in collected.labelled}
     if len(tournaments) < 2:
         raise ValueError("Training needs Label Clips with checked events from two tournaments")
-    price = price_round(collected.untracked, len(tournaments), options)
+    price = price_round(collected.untracked, len(tournaments), options, model)
     print(format_plan(collected, price), flush=True)
     if dry_run:
         return
