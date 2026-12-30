@@ -168,6 +168,9 @@ some footage shows each picture for two."""
 RECORDED_EVENT_CLEARANCE_FRAMES = 4
 """Candidate frames this close to a recorded event are dropped: they would be the same event."""
 
+SAME_RECORDED_EVENT_FRAMES = 12
+"""A likely event this close to a recorded one of its kind is that event, so it isn't weighed."""
+
 SAME_CONTACT_FRAMES = 30
 """A side can't hit the ball twice in a row, so a contact found this close to a recorded one on the
 same side is not another contact. The fit lost the ball there and picked it up again."""
@@ -765,6 +768,14 @@ def _contact_prior(
 # --- Fitting Flights ----------------------------------------------------------------------
 
 
+class _Equations(NamedTuple):
+    """Least squares for the ends of each Flight of a batch, with the spin already worked out."""
+
+    matrix: np.ndarray  # (B, 6, 6)
+    right: np.ndarray  # (B, 6)
+    spin: np.ndarray  # (B, 3, 7), the spin that suits any ends, as `spin @ (-ends, 1)`.
+
+
 class _FlightBatch:
     """Flights fitted side by side, on arrays of one row per Flight padded to the longest.
 
@@ -814,9 +825,8 @@ class _FlightBatch:
         self.position = np.zeros((*frames.shape, 3))
         self.residual = np.zeros(frames.shape)  # In `DETECTION_SIGMA_PX`.
 
-    def normal_equations(self) -> tuple[np.ndarray, np.ndarray]:
-        """The `(B, 6, 6)` matrices and `(B, 6)` right sides of the detections' least squares, with
-        the spin that suits each choice of ends."""
+    def normal_equations(self) -> _Equations:
+        """The least squares of the detections, and the spin that suits each choice of ends."""
         count, steps = self.used.shape
         scale = np.sqrt(self._weight) / (self._depth * DETECTION_SIGMA_PX)
         rows = self._pixel_rows * scale[..., None, None]
@@ -834,20 +844,21 @@ class _FlightBatch:
         per_end = np.linalg.solve(
             matrix[:, 6:, 6:], np.concatenate([matrix[:, 6:, :6], right[:, 6:]], axis=-1)
         )
-        self._spin_for = per_end
         reduced = matrix[:, :6, :6] - matrix[:, :6, 6:] @ per_end[..., :6]
         reach = self._slowness**2
         axis = np.arange(3)
         for one, other in ((axis, axis + 3), (axis + 3, axis)):
             reduced[:, one, one] += reach
             reduced[:, one, other] -= reach
-        return reduced, (right[:, :6] - matrix[:, :6, 6:] @ per_end[..., 6:])[..., 0]
+        reduced_right = (right[:, :6] - matrix[:, :6, 6:] @ per_end[..., 6:])[..., 0]
+        return _Equations(reduced, reduced_right, per_end)
 
-    def place(self, ends: np.ndarray) -> None:
-        """Moves the Flights to new ends, and weighs down the detections far from them."""
+    def place(self, ends: np.ndarray, spin: np.ndarray) -> None:
+        """Moves the Flights to new ends, with the `spin` of the equations those ends solve, and
+        weighs down the detections far from them."""
         share = self.share[..., None]
         self._speed = (ends[:, 3:] - ends[:, :3]) * self._slowness
-        self._spin = (self._spin_for[..., 6:] - self._spin_for[..., :6] @ ends[..., None])[..., 0]
+        self._spin = (spin[..., 6:] - spin[..., :6] @ ends[..., None])[..., 0]
         self.position = (1 - share) * ends[:, None, :3] + share * ends[:, None, 3:] + self._bend
         self.position += self._spin_bend[..., None] * self._spin[:, None]
         depth = (self._depth_row[..., :3] * self.position).sum(-1) + self._depth_row[..., 3]
@@ -970,10 +981,10 @@ def _flight_costs(
         for iteration in range(iterations):
             if iteration:
                 batch.bend(solution)
-            matrix, right = batch.normal_equations()
+            matrix, right, spin = batch.normal_equations()
             matrix[:, range(6), range(6)] += precision
             solution = _solve_in_range(matrix, right + precision * mean, ends.y_range[part])
-            batch.place(solution)
+            batch.place(solution, spin)
         costs[part] = (
             batch.misfit_cost()
             + (precision * (solution - mean) ** 2).sum(1) / 2
@@ -1195,15 +1206,17 @@ def _meeting_costs(
     for iteration in range(_MEETING_ITERATIONS):
         matrix, right = np.zeros((count, 9, 9)), precision * mean
         matrix[:, range(9), range(9)] = precision
+        spins: list[np.ndarray] = []
         for batch, span in parts:
             if iteration:
                 batch.bend(solution[:, span])
-            flight_matrix, flight_right = batch.normal_equations()
+            flight_matrix, flight_right, spin = batch.normal_equations()
+            spins.append(spin)
             matrix[:, span, span] += flight_matrix
             right[:, span] += flight_right
         solution = _solve_in_range(matrix, right, y_range)
-        for batch, span in parts:
-            batch.place(solution[:, span])
+        for (batch, span), spin in zip(parts, spins, strict=True):
+            batch.place(solution[:, span], spin)
     return (precision * (solution - mean) ** 2).sum(1) / 2 + sum(
         batch.misfit_cost() + batch.implausibility_cost(solution[:, span]) for batch, span in parts
     )
@@ -1300,12 +1313,15 @@ def _solve_chain(sightings: _Sightings, priors: _Priors, chain: _Chain) -> dict[
         if iteration:
             batch.bend(ends)
         matrix, right = np.diag(precision), precision * mean
-        for span, flight_matrix, flight_right in zip(spans, *batch.normal_equations(), strict=True):
+        flights = batch.normal_equations()
+        for span, flight_matrix, flight_right in zip(
+            spans, flights.matrix, flights.right, strict=True
+        ):
             matrix[span, span] += flight_matrix
             right[span] += flight_right
         solution = _solve_in_range(matrix[None], right[None], y_range[None])[0]
         ends = np.stack([solution[span] for span in spans])
-        batch.place(ends)
+        batch.place(ends, flights.spin)
     # Leaves out the `y` ranges on purpose: a `y` held at its limit is no surer than the detections
     # that pushed it there, so its error stays as large as without the limit.
     covariance = np.linalg.inv(matrix)
@@ -1409,7 +1425,7 @@ def _is_recorded(
 ) -> bool:
     """Whether a likely event is one of the segment's recorded ones."""
     return any(
-        kind is event.kind and abs(event.frame - start_frame - frame) <= MIN_REPEAT_FRAMES
+        kind is event.kind and abs(event.frame - start_frame - frame) <= SAME_RECORDED_EVENT_FRAMES
         for frame, kind in recorded.items()
     )
 

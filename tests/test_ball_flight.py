@@ -30,12 +30,14 @@ from pb_tokei.ball_flight import (
     BALL_FLIGHTS_METHOD_VERSION,
     BALL_FLIGHTS_PAYLOAD_VERSION,
     FORWARD_REACH_FT,
+    SAME_RECORDED_EVENT_FRAMES,
     BallFlightEvent,
     BallFlightEventKind,
     BallFlightPoint,
     LikelyEvent,
     RecordedShot,
     SolvedBallFlights,
+    _is_recorded,
     _solve_in_range,
     camera_centre,
     encode_ball_flights,
@@ -611,9 +613,24 @@ def test_a_recorded_hitter_is_not_pulled_to_a_partner_nearer_the_ball(
     )
 
     found = next(e for e in flights.events if e.recorded)
-    # The ball is hidden for 14 frames, so its spin leaves the depth unsure by a foot or two. Pulled
-    # to the partner it would be on the other side of the hitter.
-    assert found.point.y == pytest.approx(y, abs=2)
+    assert found.hitter_id == NEAR
+    # The ball is hidden for 14 frames, so its spin leaves the depth unsure by a foot or two, but
+    # not toward the partner, who is nearer the net.
+    assert y - 2 <= found.point.y <= y + 0.5
+
+
+def test_a_likely_event_near_a_recorded_one_of_its_kind_is_that_event() -> None:
+    recorded = {50: CONTACT}
+    reach = SAME_RECORDED_EVENT_FRAMES
+
+    def is_recorded(kind: BallFlightEventKind, offset: int) -> bool:
+        event = LikelyEvent(kind, SEGMENT_START + offset, 0.9)
+        return _is_recorded(event, recorded, SEGMENT_START)
+
+    assert is_recorded(CONTACT, 50 - reach)
+    assert is_recorded(CONTACT, 50 + reach)
+    assert not is_recorded(CONTACT, 50 + reach + 1)
+    assert not is_recorded(BOUNCE, 50)
 
 
 BOUNCE_BY_NET = 150

@@ -434,6 +434,20 @@ def test_likely_events_keep_doubtful_peaks_with_how_probable_each_is() -> None:
     assert likely_events(_scores({})) == ()
 
 
+def test_a_bounce_is_likelier_than_a_contact_with_the_same_score() -> None:
+    contact, bounce = likely_events(_scores({105: (0.5, 0.0), 120: (0.0, 0.5)}))
+
+    # Even odds before calibration, so these are the offsets of each mark's fitted line.
+    assert (contact.kind, contact.probability) == (
+        BallFlightEventKind.CONTACT,
+        pytest.approx(0.29, abs=0.01),
+    )
+    assert (bounce.kind, bounce.probability) == (
+        BallFlightEventKind.BOUNCE,
+        pytest.approx(0.40, abs=0.01),
+    )
+
+
 def test_learned_events_give_contacts_a_hitter_and_bounces_a_court_point() -> None:
     player = PlayerId(new_id())
     found = learned_events(_scores({110: (0.9, 0.9), 130: (0.9, 0)}), _solved(), _OnePlayer(player))
