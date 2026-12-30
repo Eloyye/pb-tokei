@@ -4,7 +4,7 @@ _Extends [ADR 0012](0012-player-tracking-anchors-cache-and-settled.md) and [ADR 
 
 The Court shows where the ball is: the court point directly below it, its height, and each contact and bounce. The Calibration alone can't place a ball in the air, because its homography assumes every point is on the ground. The Main View camera on Greater Zion is 11 ft high, 13 ft behind the baseline. From there, a ball 5 ft above the net maps to a point 30 ft past the net.
 
-`ball_flight.py` fits the ball's 3D path in each Main View Play Segment from the 2D track:
+`ball_flight.py` fits the ball's 3D path in each Play Segment from the 2D track:
 
 - **The Calibration gives the camera.** A homography of a plane, with square pixels and a centred principal point, fixes the focal length and the camera's position. That position and each frame's homography project any 3D point into that frame. The operator clicks nothing new.
 - **A Flight runs from one event to the next.** Gravity and a fixed drag bend it. Given its two end points the path is linear, apart from a drag term that is zero at both ends, so the solver can test thousands of candidate Flights in a second.
@@ -32,6 +32,20 @@ There is no ground truth for a ball in the air. On 40 synthetic rallies seen thr
 
 The side limit was added later, on 2026-12-29, and measured with `tracknetv3/pickleball-v2`. In the demo Match, contacts with a recorded hitter on the wrong side of the net went from 3 of 20 to none. On Greater Zion, with no recorded Shots, contacts within 2 ft of the net went from 15 to 1. Contact F1 within ±2 frames went from 37.0% to 36.2%, and bounce F1 from 49.2% to 50.7%. The 90th percentile error at a labelled bounce went from 6.9 ft to 5.8 ft.
 
+The Sideline View was added on 2026-12-29 with the same solver and settings. Both views were scored on the demo Match, with `tracknetv3/pickleball-v2-overlap` and no recorded Shots. It has 12 checked Sideline View Label Clips and 36 Main View ones. The demo Match helped choose the settings, so read these as a comparison of the two views, not as held-out scores.
+
+| Demo Match, events within ±2 frames | Main View | Sideline View |
+| --- | ---: | ---: |
+| Contact precision | 33% (50 of 150) | 59% (23 of 39) |
+| Contact recall | 56% (50 of 89) | 50% (23 of 46) |
+| Bounce precision | 38% (29 of 77) | 36% (14 of 39) |
+| Bounce recall | 57% (29 of 51) | 52% (14 of 27) |
+| Ball shown at labelled bounces | 29 of 51 | 14 of 27 |
+| Error there, median and 90th percentile | 1.5 ft, 3.0 ft | 0.75 ft, 1.0 ft |
+| Frames with the ball shown | 60% | 49% |
+
+From beside the court, depth runs across it, so the error is mostly in `x`. From the Main View it is mostly in `y`.
+
 This accuracy suits Zones and following a Rally. It does not suit line calls.
 
 ## Considered Options
@@ -46,6 +60,6 @@ This accuracy suits Zones and following a Rally. It does not suit line calls.
 
 - Contact height, ball speed and Volley landings ([#254](https://github.com/Eloyye/pb-tokei/issues/254)) can come from the same Flights. Whether they become Facts on a Shot is still open.
 - Don't score Flights against Shots that anchor them. The scores above used no recorded Shots.
-- The Sideline View has no Flights until [#306](https://github.com/Eloyye/pb-tokei/issues/306).
+- The Sideline View has Flights, but the 2D event rules still skip it until [#306](https://github.com/Eloyye/pb-tokei/issues/306).
 - The likely error can be too low. A false target far from the ball can bend a Flight that still claims to be within 2 ft.
 - A poor Calibration moves the camera, and so every Flight. A camera position that can't be real gives no Flights.

@@ -129,11 +129,17 @@ describe("useBallFlights", () => {
     ]);
   });
 
+  it("follows the ball in the Sideline View", async () => {
+    const { height } = renderFlights({ frame: 400 });
+    await waitFor(() => expect(height()).toBe(4));
+    expect(requests()).toEqual([["match", 301]]);
+  });
+
   it.each<[string, Partial<Inputs>]>([
     ["it is off", { enabled: false }],
     ["there are unsaved changes", { saveStatus: { state: "saving" } }],
     ["the Play Segments haven't loaded", { segments: null }],
-    ["the playhead is in the Sideline View", { frame: 400 }],
+    ["the playhead is outside every Play Segment", { frame: 1000 }],
     ["the ball isn't tracked there", { ballSpans: [span(FIRST, false), span(SECOND)] }],
   ])("asks for nothing while %s", async (_name, overrides) => {
     const { height, update } = renderFlights(overrides);

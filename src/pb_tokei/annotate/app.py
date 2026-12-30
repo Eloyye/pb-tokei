@@ -2776,19 +2776,12 @@ def create_app(
         rally_log: OpenLog,
         start_frame: int = Query(ge=0),
     ) -> BallFlightsOut:
-        """The ball's fitted 3D path in the Main View Play Segment that starts at `start_frame`.
-        404 when there is none."""
+        """The ball's fitted 3D path in the Play Segment that starts at `start_frame`. 404 when
+        there is none."""
         i = rally_log.player_tracking_inputs(match_id)
-        segment = next(
-            (
-                s
-                for s in i.segments
-                if s.camera_view is CameraView.MAIN and s.start_frame == start_frame
-            ),
-            None,
-        )
+        segment = next((s for s in i.segments if s.start_frame == start_frame), None)
         if segment is None:
-            raise HTTPException(status_code=404, detail="No Main View Play Segment starts there")
+            raise HTTPException(status_code=404, detail="No Play Segment starts there")
         player_tracking, player_key, player_solve = None, None, Layer2SolveState.IDLE
         if rally_log.ball.has_tracked_segments(i.video_sha256, (segment,)):
             player_tracking, player_key, player_solve = rally_log.latest_player_layer2(i)

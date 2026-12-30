@@ -313,7 +313,7 @@ The Landmarks clicked in one Camera View (each recording the frame it was clicke
 The derived frame-by-frame homography tracking how a Camera View pans and zooms relative to its Calibration's reference frame within a Play Segment, with the camera lens's distortion; combined with the Calibration's Landmark fit, it maps each frame to the court, or maps to nothing when a frame cannot be registered. The Main View is a fixed camera, so each of its frames is matched straight to the reference frame, and one Calibration covers every Main View Play Segment.
 
 **Flight**:
-The ball's fitted 3D path from one contact or bounce to the next, in a Main View Play Segment. It gives the court point directly below the ball, the ball's height, and how far off that point is likely to be. Worked out from the ball's track, the Calibration, Player positions and any recorded Shots; it is part of Tracking and is never stored in the Rally Log.
+The ball's fitted 3D path from one contact or bounce to the next, in a Play Segment. It gives the court point directly below the ball, the ball's height, and how far off that point is likely to be. Worked out from the ball's track, the Calibration, Player positions and any recorded Shots; it is part of Tracking and is never stored in the Rally Log.
 _Avoid_: trajectory, arc
 
 **Vision Task**:
