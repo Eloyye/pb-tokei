@@ -533,6 +533,7 @@ export function Workspace({
     playerSpans: playerTracking.status?.spans,
     playerSolveState: playerTracking.windowSolve ?? playerTracking.status?.solve.state ?? null,
     ballSpans: playerTracking.status?.ball_spans,
+    ballEventSpans: playerTracking.status?.ball_event_spans,
     ballModel: playerTracking.status?.ball_model,
     frame,
   });

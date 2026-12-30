@@ -13,7 +13,12 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from pb_tokei.annotate.layer2 import Layer2SolveState
-from pb_tokei.ball_event_scores import BallEventScoresCache, LearnedEvent, learned_events
+from pb_tokei.ball_event_scores import (
+    BallEventScoresCache,
+    LearnedEvent,
+    learned_events,
+    likely_events,
+)
 from pb_tokei.ball_events import (
     BallEvent,
     BallEventKind,
@@ -572,6 +577,8 @@ class BallTrackingService:
     ) -> BallFlightsOut:
         """The ball's Flights on the Play Segment `segment`, one of `segments`.
 
+        Where the event networks have scored the segment, the Flights weigh what they saw.
+
         Caches like `events`: on disk only when `player_solve` is `IDLE`. Until then the same
         Player tracking gives the same Flights, so a client that polls doesn't fit them again.
         """
@@ -595,15 +602,33 @@ class BallTrackingService:
                 model=None,
             )
 
+        repeats = self._repeated_frames.in_segments(video_path, video_sha256, (segment,))[segment]
+        scores_cache = None if self._event_scores is None else self._event_scores()
+        scores = (
+            None
+            if scores_cache is None or video_sha256 is None
+            else scores_cache.get(video_sha256, segment)
+        )
+        likely = None if scores is None else likely_events(scores)
+
         def solve() -> SolvedBallFlights:
             mapping = CourtMapping(
                 (segment,), calibrations, camera_motion=motion, landmark_frame_to_ref=reg_map
             )
-            return solve_ball_flights(ball, mapping, player_tracking, recorded)
+            return solve_ball_flights(
+                ball, mapping, player_tracking, recorded, repeated_frames=repeats, likely=likely
+            )
 
         # One solve at a time, so that a request for Flights already being solved waits for them.
         with self._flights_lock:
-            key = cache.flights_key(segment, ball_key, player_layer2_key, recorded)
+            key = cache.flights_key(
+                segment,
+                ball_key,
+                player_layer2_key,
+                recorded,
+                repeated_frames=repeats,
+                likely=likely,
+            )
             if _can_cache(player_solve, player_tracking, player_layer2_key):
                 flights = self._flights_lru.get(key)
                 if flights is None:

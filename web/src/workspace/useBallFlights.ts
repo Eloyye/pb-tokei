@@ -63,6 +63,7 @@ export function useBallFlights({
   playerSpans,
   playerSolveState,
   ballSpans,
+  ballEventSpans,
   ballModel,
   frame,
 }: {
@@ -78,6 +79,7 @@ export function useBallFlights({
   playerSpans: readonly PlayerTrackingSpanOut[] | undefined;
   playerSolveState: Layer2SolveState | null;
   ballSpans: readonly TrackingSpanOut[] | undefined;
+  ballEventSpans: readonly TrackingSpanOut[] | undefined;
   ballModel: string | undefined;
   frame: number;
 }): BallFlights | null {
@@ -100,6 +102,7 @@ export function useBallFlights({
             ballModel,
             trackedMotionSpans,
             ball: trackedSpansKey(ballSpans),
+            learnedEvents: trackedSpansKey(ballEventSpans),
             players: trackedSpansKey(playerSpans),
             solveFailed,
           })
@@ -115,6 +118,7 @@ export function useBallFlights({
       ballModel,
       trackedMotionSpans,
       ballSpans,
+      ballEventSpans,
       playerSpans,
       solveFailed,
     ],

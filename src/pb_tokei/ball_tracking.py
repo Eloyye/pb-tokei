@@ -37,6 +37,7 @@ from pb_tokei.ball_events import (
 )
 from pb_tokei.ball_flight import (
     BALL_FLIGHTS_METHOD_VERSION,
+    LikelyEvent,
     RecordedShot,
     SolvedBallFlights,
     ball_flights_cache_key,
@@ -1985,6 +1986,9 @@ class BallTrackingCache:
         ball_layer2_key: str,
         player_layer2_key: str | None,
         recorded: Sequence[RecordedShot],
+        *,
+        repeated_frames: Collection[int] = (),
+        likely: Sequence[LikelyEvent] | None = None,
     ) -> str:
         """Stable cache key for the ball's Flights on `segment`."""
         return ball_flights_cache_key(
@@ -1992,6 +1996,8 @@ class BallTrackingCache:
             ball_layer2_key,
             player_layer2_key,
             recorded,
+            repeated_frames=repeated_frames,
+            likely=likely,
             method_version=self._ball_flights_method_version,
         )
 
