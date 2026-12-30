@@ -41,60 +41,62 @@ export function BallPanel({
   const tracked = spans.filter((span) => span.tracked).length;
 
   return (
-    <CalibrateSection
-      section="ball-tracking"
-      title="Ball Tracking"
-      badge={
-        <span className="players-badges">
-          <span>{tracking ? `${tracked}/${spans.length} tracked` : "loading…"}</span>
-        </span>
-      }
-      className="players-status"
-    >
-      {tracking && (
-        <div className="ball-panel-model">
-          <span>
-            Model <span className="mono">{tracking.ball_model}</span>
-          </span>
-          <button type="button" className="button" onClick={() => openSettings("ball-model")}>
-            Change model
-          </button>
-        </div>
-      )}
-      {tracking && videoReady && (
-        <BallEventsStatus
-          spans={tracking.ball_event_spans}
-          busy={busy}
-          onFind={onFindEvents}
-          onCancel={onCancelEvents}
-        />
-      )}
-      {tracking?.ball_model_warning && (
-        <p className="fit-summary flagged" role="alert">
-          {tracking.ball_model_warning}
-        </p>
-      )}
-      {error && (
-        <p className="fit-summary flagged" role="alert">
-          {error}
-        </p>
-      )}
-      <PlaySegmentQueue
-        mode="select"
+    <div className="panel-body">
+      <CalibrateSection
+        section="ball-tracking"
         title="Ball Tracking"
-        matchId={matchId}
-        loaded={tracking}
-        spans={spans}
-        queue={tracking?.queue ?? []}
-        progress={tracking?.progress ?? 0}
-        busy={busy}
-        lockReason={() => (videoReady ? null : "footage")}
-        onTrack={onTrack}
-        onCancel={onCancel}
-        onReorder={onReorder}
-        onSeek={onSeek}
-      />
-    </CalibrateSection>
+        badge={
+          <span className="players-badges">
+            <span>{tracking ? `${tracked}/${spans.length} tracked` : "loading…"}</span>
+          </span>
+        }
+        className="players-status"
+      >
+        {tracking && (
+          <div className="ball-panel-model">
+            <span>
+              Model <span className="mono">{tracking.ball_model}</span>
+            </span>
+            <button type="button" className="button" onClick={() => openSettings("ball-model")}>
+              Change model
+            </button>
+          </div>
+        )}
+        {tracking && videoReady && (
+          <BallEventsStatus
+            spans={tracking.ball_event_spans}
+            busy={busy}
+            onFind={onFindEvents}
+            onCancel={onCancelEvents}
+          />
+        )}
+        {tracking?.ball_model_warning && (
+          <p className="fit-summary flagged" role="alert">
+            {tracking.ball_model_warning}
+          </p>
+        )}
+        {error && (
+          <p className="fit-summary flagged" role="alert">
+            {error}
+          </p>
+        )}
+        <PlaySegmentQueue
+          mode="select"
+          title="Ball Tracking"
+          matchId={matchId}
+          loaded={tracking}
+          spans={spans}
+          queue={tracking?.queue ?? []}
+          progress={tracking?.progress ?? 0}
+          busy={busy}
+          lockReason={() => (videoReady ? null : "footage")}
+          onTrack={onTrack}
+          onCancel={onCancel}
+          onReorder={onReorder}
+          onSeek={onSeek}
+        />
+      </CalibrateSection>
+    </div>
   );
 }
 
