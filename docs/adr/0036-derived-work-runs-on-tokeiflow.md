@@ -44,6 +44,6 @@ The spending limit stays where it was: the whole batch is priced before any item
 
 ## Consequences
 
-- TokeiFlow is written in Rust and isn't on PyPI. `pyproject.toml` pins the wheels of one of its GitHub Releases, one per platform. Updating it means new URLs there and `uv lock`.
+- TokeiFlow is written in Rust and isn't on PyPI. `pyproject.toml` pins the wheels of one of its GitHub Releases, one per platform. Updating it means new URLs and a new `dependency-metadata` version there, then `uv lock`.
 - The local queues gain little from TokeiFlow beyond sharing one module. Their order and pausing are still the app's.
 - Cloud jobs were tested with the fake platform only. The first real batch after this change should be a small one.
