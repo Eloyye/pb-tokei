@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
+import tokeiflow as tf
 from pydantic import BaseModel, Field
 
 from pb_tokei import convert
@@ -22,7 +23,6 @@ from pb_tokei.annotate.cloud_tracking import (
     POLL_SECONDS,
     CloudCancelError,
     CloudDispatcher,
-    CloudItemResult,
     CloudPhase,
     CloudServices,
     CloudStoppedError,
@@ -45,6 +45,7 @@ from pb_tokei.annotate.jobs import (
 )
 from pb_tokei.annotate.layer2 import Layer2SolveOut, Layer2Solver, Layer2SolveState
 from pb_tokei.annotate.suspended_jobs import SuspendedTracking
+from pb_tokei.annotate.work import Publish, WorkItem, WorkQueue, find_item, finish_item
 from pb_tokei.ball_event_scores import BallEventScoresCache
 from pb_tokei.ball_tracking import BALL_CACHE_DIR_NAME, BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.camera_motion import CameraMotionCache
@@ -206,8 +207,6 @@ _KIND_LABELS = {
     TaskKind.BALL_EVENTS: "Contacts and bounces",
 }
 
-_ACTIVE_STATES = (TrackingItemState.QUEUED, TrackingItemState.RUNNING)
-
 
 class TrackingItemOut(TrackingSegment):
     id: UUID
@@ -342,31 +341,26 @@ class PlayerTrackingFramesOut(BaseModel):
 
 
 @dataclass(eq=False)
-class _TrackingItem:
-    match_id: MatchId
-    video_path: Path
-    segment: PlaySegment
+class _TrackingItem(WorkItem):
     preference: DevicePreference
     backend: ComputeBackend = ComputeBackend.LOCAL
     task_kind: TaskKind = TaskKind.PLAYER_LAYER1
     model: str | None = None
-    id: UUID = field(default_factory=uuid4)
     created: int = field(default_factory=itertools.count().__next__)
     """Creation order across all items, so the latest of several can be picked."""
-    status: TrackingItemState = TrackingItemState.QUEUED
-    error: str | None = None
     device: DeviceKind | None = None
-    progress: float = 0.0
     phase: CloudPhase | None = None
     video_sha256: str | None = None
     job: SavedCloudJob | None = None
     """The submitted cloud job, once there is one."""
     stopped: bool = False
     """The Rally Log is closing. Any submitted job stays saved for the next server."""
-    cancel: threading.Event = field(default_factory=threading.Event)
-    interrupt: threading.Event = field(default_factory=threading.Event)
+    wake: threading.Event = field(default_factory=threading.Event)
     """Interrupts a cloud upload or wakes a waiting poll on cancel or stop."""
-    done: threading.Event = field(default_factory=threading.Event)
+
+    def interrupt(self) -> None:
+        super().interrupt()
+        self.wake.set()
 
     def snapshot(self) -> TrackingItemOut:
         return TrackingItemOut(
@@ -388,10 +382,6 @@ class _TrackingItem:
         return f"{what}{where} ({self.segment.start_frame}-{self.segment.end_frame})"
 
 
-def _describe(exc: BaseException) -> str:
-    return str(exc) or type(exc).__name__
-
-
 def _span[S: TrackingSpanOut](
     cls: type[S],
     segment: PlaySegment,
@@ -401,7 +391,7 @@ def _span[S: TrackingSpanOut](
 ) -> S:
     """`segment`'s status for one Task Kind, from its latest item and whether its result is
     cached. A finished result outranks a later failed or cancelled retry."""
-    active = item is not None and item.status in _ACTIVE_STATES
+    active = item is not None and item.active
     if item is not None and active:
         status: TrackingItemState | Literal["pending"] = item.status
     elif tracked:
@@ -419,9 +409,7 @@ def _span[S: TrackingSpanOut](
         item_id=None if item is None else item.id,
         backend=None if item is None else item.backend,
         phase=item.phase if item is not None and active else None,
-        cancelling=bool(
-            item is not None and item.status is TrackingItemState.RUNNING and item.cancel.is_set()
-        ),
+        cancelling=item is not None and item.cancelling,
         error=None if tracked or item is None else item.error,
         **extra,
     )
@@ -431,9 +419,9 @@ class PlayerTrackingService:
     """One shared tracking queue across Matches and Task Kinds (ADR 0017, ADR 0019).
 
     Items are keyed by Task Kind, Play Segment, and ball model, so a segment's player and
-    per-model ball items queue, run and cancel independently. Local items of both kinds run on
-    one worker, one at a time. Cloud items run on a separate dispatcher, up to
-    `MAX_CLOUD_ITEMS` at once, alongside the local worker. Each backend keeps its own order.
+    per-model ball items queue, run and cancel independently. Local items of both kinds run one at
+    a time. Cloud items have their own queue, up to `MAX_CLOUD_ITEMS` at once, alongside the local
+    one. Each backend keeps its own order.
     Layer 2 is solved in the background, one solve per Match, and a frames request never waits
     for it.
     """
@@ -488,14 +476,20 @@ class PlayerTrackingService:
         self._items: dict[
             MatchId, dict[tuple[TaskKind, PlaySegment, str | None], _TrackingItem]
         ] = {}
-        self._waiting: dict[ComputeBackend, list[_TrackingItem]] = {b: [] for b in ComputeBackend}
-        self._running: _TrackingItem | None = None
-        self._cloud_running: list[_TrackingItem] = []
-        self._worker: threading.Thread | None = None
-        self._cloud_threads: set[threading.Thread] = set()
+        self._queues = {
+            ComputeBackend.LOCAL: WorkQueue[_TrackingItem](
+                self._lock, "Player Tracking", self._track_item
+            ),
+            ComputeBackend.CLOUD: WorkQueue[_TrackingItem](
+                self._lock,
+                "cloud Player Tracking",
+                self._run_cloud_item,
+                finish=self._finish_cloud_item,
+                started=self._start_upload,
+                capacity=MAX_CLOUD_ITEMS,
+            ),
+        }
         self._default_device: DeviceKind | None = None
-        self._paused = False
-        self._closed = False
         self._resume_saved_jobs()
 
     @property
@@ -561,11 +555,11 @@ class PlayerTrackingService:
         return sum(self._cache.has(video_sha256, segment) for segment in segments)
 
     def _active_locked(self) -> list[_TrackingItem]:
-        running = [] if self._running is None else [self._running]
-        waiting = [item for backend in ComputeBackend for item in self._waiting[backend]]
-        return [
-            item for item in running + self._cloud_running + waiting if not item.cancel.is_set()
-        ]
+        """Every backend's running items, then every backend's waiting ones."""
+        queues = self._queues.values()
+        running = [item for queue in queues for item in queue.running]
+        waiting = [item for queue in queues for item in queue.waiting]
+        return [item for item in running + waiting if not item.cancel.is_set()]
 
     def active_jobs(self) -> list[ActiveJob]:
         jobs: list[ActiveJob] = []
@@ -604,8 +598,8 @@ class PlayerTrackingService:
 
     def set_paused(self, paused: bool) -> None:
         with self._lock:
-            self._paused = paused
-            self._start_workers()
+            for queue in self._queues.values():
+                queue.set_paused(paused)
 
     def close(self) -> None:
         """Stops all work before a Rally Log switch and waits for it.
@@ -614,19 +608,16 @@ class PlayerTrackingService:
         job ID before returning. The next server for this Rally Log picks up saved jobs.
         """
         with self._lock:
-            self._closed = True
-            for backend in ComputeBackend:
-                for item in self._waiting[backend][:]:
-                    self._cancel_item(item)
-            if self._running is not None:
-                self._cancel_item(self._running)
-            for item in self._cloud_running:
+            for queue in self._queues.values():
+                queue.close()
+            local = self._queues[ComputeBackend.LOCAL]
+            for item in local.running:
+                local.cancel(item)
+            for item in self._queues[ComputeBackend.CLOUD].running:
                 item.stopped = True
-                item.interrupt.set()
-            threads = [self._worker, *self._cloud_threads]
-        for thread in threads:
-            if thread is not None:
-                thread.join()
+                item.wake.set()
+        for queue in self._queues.values():
+            queue.join()
         self._layer2.close()
 
     def _detected_device(self) -> DeviceKind | None:
@@ -660,16 +651,12 @@ class PlayerTrackingService:
             )
             return latest is None or latest is item
 
-        local = [] if self._running is None else [self._running]
-        groups = (
-            (local, ComputeBackend.LOCAL),
-            (self._cloud_running, ComputeBackend.CLOUD),
-        )
-        queue: list[TrackingItemOut] = []
-        for running, backend in groups:
-            queue.extend(item.snapshot() for item in running if current(item))
-            queue.extend(item.snapshot() for item in self._waiting[backend])
-        return queue
+        return [
+            item.snapshot()
+            for queue in self._queues.values()
+            for item in queue.items
+            if current(item)
+        ]
 
     def status(
         self,
@@ -692,7 +679,7 @@ class PlayerTrackingService:
                     continue
                 # Ball and event items keep the Match tracking, so its status is polled until they
                 # finish.
-                any_running = any_running or item.status in _ACTIVE_STATES
+                any_running = any_running or item.active
                 if (
                     item.status is TrackingItemState.RUNNING
                     and item.backend is ComputeBackend.LOCAL
@@ -804,7 +791,7 @@ class PlayerTrackingService:
             if (
                 item is not None
                 and item.video_path == video_path
-                and item.status in _ACTIVE_STATES
+                and item.active
                 and not item.cancel.is_set()
             ):
                 continue
@@ -887,7 +874,8 @@ class PlayerTrackingService:
         cache = self._cache_for(task_kind, model)
 
         with self._lock:
-            if self._closed:
+            queue = self._queues[backend]
+            if queue.closed:
                 raise RuntimeError("Player Tracking queue is closed")
             if cloud_inputs is not None:
                 guardrails, runs = cloud_inputs
@@ -906,11 +894,11 @@ class PlayerTrackingService:
                 if (
                     item is None
                     or item.video_path != video_path
-                    or item.status not in _ACTIVE_STATES
+                    or not item.active
                     or item.cancel.is_set()
                 ):
                     if item is not None:
-                        self._cancel_item(item)
+                        self._queues[item.backend].cancel(item)
                     item = _TrackingItem(
                         match_id,
                         video_path,
@@ -921,35 +909,17 @@ class PlayerTrackingService:
                         model=model,
                     )
                     items[key] = item
-                    self._waiting[backend].append(item)
+                    queue.waiting.append(item)
                 if front and item.status is TrackingItemState.QUEUED:
-                    waiting = self._waiting[item.backend]
+                    waiting = self._queues[item.backend].waiting
                     waiting.remove(item)
                     waiting.insert(0, item)
                 done.append(item.done)
-            self._start_workers()
+            queue.start()
             return done
 
-    def _start_workers(self) -> None:
-        if self._closed or self._paused:
-            return
-        if self._waiting[ComputeBackend.LOCAL] and self._worker is None:
-            self._worker = threading.Thread(target=self._run_queue, daemon=True)
-            self._worker.start()
-        waiting = self._waiting[ComputeBackend.CLOUD]
-        while waiting and len(self._cloud_running) < MAX_CLOUD_ITEMS:
-            item = waiting.pop(0)
-            item.status = TrackingItemState.RUNNING
-            item.phase = CloudPhase.UPLOADING
-            self._start_cloud_thread(item)
-
-    def _start_cloud_thread(self, item: _TrackingItem) -> None:
-        self._cloud_running.append(item)
-        thread = threading.Thread(
-            target=self._run_cloud_item, args=(item,), name="player-tracking-cloud", daemon=True
-        )
-        self._cloud_threads.add(thread)
-        thread.start()
+    def _start_upload(self, item: _TrackingItem) -> None:
+        item.phase = CloudPhase.UPLOADING
 
     def _resume_saved_jobs(self) -> None:
         """Polls the jobs a previous server for this Rally Log submitted, instead of submitting
@@ -981,7 +951,6 @@ class PlayerTrackingService:
                     ComputeBackend.CLOUD,
                     task_kind=job.task_kind,
                     model=model,
-                    status=TrackingItemState.RUNNING,
                     phase=CloudPhase.SUBMITTED,
                     video_sha256=job.video_sha256,
                     job=job,
@@ -990,7 +959,7 @@ class PlayerTrackingService:
                     # The operator cancelled it before the restart: cancel it again.
                     item.cancel.set()
                 items[key] = item
-                self._start_cloud_thread(item)
+                self._queues[ComputeBackend.CLOUD].start_now(item)
 
     def cancel_match(self, match_id: MatchId) -> None:
         """Cancels queued and running items and the Layer 2 solve when a Match is deleted."""
@@ -1008,150 +977,54 @@ class PlayerTrackingService:
         with self._lock:
             items = self._items.get(match_id, {})
             for key in [key for key in items if key[1] not in kept]:
-                self._cancel_item(items.pop(key))
+                item = items.pop(key)
+                self._queues[item.backend].cancel(item)
             if not items:
                 self._items.pop(match_id, None)
 
-    def _cancel_item(self, item: _TrackingItem) -> None:
-        if item.status is TrackingItemState.QUEUED:
-            self._waiting[item.backend].remove(item)
-            item.status = TrackingItemState.CANCELLED
-            item.done.set()
-        elif item.status is TrackingItemState.RUNNING:
-            item.cancel.set()
-            item.interrupt.set()
-
     def _find_item(self, match_id: MatchId, item_id: UUID) -> _TrackingItem:
-        for item in self._items.get(match_id, {}).values():
-            if item.id == item_id:
-                return item
-        raise KeyError(item_id)
+        return find_item(self._items.get(match_id, {}).values(), item_id)
 
     def cancel(self, match_id: MatchId, item_id: UUID) -> None:
         with self._lock:
-            self._cancel_item(self._find_item(match_id, item_id))
+            item = self._find_item(match_id, item_id)
+            self._queues[item.backend].cancel(item)
 
     def reorder(self, match_id: MatchId, item_id: UUID, opts: ReorderTrackingIn) -> None:
         """Moves a waiting item among the waiting items of its own Compute Backend."""
         with self._lock:
             item = self._find_item(match_id, item_id)
-            if item.status is not TrackingItemState.QUEUED:
-                raise ValueError("Only waiting Player Tracking items can be moved")
-            if opts.relative_to == item_id:
-                return
-            waiting = self._waiting[item.backend]
-            target = None
-            if opts.relative_to is not None:
-                target = next((other for other in waiting if other.id == opts.relative_to), None)
-                if target is None:
-                    raise ValueError(
-                        f"The target Player Tracking item is no longer waiting on "
-                        f"{item.backend.value}"
-                    )
-            waiting.remove(item)
-            index = 0 if target is None else waiting.index(target) + (opts.placement == "after")
-            waiting.insert(index, item)
+            self._queues[item.backend].reorder(item, opts)
 
-    def _run_queue(self) -> None:
-        while True:
-            with self._lock:
-                waiting = self._waiting[ComputeBackend.LOCAL]
-                if not waiting or self._paused:
-                    self._worker = None
-                    return
-                item = waiting.pop(0)
-                self._running = item
-                item.status = TrackingItemState.RUNNING
-            self._track_item(item)
-
-    def _track_item(self, item: _TrackingItem) -> None:
-        def on_progress(done: int, total: int) -> None:
-            with self._lock:
-                item.progress = 100.0 * done / total
-
+    def _track_item(self, item: _TrackingItem) -> Publish:
+        """Runs the networks on `item` unless its result is cached, and returns how to cache it."""
+        item.raise_if_cancelled()
         cache = self._cache_for(item.task_kind, item.model)
-        sha256: str | None = None
-        payload: bytes | None = None
-        error = None
-        try:
-            if not item.cancel.is_set():
-                sha256 = convert.video_sha256(item.video_path)
-                if not cache.has(sha256, item.segment):
-                    backend = self._backend_for(item.task_kind, item.preference, item.model)
-                    with self._lock:
-                        item.device = backend.device
-                        self._default_device = backend.device
-                    payload = run_vision_task(
-                        cache.request(sha256, item.segment),
-                        item.video_path,
-                        backend=backend,
-                        on_progress=on_progress,
-                        cancel=item.cancel,
-                    )
-        except Exception as exc:
-            error = str(exc) or type(exc).__name__
-
-        # Make the cancellation check and atomic cache write one transition. Once published,
-        # the item is done, even if a cancellation request was waiting for this lock.
+        sha256 = convert.video_sha256(item.video_path)
+        if cache.has(sha256, item.segment):
+            return lambda: None
+        backend = self._backend_for(item.task_kind, item.preference, item.model)
         with self._lock:
-            if item.cancel.is_set():
-                item.status = TrackingItemState.CANCELLED
-            else:
-                try:
-                    if sha256 is not None and payload is not None:
-                        cache.put(sha256, item.segment, payload)
-                except Exception as exc:
-                    error = str(exc) or type(exc).__name__
-                item.status = TrackingItemState.DONE if error is None else TrackingItemState.ERROR
-                item.error = error
-            self._running = None
-            item.done.set()
+            item.device = backend.device
+            self._default_device = backend.device
+        payload = run_vision_task(
+            cache.request(sha256, item.segment),
+            item.video_path,
+            backend=backend,
+            on_progress=lambda done, total: tf.report_progress(done / total),
+            cancel=item.cancel,
+        )
+        return lambda: cache.put(sha256, item.segment, payload)
 
     # --- Cloud items -----------------------------------------------------------------------
 
-    def _run_cloud_item(self, item: _TrackingItem) -> None:
-        result = CloudItemResult(None)
-        failure: Exception | None = None
+    def _run_cloud_item(self, item: _TrackingItem) -> Publish:
         try:
             result = self._cloud.run(item)
         except CloudStoppedError:
-            pass
-        except Exception as exc:
-            failure = exc
+            return lambda: None
 
-        with self._lock:
-            try:
-                self._finish_cloud_item(item, result, failure)
-            except Exception as exc:
-                item.status = TrackingItemState.ERROR
-                item.error = _describe(exc)
-            finally:
-                # Always free the slot and wake waiters, or the cloud queue would stall.
-                item.phase = None
-                self._cloud.release(item)
-                self._cloud_running.remove(item)
-                self._cloud_threads.discard(threading.current_thread())
-                if not self._cloud_running and not self._waiting[ComputeBackend.CLOUD]:
-                    self._cloud.batch_done()
-                self._start_workers()
-                item.done.set()
-
-    def _finish_cloud_item(
-        self, item: _TrackingItem, result: CloudItemResult, failure: Exception | None
-    ) -> None:
-        if isinstance(failure, CloudCancelError):
-            item.status = TrackingItemState.ERROR
-            item.error = str(failure)
-        elif item.cancel.is_set():
-            # Whatever the job returned is discarded.
-            self._cloud.settle_cancelled(item, failure)
-            item.status = TrackingItemState.CANCELLED
-        elif item.stopped:
-            item.status = TrackingItemState.CANCELLED
-        elif failure is not None:
-            item.status = TrackingItemState.ERROR
-            item.error = _describe(failure)
-        else:
+        def publish() -> None:
             if result.payload is not None and item.video_sha256 is not None:
                 self._cache_for(item.task_kind, item.model).put(
                     item.video_sha256, item.segment, result.payload
@@ -1160,7 +1033,28 @@ class PlayerTrackingService:
                 self._cloud.forget(item.job.job_id)
             if result.run is not None:
                 self._cloud.record_run(result.run)
-            item.status = TrackingItemState.DONE
+
+        return publish
+
+    def _finish_cloud_item(
+        self, item: _TrackingItem, publish: Publish, failure: Exception | None
+    ) -> None:
+        cloud = self._queues[ComputeBackend.CLOUD]
+        try:
+            if isinstance(failure, CloudCancelError):
+                raise failure
+            if item.cancel.is_set():
+                # Whatever the job returned is discarded.
+                self._cloud.settle_cancelled(item, failure)
+            elif item.stopped:
+                item.status = TrackingItemState.CANCELLED
+                return
+            finish_item(item, publish, failure)
+        finally:
+            item.phase = None
+            self._cloud.release(item)
+            if cloud.items == [item]:
+                self._cloud.batch_done()
 
     def latest_layer2(
         self,

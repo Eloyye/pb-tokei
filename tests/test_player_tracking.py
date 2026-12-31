@@ -77,6 +77,7 @@ from pb_tokei.rally_log import (
     new_id,
     observed,
 )
+from pb_tokei.vision_tasks.platform import ComputeBackend
 from pb_tokei.vision_tasks.player_layer1 import SegmentDetections
 from pb_tokei.vision_tasks.request import VisionTaskRequest, sample_frames_for_segment
 
@@ -1895,8 +1896,7 @@ def test_player_tracking_rally_log_switch_drains_old_worker(tmp_path: Path) -> N
         try:
             assert client.post(f"{endpoint}/track").status_code == 200
             assert backend.started.wait(timeout=5)
-            active = old_log.players._running
-            assert active is not None
+            (active,) = old_log.players._queues[ComputeBackend.LOCAL].running
             switch = executor.submit(client.post, "/api/rally-log", json={"path": str(next_db)})
             assert active.cancel.wait(timeout=5)
             assert not switch.done()
@@ -1931,8 +1931,7 @@ def test_player_tracking_match_delete_cancels_its_items(tmp_path: Path) -> None:
         try:
             assert client.post(f"{match}/player-tracking/track").status_code == 200
             assert backend.started.wait(timeout=5)
-            active = service._running
-            assert active is not None
+            (active,) = service._queues[ComputeBackend.LOCAL].running
             assert client.delete(match).status_code == 200
             assert active.cancel.is_set()
         finally:

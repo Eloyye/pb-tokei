@@ -48,6 +48,43 @@ def running_progress(snapshot: tf.TargetSnapshot) -> float:
     return (running and running["progress"]) or 0.0
 
 
+class Attempt:
+    """One run of `work` on a TokeiFlow thread. `work` tells how far it is with
+    `tf.report_progress`."""
+
+    def __init__(self, name: str, key: str, work: Callable[[], None]) -> None:
+        def run(item: str) -> str:
+            try:
+                work()
+            finally:
+                self._ended.set()
+            return item
+
+        self._ended = threading.Event()
+        self._name = name
+        builder = tf.GraphBuilder(workspace=WORKSPACE)
+        builder.add_input("item", str, key)
+        builder.register(name, run, version=(1, 0, 0), inputs={"item": str}, output=str)
+        builder.add_node(name, name, {"item": "item"})
+        self._flow = builder.build_coordinator(max_concurrency=1)
+        self._request = self._flow.request_async(name)
+
+    @property
+    def progress(self) -> float:
+        """How much is done, from 0 to 1."""
+        return running_progress(self._flow.status(self._name))
+
+    @property
+    def ended(self) -> bool:
+        return self._ended.is_set()
+
+    def join(self) -> None:
+        """Waits for `work` to return, then frees its thread."""
+        # Shutting down first could drop work that has yet to start.
+        self._ended.wait()
+        self._flow.shutdown()
+
+
 class KeyedGraph:
     """A small TokeiFlow graph whose results are Python objects.
 

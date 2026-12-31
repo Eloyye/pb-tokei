@@ -250,7 +250,7 @@ class CloudWork(Protocol):
     """What the dispatcher reads and sets on one cloud queue item. `job` and `phase` change only
     under the queue's lock, so its status reads see them consistently.
 
-    `cancel` requests cancellation of the job. `interrupt` ends an upload or wakes a poll
+    `cancel` requests cancellation of the job. `wake` ends an upload or wakes a poll
     during cancellation or shutdown.
     """
 
@@ -264,7 +264,7 @@ class CloudWork(Protocol):
     phase: CloudPhase | None
     stopped: bool
     cancel: threading.Event
-    interrupt: threading.Event
+    wake: threading.Event
 
 
 @dataclass(frozen=True)
@@ -365,7 +365,7 @@ class CloudDispatcher:
         Raises `CloudStoppedError` when shutdown stops submission or polling, and
         `CloudCancelError` when a cancel was not confirmed.
         """
-        if item.job is None and item.interrupt.is_set():
+        if item.job is None and item.wake.is_set():
             return CloudItemResult(None)
         if item.video_sha256 is None:
             item.video_sha256 = convert.video_sha256(item.video_path)
@@ -472,7 +472,7 @@ class CloudDispatcher:
                 segment.start_frame,
                 segment.end_frame,
                 self._jobs_dir / "clips",
-                cancel=item.interrupt,
+                cancel=item.wake,
             )
             # The clip is in the store now. Keep only the cache, not a copy of the footage.
             clip.path.unlink(missing_ok=True)
@@ -530,7 +530,7 @@ class CloudDispatcher:
                     return status
                 if status.state is JobState.RUNNING:
                     self._set(item, phase=CloudPhase.RUNNING)
-            item.interrupt.wait(self._poll_seconds)
+            item.wake.wait(self._poll_seconds)
 
     def _cancel(self, cloud: CloudServices, job: SavedCloudJob) -> None:
         """Cancels the job and drops it. If the platform does not confirm, the job stays saved,

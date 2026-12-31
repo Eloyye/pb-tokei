@@ -6,12 +6,13 @@ import hashlib
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
+import tokeiflow as tf
 from pydantic import BaseModel, Field
 
 from pb_tokei import camera_motion
@@ -23,6 +24,7 @@ from pb_tokei.annotate.jobs import (
     TrackingSegment,
 )
 from pb_tokei.annotate.suspended_jobs import SuspendedCameraMotion
+from pb_tokei.annotate.work import Publish, WorkItem, WorkQueue, find_item
 from pb_tokei.calibration import (
     CourtMapping,
     Homography,
@@ -35,14 +37,11 @@ from pb_tokei.camera_motion import (
     CameraMotionCache,
     FrameRange,
     SpanMotion,
-    TrackingCancelledError,
     calibration_spans,
 )
 from pb_tokei.rally_log import Calibration, CameraView, MatchId, PlaySegment
 
 MAX_FRAME_WINDOW = 10_000
-
-_ACTIVE_STATES = (TrackingItemState.QUEUED, TrackingItemState.RUNNING)
 
 
 class CameraMotionStatus(StrEnum):
@@ -152,19 +151,10 @@ class CameraMotionFramesOut(BaseModel):
 
 
 @dataclass(eq=False)
-class _MotionItem:
-    match_id: MatchId
-    video_path: Path
-    segment: PlaySegment
+class _MotionItem(WorkItem):
     signature: str
     all_segments: tuple[PlaySegment, ...]
     calibrations: tuple[Calibration, ...]
-    id: UUID = field(default_factory=uuid4)
-    status: TrackingItemState = TrackingItemState.QUEUED
-    error: str | None = None
-    progress: float = 0.0
-    cancel: threading.Event = field(default_factory=threading.Event)
-    done: threading.Event = field(default_factory=threading.Event)
 
     def snapshot(self) -> CameraMotionItemOut:
         return CameraMotionItemOut(
@@ -262,11 +252,10 @@ def _build_span(
             unmapped_frames=0,
             unmapped_ranges=[],
         )
-    active = item is not None and item.status in _ACTIVE_STATES
-    if item is not None and active:
+    if item is not None and item.active:
         status: TrackingItemState | Literal["pending"] = item.status
         item_id: UUID | None = item.id
-        cancelling = item.status is TrackingItemState.RUNNING and item.cancel.is_set()
+        cancelling = item.cancelling
         error: str | None = None
     elif tracked:
         status = TrackingItemState.DONE
@@ -302,90 +291,51 @@ def _build_span(
 class CameraMotionService:
     """One shared Camera Motion queue across Matches in a Rally Log (ADR 0017).
 
-    Each item tracks one Play Segment on a single local worker thread and moves from queued to
-    running, then to done, error, or cancelled. Completed spans are cached on disk beside the
-    Rally Log without touching the database.
+    Each item tracks one Play Segment, one item at a time, and moves from queued to running, then
+    to done, error, or cancelled. Completed spans are cached on disk beside the Rally Log without
+    touching the database.
     """
 
     def __init__(self, cache_dir: Path) -> None:
         self._cache = CameraMotionCache(cache_dir)
         self._lock = threading.Lock()
         self._items: dict[MatchId, dict[PlaySegment, _MotionItem]] = {}
-        self._waiting: list[_MotionItem] = []
-        self._running: _MotionItem | None = None
-        self._worker: threading.Thread | None = None
-        self._paused = False
-        self._closed = False
+        self._queue = WorkQueue[_MotionItem](self._lock, "Camera Motion", self._track_item)
 
     def set_paused(self, paused: bool) -> None:
         with self._lock:
-            self._paused = paused
-            self._start_worker()
+            self._queue.set_paused(paused)
 
     def close(self) -> None:
-        """Stops all work before a Rally Log switch and waits for the worker to finish.
+        """Stops all work before a Rally Log switch and waits for the running item to finish.
 
         A cancelled item stops at its next check and caches nothing further. Spans finished before
         remain cached beside the old Rally Log, ready if it is opened again.
         """
         with self._lock:
-            self._closed = True
-            for item in self._waiting[:]:
-                self._cancel_item(item)
-            if self._running is not None:
-                self._cancel_item(self._running)
-            worker = self._worker
-        if worker is not None:
-            worker.join()
-
-    def _cancel_item(self, item: _MotionItem) -> None:
-        if item.status is TrackingItemState.QUEUED:
-            self._waiting.remove(item)
-            item.status = TrackingItemState.CANCELLED
-            item.done.set()
-        elif item.status is TrackingItemState.RUNNING:
-            item.cancel.set()
-
-    def _find_item(self, match_id: MatchId, item_id: UUID) -> _MotionItem:
-        for item in self._items.get(match_id, {}).values():
-            if item.id == item_id:
-                return item
-        raise KeyError(item_id)
+            self._queue.close()
+            for item in self._queue.running:
+                self._queue.cancel(item)
+        self._queue.join()
 
     def cancel_match(self, match_id: MatchId) -> None:
         """Cancels and discards all Camera Motion items for `match_id`."""
         with self._lock:
-            items = self._items.pop(match_id, {})
-            for item in items.values():
-                self._cancel_item(item)
-            if self._running is not None and self._running.match_id == match_id:
-                self._cancel_item(self._running)
+            self._items.pop(match_id, None)
+            for item in self._queue.items:
+                if item.match_id == match_id:
+                    self._queue.cancel(item)
 
     def cancel(self, match_id: MatchId, item_id: UUID) -> None:
         """Cancels one waiting or running Camera Motion item."""
         with self._lock:
-            self._cancel_item(self._find_item(match_id, item_id))
+            self._queue.cancel(find_item(self._items.get(match_id, {}).values(), item_id))
 
     def reorder(self, match_id: MatchId, item_id: UUID, opts: ReorderTrackingIn) -> None:
         """Moves a waiting item among all waiting Camera Motion items across Matches."""
         with self._lock:
-            item = self._find_item(match_id, item_id)
-            if item.status is not TrackingItemState.QUEUED:
-                raise ValueError("Only waiting Camera Motion items can be moved")
-            if opts.relative_to == item_id:
-                return
-            target = None
-            if opts.relative_to is not None:
-                target = next(
-                    (other for other in self._waiting if other.id == opts.relative_to), None
-                )
-                if target is None:
-                    raise ValueError("The target Camera Motion item is no longer waiting")
-            self._waiting.remove(item)
-            index = (
-                0 if target is None else self._waiting.index(target) + (opts.placement == "after")
-            )
-            self._waiting.insert(index, item)
+            item = find_item(self._items.get(match_id, {}).values(), item_id)
+            self._queue.reorder(item, opts)
 
     def reconcile(
         self,
@@ -402,13 +352,12 @@ class CameraMotionService:
             for segment in [
                 seg for seg, item in items.items() if signatures.get(seg) != item.signature
             ]:
-                self._cancel_item(items.pop(segment))
+                self._queue.cancel(items.pop(segment))
             if not items:
                 self._items.pop(match_id, None)
 
     def _active_locked(self) -> list[_MotionItem]:
-        running = [] if self._running is None else [self._running]
-        return [item for item in running + self._waiting if not item.cancel.is_set()]
+        return [item for item in self._queue.items if not item.cancel.is_set()]
 
     def active_jobs(self) -> list[ActiveJob]:
         with self._lock:
@@ -497,11 +446,7 @@ class CameraMotionService:
         return latest is not None and latest is not item
 
     def _queue_snapshot(self) -> list[CameraMotionItemOut]:
-        queue: list[CameraMotionItemOut] = []
-        if self._running is not None and not self._is_replaced(self._running):
-            queue.append(self._running.snapshot())
-        queue.extend(item.snapshot() for item in self._waiting)
-        return queue
+        return [item.snapshot() for item in self._queue.items if not self._is_replaced(item)]
 
     def status(
         self,
@@ -615,7 +560,9 @@ class CameraMotionService:
         tracked_count = sum(s.tracked for s in span_outs)
         total = len(span_outs)
         error = next((s.error for s in span_outs if s.error), None)
-        if any(s.status in _ACTIVE_STATES for s in span_outs):
+        if any(
+            s.status in (TrackingItemState.QUEUED, TrackingItemState.RUNNING) for s in span_outs
+        ):
             state = CameraMotionStatus.TRACKING
         elif any(s.calibrated and s.status == "pending" for s in span_outs):
             state = CameraMotionStatus.IDLE
@@ -660,7 +607,7 @@ class CameraMotionService:
         automatic polling does not re-queue them.
         """
         with self._lock:
-            if self._closed:
+            if self._queue.closed:
                 raise RuntimeError("Camera Motion queue is closed")
 
         all_segments = tuple(segments)
@@ -700,7 +647,7 @@ class CameraMotionService:
         ]
 
         with self._lock:
-            if self._closed:
+            if self._queue.closed:
                 raise RuntimeError("Camera Motion queue is closed")
             items = self._items.setdefault(match_id, {})
             for seg in [
@@ -708,13 +655,13 @@ class CameraMotionService:
                 for seg, existing in items.items()
                 if existing.video_path != video_path or signatures.get(seg) != existing.signature
             ]:
-                self._cancel_item(items.pop(seg))
+                self._queue.cancel(items.pop(seg))
 
             done: list[threading.Event] = []
             for segment in candidates:
                 existing = items.get(segment)
                 if existing is not None:
-                    if existing.status in _ACTIVE_STATES and not existing.cancel.is_set():
+                    if existing.active and not existing.cancel.is_set():
                         done.append(existing.done)
                         continue
                     if existing.status is TrackingItemState.DONE:
@@ -740,114 +687,59 @@ class CameraMotionService:
                     calibrations=all_calibrations,
                 )
                 items[segment] = item
-                self._waiting.append(item)
+                self._queue.waiting.append(item)
                 done.append(item.done)
 
             if not items:
                 self._items.pop(match_id, None)
-            self._start_worker()
+            self._queue.start()
             return done
 
-    def _start_worker(self) -> None:
-        if self._waiting and self._worker is None and not self._paused:
-            self._worker = threading.Thread(target=self._run_queue, daemon=True)
-            self._worker.start()
-
-    def _run_queue(self) -> None:
-        while True:
-            with self._lock:
-                if not self._waiting or self._paused:
-                    self._worker = None
-                    return
-                item = self._waiting.pop(0)
-                self._running = item
-                item.status = TrackingItemState.RUNNING
-            self._track_item(item)
-
-    def _track_item(self, item: _MotionItem) -> None:
+    def _track_item(self, item: _MotionItem) -> Publish:
+        """Tracks the spans of `item` that aren't cached, and returns how to cache them."""
+        item.raise_if_cancelled()
+        span_cals = list(
+            {
+                (span.camera_view, span.calibration.effective_from_frame): span.calibration
+                for span in calibration_spans([item.segment], item.calibrations)
+            }.values()
+        )
+        reg_map = self._cache.landmark_frame_to_ref(
+            item.video_path, item.all_segments, span_cals, cancel=item.cancel
+        )
+        _cached, missing = self._cache.load_cached(
+            item.video_path, [item.segment], item.calibrations, landmark_frame_to_ref=reg_map
+        )
+        total_frames = max(1, sum(span.frame_count for span, _ in missing))
+        completed = 0
         tracked_spans: list[tuple[CalibrationSpan, Homography, SpanMotion]] = []
-        error: str | None = None
-        try:
-            if not item.cancel.is_set():
-                span_cals = list(
-                    {
-                        (span.camera_view, span.calibration.effective_from_frame): span.calibration
-                        for span in calibration_spans([item.segment], item.calibrations)
-                    }.values()
+        for span, base in missing:
+            item.raise_if_cancelled()
+
+            def on_progress(
+                done: int,
+                total: int,
+                *,
+                _offset: int = completed,
+                _span_frames: int = span.frame_count,
+            ) -> None:
+                span_done = (
+                    done if total == _span_frames else round(_span_frames * done / max(1, total))
                 )
-                reg_map = self._cache.landmark_frame_to_ref(
-                    item.video_path,
-                    item.all_segments,
-                    span_cals,
-                    cancel=item.cancel,
-                )
-                _cached, missing = self._cache.load_cached(
-                    item.video_path,
-                    [item.segment],
-                    item.calibrations,
-                    landmark_frame_to_ref=reg_map,
-                )
-                total_frames = max(1, sum(span.frame_count for span, _ in missing))
-                completed_before = 0
-                for span, base in missing:
-                    if item.cancel.is_set():
-                        break
-                    span_frames = span.frame_count
+                tf.report_progress(min(total_frames, _offset + span_done) / total_frames)
 
-                    def on_progress(
-                        done: int,
-                        total: int,
-                        *,
-                        _offset: int = completed_before,
-                        _span_frames: int = span_frames,
-                    ) -> None:
-                        span_done = (
-                            done
-                            if total == _span_frames
-                            else round(_span_frames * done / max(1, total))
-                        )
-                        overall = min(total_frames, _offset + span_done)
-                        with self._lock:
-                            item.progress = 100.0 * overall / total_frames
+            tracked = camera_motion.track_span(
+                item.video_path, span, base, cancel=item.cancel, on_progress=on_progress
+            )
+            tracked_spans.append((span, base, tracked))
+            completed += span.frame_count
+            tf.report_progress(completed / total_frames)
 
-                    tracked = camera_motion.track_span(
-                        item.video_path,
-                        span,
-                        base,
-                        cancel=item.cancel,
-                        on_progress=on_progress,
-                    )
-                    tracked_spans.append((span, base, tracked))
-                    completed_before += span_frames
-                    with self._lock:
-                        item.progress = 100.0 * completed_before / total_frames
-        except TrackingCancelledError:
-            pass
-        except Exception as exc:
-            error = str(exc) or type(exc).__name__
+        def publish() -> None:
+            for span, base, tracked in tracked_spans:
+                self._cache.put(item.video_path, span, base, tracked)
 
-        self._commit_or_cancel(item, tracked_spans, error)
-
-    def _commit_or_cancel(
-        self,
-        item: _MotionItem,
-        tracked_spans: list[tuple[CalibrationSpan, Homography, SpanMotion]],
-        error: str | None,
-    ) -> None:
-        with self._lock:
-            if item.cancel.is_set():
-                item.status = TrackingItemState.CANCELLED
-            else:
-                if error is None:
-                    try:
-                        for span, base, tracked in tracked_spans:
-                            self._cache.put(item.video_path, span, base, tracked)
-                    except Exception as exc:
-                        error = str(exc) or type(exc).__name__
-                item.status = TrackingItemState.DONE if error is None else TrackingItemState.ERROR
-                item.error = error
-            self._running = None
-            item.done.set()
+        return publish
 
     def frames(
         self,
