@@ -62,7 +62,7 @@ class SavedCloudJob(BaseModel):
     """The operator cancelled the item but the platform did not confirm it. The next server for
     this Rally Log cancels the job again instead of polling it."""
     submitted_at: float = 0.0
-    """Seconds since the epoch."""
+    """Seconds since the epoch. With `result_key` it names a job the platform hasn't confirmed."""
     record: dict[str, Any] | None = None
     """TokeiFlow's record of the job. Jobs saved by an app without TokeiFlow have none."""
 
@@ -83,7 +83,7 @@ class SavedCloudJob(BaseModel):
     def is_same(self, other: SavedCloudJob) -> bool:
         if self.job_id and other.job_id:
             return self.job_id == other.job_id
-        return self.submission is not None and self.submission == other.submission
+        return (self.result_key, self.submitted_at) == (other.result_key, other.submitted_at)
 
 
 class _SavedJobs(BaseModel):
@@ -187,7 +187,7 @@ class CloudJob:
         try:
             self._external = self._open()
         except tf.ExternalError:
-            # Another TokeiFlow version wrote the record. The job ID is enough to follow the job.
+            # Another TokeiFlow version wrote the record. `resume` starts a new one.
             self.saved = saved.model_copy(update={"record": None})
             self._external = self._open()
         self._flow = builder.build_coordinator(max_concurrency=1)
@@ -239,9 +239,18 @@ class CloudJob:
             ) from self._platform_error
 
     def resume(self) -> None:
-        """Takes over a job that an app without TokeiFlow submitted."""
-        if self.saved.record is None and self.saved.job_id:
-            self.submit("resumed", lambda: self.saved.job_id, lambda: True)
+        """Takes over a saved job. One without a record this TokeiFlow can read gets a new record,
+        and is not submitted again."""
+        if self.saved.record is not None:
+            return
+
+        def started() -> str:
+            if not self.saved.job_id:
+                raise UnconfirmedJobError("its reply was lost")
+            return self.saved.job_id
+
+        with contextlib.suppress(UnconfirmedJobError):
+            self.submit("resumed", started, lambda: True)
 
     def check(self) -> JobStatus:
         """Where the job is now. Raises what the platform raised when it could not say."""
@@ -254,7 +263,7 @@ class CloudJob:
         return replace(self._status, state=ended)
 
     def cancel(self) -> None:
-        """Cancels the job. Raises what the platform raised when it did not confirm."""
+        """Cancels the job, unless it has ended. Raises when the platform did not confirm."""
         if not self._open_ended:
             return
         self._platform_error = None
@@ -263,8 +272,8 @@ class CloudJob:
             self._external.cancel(self._submission)
         if self._platform_error is None:
             self._reconcile()
-        if self._platform_error is not None and not self._cancelled:
-            raise self._platform_error
+        if self._open_ended and not self._cancelled:
+            raise self._platform_error or RuntimeError("The GPU platform was not reached")
 
     def fetch(self) -> bytes:
         """A succeeded job's payload."""
@@ -344,26 +353,27 @@ class _Backend:
         return job_id
 
     def lookup(self, submission: str, remote_id: str | None) -> tf.JobStatus:
+        """Goes by the saved ID, since TokeiFlow has none for an unconfirmed job."""
         job = self._job
-        remote_id = job.saved.job_id or _NO_ID
+        job_id = job.saved.job_id or _NO_ID
         if job._cancelled:
-            return tf.JobStatus.cancelled(remote_id)
+            return tf.JobStatus.cancelled(job_id)
         try:
             if not job.saved.job_id:
                 return self._look_for_result()
-            job._status = status = job._platform.poll(remote_id)
+            job._status = status = job._platform.poll(job_id)
         except Exception as exc:
             job._platform_error = exc
             return tf.JobStatus.unknown()
         match status.state:
             case JobState.SUCCEEDED:
-                return tf.JobStatus.succeeded(remote_id, job.saved.result_key)
+                return tf.JobStatus.succeeded(job_id, job.saved.result_key)
             case JobState.FAILED:
-                return tf.JobStatus.failed(remote_id, "job_failed")
+                return tf.JobStatus.failed(job_id, "job_failed")
             case JobState.CANCELLED:
-                return tf.JobStatus.cancelled(remote_id)
+                return tf.JobStatus.cancelled(job_id)
             case JobState.QUEUED | JobState.RUNNING:
-                return tf.JobStatus.running(remote_id)
+                return tf.JobStatus.running(job_id)
 
     def _look_for_result(self) -> tf.JobStatus:
         """An unconfirmed job shows itself only by storing its result."""

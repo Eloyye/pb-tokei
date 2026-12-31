@@ -13,6 +13,7 @@ import tokeiflow as tf
 from pydantic import BaseModel
 
 from pb_tokei.annotate.flow import WORKSPACE, CancelSignal, running_progress
+from pb_tokei.annotate.work import describe
 from pb_tokei.player_tracking import Layer2Inputs, MatchPlayerTracking, PlayerTrackingCache
 from pb_tokei.player_vision import PlayerTrackingCancelledError, raise_if_cancelled
 from pb_tokei.rally_log import MatchId
@@ -33,10 +34,6 @@ class Layer2SolveOut(BaseModel):
     solved_segments: int
     total_segments: int
     error: str | None
-
-
-def _describe(exc: BaseException) -> str:
-    return str(exc) or type(exc).__name__
 
 
 def solve_and_encode(
@@ -105,7 +102,7 @@ def _solve_child(
             cache, inputs, on_progress=on_progress
         )
     except Exception as exc:
-        outcome = _describe(exc)
+        outcome = describe(exc)
     sender.send(outcome)
 
 
@@ -217,7 +214,7 @@ class _MatchSolve:
                 self._cache.write_layer2(inputs, payload)
                 self._tracking, self._tracking_key = tracking, inputs
         except Exception as exc:
-            raise tf.TemporaryFailure("layer2_solve", _describe(exc)) from exc
+            raise tf.TemporaryFailure("layer2_solve", describe(exc)) from exc
         return inputs
 
 

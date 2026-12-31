@@ -687,7 +687,7 @@ class CameraMotionService:
                     calibrations=all_calibrations,
                 )
                 items[segment] = item
-                self._queue.waiting.append(item)
+                self._queue.enqueue(item)
                 done.append(item.done)
 
             if not items:

@@ -22,6 +22,7 @@ import tokeiflow as tf
 
 from pb_tokei import convert
 from pb_tokei.annotate.cloud_job import CloudJob, CloudJobLog, SavedCloudJob
+from pb_tokei.annotate.work import describe
 from pb_tokei.cloud.clips import FootageClip, clip_frame_offset, clip_key, upload_play_segment
 from pb_tokei.cloud.cost import DEFAULT_GPU, CloudRunLog, CloudRunRecord
 from pb_tokei.player_vision import PlayerTrackingCancelledError
@@ -476,7 +477,7 @@ class CloudDispatcher:
             job.cancel()
         except Exception as exc:
             raise CloudCancelError(
-                f"Could not cancel the cloud job ({_describe(exc)}). pb-tokei cancels it again "
+                f"Could not cancel the cloud job ({describe(exc)}). pb-tokei cancels it again "
                 "the next time it opens this Rally Log."
             ) from exc
         self.forget(job.saved)
@@ -545,7 +546,3 @@ def _checked(request: VisionTaskRequest, payload: bytes) -> bytes:
     """`payload`, once it decodes as `request`'s payload."""
     TASK_KINDS[request.task_kind].validate(request, payload)
     return payload
-
-
-def _describe(exc: BaseException) -> str:
-    return str(exc) or type(exc).__name__

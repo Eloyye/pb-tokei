@@ -909,11 +909,9 @@ class PlayerTrackingService:
                         model=model,
                     )
                     items[key] = item
-                    queue.waiting.append(item)
+                    queue.enqueue(item)
                 if front and item.status is TrackingItemState.QUEUED:
-                    waiting = self._queues[item.backend].waiting
-                    waiting.remove(item)
-                    waiting.insert(0, item)
+                    self._queues[item.backend].move_to_front(item)
                 done.append(item.done)
             queue.start()
             return done

@@ -85,6 +85,10 @@ class Attempt:
         self._flow.shutdown()
 
 
+def _result_key(keys: Mapping[str, str]) -> str:
+    return key_of(sorted(keys.items()))
+
+
 class KeyedGraph:
     """A small TokeiFlow graph whose results are Python objects.
 
@@ -144,12 +148,20 @@ class KeyedGraph:
             return None
         raise error
 
+    def held(self, node: str, keys: Mapping[str, str]) -> object | None:
+        """`node`'s result for the inputs `keys` if it is held, without computing it.
+
+        Not from inside a `compute`, which runs while the graph is locked.
+        """
+        with self._lock:
+            return self._results[node].get(_result_key(keys))
+
     def _run(self, node: str, **keys: str) -> str:
         assert self._compute is not None
         result = self._compute()
         if result is None:
             raise _Nothing
-        key = key_of(sorted(keys.items()))
+        key = _result_key(keys)
         results = self._results[node]
         results[key] = result
         while len(results) > KEPT_RESULTS:

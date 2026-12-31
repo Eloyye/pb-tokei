@@ -1311,7 +1311,7 @@ def _let_time_pass(h: Harness) -> None:
     path = h.cache_dir / JOBS_FILE
     saved = json.loads(path.read_text())
     for job in saved["unconfirmed"]:
-        job["submitted_at"] -= UNCONFIRMED_SECONDS
+        job["submitted_at"] -= UNCONFIRMED_SECONDS + 1
     path.write_text(json.dumps(saved))
 
 
@@ -1366,6 +1366,25 @@ def test_the_next_server_settles_a_job_submitted_just_before_a_crash(
         assert h.saved_jobs() == []
     finally:
         h.service.close()
+
+
+def test_a_job_that_may_still_run_is_never_submitted_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = Harness(tmp_path)
+    with monkeypatch.context() as crash:
+        _lose_replies(h, crash)
+        (done,) = h.track(h.segments[:1])
+        assert done.wait(timeout=10)
+    h.service.close()
+
+    for _restart in range(2):
+        h.service = h.new_service()
+        (done,) = h.track(h.segments[:1])
+        wait_for(lambda: h.spans()[0] == ("running", "submitted"))
+        assert not done.wait(timeout=0.1)  # Several polls find no result.
+        h.service.close()
+        assert (h.platform.submitted, h.saved_jobs()) == (1, [""])
 
 
 def test_tracking_again_replaces_a_job_that_never_started(

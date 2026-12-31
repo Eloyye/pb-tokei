@@ -55,7 +55,8 @@ class _Work:
             for n in range(count)
         ]
         with self.lock:
-            self.queue.waiting.extend(items)
+            for item in items:
+                self.queue.enqueue(item)
             self.queue.start()
         return items
 

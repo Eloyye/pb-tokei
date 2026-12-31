@@ -30,7 +30,7 @@ Now the job is saved first. If it can't be saved, nothing is submitted.
 - **Cancelling** is saved before Modal is asked, and is still sent when saving fails.
 - **A job ID that can't be saved** is saved at the next poll. Before, the job was cancelled at once.
 
-Each job has its own TokeiFlow journal, stored in its entry in `cloud_jobs.json`. One item owns it at a time. A shared journal would refuse a new job while an earlier one for the same Play Segment is still being cancelled, which the app allows.
+Each job has its own TokeiFlow journal, stored in its entry in `cloud_jobs.json`. If another TokeiFlow version wrote it and this one can't read it, the job gets a new one and is followed as before, never submitted again. One item owns it at a time. A shared journal would refuse a new job while an earlier one for the same Play Segment is still being cancelled, which the app allows.
 
 The spending limit stays where it was: the whole batch is priced before any item is queued. TokeiFlow's own approval step only checks that the item is still wanted just before it is submitted.
 

@@ -99,13 +99,22 @@ class WorkQueue[I: WorkItem]:
         self._attempts: list[Attempt] = []
         self._paused = False
         self._closed = False
-        self.waiting: list[I] = []
-        self.running: list[I] = []
+        self._waiting: list[I] = []
+        self._running: list[I] = []
+
+    @property
+    def waiting(self) -> list[I]:
+        """The waiting items in order."""
+        return list(self._waiting)
+
+    @property
+    def running(self) -> list[I]:
+        return list(self._running)
 
     @property
     def items(self) -> list[I]:
         """The running items, then the waiting ones in order."""
-        return [*self.running, *self.waiting]
+        return [*self._running, *self._waiting]
 
     @property
     def closed(self) -> bool:
@@ -116,15 +125,24 @@ class WorkQueue[I: WorkItem]:
         self._paused = paused
         self.start()
 
+    def enqueue(self, item: I) -> None:
+        """Adds `item` after the waiting items. It runs once `start` is called and has room."""
+        self._waiting.append(item)
+
+    def move_to_front(self, item: I) -> None:
+        """Makes a waiting item the next to run."""
+        self._waiting.remove(item)
+        self._waiting.insert(0, item)
+
     def start(self) -> None:
         """Runs waiting items while there is room."""
         while (
-            self.waiting
-            and len(self.running) < self._capacity
+            self._waiting
+            and len(self._running) < self._capacity
             and not self._paused
             and not self._closed
         ):
-            item = self.waiting.pop(0)
+            item = self._waiting.pop(0)
             if self._started is not None:
                 self._started(item)
             self.start_now(item)
@@ -135,14 +153,14 @@ class WorkQueue[I: WorkItem]:
             ended.join()
             self._attempts.remove(ended)
         item.status = TrackingItemState.RUNNING
-        self.running.append(item)
+        self._running.append(item)
         item.attempt = Attempt(self._what, str(item.id), lambda: self._work(item))
         self._attempts.append(item.attempt)
 
     def cancel(self, item: I) -> None:
         """Drops a waiting item, or asks a running one to stop."""
         if item.status is TrackingItemState.QUEUED:
-            self.waiting.remove(item)
+            self._waiting.remove(item)
             item.status = TrackingItemState.CANCELLED
             item.done.set()
         elif item.status is TrackingItemState.RUNNING:
@@ -156,17 +174,17 @@ class WorkQueue[I: WorkItem]:
             return
         target = None
         if opts.relative_to is not None:
-            target = next((other for other in self.waiting if other.id == opts.relative_to), None)
+            target = next((other for other in self._waiting if other.id == opts.relative_to), None)
             if target is None:
                 raise ValueError(f"The target {self._what} item is no longer waiting")
-        self.waiting.remove(item)
-        index = 0 if target is None else self.waiting.index(target) + (opts.placement == "after")
-        self.waiting.insert(index, item)
+        self._waiting.remove(item)
+        index = 0 if target is None else self._waiting.index(target) + (opts.placement == "after")
+        self._waiting.insert(index, item)
 
     def close(self) -> None:
         """Drops the waiting items and starts no more. The owner stops the running ones."""
         self._closed = True
-        for item in self.waiting[:]:
+        for item in self.waiting:
             self.cancel(item)
 
     def join(self) -> None:
@@ -193,7 +211,7 @@ class WorkQueue[I: WorkItem]:
             finally:
                 # Always make room and wake waiters, or the queue would stall.
                 item.attempt = None
-                self.running.remove(item)
+                self._running.remove(item)
                 self.start()
                 item.done.set()
 

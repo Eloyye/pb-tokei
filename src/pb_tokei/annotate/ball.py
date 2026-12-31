@@ -7,7 +7,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -511,6 +511,8 @@ class BallTrackingService:
             graphs = self._segment_graphs(video_sha256, seg)
             keys = {"ball": l2_key, "repeats": key_of(sorted(repeats[seg]))}
             if can_cache:
+                # Looked up out here, since the graph is locked while it computes the events.
+                held_ball = graphs.track.held("path", {"ball": l2_key})
                 return graphs.track.evaluate(
                     "events",
                     keys | {"players": player_layer2_key or "none"},
@@ -522,6 +524,7 @@ class BallTrackingService:
                         reg_map,
                         player_tracking=player_tracking,
                         player_layer2_key=player_layer2_key,
+                        solved_ball=cast("SolvedBallSegment | None", held_ball),
                         ball_layer2_key=l2_key,
                         repeated_frames=repeats[seg],
                     ),

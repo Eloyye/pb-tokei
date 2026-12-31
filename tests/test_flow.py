@@ -130,3 +130,13 @@ def test_a_cancel_signal_is_set_for_every_thread_once_its_attempt_is_replaced() 
         assert stopped.wait(timeout=5)
     assert signals["old"].is_set()
     assert not signals["new"].is_set()
+
+
+def test_a_held_result_is_found_without_computing_it() -> None:
+    graph = KeyedGraph({"path": ("ball",)})
+    assert graph.held("path", {"ball": "a"}) is None
+    first, second = object(), object()
+    graph.evaluate("path", {"ball": "a"}, lambda: first)
+    graph.evaluate("path", {"ball": "b"}, lambda: second)
+    assert graph.held("path", {"ball": "a"}) is first
+    assert graph.held("path", {"ball": "b"}) is second
