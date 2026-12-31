@@ -76,7 +76,7 @@ Until enough real runs exist, `estimate_batch` uses fixed Modal L4 baseline figu
 | --- | --- | --- |
 | GPU-seconds per sampled frame for `player_layer1` | 0.070 s | `FIXED_GPU_SECONDS_PER_FRAME` |
 | GPU-seconds per frame for `ball` | 0.014 s | `FIXED_GPU_SECONDS_PER_FRAME` |
-| The same for `tracknetv3/pickleball-v2-overlap` | 0.05 s | `OVERLAP_GPU_SECONDS_PER_FRAME` |
+| The same for `tracknetv3/pickleball-v2-overlap` and `v3-overlap` | 0.05 s | `OVERLAP_GPU_SECONDS_PER_FRAME` |
 | Cold start per batch | 25 s | `DEFAULT_COLD_START_SECONDS` |
 | Modal L4 price | $0.000222 per second, or $0.80 per hour | `GPU_PRICE_PER_SECOND_USD` |
 

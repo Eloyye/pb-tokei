@@ -70,7 +70,7 @@ BALL_CACHE_DIR_NAME = "ball_tracking"
 LAYER2_PAYLOAD_VERSION = 1
 """Bump whenever the Layer 2 cache layout changes, so older files are rejected."""
 
-LAYER2_METHOD_VERSION = 4
+LAYER2_METHOD_VERSION = 5
 """Bump whenever the Layer 2 solver changes, so cached ball tracks rebuild."""
 
 MAX_STEP_PER_FRAME = 0.08
@@ -118,6 +118,18 @@ HYSTERESIS_MAX_TAIL_STEPS = 0
 HYSTERESIS_MAX_BRIDGE_STEPS = 25
 """Maximum missing-frame gap bridged between two strong tracks by two-sided Viterbi hysteresis."""
 
+_HEIGHT_OVER_WIDTH = 9 / 16
+"""Shape of broadcast footage. The weak-stretch limits are tight enough for it to matter, so they
+measure up and down on the same scale as sideways. The solver's other limits use plain x and y."""
+
+WEAK_STRETCH_MAX_STEP = 0.02
+"""Maximum distance per 60 fps frame, in image widths, along a stretch of weak
+detections and across the gaps to the tracks before and after it. Weak guesses on a shoe, cap or
+paddle usually need a much faster jump to get back to the ball."""
+
+WEAK_STRETCH_MAX_JOIN_STEP = 0.01
+"""The same distance for the end of a weak stretch that joins a track within `MAX_GAP_FRAMES`."""
+
 
 @dataclass(frozen=True)
 class BallSolverParams:
@@ -140,6 +152,8 @@ class BallSolverParams:
     hysteresis_max_tail_steps: int = HYSTERESIS_MAX_TAIL_STEPS
     hysteresis_max_bridge_steps: int = HYSTERESIS_MAX_BRIDGE_STEPS
     min_track_confidence: float = MIN_TRACK_CONFIDENCE
+    weak_stretch_max_step: float = WEAK_STRETCH_MAX_STEP
+    weak_stretch_max_join_step: float = WEAK_STRETCH_MAX_JOIN_STEP
 
     def max_jump(self, dt: int) -> float:
         return min(self.max_step_per_frame * dt, self.max_gap_jump)
@@ -1259,6 +1273,93 @@ def _drop_static(tracks: Sequence[_Track], params: BallSolverParams) -> list[_Tr
     return _drop_recurring_static_spots(split, params)
 
 
+def _speed(before: tuple[int, BallPoint], after: tuple[int, BallPoint]) -> float:
+    """Image widths per frame between two detections."""
+    (f0, p0), (f1, p1) = before, after
+    return math.hypot(p1.x - p0.x, (p1.y - p0.y) * _HEIGHT_OVER_WIDTH) / (f1 - f0)
+
+
+def _weak_stretches(
+    accepted: Sequence[_Track],
+    candidates: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+) -> list[_Track]:
+    """Moving stretches of weak detections in the gaps between `accepted` tracks, longest first,
+    split wherever the ball would have to exceed `weak_stretch_max_step`."""
+    spans = [(t[0][0], t[-1][0]) for t in accepted]
+    uncovered = [
+        () if any(s <= frame <= e for s, e in spans) else peaks
+        for frame, peaks in enumerate(candidates, start=start_frame)
+    ]
+    linked = _link_strong_candidates(
+        start_frame, uncovered, params.hysteresis_min_confidence, params, static_spots
+    )
+    stretches: list[_Track] = []
+    for track in _drop_static(linked, params):
+        stretch = [track[0]]
+        for item in track[1:]:
+            last = stretch[-1]
+            if _speed(last, item) > params.weak_stretch_max_step or any(
+                last[0] < s < item[0] for s, _ in spans
+            ):
+                stretches.append(stretch)
+                stretch = []
+            stretch.append(item)
+        stretches.append(stretch)
+    return sorted(
+        (s for s in stretches if len(s) >= params.min_track_detections),
+        key=lambda s: (len(s), sum(p.confidence for _, p in s)),
+        reverse=True,
+    )
+
+
+def _add_weak_stretches(
+    accepted: list[_Track],
+    candidates: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+) -> list[_Track]:
+    """Fills gaps between `accepted` tracks with stretches of weak detections that the ball could
+    have flown: near a hit the model often sees it but is unsure.
+
+    A stretch counts only between two tracks, when the ball could reach it from the one before and
+    get from it to the one after, and when it carries straight on from at least one of them. It
+    then joins each track within `max_gap_frames`. No accepted detection moves or goes.
+    """
+    tracks = sorted(accepted, key=lambda t: t[0][0])
+    for stretch in _weak_stretches(tracks, candidates, start_frame, params, static_spots):
+        first, last = stretch[0], stretch[-1]
+        idx = sum(t[0][0] < first[0] for t in tracks)
+        if idx == 0 or idx == len(tracks):
+            continue
+        before, after = tracks[idx - 1], tracks[idx]
+        if before[-1][0] >= first[0] or last[0] >= after[0][0]:
+            continue
+        speeds = _speed(before[-1], first), _speed(last, after[0])
+        if max(speeds) > params.weak_stretch_max_step:
+            continue
+        near = (
+            first[0] - before[-1][0] - 1 <= params.max_gap_frames,
+            after[0][0] - last[0] - 1 <= params.max_gap_frames,
+        )
+        if not any(
+            is_near and speed <= params.weak_stretch_max_join_step
+            for is_near, speed in zip(near, speeds, strict=True)
+        ):
+            continue
+        lo, hi = idx, idx
+        joined = stretch
+        if near[0]:
+            lo, joined = idx - 1, before + joined
+        if near[1]:
+            hi, joined = idx + 1, joined + after
+        tracks[lo:hi] = [joined]
+    return tracks
+
+
 def solve_segment_ball(
     segment: SegmentBall,
     court_mapping: CourtMapping | None = None,
@@ -1275,8 +1376,9 @@ def solve_segment_ball(
     linking uses all strong peaks above `high_threshold` (with secondary peaks rescuing off-path
     frames without spawning rival tracks), then bridges gaps between resolved tracks via Viterbi
     kinematic hysteresis while requiring at least `params.min_track_detections` strong detections
-    per surviving track, one of them reaching `params.min_track_confidence`. `solve_layer1` calls
-    it that way; without `candidates` it is the older single-peak solver, kept so
+    per surviving track, one of them reaching `params.min_track_confidence`. Weak detections then
+    fill the gaps between those tracks where the ball could have flown that way. `solve_layer1`
+    calls it that way; without `candidates` it is the older single-peak solver, kept so
     `cloud/ball_diagnosis.py` can compare the two.
     """
     params = params or SOLVER_PARAMS.get(camera_view)
@@ -1322,6 +1424,9 @@ def solve_segment_ball(
             for track in accepted
             if max(p.confidence for _, p in track) >= params.min_track_confidence
         ]
+        accepted = _add_weak_stretches(
+            accepted, candidates, segment.start_frame, params, static_spots
+        )
     else:
         if not segment.points:
             return SolvedBallSegment(segment.start_frame, segment.end_frame, (None,) * n)

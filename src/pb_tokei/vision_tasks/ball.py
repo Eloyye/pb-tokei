@@ -81,6 +81,10 @@ TRACKNETV3_PICKLEBALL_V2_OVERLAP_MODEL_ID = "tracknetv3/pickleball-v2-overlap"
 """`tracknetv3/pickleball-v2`'s weights run on overlapping windows. In separate windows it could
 lose the ball for a whole window at a time (docs/ball-model-choice.md)."""
 
+TRACKNETV3_PICKLEBALL_V3_OVERLAP_MODEL_ID = "tracknetv3/pickleball-v3-overlap"
+"""`tracknetv3/pickleball-v2-overlap` retrained with 30 more Label Clips around near-court hits
+(docs/ball-model-choice.md)."""
+
 DEFAULT_BALL_MODEL_ID = PICKLEBALL_V1_MODEL_ID
 
 WASB_THRESHOLD = 0.5
@@ -183,6 +187,9 @@ _TRACKNETV3_PICKLEBALL_V1_SHA256 = (
 _TRACKNETV3_PICKLEBALL_V2_SHA256 = (
     "ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8"
 )
+_TRACKNETV3_PICKLEBALL_V3_SHA256 = (
+    "10ef6f20f05edf1d843d765463ca15bead06ac477b3994bddc4892fd77222665"
+)
 
 BALL_WEIGHTS: Mapping[str, BallWeights] = {
     TENNIS_MODEL_ID: BallWeights(
@@ -219,6 +226,14 @@ BALL_WEIGHTS: Mapping[str, BallWeights] = {
         filename="tracknetv3_pickleball_v2.pth",
         sha256=_TRACKNETV3_PICKLEBALL_V2_SHA256,
         threshold=0.20,
+        architecture=TRACKNETV3_ARCHITECTURE,
+        window_step=1,
+    ),
+    TRACKNETV3_PICKLEBALL_V3_OVERLAP_MODEL_ID: BallWeights(
+        source=PrivateR2(round_weights_key(_TRACKNETV3_PICKLEBALL_V3_SHA256)),
+        filename="tracknetv3_pickleball_v3.pth",
+        sha256=_TRACKNETV3_PICKLEBALL_V3_SHA256,
+        threshold=0.25,
         architecture=TRACKNETV3_ARCHITECTURE,
         window_step=1,
     ),

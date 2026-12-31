@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from pb_tokei.ball_tracking import SOLVER_PARAMS, solve_segment_ball
+from pb_tokei.ball_tracking import SOLVER_PARAMS, BallSolverParams, solve_segment_ball
 from pb_tokei.player_vision import DeviceKind
 from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import BallPoint, SegmentBall
@@ -454,3 +454,111 @@ def test_solve_segment_ball_validates_candidates_arguments() -> None:
         solve_segment_ball(seg, candidates=[[], [], []])
     with pytest.raises(ValueError, match="does not match segment length"):
         solve_segment_ball(seg, candidates=[[], []], high_threshold=0.2)
+
+
+def _around_a_weak_stretch(
+    weak: dict[int, tuple[float, float]],
+) -> list[list[BallPoint]]:
+    """A confident ball on frames 0-7, only the `weak` detections on 8-21, and a confident ball
+    again from frame 22, moving 0.005 a frame."""
+    frames: list[list[BallPoint]] = [[BallPoint(0.2 + i * 0.005, 0.4, 0.9)] for i in range(8)]
+    frames += [[BallPoint(*weak[f], 0.1)] if f in weak else [] for f in range(8, 22)]
+    return frames + [[BallPoint(0.36 + i * 0.005, 0.4, 0.9)] for i in range(8)]
+
+
+def _solve_candidates(frames: list[list[BallPoint]], params: BallSolverParams | None = None):
+    return solve_segment_ball(
+        _segment_from_candidates(frames, 0.25),
+        params=params,
+        candidates=frames,
+        high_threshold=0.25,
+    )
+
+
+def test_a_weak_stretch_that_carries_on_from_the_ball_is_kept_up_to_a_blind_gap() -> None:
+    weak = {f: (0.2 + f * 0.005, 0.4) for f in range(8, 14)}
+    frames = _around_a_weak_stretch(weak)
+
+    solved = _solve_candidates(frames)
+
+    for frame, (x, y) in weak.items():
+        point = solved.point_at(frame)
+        assert point is not None and not point.interpolated
+        assert (point.x, point.y) == pytest.approx((x, y))
+    before, joined, after = solved.point_at(7), solved.point_at(13), solved.point_at(22)
+    assert before is not None and joined is not None and after is not None
+    assert joined.track_id == before.track_id != after.track_id
+    assert all(solved.point_at(f) is None for f in range(14, 22))
+
+
+def test_a_weak_stretch_that_leads_into_the_ball_joins_the_track_after_it() -> None:
+    weak = {f: (0.25 + f * 0.005, 0.4) for f in range(16, 22)}
+
+    solved = _solve_candidates(_around_a_weak_stretch(weak))
+
+    ids = [None if (p := solved.point_at(f)) is None else p.track_id for f in range(30)]
+    before, after = ids[0], ids[29]
+    assert before != after
+    assert ids == [before] * 8 + [None] * 8 + [after] * 14
+
+
+def test_a_weak_stretch_that_reaches_both_tracks_makes_them_one() -> None:
+    step = (0.36 - 0.235) / 15
+    frames = _around_a_weak_stretch({f: (0.235 + (f - 7) * step, 0.4) for f in range(8, 22)})
+
+    # Without the Viterbi bridge, which would join a path this smooth first.
+    no_bridge = replace(SOLVER_PARAMS[CameraView.MAIN], hysteresis_max_bridge_steps=0)
+    solved = _solve_candidates(frames, no_bridge)
+
+    points = [solved.point_at(f) for f in range(30)]
+    assert len({p.track_id for p in points if p is not None}) == 1
+    for point, (seen,) in zip(points, frames, strict=True):
+        assert point is not None and not point.interpolated
+        assert (point.x, point.y) == pytest.approx((seen.x, seen.y))
+
+
+def test_two_weak_stretches_in_one_gap_each_join_their_own_side() -> None:
+    leaving = {f: (0.2 + f * 0.005, 0.4) for f in range(8, 12)}
+    arriving = {f: (0.25 + f * 0.005, 0.4) for f in range(18, 22)}
+
+    solved = _solve_candidates(_around_a_weak_stretch(leaving | arriving))
+
+    ids = [None if (p := solved.point_at(f)) is None else p.track_id for f in range(30)]
+    before, after = ids[0], ids[29]
+    assert before != after
+    assert ids == [before] * 12 + [None] * 6 + [after] * 12
+
+
+def test_a_weak_stretch_the_ball_would_have_to_jump_to_is_left_out() -> None:
+    shoe = {f: (0.24 + (f - 8) * 0.004, 0.7) for f in range(8, 22)}
+
+    solved = _solve_candidates(_around_a_weak_stretch(shoe))
+
+    assert all(solved.point_at(f) is None for f in range(8, 22))
+
+
+def test_a_weak_stretch_is_cut_where_it_jumps_from_the_ball_to_a_shoe() -> None:
+    ball = {f: (0.2 + f * 0.005, 0.4) for f in range(8, 13)}
+    shoe = {f: (0.27 + (f - 13) * 0.004, 0.47) for f in range(13, 22)}
+
+    solved = _solve_candidates(_around_a_weak_stretch(ball | shoe))
+
+    assert all(solved.point_at(f) is not None for f in ball)
+    assert all(solved.point_at(f) is None for f in shoe)
+
+
+def test_a_weak_stretch_with_no_ball_after_it_is_left_out() -> None:
+    weak = {f: (0.2 + f * 0.005, 0.4) for f in range(8, 14)}
+
+    solved = _solve_candidates(_around_a_weak_stretch(weak)[:22])
+
+    assert all(solved.point_at(f) is None for f in range(8, 22))
+
+
+def test_a_weak_stretch_that_starts_and_ends_far_from_the_ball_in_time_is_left_out() -> None:
+    frames = _around_a_weak_stretch({f: (0.2 + f * 0.005, 0.4) for f in range(14, 17)})
+    frames[17:17] = [[], []]
+
+    solved = _solve_candidates(frames)
+
+    assert all(solved.point_at(f) is None for f in range(8, 24))

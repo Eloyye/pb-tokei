@@ -807,6 +807,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
         "  tracknetv3/pickleball-v1  threshold 0.25",
         "  tracknetv3/pickleball-v2  threshold 0.20",
         "  tracknetv3/pickleball-v2-overlap  threshold 0.20",
+        "  tracknetv3/pickleball-v3-overlap  threshold 0.25",
         f"* {default}  threshold 0.30 (chosen, default)",
         f"  {tennis}  threshold 0.50",
     ]
@@ -820,6 +821,7 @@ def test_the_chosen_ball_model_is_saved_and_listed(
         "  tracknetv3/pickleball-v1  threshold 0.25",
         "  tracknetv3/pickleball-v2  threshold 0.20",
         "  tracknetv3/pickleball-v2-overlap  threshold 0.20",
+        "  tracknetv3/pickleball-v3-overlap  threshold 0.25",
         f"  {default}  threshold 0.30 (default)",
         f"* {tennis}  threshold 0.50 (chosen)",
     ]
