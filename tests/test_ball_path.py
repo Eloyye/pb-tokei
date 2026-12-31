@@ -454,3 +454,70 @@ def test_solve_segment_ball_validates_candidates_arguments() -> None:
         solve_segment_ball(seg, candidates=[[], [], []])
     with pytest.raises(ValueError, match="does not match segment length"):
         solve_segment_ball(seg, candidates=[[], []], high_threshold=0.2)
+
+
+def _around_a_weak_stretch(
+    weak: dict[int, tuple[float, float]],
+) -> list[list[BallPoint]]:
+    """A confident ball on frames 0-7, only the `weak` detections on 8-21, and a confident ball
+    again from frame 22, moving 0.005 a frame."""
+    frames: list[list[BallPoint]] = [[BallPoint(0.2 + i * 0.005, 0.4, 0.9)] for i in range(8)]
+    frames += [[BallPoint(*weak[f], 0.1)] if f in weak else [] for f in range(8, 22)]
+    return frames + [[BallPoint(0.36 + i * 0.005, 0.4, 0.9)] for i in range(8)]
+
+
+def _solve_candidates(frames: list[list[BallPoint]]):
+    return solve_segment_ball(
+        _segment_from_candidates(frames, 0.25), candidates=frames, high_threshold=0.25
+    )
+
+
+def test_a_weak_stretch_that_carries_on_from_the_ball_is_kept_up_to_a_blind_gap() -> None:
+    weak = {f: (0.2 + f * 0.005, 0.4) for f in range(8, 14)}
+    frames = _around_a_weak_stretch(weak)
+
+    solved = _solve_candidates(frames)
+
+    for frame, (x, y) in weak.items():
+        point = solved.point_at(frame)
+        assert point is not None and not point.interpolated
+        assert (point.x, point.y) == pytest.approx((x, y))
+    before, joined, after = solved.point_at(7), solved.point_at(13), solved.point_at(22)
+    assert before is not None and joined is not None and after is not None
+    assert joined.track_id == before.track_id != after.track_id
+    assert all(solved.point_at(f) is None for f in range(14, 22))
+
+
+def test_a_weak_stretch_the_ball_would_have_to_jump_to_is_left_out() -> None:
+    shoe = {f: (0.24 + (f - 8) * 0.004, 0.7) for f in range(8, 22)}
+
+    solved = _solve_candidates(_around_a_weak_stretch(shoe))
+
+    assert all(solved.point_at(f) is None for f in range(8, 22))
+
+
+def test_a_weak_stretch_is_cut_where_it_jumps_from_the_ball_to_a_shoe() -> None:
+    ball = {f: (0.2 + f * 0.005, 0.4) for f in range(8, 13)}
+    shoe = {f: (0.27 + (f - 13) * 0.004, 0.47) for f in range(13, 22)}
+
+    solved = _solve_candidates(_around_a_weak_stretch(ball | shoe))
+
+    assert all(solved.point_at(f) is not None for f in ball)
+    assert all(solved.point_at(f) is None for f in shoe)
+
+
+def test_a_weak_stretch_with_no_ball_after_it_is_left_out() -> None:
+    weak = {f: (0.2 + f * 0.005, 0.4) for f in range(8, 14)}
+
+    solved = _solve_candidates(_around_a_weak_stretch(weak)[:22])
+
+    assert all(solved.point_at(f) is None for f in range(8, 22))
+
+
+def test_a_weak_stretch_that_starts_and_ends_far_from_the_ball_in_time_is_left_out() -> None:
+    frames = _around_a_weak_stretch({f: (0.2 + f * 0.005, 0.4) for f in range(14, 17)})
+    frames[17:17] = [[], []]
+
+    solved = _solve_candidates(frames)
+
+    assert all(solved.point_at(f) is None for f in range(8, 24))

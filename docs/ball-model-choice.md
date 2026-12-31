@@ -198,6 +198,62 @@ The event model (`ball-events/pickleball-v1`) keeps its F1 on the new tracks: 96
 
 It takes about 3.5 times v2's GPU time ([ball cost](cloud-gpu.md#ball-cost)).
 
+### Weak detections between tracks
+
+Near a hit the model often sees the ball but is unsure of it, so tracks used to stop there. Ball tracking now fills a gap between two tracks with a stretch of weak detections, for every model, when the ball could have flown that way: no step along the stretch, or across the gaps on either side, is faster than `WEAK_STRETCH_MAX_STEP`, and it carries straight on from at least one of the two tracks (`WEAK_STRETCH_MAX_JOIN_STEP`). Guesses on shoes, caps and paddles usually need a much faster jump. A stretch with no track on one side is left out.
+
+Tracked F1 for `tracknetv3/pickleball-v2-overlap` at 60 fps:
+
+| Labels | Before | After | Right frames | Wrong frames |
+| --- | ---: | ---: | ---: | ---: |
+| Brisbane, Main View | 93.8% | 94.6% | +27 | +4 |
+| Brisbane, Sideline View | 94.4% | 94.4% | 0 | 0 |
+| 30 clips around near-court hits (drafted labels) | 80.9% | 82.5% | +39 | +6 |
+
+The two limits were set on these labels, so read the gain as a best case. Values from 0.012 to 0.03 for the first and 0.005 to 0.02 for the second all gain. Greater Zion hasn't been scored.
+
+The event rules find more real events on the longer tracks and also make more false ones. On the checked Main View clips tracked with this model, leaving out Greater Zion, contact F1 stays level (55.9% to 55.8%) and bounce F1 goes from 63.9% to 65.3%, at ±5 frames. The event model's scores are [below](#v3-more-near-court-hits).
+
+### v3: more near-court hits
+
+`tracknetv3/pickleball-v3-overlap` is v2's recipe trained again with 30 more Label Clips around near-court hits, from 7 tournaments. The labels are drafts, not checked frame by frame. Its round picked epoch 9 and threshold 0.25 on Brisbane.
+
+Tracked F1 at 60 fps:
+
+| Model | Ball tracking | Brisbane, 10 clips | The 30 clips |
+| --- | --- | ---: | ---: |
+| v2-overlap | before weak stretches | 94.1% | 80.9% |
+| v3-overlap | before weak stretches | 94.1% | 89.4% |
+| v2-overlap | now | 94.5% | 82.5% |
+| v3-overlap | now | 94.9% | 90.4% |
+
+v3 trained on the 30 clips, so its scores there are too high. On Brisbane the gain over the first row has a 95% interval of 0 to 1.6 points. Around Brisbane's 10 near-court hits it isn't better: 186 of 218 frames right against 179, but 35 wrong against 21. A second round that weighted the loss 3 times around marked hits and bounces did no better, so it isn't registered. Greater Zion hasn't been scored.
+
+The event model (`ball-events/pickleball-v1`) on one PPA Daytona Beach match, 42 checked clips, at ±5 frames. False events count only from a rally's first marked event to its last:
+
+| Tracks | Contact F1 | Bounce F1 | False bounces outside rallies |
+| --- | ---: | ---: | ---: |
+| v2-overlap, before weak stretches | 94.4% | 96.1% | 20 |
+| v2-overlap, now | 93.7% | 95.4% | 22 |
+| v3-overlap, now | 95.6% | 92.7% | 29 |
+
+v3 finds 3 more of the 135 contacts and 3 fewer of the 78 bounces. The event model learned from older tracks, some of them of this match, and v3's ball model trained on clips of it too. So the event model was [retrained on v3's tracks](#event-model-retrained-on-v3s-tracks). Most false bounces outside rallies are where a player seems to bounce the ball before a serve.
+
+#### Event model retrained on v3's tracks
+
+Trained on 30 December 2026 on 332 checked clips from 9 tournaments (`ball-events/pickleball-v1` had 264). It is registered as `ball-events/pickleball-v2`, and the app uses it only on `tracknetv3/pickleball-v3-overlap` tracks. Other ball models keep `pickleball-v1`. Each tournament is scored by networks that never trained on its events, on the 242 clips both rounds share, at ±5 frames, counting false events everywhere in a clip:
+
+| Event model and tracks | Contact F1 | Bounce F1 |
+| --- | ---: | ---: |
+| `pickleball-v1`, on v2 tracks | 86.2% (379 of 424, 76 false) | 87.2% (242 of 280, 33 false) |
+| Retrained, on v3-overlap tracks | 89.0% (384 of 424, 55 false) | 89.5% (265 of 280, 47 false) |
+| Change, 95% interval | +0.6 to +5.0 | -0.6 to +5.2 |
+
+- The gain can't be split between the better tracks and the 68 extra clips.
+- v3's ball model trained on footage from some of these tournaments. On Brisbane, which it never saw, contacts went from 96.1% to 96.8% and bounces from 95.1% to 92.9% (10 clips, 2 more false bounces).
+- On 24 Daytona Beach clips that `pickleball-v1` didn't train on, `pickleball-v1` still scores higher during rallies: 96.2% against 93.2% for contacts, 95.2% against 83.9% for bounces. It did train on 18 other clips of that match, while these networks saw none, so this can't rank them.
+- The best threshold over all 332 clips is 0.45 for both, so v2 uses that.
+
 ## BlurBall
 
 BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic block, trained on table tennis. Its code is vendored (`WasbHRNet(squeeze_excite=True)`) and `--architecture blurball` is ready, with a $1.17 dry-run estimate on the same split. Its weights come only from the authors' Nextcloud share (`cloud.cs.uni-tuebingen.de/index.php/s/6Z8TpM3sXRKHzGC`). On 16 and 17 December 2026, that host timed out from a workstation, from a browser and from Modal, so `ball-labels fetch-base blurball` could not copy them. With a copy downloaded by hand, run `ball-labels fetch-base blurball --file <path>`, pin the printed sha256 in `ball_architectures.py`, and then run the round.
@@ -305,5 +361,6 @@ BlurBall's code (cogsys-tuebingen/blurball, vendored from commit 2f0f549) carrie
 | `tracknetv3/pickleball-v1` | private R2 `ball-training/09726938…/weights.pth` | `09726938eac794f39eff5842f02033ad4809dbf9ff52ca344fffaa5b95c6a88a` | 0.25 |
 | `tracknetv3/pickleball-v2` | private R2 `ball-training/ff76ca2c…/weights.pth` | `ff76ca2c16a9d1b5408d57adce268d1d2b8966c669c12ea74d283da352a969e8` | 0.20 |
 | `tracknetv3/pickleball-v2-overlap` | the same file as v2 | the same as v2 | 0.20 |
+| `tracknetv3/pickleball-v3-overlap` | private R2 `ball-training/10ef6f20…/weights.pth` | `10ef6f20f05edf1d843d765463ca15bead06ac477b3994bddc4892fd77222665` | 0.25 |
 
 Run `pb-tokei ball-model use wasb-sbdt/tennis` to go back to the tennis checkpoint. Cached ball points are kept per model, so switching never mixes them.

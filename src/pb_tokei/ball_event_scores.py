@@ -30,11 +30,11 @@ from pb_tokei.state import atomic_write_bytes
 from pb_tokei.vision_tasks import ball_events
 from pb_tokei.vision_tasks.ball import BALL
 from pb_tokei.vision_tasks.ball_events import (
-    DEFAULT_EVENT_MODEL_ID,
     EVENT_MODELS,
     EVENTS,
     METHOD_VERSION,
     SegmentEventScores,
+    event_model_for,
 )
 from pb_tokei.vision_tasks.request import InvalidPayloadError, TaskKind, VisionTaskRequest
 
@@ -43,7 +43,8 @@ MIN_LIKELY_SCORE = 0.15
 
 _ODDS_FROM_SCORE = {BallMark.CONTACT: (1.9, -0.9), BallMark.BOUNCE: (2.0, -0.4)}
 """The log odds that a peak is a real event, as a line (slope, offset) in those of its score. Fitted
-to the held-out scores of 264 Label Clips, each scored by networks that never saw its tournament."""
+to `ball-events/pickleball-v1`'s held-out scores of 264 Label Clips, each scored by networks that
+never saw its tournament. `pickleball-v2`'s held-out scores give nearly the same lines."""
 
 
 class NotReadyForEventsError(RuntimeError):
@@ -59,12 +60,13 @@ class BallEventScoresCache:
         players: PlayerTrackingCache,
         repeated_frames: RepeatedFramesCache,
         *,
-        model: str = DEFAULT_EVENT_MODEL_ID,
+        model: str | None = None,
     ) -> None:
+        """`model` is the event model, unless given the one that suits the ball model."""
         self._balls = balls
         self._players = players
         self._repeated_frames = repeated_frames
-        self._model = model
+        self._model = model or event_model_for(balls.model)
 
     @property
     def task_kind(self) -> TaskKind:

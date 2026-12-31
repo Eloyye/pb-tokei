@@ -497,3 +497,17 @@ def test_cached_scores_stop_matching_when_what_they_came_from_changes(
     assert cache().get(sha, PlaySegment(0, 16, CameraView.SIDELINE)) is None
     monkeypatch.setattr(ball_event_scores, "LAYER2_METHOD_VERSION", -1)
     assert cache().get(sha, segment) is None
+
+
+def test_each_ball_models_tracks_are_scored_by_the_event_model_that_learned_from_them(
+    tmp_path: Path,
+) -> None:
+    def event_model(ball_model: str) -> str:
+        return BallEventScoresCache(
+            BallTrackingCache(tmp_path / "ball", model=ball_model),
+            PlayerTrackingCache(tmp_path / "players"),
+            RepeatedFramesCache(tmp_path / "repeated"),
+        ).model
+
+    assert event_model("tracknetv3/pickleball-v3-overlap") == "ball-events/pickleball-v2"
+    assert event_model("tracknetv3/pickleball-v2-overlap") == "ball-events/pickleball-v1"
