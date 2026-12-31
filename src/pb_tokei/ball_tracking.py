@@ -118,8 +118,12 @@ HYSTERESIS_MAX_TAIL_STEPS = 0
 HYSTERESIS_MAX_BRIDGE_STEPS = 25
 """Maximum missing-frame gap bridged between two strong tracks by two-sided Viterbi hysteresis."""
 
+_HEIGHT_OVER_WIDTH = 9 / 16
+"""Shape of broadcast footage. The weak-stretch limits are tight enough for it to matter, so they
+measure up and down on the same scale as sideways. The solver's other limits use plain x and y."""
+
 WEAK_STRETCH_MAX_STEP = 0.02
-"""Maximum distance per 60 fps frame, as a fraction of the image width, along a stretch of weak
+"""Maximum distance per 60 fps frame, in image widths, along a stretch of weak
 detections and across the gaps to the tracks before and after it. Weak guesses on a shoe, cap or
 paddle usually need a much faster jump to get back to the ball."""
 
@@ -1270,9 +1274,9 @@ def _drop_static(tracks: Sequence[_Track], params: BallSolverParams) -> list[_Tr
 
 
 def _speed(before: tuple[int, BallPoint], after: tuple[int, BallPoint]) -> float:
-    """Image widths per frame between two detections of a 16:9 picture."""
+    """Image widths per frame between two detections."""
     (f0, p0), (f1, p1) = before, after
-    return math.hypot(p1.x - p0.x, (p1.y - p0.y) * 9 / 16) / (f1 - f0)
+    return math.hypot(p1.x - p0.x, (p1.y - p0.y) * _HEIGHT_OVER_WIDTH) / (f1 - f0)
 
 
 def _weak_stretches(
