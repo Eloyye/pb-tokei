@@ -5,13 +5,15 @@ from __future__ import annotations
 import multiprocessing
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from enum import StrEnum
 from multiprocessing.connection import Connection
 from multiprocessing.sharedctypes import Synchronized
 
+import tokeiflow as tf
 from pydantic import BaseModel
 
+from pb_tokei.annotate.flow import WORKSPACE, CancelSignal, running_progress
+from pb_tokei.annotate.work import describe
 from pb_tokei.player_tracking import Layer2Inputs, MatchPlayerTracking, PlayerTrackingCache
 from pb_tokei.player_vision import PlayerTrackingCancelledError, raise_if_cancelled
 from pb_tokei.rally_log import MatchId
@@ -32,36 +34,6 @@ class Layer2SolveOut(BaseModel):
     solved_segments: int
     total_segments: int
     error: str | None
-
-
-@dataclass(eq=False)
-class _Solve:
-    key: str
-    total_segments: int
-    solved_segments: int = 0
-    state: Layer2SolveState = Layer2SolveState.SOLVING
-    error: str | None = None
-    retry: bool = False
-    cancel: threading.Event = field(default_factory=threading.Event)
-
-
-@dataclass(eq=False)
-class _MatchLayer2:
-    """The newest solve a request asked for, and the last result published.
-
-    `tracking` is `solve`'s result whenever `solve` is idle.
-    """
-
-    solve: _Solve
-    tracking: MatchPlayerTracking | None
-
-
-def _describe(exc: BaseException) -> str:
-    return str(exc) or type(exc).__name__
-
-
-def _current(solve: _Solve, key: str) -> bool:
-    return solve.key == key and not solve.retry
 
 
 def solve_and_encode(
@@ -130,8 +102,120 @@ def _solve_child(
             cache, inputs, on_progress=on_progress
         )
     except Exception as exc:
-        outcome = _describe(exc)
+        outcome = describe(exc)
     sender.send(outcome)
+
+
+class _MatchSolve:
+    """One Match's court solve on TokeiFlow, and the last result published.
+
+    TokeiFlow runs the solve for the newest inputs and cancels the one it replaces. A solve writes
+    its result and publishes it in one step, and only while it is still the newest.
+    """
+
+    def __init__(self, cache: PlayerTrackingCache) -> None:
+        self._cache = cache
+        self._lock = threading.Lock()
+        self._inputs: Layer2Inputs | None = None
+        self._tracking: MatchPlayerTracking | None = None
+        self._tracking_key: str | None = None
+        self._ended = False
+        self._request: tf.RequestHandle | None = None
+        """TokeiFlow drops a solve that no request waits for."""
+
+        builder = tf.GraphBuilder(workspace=WORKSPACE)
+        builder.add_input("inputs", str)
+        # The cache folder keeps the results, so TokeiFlow doesn't have to.
+        builder.register(
+            "layer2",
+            self._solve,
+            version=(1, 0, 0),
+            inputs={"inputs": str},
+            output=str,
+            cache=False,
+        )
+        builder.add_node("layer2", "layer2", {"inputs": "inputs"})
+        # A cancelled solve can take a moment to stop. The next one starts without waiting for it.
+        self._flow = builder.build_coordinator(max_concurrency=2)
+
+    def latest(self, inputs: Layer2Inputs) -> tuple[MatchPlayerTracking | None, Layer2SolveState]:
+        with self._lock:
+            if self._is_newest(inputs.key):
+                return self._tracking, self._state()
+        loaded = self._cache.get_layer2(inputs.key, inputs.roster, inputs.player_anchors)
+        with self._lock:
+            if self._is_newest(inputs.key):
+                return self._tracking, self._state()
+            if self._ended:
+                return self._tracking, Layer2SolveState.SOLVING
+            self._inputs = inputs
+            self._request = None
+            self._flow.set_input("inputs", inputs.key)
+            if loaded is None:
+                self._request = self._flow.force_recompute("layer2")
+            else:
+                self._tracking, self._tracking_key = loaded, inputs.key
+            return self._tracking, self._state()
+
+    def retry(self) -> None:
+        with self._lock:
+            if self._state() is Layer2SolveState.ERROR and not self._ended:
+                self._request = self._flow.retry("layer2")
+
+    def status(self) -> Layer2SolveOut:
+        with self._lock:
+            state = self._state()
+            total = 0 if self._inputs is None else len(self._inputs.segments)
+            solving = self._flow.status("layer2")
+            return Layer2SolveOut(
+                state=state,
+                solved_segments=total
+                if state is Layer2SolveState.IDLE
+                else round(total * running_progress(solving)),
+                total_segments=total,
+                error=solving.failure["message"]
+                if state is Layer2SolveState.ERROR and solving.failure is not None
+                else None,
+            )
+
+    def end(self) -> threading.Thread:
+        """Cancels the solve and lets it publish nothing. The thread ends once it has stopped."""
+        with self._lock:
+            self._ended = True
+        thread = threading.Thread(target=self._flow.shutdown, name="layer2-solve", daemon=True)
+        thread.start()
+        return thread
+
+    def _is_newest(self, key: str) -> bool:
+        return self._inputs is not None and self._inputs.key == key
+
+    def _state(self) -> Layer2SolveState:
+        if self._inputs is None or self._tracking_key == self._inputs.key:
+            return Layer2SolveState.IDLE
+        failed = self._flow.status("layer2").failure is not None
+        return Layer2SolveState.ERROR if failed else Layer2SolveState.SOLVING
+
+    def _solve(self, inputs: str) -> str:
+        with self._lock:
+            wanted = self._inputs
+        cancel = CancelSignal()
+        try:
+            if wanted is None or wanted.key != inputs:
+                raise PlayerTrackingCancelledError
+            tracking, payload = solve_in_child_process(
+                self._cache,
+                wanted,
+                on_progress=lambda solved, total: tf.report_progress(solved / max(1, total)),
+                cancel=cancel,
+            )
+            with self._lock:
+                if self._ended or not self._is_newest(inputs) or cancel.is_set():
+                    raise PlayerTrackingCancelledError
+                self._cache.write_layer2(inputs, payload)
+                self._tracking, self._tracking_key = tracking, inputs
+        except Exception as exc:
+            raise tf.TemporaryFailure("layer2_solve", describe(exc)) from exc
+        return inputs
 
 
 class Layer2Solver:
@@ -144,8 +228,8 @@ class Layer2Solver:
     def __init__(self, cache: PlayerTrackingCache) -> None:
         self._cache = cache
         self._lock = threading.Lock()
-        self._matches: dict[MatchId, _MatchLayer2] = {}
-        self._threads: set[threading.Thread] = set()
+        self._matches: dict[MatchId, _MatchSolve] = {}
+        self._ending: list[threading.Thread] = []
         self._closed = False
 
     def latest(
@@ -159,103 +243,40 @@ class Layer2Solver:
         """
         with self._lock:
             match = self._matches.get(match_id)
-            if match is not None and _current(match.solve, inputs.key):
-                return match.tracking, match.solve.state
-        loaded = self._cache.get_layer2(inputs.key, inputs.roster, inputs.player_anchors)
-        with self._lock:
-            match = self._matches.get(match_id)
-            if match is not None:
-                if _current(match.solve, inputs.key):
-                    return match.tracking, match.solve.state
-                match.solve.cancel.set()
-            total = len(inputs.segments)
-            if loaded is not None:
-                solve = _Solve(inputs.key, total, total, Layer2SolveState.IDLE)
-                self._matches[match_id] = _MatchLayer2(solve, loaded)
-                return loaded, Layer2SolveState.IDLE
-            previous = None if match is None else match.tracking
-            if self._closed:
-                return previous, Layer2SolveState.SOLVING
-            solve = _Solve(inputs.key, total)
-            self._matches[match_id] = _MatchLayer2(solve, previous)
-            thread = threading.Thread(
-                target=self._run, args=(match_id, solve, inputs), name="layer2-solve", daemon=True
-            )
-            self._threads.add(thread)
-            thread.start()
-            return previous, Layer2SolveState.SOLVING
+            if match is None:
+                if self._closed:
+                    return None, Layer2SolveState.SOLVING
+                match = self._matches[match_id] = _MatchSolve(self._cache)
+        return match.latest(inputs)
 
     def retry(self, match_id: MatchId) -> None:
-        """Lets the next request start another solve when the Match's solve failed."""
+        """Starts another solve for the same inputs when the Match's solve failed."""
         with self._lock:
             match = self._matches.get(match_id)
-            if match is not None and match.solve.state is Layer2SolveState.ERROR:
-                match.solve.retry = True
+        if match is not None:
+            match.retry()
 
     def status(self, match_id: MatchId) -> Layer2SolveOut:
         with self._lock:
             match = self._matches.get(match_id)
-            if match is None:
-                return Layer2SolveOut(
-                    state=Layer2SolveState.IDLE, solved_segments=0, total_segments=0, error=None
-                )
-            solve = match.solve
+        if match is None:
             return Layer2SolveOut(
-                state=solve.state,
-                solved_segments=solve.solved_segments,
-                total_segments=solve.total_segments,
-                error=solve.error,
+                state=Layer2SolveState.IDLE, solved_segments=0, total_segments=0, error=None
             )
+        return match.status()
 
     def forget(self, match_id: MatchId) -> None:
         """Cancels the Match's solve and drops its result, when the Match is deleted."""
         with self._lock:
             match = self._matches.pop(match_id, None)
             if match is not None:
-                match.solve.cancel.set()
+                self._ending = [thread for thread in self._ending if thread.is_alive()]
+                self._ending.append(match.end())
 
     def close(self) -> None:
-        """Cancels every solve, starts no more, and waits for their threads."""
+        """Cancels every solve, starts no more, and waits for them to stop."""
         with self._lock:
             self._closed = True
-            for match in self._matches.values():
-                match.solve.cancel.set()
-            threads = list(self._threads)
-        for thread in threads:
+            ending = [*self._ending, *(match.end() for match in self._matches.values())]
+        for thread in ending:
             thread.join()
-
-    def _run(self, match_id: MatchId, solve: _Solve, inputs: Layer2Inputs) -> None:
-        def on_progress(solved: int, _total: int) -> None:
-            with self._lock:
-                solve.solved_segments = solved
-
-        result: tuple[MatchPlayerTracking, bytes] | None = None
-        error: str | None = None
-        try:
-            result = solve_in_child_process(
-                self._cache, inputs, on_progress=on_progress, cancel=solve.cancel
-            )
-        except PlayerTrackingCancelledError:
-            pass
-        except Exception as exc:
-            error = _describe(exc)
-
-        # The currency check and the cache write are one step, so a replaced solve writes nothing.
-        with self._lock:
-            self._threads.discard(threading.current_thread())
-            match = self._matches.get(match_id)
-            if match is None or match.solve is not solve or solve.cancel.is_set():
-                return
-            if result is not None:
-                tracking, payload = result
-                try:
-                    self._cache.write_layer2(solve.key, payload)
-                except OSError as exc:
-                    error = _describe(exc)
-                else:
-                    match.tracking = tracking
-                    solve.solved_segments = solve.total_segments
-                    solve.state = Layer2SolveState.IDLE
-                    return
-            solve.state = Layer2SolveState.ERROR
-            solve.error = error

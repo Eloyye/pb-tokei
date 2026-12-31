@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from pb_tokei.cloud.r2 import R2Config
 from pb_tokei.vision_tasks.platform import (
     JobNotSucceededError,
+    JobRefusedError,
     JobRunMetrics,
     JobState,
     JobStatus,
@@ -170,9 +171,27 @@ class ModalComputePlatform:
 
     def submit(self, request: VisionTaskRequest, video_key: str) -> str:
         import modal
+        from modal import exception
 
-        function = modal.Function.from_name(APP_NAME, request.task_kind.value)
-        return function.spawn(request.to_json(), video_key).object_id
+        try:
+            # Looking the function up first keeps being offline or not deployed, where nothing
+            # started, apart from a lost reply to the call itself.
+            function = modal.Function.from_name(APP_NAME, request.task_kind.value)
+            function.hydrate()
+        except Exception as exc:
+            raise JobRefusedError(_describe(exc)) from exc
+        try:
+            return function.spawn(request.to_json(), video_key).object_id
+        except (
+            exception.AuthError,
+            exception.InvalidError,
+            exception.NotFoundError,
+            exception.PermissionDeniedError,
+            exception.RequestSizeError,
+            exception.ResourceExhaustedError,
+            exception.SerializationError,
+        ) as exc:
+            raise JobRefusedError(_describe(exc)) from exc
 
     def poll(self, job_id: str) -> JobStatus:
         return job_status(lambda: self._call(job_id).get(timeout=0))

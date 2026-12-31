@@ -1454,6 +1454,34 @@ def test_ball_tracking_service_events_lru_caches_when_idle_and_skips_when_error(
     assert len(loads) == loads_uncached_before + 2
 
 
+def test_events_use_the_ball_path_already_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "d" * 64
+    ball_cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    segment = PlaySegment(0, 16, CameraView.MAIN)
+    calibration = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    points = tuple(BallPoint(0.2 + 0.02 * i, 0.5, 0.9) for i in range(17))
+    raw = SegmentBall(0, 16, "fake-ball", points, DeviceKind.CPU)
+    ball_cache.put(sha, segment, encode_payload(ball_cache.request(sha, segment), raw))
+    service = BallTrackingService(
+        lambda: ball_cache,
+        CameraMotionCache(tmp_path / "camera_motion"),
+        RepeatedFramesCache(tmp_path / "repeated"),
+    )
+    loads: list[PlaySegment] = []
+    real_load = ball_cache.load_or_solve_segment
+
+    def spy_load(video_sha256: str, segment: PlaySegment, *args: Any) -> SolvedBallSegment | None:
+        loads.append(segment)
+        return real_load(video_sha256, segment, *args)
+
+    monkeypatch.setattr(ball_cache, "load_or_solve_segment", spy_load)
+    service.frames(None, sha, (segment,), (calibration,), 0, 16)
+    service.events(None, sha, (segment,), (calibration,), player_solve=Layer2SolveState.IDLE)
+    assert loads == [segment]
+
+
 def test_latest_layer2_masks_key_during_solving_and_error_and_skips_untracked_players(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2560,6 +2588,47 @@ def test_ball_tracking_service_skips_the_footages_repeated_frames(
         assert contacts(player_solve) > 0
         known = repeats
         assert contacts(player_solve) == 0
+
+
+def test_events_during_a_player_solve_are_found_once_per_tracking_and_never_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "d" * 64
+    ball_cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    seg = PlaySegment(0, 16, CameraView.MAIN)
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    points = tuple(BallPoint(0.2 + 0.02 * i, 0.5, 0.9) for i in range(17))
+    raw = SegmentBall(seg.start_frame, seg.end_frame, "fake-ball", points, DeviceKind.CPU)
+    ball_cache.put(sha, seg, encode_payload(ball_cache.request(sha, seg), raw))
+    service = BallTrackingService(
+        lambda: ball_cache,
+        CameraMotionCache(tmp_path / "camera_motion"),
+        RepeatedFramesCache(tmp_path / "repeated"),
+    )
+    used: list[object] = []
+
+    def spy(solved: SolvedBallSegment, tracking: Any, repeats: Any) -> SolvedBallEvents:
+        used.append(tracking)
+        return detect_ball_events(solved, tracking, repeats)
+
+    monkeypatch.setattr("pb_tokei.annotate.ball.detect_ball_events", spy)
+
+    def poll(tracking: _StaticPlayerLookup | None) -> None:
+        service.events(
+            None,
+            sha,
+            (seg,),
+            (cal,),
+            player_tracking=tracking,
+            player_layer2_key="players",
+            player_solve=Layer2SolveState.SOLVING,
+        )
+
+    older, newer = _StaticPlayerLookup(), _StaticPlayerLookup()
+    for tracking in (None, None, older, older, newer, newer):
+        poll(tracking)
+    assert used == [None, older, newer]
+    assert not list(ball_cache.cache_dir.glob("ball_events_*"))
 
 
 def test_contact_in_a_gap_reads_the_same_speed_in_padded_footage() -> None:

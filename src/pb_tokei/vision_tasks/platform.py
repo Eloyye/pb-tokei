@@ -49,6 +49,10 @@ class JobNotSucceededError(RuntimeError):
     """Raised when fetching the payload of a job that has not succeeded."""
 
 
+class JobRefusedError(RuntimeError):
+    """The platform certainly started no job."""
+
+
 class ObjectStore(Protocol):
     def put(self, key: str, data: bytes) -> None: ...
 
@@ -86,7 +90,11 @@ class ObjectStore(Protocol):
 
 class ComputePlatform(Protocol):
     def submit(self, request: VisionTaskRequest, video_key: str) -> str:
-        """Starts `request` on the video stored at `video_key` and returns the job id."""
+        """Starts `request` on the video stored at `video_key` and returns the job id.
+
+        Raises `JobRefusedError` when it certainly started no job. After any other error, a job
+        may be running.
+        """
         ...
 
     def poll(self, job_id: str) -> JobStatus: ...

@@ -1072,6 +1072,36 @@ def test_flights_route_serves_the_path_and_follows_edits_to_shots(
     assert len(solves) == 3
 
 
+def test_the_ball_path_does_not_wait_while_flights_are_fitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, match, _db, _roster = _app_with_rally(tmp_path)
+    fitting, release = threading.Event(), threading.Event()
+
+    def gated(*args: Any, **kwargs: Any) -> SolvedBallFlights:
+        fitting.set()
+        assert release.wait(timeout=10)
+        return solve_ball_flights(*args, **kwargs)
+
+    monkeypatch.setattr(annotate_ball, "solve_ball_flights", gated)
+    with TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}) as client:
+        flights = threading.Thread(
+            target=lambda: client.get(f"{match}/ball-tracking/flights", params={"start_frame": 0})
+        )
+        flights.start()
+        try:
+            assert fitting.wait(timeout=5)
+            path = client.get(
+                f"{match}/ball-tracking/frames", params={"start_frame": 0, "end_frame": 100}
+            )
+            assert path.json()["frames"]
+            assert client.get(f"{match}/ball-tracking/events").status_code == 200
+            assert not release.is_set()
+        finally:
+            release.set()
+            flights.join(timeout=10)
+
+
 def test_flights_route_does_not_cache_while_players_are_being_solved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
