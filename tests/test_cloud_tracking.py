@@ -26,14 +26,17 @@ from test_player_tracking import (
 )
 
 from pb_tokei.annotate.app import create_app
-from pb_tokei.annotate.cloud_tracking import (
+from pb_tokei.annotate.cloud_job import (
     JOBS_FILE,
+    UNCONFIRMED_SECONDS,
+    CloudJobLog,
+    SavedCloudJob,
+)
+from pb_tokei.annotate.cloud_tracking import (
     MAX_CLOUD_ITEMS,
     MAX_POLL_FAILURES,
-    CloudJobLog,
     CloudServices,
     CloudSetupError,
-    SavedCloudJob,
     default_cloud_services,
 )
 from pb_tokei.annotate.players import PlayerTrackingOut, PlayerTrackingService, ReorderTrackingIn
@@ -59,7 +62,13 @@ from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, new_id
 from pb_tokei.state import state_dir
 from pb_tokei.vision_tasks import ball
 from pb_tokei.vision_tasks.ball import BallPoint, Candidates
-from pb_tokei.vision_tasks.platform import ComputeBackend, JobState, JobStatus, ObjectStore
+from pb_tokei.vision_tasks.platform import (
+    ComputeBackend,
+    JobRefusedError,
+    JobState,
+    JobStatus,
+    ObjectStore,
+)
 from pb_tokei.vision_tasks.player_layer1 import DETECTOR, PAYLOAD_VERSION, POSE
 from pb_tokei.vision_tasks.request import (
     KindVersion,
@@ -462,7 +471,8 @@ def test_close_keeps_a_cloud_job_being_recorded_for_restart(
 
             def save_then_pause(log: CloudJobLog, job: SavedCloudJob) -> None:
                 add(log, job)
-                pause()
+                if job.job_id:
+                    pause()
 
             gates.setattr(CloudJobLog, "add", save_then_pause)
 
@@ -1226,7 +1236,7 @@ def test_an_unconfirmed_cancel_keeps_the_job_and_cancels_it_after_a_restart(
     h.service.close()
 
 
-def test_a_job_whose_id_cannot_be_saved_is_cancelled_at_once(
+def test_nothing_is_submitted_when_the_job_cannot_be_saved_first(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h = harness
@@ -1237,10 +1247,221 @@ def test_a_job_whose_id_cannot_be_saved_is_cancelled_at_once(
     monkeypatch.setattr(CloudJobLog, "add", read_only)
     (done,) = h.track(h.segments[:1])
     assert done.wait(timeout=10)
-    assert h.spans()[0][0] == "error"
-    assert "Read-only file system" in (h.status().spans[0].error or "")
+    span = h.status().spans[0]
+    assert (span.status, span.error) == ("error", "Read-only file system")
+    assert h.platform.submitted == 0
+
+
+def test_a_job_id_that_cannot_be_saved_at_first_is_saved_while_polling(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    add = CloudJobLog.add
+    failures = iter([OSError("No space left on device")] * 2)
+
+    def full_for_a_while(log: CloudJobLog, job: SavedCloudJob) -> None:
+        if job.job_id and (failure := next(failures, None)) is not None:
+            raise failure
+        add(log, job)
+
+    monkeypatch.setattr(CloudJobLog, "add", full_for_a_while)
+    done = h.track(h.segments[:1])
+    wait_for(lambda: h.saved_jobs() == ["job-1"])
+    h.finish_jobs(done)
+    assert h.spans()[0] == ("done", None)
+    assert h.platform.submitted == 1
+    assert h.saved_jobs() == []
+
+
+def test_a_cancel_reaches_the_platform_even_when_it_cannot_be_saved(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+
+    def disk_full(*_args: object, **_kwargs: object) -> None:
+        raise OSError("No space left on device")
+
+    (done,) = h.track(h.segments[:1])
+    wait_for(lambda: h.saved_jobs() == ["job-1"])
+    monkeypatch.setattr(CloudJobLog, "add", disk_full)
+    item_id = h.status().spans[0].item_id
+    assert item_id is not None
+    h.service.cancel(h.match, item_id)
+    assert done.wait(timeout=10)
+    assert h.spans()[0] == ("cancelled", None)
     assert h.platform.cancelled == ["job-1"]
-    assert h.platform.state("job-1") is JobState.CANCELLED
+
+
+# --- Submissions the platform does not confirm ---------------------------------------------------
+
+
+def _lose_replies(h: Harness, monkeypatch: pytest.MonkeyPatch, *, started: bool = True) -> None:
+    """The platform starts each job, or not, and its reply never arrives."""
+
+    def submit(request: VisionTaskRequest, video_key: str) -> str:
+        if started:
+            GatedPlatform.submit(h.platform, request, video_key)
+        raise ConnectionError("reply lost")
+
+    monkeypatch.setattr(h.platform, "submit", submit)
+
+
+def _let_time_pass(h: Harness) -> None:
+    """Makes the saved unconfirmed jobs too old to still store a result."""
+    path = h.cache_dir / JOBS_FILE
+    saved = json.loads(path.read_text())
+    for job in saved["unconfirmed"]:
+        job["submitted_at"] -= UNCONFIRMED_SECONDS
+    path.write_text(json.dumps(saved))
+
+
+def test_a_job_whose_reply_was_lost_is_found_by_its_result_and_never_paid_for_twice(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    with monkeypatch.context() as offline:
+        _lose_replies(h, offline)
+        (done,) = h.track(h.segments[:1])
+        assert done.wait(timeout=10)
+    span = h.status().spans[0]
+    assert span.status == "error"
+    assert "did not confirm that the cloud job started (reply lost)" in (span.error or "")
+    assert h.saved_jobs() == [""]
+
+    (done,) = h.track(h.segments[:1])
+    wait_for(lambda: h.spans()[0] == ("running", "submitted"))
+    h.finish_jobs([done])
+    assert h.spans()[0] == ("done", None)
+    assert h.tracked(h.segments[0])
+    assert h.platform.submitted == 1
+    assert h.saved_jobs() == []
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_the_next_server_settles_a_job_submitted_just_before_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started: bool
+) -> None:
+    h = Harness(tmp_path)
+    with monkeypatch.context() as crash:
+        _lose_replies(h, crash, started=started)
+        (done,) = h.track(h.segments[:1])
+        assert done.wait(timeout=10)
+    h.service.close()
+    if not started:
+        _let_time_pass(h)
+
+    h.service = h.new_service()
+    try:
+        (done,) = h.track(h.segments[:1])
+        h.finish_jobs([done])
+        if started:
+            assert h.spans()[0] == ("done", None)
+        else:
+            error = h.status().spans[0].error
+            assert error == "The cloud job failed: The GPU platform never started it."
+            assert h.saved_jobs() == []
+            h.finish_jobs(h.track(h.segments[:1]))
+        assert h.tracked(h.segments[0])
+        assert h.platform.submitted == 1
+        assert h.saved_jobs() == []
+    finally:
+        h.service.close()
+
+
+def test_tracking_again_replaces_a_job_that_never_started(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    with monkeypatch.context() as offline:
+        _lose_replies(h, offline, started=False)
+        (done,) = h.track(h.segments[:1])
+        assert done.wait(timeout=10)
+    _let_time_pass(h)
+    h.finish_jobs(h.track(h.segments[:1]))
+    assert h.spans()[0] == ("done", None)
+    assert h.platform.submitted == 1
+    assert h.saved_jobs() == []
+
+
+def test_cancelling_an_unconfirmed_job_says_it_may_still_run(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    with monkeypatch.context() as offline:
+        _lose_replies(h, offline)
+        (done,) = h.track(h.segments[:1])
+        assert done.wait(timeout=10)
+    (done,) = h.track(h.segments[:1])
+    wait_for(lambda: h.spans()[0] == ("running", "submitted"))
+    item_id = h.status().spans[0].item_id
+    assert item_id is not None
+    h.service.cancel(h.match, item_id)
+    assert done.wait(timeout=10)
+    span = h.status().spans[0]
+    assert span.status == "error"
+    assert "If it did start, it runs to its end" in (span.error or "")
+    assert h.saved_jobs() == []
+
+    # The operator can now choose to pay for another.
+    h.track(h.segments[:1])
+    wait_for(lambda: h.platform.submitted == 2)
+
+
+def test_a_refused_job_errors_and_can_be_submitted_again(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+
+    def refuse(_request: VisionTaskRequest, _video_key: str) -> str:
+        raise JobRefusedError("AuthError: Token missing")
+
+    with monkeypatch.context() as refused:
+        refused.setattr(h.platform, "submit", refuse)
+        (done,) = h.track(h.segments[:1])
+        assert done.wait(timeout=10)
+    span = h.status().spans[0]
+    assert (span.status, span.error) == ("error", "AuthError: Token missing")
+    assert h.saved_jobs() == []
+    h.finish_jobs(h.track(h.segments[:1]))
+    assert h.spans()[0] == ("done", None)
+
+
+# --- The saved jobs file across app versions -----------------------------------------------------
+
+
+def test_an_older_app_can_read_every_job_that_has_an_id(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It requires an ID of every entry in `jobs`, and ignores keys it does not know."""
+    h = harness
+    h.track(h.segments[:1])
+    wait_for(lambda: h.saved_jobs() == ["job-1"])
+    _lose_replies(h, monkeypatch)
+    (done,) = h.track(h.segments[1:2])
+    assert done.wait(timeout=10)
+    saved = json.loads((h.cache_dir / JOBS_FILE).read_text())
+    assert [job["job_id"] for job in saved["jobs"]] == ["job-1"]
+    assert [job["start_frame"] for job in saved["unconfirmed"]] == [h.segments[1].start_frame]
+
+
+def test_a_job_resumes_when_tokeiflow_cannot_read_its_record(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.track(h.segments[:1])
+    wait_for(lambda: h.saved_jobs() == ["job-1"])
+    h.service.close()
+    path = h.cache_dir / JOBS_FILE
+    saved = json.loads(path.read_text())
+    saved["jobs"][0]["record"] = {"phase": "Active", "submission": "from another version"}
+    path.write_text(json.dumps(saved))
+
+    h.service = h.new_service()
+    try:
+        h.finish_jobs(h.track(h.segments[:1]))
+        assert h.spans()[0] == ("done", None)
+        assert h.platform.submitted == 1
+        assert h.saved_jobs() == []
+    finally:
+        h.service.close()
 
 
 def test_tracking_again_while_a_cancel_is_in_flight_submits_a_new_job(harness: Harness) -> None:

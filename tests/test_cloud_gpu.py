@@ -14,6 +14,7 @@ import pytest
 from fake_cloud import FakeComputePlatform, FakeObjectStore
 from fastapi.testclient import TestClient
 from modal import Function as ModalFunction
+from modal import exception
 from modal.exception import (
     FunctionTimeoutError,
     NotFoundError,
@@ -49,7 +50,7 @@ from pb_tokei.vision_tasks.ball import (
     DEFAULT_BALL_MODEL_ID,
     ball_request,
 )
-from pb_tokei.vision_tasks.platform import JobRunMetrics, JobState
+from pb_tokei.vision_tasks.platform import JobRefusedError, JobRunMetrics, JobState
 from pb_tokei.vision_tasks.player_layer1 import SegmentDetections, player_layer1_request
 from pb_tokei.vision_tasks.request import TaskKind
 from pb_tokei.vision_tasks.stored import WorkerVersion, worker_version
@@ -494,6 +495,9 @@ def test_each_task_kind_is_submitted_to_its_own_worker_function(
         object_id = "fc-1"
 
     class Deployed:
+        def hydrate(self) -> None:
+            pass
+
         def spawn(self, request: object, video_key: str) -> Call:
             return Call()
 
@@ -674,3 +678,33 @@ def test_smoke_runs_a_range_on_the_cloud_and_matches_a_local_run(tmp_path: Path)
 
     assert result.comparison.passed
     assert result.comparison.matched == result.comparison.local > 0
+
+
+@pytest.mark.parametrize(
+    ("fails", "error", "refused"),
+    [
+        ("hydrate", exception.ConnectionError("offline"), True),
+        ("hydrate", exception.NotFoundError("not deployed"), True),
+        ("spawn", exception.AuthError("bad token"), True),
+        ("spawn", exception.ResourceExhaustedError("quota"), True),
+        ("spawn", exception.ServiceError("deadline exceeded"), False),
+        ("spawn", exception.ConnectionError("reset"), False),
+        ("spawn", RuntimeError("surprise"), False),
+    ],
+)
+def test_only_a_clear_refusal_counts_as_no_job_started(
+    monkeypatch: pytest.MonkeyPatch, fails: str, error: Exception, refused: bool
+) -> None:
+    class Deployed:
+        def hydrate(self) -> None:
+            if fails == "hydrate":
+                raise error
+
+        def spawn(self, _request: object, _video_key: str) -> object:
+            raise error
+
+    monkeypatch.setattr("modal.Function.from_name", lambda *_args, **_kwargs: Deployed())
+    platform = modal_client.ModalComputePlatform(FakeObjectStore())
+    request = ball_request("a" * 64, 0, 9, model=DEFAULT_BALL_MODEL_ID, method_version=1)
+    with pytest.raises(JobRefusedError if refused else type(error), match=str(error)):
+        platform.submit(request, "clip")

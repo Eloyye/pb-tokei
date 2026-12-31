@@ -18,6 +18,7 @@ import tokeiflow as tf
 from pydantic import BaseModel, Field
 
 from pb_tokei import convert
+from pb_tokei.annotate.cloud_job import SavedCloudJob
 from pb_tokei.annotate.cloud_tracking import (
     MAX_CLOUD_ITEMS,
     POLL_SECONDS,
@@ -26,7 +27,6 @@ from pb_tokei.annotate.cloud_tracking import (
     CloudPhase,
     CloudServices,
     CloudStoppedError,
-    SavedCloudJob,
     TaskCache,
     default_cloud_services,
 )
@@ -927,7 +927,7 @@ class PlayerTrackingService:
         GPU platform."""
         fallback_ball_model: str | None = None
         with self._lock:
-            for job in self._cloud.resume_jobs():
+            for job in self._cloud.saved_jobs():
                 segment = PlaySegment(job.start_frame, job.end_frame, job.camera_view)
                 model: str | None = None
                 if job.task_kind is not TaskKind.PLAYER_LAYER1:
@@ -959,6 +959,7 @@ class PlayerTrackingService:
                     # The operator cancelled it before the restart: cancel it again.
                     item.cancel.set()
                 items[key] = item
+                self._cloud.hold(item, job)
                 self._queues[ComputeBackend.CLOUD].start_now(item)
 
     def cancel_match(self, match_id: MatchId) -> None:
@@ -1030,7 +1031,7 @@ class PlayerTrackingService:
                     item.video_sha256, item.segment, result.payload
                 )
             if item.job is not None:
-                self._cloud.forget(item.job.job_id)
+                self._cloud.forget(item.job)
             if result.run is not None:
                 self._cloud.record_run(result.run)
 
