@@ -1659,6 +1659,27 @@ def test_layer2_enforces_max_gap_jump_cap_and_static_boundaries() -> None:
         assert pt.interpolated is (3 <= f <= 5)
 
 
+def test_a_ball_path_that_could_not_be_read_is_found_once_it_can(tmp_path: Path) -> None:
+    sha = "c" * 64
+    ball_cache = BallTrackingCache(tmp_path / "ball_tracking", model="fake-ball")
+    seg = PlaySegment(0, 16, CameraView.MAIN)
+    raw = _moving_segment(seg.start_frame, 17, x0=0.15, dx=0.02, y0=0.50)
+    payload = encode_payload(ball_cache.request(sha, seg), raw)
+    ball_cache.put(sha, seg, payload)
+    (layer1,) = ball_cache.cache_dir.glob("*.npz")
+    layer1.write_bytes(b"not an npz")
+    cal = Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))
+    service = BallTrackingService(
+        lambda: ball_cache,
+        CameraMotionCache(tmp_path / "camera_motion"),
+        RepeatedFramesCache(tmp_path / "repeated"),
+    )
+
+    assert service.frames(None, sha, (seg,), (cal,), 0, 16).frames == []
+    ball_cache.put(sha, seg, payload)
+    assert len(service.frames(None, sha, (seg,), (cal,), 0, 16).frames) == 17
+
+
 def test_ball_tracking_service_clips_orders_evicts_lru_and_handles_offline_video(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -18,6 +18,7 @@ dependencies = [
     "pillow>=11.0",
     "platformdirs>=4.16.0",
     "scipy>=1.15",
+    "tokeiflow>=0.1.0",
     "torch>=2.10",
     "transformers>=5.0",
     "uvicorn>=0.58.0",
@@ -38,6 +39,9 @@ dev = [
     "ruff>=0.17.8",
     "ty>=1.5.0",
 ]
+
+[tool.uv.sources]
+tokeiflow = { git = "https://github.com/Eloyye/tokei-flow", rev = "afc8b34" }
 
 [tool.ruff]
 target-version = "py315"

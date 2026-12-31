@@ -940,6 +940,7 @@ dependencies = [
     { name = "pillow" },
     { name = "platformdirs" },
     { name = "scipy" },
+    { name = "tokeiflow" },
     { name = "torch" },
     { name = "transformers" },
     { name = "uvicorn" },
@@ -965,6 +966,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=11.0" },
     { name = "platformdirs", specifier = ">=4.16.0" },
     { name = "scipy", specifier = ">=1.15" },
+    { name = "tokeiflow", git = "https://github.com/Eloyye/tokei-flow?rev=afc8b34" },
     { name = "torch", specifier = ">=2.10" },
     { name = "transformers", specifier = ">=5.0" },
     { name = "uvicorn", specifier = ">=0.58.0" },
@@ -1415,6 +1417,11 @@ sdist = { url = "https://files.pythonhosted.org/packages/f2/0d/68d6a97dead45e270
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a8/c8/fb85647116e63031344b65f16ebfcc263f30bd46c12266e70bc9a96cdc7d/synchronicity-0.12.7-py3-none-any.whl", hash = "sha256:75f1a4e91a6af24b6576c242d95e9f1bcf061fab90feb8d1d3a6fa54b349a77d", size = 42245, upload-time = "2026-10-26T16:56:32.903Z" },
 ]
+
+[[package]]
+name = "tokeiflow"
+version = "0.1.0"
+source = { git = "https://github.com/Eloyye/tokei-flow?rev=afc8b34#afc8b34a233817eccd4269be4ce69da40394dcb0" }
 
 [[package]]
 name = "tokenizers"
