@@ -45,4 +45,4 @@ Marks on occluded contacts can't judge this. Many were drafted from the old line
 - Until the worker is deployed again, the app refuses every cloud job, as after any change to a Task Kind.
 - `ball-events eval` still scores the rules, so its published baseline stays comparable.
 - Ball Flights ([ADR 0034](0034-the-ball-flight-is-fitted-between-events-from-one-camera.md)) weigh every contact and bounce the networks may have seen, the doubtful ones too, and can overrule them.
-- An event model scores only the tracks of the ball models it suits. `event_model_for` pairs them, so a new event model leaves results on other tracks alone. [Choosing the ball model](../ball-model-choice.md#event-model-retrained-on-v3s-tracks) has the scores of `pickleball-v2`.
+- An event model scores only the tracks of the ball models it suits. `event_model_for` pairs them, so a new event model leaves results on other tracks alone. [Choosing the ball model](../ball-model-choice.md#event-model-retrained-on-the-chosen-paths) has the scores of `pickleball-v3`.

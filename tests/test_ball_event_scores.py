@@ -590,5 +590,10 @@ def test_each_ball_models_tracks_are_scored_by_the_event_model_that_learned_from
             RepeatedFramesCache(tmp_path / "repeated"),
         ).model
 
-    assert event_model("tracknetv3/pickleball-v3-overlap") == "ball-events/pickleball-v2"
+    assert event_model("tracknetv3/pickleball-v3-overlap") == "ball-events/pickleball-v3"
     assert event_model("tracknetv3/pickleball-v2-overlap") == "ball-events/pickleball-v1"
+
+
+def test_the_v3_event_model_keeps_the_thresholds_it_was_scored_with() -> None:
+    pinned = ball_events.EVENT_MODELS["ball-events/pickleball-v3"]
+    assert (pinned.contact_threshold, pinned.bounce_threshold) == (0.45, 0.50)

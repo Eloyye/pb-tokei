@@ -16,15 +16,18 @@ import math
 import re
 import zipfile
 import zlib
+from bisect import bisect_left
 from collections import deque
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from pb_tokei.ball_candidate_path import HEIGHT_OVER_WIDTH, choose_path, surest_along
 from pb_tokei.ball_events import (
     BALL_EVENTS_METHOD_VERSION,
     FramePlayerLookup,
@@ -70,7 +73,7 @@ BALL_CACHE_DIR_NAME = "ball_tracking"
 LAYER2_PAYLOAD_VERSION = 1
 """Bump whenever the Layer 2 cache layout changes, so older files are rejected."""
 
-LAYER2_METHOD_VERSION = 5
+LAYER2_METHOD_VERSION = 7
 """Bump whenever the Layer 2 solver changes, so cached ball tracks rebuild."""
 
 MAX_STEP_PER_FRAME = 0.08
@@ -117,10 +120,6 @@ HYSTERESIS_MAX_TAIL_STEPS = 0
 
 HYSTERESIS_MAX_BRIDGE_STEPS = 25
 """Maximum missing-frame gap bridged between two strong tracks by two-sided Viterbi hysteresis."""
-
-_HEIGHT_OVER_WIDTH = 9 / 16
-"""Shape of broadcast footage. The weak-stretch limits are tight enough for it to matter, so they
-measure up and down on the same scale as sideways. The solver's other limits use plain x and y."""
 
 WEAK_STRETCH_MAX_STEP = 0.02
 """Maximum distance per 60 fps frame, in image widths, along a stretch of weak
@@ -1276,7 +1275,7 @@ def _drop_static(tracks: Sequence[_Track], params: BallSolverParams) -> list[_Tr
 def _speed(before: tuple[int, BallPoint], after: tuple[int, BallPoint]) -> float:
     """Image widths per frame between two detections."""
     (f0, p0), (f1, p1) = before, after
-    return math.hypot(p1.x - p0.x, (p1.y - p0.y) * _HEIGHT_OVER_WIDTH) / (f1 - f0)
+    return math.hypot(p1.x - p0.x, (p1.y - p0.y) * HEIGHT_OVER_WIDTH) / (f1 - f0)
 
 
 def _weak_stretches(
@@ -1360,6 +1359,77 @@ def _add_weak_stretches(
     return tracks
 
 
+def _choose_best_path(
+    accepted: Sequence[_Track],
+    candidates: Sequence[Sequence[BallPoint]],
+    start_frame: int,
+    high_threshold: float,
+    params: BallSolverParams,
+    static_spots: Sequence[tuple[float, float]],
+) -> list[_Track]:
+    """Takes the best path through the candidate peaks wherever `accepted` tracks the ball, and
+    across the short gaps between those tracks. A detection stays where the path passes it by."""
+    tracked = {frame: point for track in accepted for frame, point in track}
+    if not tracked:
+        return list(accepted)
+    frames = range(start_frame, start_frame + len(candidates))
+    peaks = [
+        [
+            p
+            for p in frame_peaks
+            if p.confidence > params.hysteresis_min_confidence
+            and (
+                p.confidence > high_threshold
+                or not _is_static_spot(p, static_spots, params.static_max_diameter)
+            )
+        ]
+        for frame_peaks in candidates
+    ]
+    path = surest_along(
+        peaks,
+        choose_path(
+            peaks,
+            [tracked.get(frame) for frame in frames],
+            max_gap_frames=params.max_gap_frames,
+            max_step_per_frame=params.max_step_per_frame,
+            max_gap_jump=params.max_gap_jump,
+            min_confidence=params.hysteresis_min_confidence,
+        ),
+        max_gap_frames=params.max_gap_frames,
+        min_confidence=high_threshold,
+    )
+
+    ordered = sorted(tracked)
+    chosen = {ordered[-1]: path[ordered[-1] - start_frame]}
+    for before, after in pairwise(ordered):
+        if after - before - 1 <= params.hysteresis_max_bridge_steps:
+            chosen |= {frame: path[frame - start_frame] for frame in range(before, after)}
+        else:
+            chosen[before] = path[before - start_frame]
+    points = {frame: point for frame, point in chosen.items() if point is not None}
+    used = sorted(points)
+    for frame, point in tracked.items():
+        # Inside a short skip the path knows better: that is how it leaves a paddle behind.
+        idx = bisect_left(used, frame)
+        skipped = 0 < idx < len(used) and used[idx] - used[idx - 1] - 1 <= params.max_gap_frames
+        if frame not in points and not skipped:
+            points[frame] = point
+
+    tracks: list[_Track] = []
+    for frame in sorted(points):
+        point = points[frame]
+        if tracks:
+            last_frame, last = tracks[-1][-1]
+            dt = frame - last_frame
+            if dt <= params.max_gap_frames + 1 and math.hypot(
+                point.x - last.x, point.y - last.y
+            ) <= params.max_jump(dt):
+                tracks[-1].append((frame, point))
+                continue
+        tracks.append([(frame, point)])
+    return tracks
+
+
 def solve_segment_ball(
     segment: SegmentBall,
     court_mapping: CourtMapping | None = None,
@@ -1377,9 +1447,10 @@ def solve_segment_ball(
     frames without spawning rival tracks), then bridges gaps between resolved tracks via Viterbi
     kinematic hysteresis while requiring at least `params.min_track_detections` strong detections
     per surviving track, one of them reaching `params.min_track_confidence`. Weak detections then
-    fill the gaps between those tracks where the ball could have flown that way. `solve_layer1`
-    calls it that way; without `candidates` it is the older single-peak solver, kept so
-    `cloud/ball_diagnosis.py` can compare the two.
+    fill the gaps between those tracks where the ball could have flown that way. Last, the best
+    path through all the peaks replaces any that only looked surest on their own frame, such as a
+    paddle beside the ball. `solve_layer1` calls it that way; without `candidates` it is the older
+    single-peak solver, kept so `cloud/ball_diagnosis.py` can compare the two.
     """
     params = params or SOLVER_PARAMS.get(camera_view)
     if params is None:
@@ -1426,6 +1497,9 @@ def solve_segment_ball(
         ]
         accepted = _add_weak_stretches(
             accepted, candidates, segment.start_frame, params, static_spots
+        )
+        accepted = _choose_best_path(
+            accepted, candidates, segment.start_frame, high_threshold, params, static_spots
         )
     else:
         if not segment.points:
