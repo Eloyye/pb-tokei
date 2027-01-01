@@ -111,8 +111,10 @@ it("steps over a missing Position and stops at either end", () => {
 
 it("names a Franchise Match's only Game by its Position", () => {
   const game = newGame(1, null);
-  expect(shownGameNumber(game, [game], 3)).toBe(3);
-  expect(shownGameNumber(game, [game], null)).toBe(1);
+  expect(shownGameNumber([game], 0, 3)).toBe(3);
+  expect(shownGameNumber([], 0, 3)).toBe(3);
+  expect(shownGameNumber([game], 0, null)).toBe(1);
+  expect(shownGameNumber([], 0, null)).toBe(1);
   const second = newGame(2, null);
-  expect(shownGameNumber(second, [game, second], 3)).toBe(2);
+  expect(shownGameNumber([game, second], 1, 3)).toBe(2);
 });

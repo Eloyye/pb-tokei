@@ -147,12 +147,12 @@ export function RalliesPanel({
       <div className="rally-list" aria-label="Rallies">
         {games.length === 0 && (
           <p className="empty">
-            No Rallies yet. Press <kbd>⇧I</kbd> at a Serve to start Game {position ?? 1}'s first
-            Rally.
+            No Rallies yet. Press <kbd>⇧I</kbd> at a Serve to start Game{" "}
+            {shownGameNumber(games, 0, position)}'s first Rally.
           </p>
         )}
         {games.map((game, gi) => {
-          const number = shownGameNumber(game, games, position);
+          const number = shownGameNumber(games, gi, position);
           const doneCount = game.rallies.filter((r) => r.status === "done").length;
           const finished = isFinishedGame(game);
           const hasSelectedRally = selection.rally !== null && selection.game === gi;

@@ -98,13 +98,14 @@ export function neighbourMatch(
 }
 
 /**
- * The number a Game goes by on screen. A Franchise Match's Match is one Game, stored as Game 1,
- * that MLP calls by its Position.
+ * The number the Game at `index` goes by on screen, 1 before there is one. A Franchise Match's
+ * Match is one Game, stored as Game 1, that MLP calls by its Position.
  */
 export function shownGameNumber(
-  game: Pick<Game, "number">,
-  games: readonly unknown[],
+  games: readonly Pick<Game, "number">[],
+  index: number,
   position: number | null | undefined,
 ): number {
-  return position && games.length === 1 ? position : game.number;
+  if (position && games.length <= 1) return position;
+  return games[index]?.number ?? 1;
 }

@@ -804,6 +804,42 @@ def test_a_match_lists_where_every_position_is_on_the_video(client: TestClient, 
     assert [p["same_video"] for p in positions(client, game_4)] == [False, False, False, True]
 
 
+def test_a_positions_frames_cover_all_its_games_and_only_framed_rallies(
+    client: TestClient, db: Path
+) -> None:
+    game_1, game_2, _, _ = create(client)
+    elsewhere = legacy_mixed_match(db)  # in another Franchise Match
+    placed = client.patch(f"/api/matches/{elsewhere}", json={"franchise_position": 3})
+    assert placed.status_code == 200, placed.text
+    with RallyLog.open(db) as log:
+        log.replace_games(
+            MatchId(UUID(game_1)),
+            (
+                Game(1, start_frame=0, end_frame=100),
+                Game(2, start_frame=200, end_frame=900),
+            ),
+        )
+        log.replace_games(MatchId(UUID(game_2)), (Game(1, (Rally(1), Rally(2))),))
+        log.replace_games(elsewhere, (Game(1, start_frame=5, end_frame=9999),))
+        found = log.get_match_setup(MatchId(UUID(game_1))).franchise_match
+        assert found is not None
+        first, second, *rest = log.franchise_match_frames(found.id)
+        assert elsewhere not in {frames.match_id for frames in rest}
+
+    assert (first.games_start, first.games_end) == (0, 900)
+    assert (first.rallies_start, first.rallies_end) == (None, None)
+    assert (second.rallies_start, second.rallies_end) == (None, None)  # all Unseen
+    assert [str(f.match_id) for f in (first, second)] == [game_1, game_2]
+    assert len(rest) == 2
+
+
+def test_a_match_outside_a_franchise_match_lists_no_positions(client: TestClient) -> None:
+    game_1, *_ = create(client)
+    response = client.patch(f"/api/matches/{game_1}", json={"franchise_match": None})
+    assert response.status_code == 200, response.text
+    assert positions(client, game_1) == []
+
+
 def test_matches_without_a_source_video_share_none(client: TestClient) -> None:
     game_1, *_ = create(client)
     assert not any(p["same_video"] for p in positions(client, game_1))

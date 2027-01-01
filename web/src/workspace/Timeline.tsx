@@ -1138,7 +1138,7 @@ function gameSpans(
     const on = gi === selection.game;
     const target = { kind: "game", game: gi } as const;
     const select = () => rallyLog.onSelectGame?.(gi);
-    const number = shownGameNumber(game, games, position);
+    const number = shownGameNumber(games, gi, position);
     const label = `Game ${number}: frames ${bounds.start_frame}–${bounds.end_frame}`;
     const forms = [`Game ${number}`, `G${number}`];
     const room = labelRoom(view, bounds.start_frame, bounds.end_frame + 1, laneRem);

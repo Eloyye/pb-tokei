@@ -415,7 +415,7 @@ export function InspectorPanel({
                 ? []
                 : stepsBefore(roster, games[selection.game]!, selection.rally)
             }
-            gameNumber={shownGameNumber(games[selection.game] ?? { number: 1 }, games, position)}
+            gameNumber={shownGameNumber(games, selection.game, position)}
             roster={roster}
             cursor={cursor.rally}
             onCursor={(i) => onCursor("rally", i)}
