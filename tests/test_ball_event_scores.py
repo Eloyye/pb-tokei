@@ -29,14 +29,16 @@ from pb_tokei.ball_event_scores import BallEventScoresCache, learned_events, lik
 from pb_tokei.ball_flight import BallFlightEventKind, SolvedBallFlights, solve_ball_flights
 from pb_tokei.ball_labels import BallMark
 from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment, TrackedBallPoint
+from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cli import main
 from pb_tokei.cloud.r2 import R2ObjectStore
 from pb_tokei.player_tracking import FramePlayerState, PlayerTrackingCache
 from pb_tokei.player_vision import DeviceKind, PlayerTrackingCancelledError
 from pb_tokei.rally_log import CameraView, CourtPoint, PlayerId, PlaySegment, RallyLog, new_id
 from pb_tokei.repeated_frames import RepeatedFramesCache
+from pb_tokei.vision_tasks import ball as ball_task
 from pb_tokei.vision_tasks import ball_events, event_networks
-from pb_tokei.vision_tasks.ball import BallPoint, Candidates
+from pb_tokei.vision_tasks.ball import BallPoint, Candidates, SegmentBall
 from pb_tokei.vision_tasks.ball_events import (
     DEFAULT_EVENT_MODEL_ID,
     EVENT_MODELS,
@@ -283,6 +285,55 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
         assert [e for e in after["events"] if e["kind"] == "net_crossing"] == [
             e for e in before["events"] if e["kind"] == "net_crossing"
         ]
+
+
+def test_a_side_view_contacts_hidden_path_leaves_out_repeated_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha, side = "a" * 64, PlaySegment(100, 140, CameraView.SIDELINE)
+    balls = BallTrackingCache(tmp_path / "ball", model="fake-ball")
+    repeated_frames = RepeatedFramesCache(tmp_path / "repeated")
+    scores = BallEventScoresCache(balls, PlayerTrackingCache(tmp_path / "players"), repeated_frames)
+    # The picture on frame 115, just before the gap, repeats the one on 114.
+    before = turning_ball().point_at(114)
+    assert before is not None
+    ball = turning_ball(lost=range(116, 124), moved={115: (before.x, before.y)})
+    found = tuple(None if p is None else BallPoint(p.x, p.y, p.confidence) for p in ball.points)
+    track = SegmentBall(side.start_frame, side.end_frame, "fake-ball", found, DeviceKind.CPU)
+    balls.put(sha, side, ball_task.encode_payload(balls.request(sha, side), track))
+    seen = np.zeros((side.end_frame - side.start_frame + 1, len(MARKS)))
+    seen[120 - side.start_frame, CONTACT] = 0.9
+    request = scores.request(sha, side)
+    scores.put(sha, side, ball_events.encode_payload(request, seen, DeviceKind.CPU))
+
+    asked: list[PlaySegment] = []
+    repeats: frozenset[int] = frozenset()
+
+    def in_segments(
+        _self: object, _video: object, _sha: object, segments: Collection[PlaySegment]
+    ) -> dict[PlaySegment, frozenset[int]]:
+        asked.extend(segments)
+        return dict.fromkeys(segments, repeats)
+
+    monkeypatch.setattr(RepeatedFramesCache, "in_segments", in_segments)
+    service = annotate_ball.BallTrackingService(
+        lambda: balls,
+        CameraMotionCache(tmp_path / "motion"),
+        repeated_frames,
+        event_scores=lambda: scores,
+    )
+
+    def contact_y() -> float:
+        (contact,) = service.events(None, sha, (side,), ()).events
+        assert isinstance(contact, annotate_ball.ContactBallEventOut)
+        assert [point.frame for point in contact.hidden_path] == list(range(116, 124))
+        return contact.y
+
+    misled = contact_y()
+    assert asked == [side]
+    repeats = frozenset({115})
+    assert contact_y() == pytest.approx(0.7, abs=1e-3)
+    assert misled != pytest.approx(0.7, abs=1e-3)
 
 
 def test_publish_model_joins_two_rounds_and_uploads_them_once(

@@ -198,9 +198,9 @@ def learned_events(
             row = frame - scores.start_frame
             x, y = (float(v) for v in np.clip(centres[row], 0, 1))
             hidden = hidden_path(solved, frame, repeated_frames) if mark is BallMark.CONTACT else ()
-            for point in hidden:
-                if point.frame == frame:
-                    x, y = point.x, point.y
+            at_contact = next((point for point in hidden if point.frame == frame), None)
+            if at_contact is not None:
+                x, y = at_contact.x, at_contact.y
             hitter_id, hitter_confidence = (
                 player_in_reach_at(frame, x, y, player_tracking)
                 if mark is BallMark.CONTACT

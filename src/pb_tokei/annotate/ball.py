@@ -523,6 +523,7 @@ class BallTrackingService:
         inputs = _BallInputs(cache, video_sha256, calibrations, motion, reg_map)
         can_cache = _can_cache(player_solve, player_tracking, player_layer2_key)
         main = [seg for seg in tracked if seg.camera_view is CameraView.MAIN]
+        # The rules leave repeated frames out, and so do the paths behind learned contacts.
         repeats = self._repeated_frames.in_segments(
             video_path, video_sha256, [seg for seg in tracked if seg in scored or seg in main]
         )
