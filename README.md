@@ -217,6 +217,8 @@ Prerequisites are the same as [Quick start](#quick-start) (`uv`, Bun, `yt-dlp`, 
 uv run pb-tokei desktop [--db <path>]
 ```
 
+To pull, update, and open the app in one step, run `./start [--db <path>]`. A relative `--db` path resolves from the repository root.
+
 To open pb-tokei from Finder, the Dock, or Spotlight, build the local macOS app after running `uv run pb-tokei dev update`.
 
 ```bash
