@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Pull, update the checkout, and open the desktop app. Arguments go to `pb-tokei desktop`.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+git pull
+uv run pb-tokei dev update
+exec uv run pb-tokei desktop "$@"
