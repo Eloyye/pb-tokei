@@ -2133,6 +2133,11 @@ export interface components {
       confidence: number;
       /** Frame */
       frame: number;
+      /**
+       * Hidden Path
+       * @description The estimated ball on each frame around a learned contact that hides it, in frame order. Empty where the ball track shows the contact.
+       */
+      hidden_path: components["schemas"]["HiddenBallPointOut"][];
       /** Hitter Confidence */
       hitter_confidence: number;
       /** Hitter Id */
@@ -2667,6 +2672,18 @@ export interface components {
      * @enum {string}
      */
     HardCase: "fast" | "lob_top" | "in_front_of_player" | "serve" | "net_dink";
+    /**
+     * HiddenBallPointOut
+     * @description An estimated ball position on a frame where a hit hides the ball.
+     */
+    HiddenBallPointOut: {
+      /** Frame */
+      frame: number;
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
+    };
     /**
      * ImagePointIO
      * @description A point in normalised image coordinates; mapped clicks may fall outside 0..1.

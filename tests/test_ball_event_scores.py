@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ import torch
 from fake_cloud import FakeComputePlatform, FakeObjectStore
 from fastapi.testclient import TestClient
 from test_ball_events import _player_state
+from test_ball_hidden_path import turning_ball
 from test_cloud_tracking import Uploads, wait_for
 from test_player_tracking import LOCAL, _FakeVisionBackend, _setup_api_match, _write_dummy_video
 
@@ -67,12 +68,14 @@ class FakeEvents:
 
 
 class MovingBall:
-    """Finds the ball crossing the picture, so the solver keeps its track."""
+    """Finds the ball crossing the picture, so the solver keeps its track, but not on `hidden`
+    frames."""
 
     device = DeviceKind.CPU
     threshold = 0.5
 
-    def __init__(self) -> None:
+    def __init__(self, hidden: Collection[int] = ()) -> None:
+        self.hidden = hidden
         self.windows = 0
 
     def load(self) -> None:
@@ -83,7 +86,12 @@ class MovingBall:
         for window in windows:
             first = (self.windows * 3) % 17
             found.append(
-                [(BallPoint(0.10 + 0.03 * (first + j), 0.5, 0.9),) for j in range(len(window))]
+                [
+                    ()
+                    if first + j in self.hidden
+                    else (BallPoint(0.10 + 0.03 * (first + j), 0.5, 0.9),)
+                    for j in range(len(window))
+                ]
             )
             self.windows += 1
         return found
@@ -177,6 +185,8 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     weighed: list[object] = []
+    # The networks see a contact on frame 4.
+    hidden = range(3, 6)
 
     def solve(*args: Any, likely: object = None, **kwargs: Any) -> SolvedBallFlights:
         weighed.append(likely)
@@ -190,7 +200,7 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
     store = FakeObjectStore()
     events = FakeEvents()
     platform = FakeComputePlatform(
-        store, _FakeVisionBackend(), ball_backend=MovingBall(), event_backend=events
+        store, _FakeVisionBackend(), ball_backend=MovingBall(hidden), event_backend=events
     )
     services = CloudServices(store, platform, worker_version, Uploads())
     static = tmp_path / "static"
@@ -199,7 +209,7 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
         db,
         static_dir=static,
         player_backend_factory=lambda _pref: _FakeVisionBackend(),
-        ball_backend_factory=lambda _pref: MovingBall(),
+        ball_backend_factory=lambda _pref: MovingBall(hidden),
         cloud_factory=lambda: services,
     )
     match = f"/api/matches/{match_id}"
@@ -267,6 +277,7 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
         found = [e for e in after["events"] if e["kind"] != "net_crossing"]
         assert [(e["kind"], e["frame"]) for e in found] == [("contact", 4), ("bounce", 12)]
         assert found[0]["x"] == pytest.approx(0.22, abs=0.02)
+        assert [point["frame"] for point in found[0]["hidden_path"]] == list(hidden)
         assert found[1]["court_x"] is not None
         # Net crossings still come from the rules.
         assert [e for e in after["events"] if e["kind"] == "net_crossing"] == [
@@ -472,6 +483,25 @@ def test_learned_events_place_a_lost_ball_between_its_neighbours() -> None:
     assert bounce.x == pytest.approx(0.5, abs=0.01)
     assert bounce.court_point is None
     assert learned_events(scores, _solved(lost=range(100, 140))) == ()
+
+
+def test_a_contact_that_hides_the_ball_goes_where_the_paths_either_side_meet() -> None:
+    scores = _scores({120: (0.9, 0.9)})
+    solved = turning_ball(lost=range(115, 124))
+
+    contact, bounce = learned_events(scores, solved)
+
+    assert (contact.x, contact.y) == (pytest.approx(0.5), pytest.approx(0.7))
+    assert [point.frame for point in contact.hidden_path] == list(range(115, 124))
+    # A bounce keeps its place on the line across the gap.
+    assert bounce.y < 0.66
+    assert bounce.hidden_path == ()
+
+
+def test_a_contact_the_track_shows_has_no_hidden_path() -> None:
+    (contact,) = learned_events(_scores({120: (0.9, 0)}), turning_ball())
+    assert (contact.x, contact.y) == (pytest.approx(0.5), pytest.approx(0.7))
+    assert contact.hidden_path == ()
 
 
 def test_cached_scores_stop_matching_when_what_they_came_from_changes(

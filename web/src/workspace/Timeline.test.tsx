@@ -1153,6 +1153,7 @@ describe("Timeline Ball events lane", () => {
       confidence: 0.9,
       hitter_id: "a1",
       hitter_confidence: 0.85,
+      hidden_path: [],
     },
     {
       kind: "contact",
@@ -1162,6 +1163,7 @@ describe("Timeline Ball events lane", () => {
       confidence: 0.914,
       hitter_id: "a1",
       hitter_confidence: 0.87,
+      hidden_path: [],
     },
     {
       kind: "contact",
@@ -1171,6 +1173,7 @@ describe("Timeline Ball events lane", () => {
       confidence: 0.72,
       hitter_id: null,
       hitter_confidence: 0,
+      hidden_path: [],
     },
     {
       kind: "bounce",
@@ -1362,6 +1365,7 @@ it.each([
         confidence: 0.9,
         hitter_id: null,
         hitter_confidence: 0,
+        hidden_path: [],
       },
     ],
     ballEventsModel: "tracknet",
