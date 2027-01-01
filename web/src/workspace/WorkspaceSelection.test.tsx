@@ -4851,6 +4851,15 @@ const onCourt = () =>
 const openMatch = () => screen.getByLabelText("Open Match").textContent;
 const shownFrame = (video: HTMLVideoElement) => timeToFrame(video.currentTime);
 
+/** Makes Player Tracking wait; call the result to answer. */
+function holdTracking(): () => void {
+  const waiting: ((frames: PlayerTrackingFramesOut) => void)[] = [];
+  apiMocks.getPlayerTrackingFrames.mockImplementation(
+    () => new Promise((resolve) => waiting.push(resolve)),
+  );
+  return () => waiting.splice(0).forEach((resolve) => resolve(liveTrackingFrames()));
+}
+
 describe("a Franchise Match as one", () => {
   it("moves the playhead to a Game's start from Rallies, without reloading the video", async () => {
     const { video } = await renderTogether(TWO_GAMES);
@@ -4934,6 +4943,66 @@ describe("a Franchise Match as one", () => {
     expect(activeGames()).toEqual([1]);
   });
 
+  it("goes to the Rally before a Game from its start", async () => {
+    const { video } = await renderTogether({
+      ...TWO_GAMES,
+      m2: [savedGame(500, 799, [{ ...newRally(1, 600), end_frame: 700 }])],
+      m3: [savedGame(800, LAST_FRAME, [{ ...newRally(1, 900), end_frame: 950 }])],
+    });
+    openGame(2);
+    fireEvent.keyDown(window, { key: "PageUp" });
+    expect(shownFrame(video)).toBe(100);
+    expect(activeGames()).toEqual([1]);
+  });
+
+  it("names the Game that a Rally started between Games joins", async () => {
+    const { video } = await renderTogether({
+      ...TWO_GAMES,
+      m1: [savedGame(0, 299, TWO_GAMES.m1[0]!.rallies)],
+    });
+    openGame(2);
+    fireEvent.keyDown(window, { key: "ArrowLeft", shiftKey: true });
+    const gap = shownFrame(video);
+    expect(gap).toBeGreaterThan(299);
+    expect(activeGames()).toEqual([1]);
+    fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+    expect(screen.getByText(new RegExp(`Game 1 now covers frames 0–${gap}$`))).toBeTruthy();
+  });
+
+  it("keeps a Shot's positions when another Game opens while Sync from tracking waits", async () => {
+    const shot: Shot = {
+      ...newShot(120),
+      positions: {
+        "m1-a1": { position: observed({ x: -4, y: -20 }), settled: observed(true) },
+      },
+    };
+    const first = { ...TWO_GAMES.m1[0]!.rallies[0]!, entries: [shot] };
+    await renderTogether({ ...TWO_GAMES, m1: [savedGame(0, 499, [first])] });
+    fireEvent.keyDown(window, { key: "PageDown" });
+    fireEvent.click(screen.getByRole("tab", { name: "Shot" }));
+    const answer = holdTracking();
+    fireEvent.click(screen.getByRole("button", { name: "Sync from tracking" }));
+    openGame(2);
+    await act(async () => answer());
+    expect(screen.getByText(/sync that Shot again/)).toBeTruthy();
+    expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+  });
+
+  it("adds a Shot to the Game it was marked in when tracking answers after a switch", async () => {
+    const open = { ...newRally(1, 100), end_frame: 200 };
+    await renderTogether({ ...TWO_GAMES, m1: [savedGame(0, 499, [open])] });
+    fireEvent.keyDown(window, { key: "PageDown" });
+    const answer = holdTracking();
+    fireEvent.keyDown(window, { key: "m", code: "KeyM" });
+    openGame(2);
+    await act(async () => answer());
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledOnce());
+    const [id, saved] = apiMocks.replaceGames.mock.calls[0]!;
+    expect(id).toBe("m1");
+    expect(saved[0]!.rallies[0]!.entries).toHaveLength(1);
+    expect(activeGames()).toEqual([2]);
+  });
+
   it("opens at the Match's own Game", async () => {
     const { video } = await renderTogether(TWO_GAMES, { initial: "m2" });
     await waitFor(() => expect(shownFrame(video)).toBe(500));
@@ -4960,11 +5029,15 @@ describe("a Franchise Match as one", () => {
 
   it("calibrates the Game at the playhead", async () => {
     apiMocks.getPlaySegments.mockImplementation(async (id) =>
-      id === "m2" ? [{ start_frame: 500, end_frame: 800, camera_view: "main" }] : [],
+      // It begins in Game 1, as a cut between Games can.
+      id === "m2" ? [{ start_frame: 300, end_frame: 800, camera_view: "main" }] : [],
     );
-    const { container } = await renderTogether(TWO_GAMES, { workspace: "calibrate" });
-    expect(container.querySelector(".seg.other")).not.toBeNull();
-    openGame(2);
+    const { container, video } = await renderTogether(TWO_GAMES, { workspace: "calibrate" });
+    const other = container.querySelector(".seg.other")!;
+    fireEvent.pointerDown(other, { pointerId: 1, clientX: 320 });
+    fireEvent.pointerUp(other, { pointerId: 1, clientX: 320 });
+    expect(shownFrame(video)).toBe(500);
+    expect(activeGames()).toEqual([2]);
     expect(container.querySelector(".seg.other")).toBeNull();
     expect(container.querySelector(".lane.segments .seg, .seg.main")).not.toBeNull();
   });

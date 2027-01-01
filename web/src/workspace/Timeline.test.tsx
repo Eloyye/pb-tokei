@@ -562,13 +562,13 @@ describe("Timeline Games lane", () => {
   it("shows the other Games' Play Segments, which only seek", () => {
     const { onSeek } = renderTimeline(undefined, {
       otherSegments: [
-        { game: 2, segment: { start_frame: 700, end_frame: 800, camera_view: "main" } },
+        { game: 2, segment: { start_frame: 700, end_frame: 800, camera_view: "main" }, goTo: 750 },
       ],
     });
     const other = screen.getByRole("button", { name: /^Game 2: / });
     fireEvent.pointerDown(other, { pointerId: 1, clientX: 320 });
     fireEvent.pointerUp(other, { pointerId: 1, clientX: 320 });
-    expect(onSeek).toHaveBeenCalledExactlyOnceWith(700);
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(750);
     expect(other.querySelector(".seg-handle")).toBeNull();
   });
 

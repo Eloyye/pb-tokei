@@ -20,13 +20,13 @@ A **Video Setup** is the Play Segments and Calibrations of one video. `matches` 
 
 ### 3. The frame decides the Match
 
-The Match whose Game span holds the playhead is the active one. It sets the Players, Discipline, score, rule checks and where a Rally is saved. Between Games the last active Match stays on screen, but a Rally can't be started there.
+The Match whose Game span holds the playhead is the active one. It sets the Players, Discipline, score, rule checks and where a Rally is saved. Between Games the last active Match stays on screen, and a Rally started there joins it: its Game grows to hold the Rally, and the status bar says so. Refusing it was considered, but a Game's end is often only its last Rally so far.
 
 **Start Game N + 1 at playhead** (`Shift+Enter`) ends this Match's Game and starts the next Position's Match. There is one Game per Position and no more. ADR 0017 re-nests Rallies when a boundary moves. Across Matches that is refused, with a reason, because the Players differ: a boundary stops at the first Rally of the other Match.
 
 The Games lane and the Rallies panel list every Match's Game. Clicking a Game in Rallies, or `Shift+PgUp` / `Shift+PgDn`, moves the playhead to its start.
 
-Games an operator marked inside one Match move to the Matches at those Positions when the video opens, as an edit that can be undone. They stay, with a notice, if any has Rallies: those name the first Match's Players.
+Games an operator marked inside one Match move to the Matches at those Positions when the video opens, as an edit that can be undone. They stay, with a notice, if any has Rallies: those name the first Match's Players. The first Match gives its Games up only once the others have saved theirs, so a failed save leaves a duplicate, which the next open hands over again, and never a gap. Changing a reviewed Match's Games clears its Review, and the notice names it.
 
 ### 4. One undo history, separate saves
 

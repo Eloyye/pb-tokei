@@ -254,6 +254,28 @@ describe("Matches annotated one at a time", () => {
     expect(handOverGames([marked(), match(2)], LAST)).toMatchObject({ moved: [], kept: [2, 3] });
   });
 
+  it("stops an edge nobody moved at the neighbouring Game", () => {
+    const separated = (...matches: MatchGames[]) => framesOf(separateGames(matches, LAST));
+    // Only each Game's start was dragged.
+    expect(separated(match(1, [0, 2000]), match(2, [3000, LAST]), match(3, [6000, LAST]))).toEqual([
+      [1, 0, 2000],
+      [2, 3000, 5999],
+      [3, 6000, LAST],
+    ]);
+    // Only each Game's end was dragged.
+    expect(separated(match(1, [0, 2000]), match(2, [0, 5000]))).toEqual([
+      [1, 0, 2000],
+      [2, 2001, 5000],
+    ]);
+    // Its own Rallies stay inside, and frames an operator chose stay as they are.
+    const late = match(1, [500, LAST], [rally(1, 3050)]);
+    expect(separated(late, match(2, [3100, LAST]))[0]).toEqual([1, 500, 3150]);
+    expect(separated(match(1, [500, 4000]), match(2, [3000, 6000]))).toEqual([
+      [1, 500, 4000],
+      [2, 3000, 6000],
+    ]);
+  });
+
   it("shrinks overlapping whole-video Games to their Rallies, and only those", () => {
     const first = match(1, [0, LAST], [rally(1, 600), rally(2, 1400)]);
     const second = match(2, [0, LAST]);

@@ -658,6 +658,7 @@ describe("a Franchise Match's Matches together", () => {
     { matchId: "m2", position: 2 as const },
     { matchId: "m3", position: 3 as const },
   ];
+  const INSIDE_ONE = [game(1, 0, 2999), game(2, 3000, 5999), game(3, 6000, LAST)];
   async function loadedTogether(games: Record<string, Game[]>, activeId = "m1") {
     vi.mocked(getGames).mockImplementation(async (id) => games[id] ?? []);
     const saved = vi.fn<(matchId: string) => void>();
@@ -716,8 +717,7 @@ describe("a Franchise Match's Matches together", () => {
   });
 
   it("moves Games marked inside Game 1 to their Matches, and can undo it", async () => {
-    const all = [game(1, 0, 2999), game(2, 3000, 5999), game(3, 6000, LAST)];
-    const { result } = await loadedTogether({ m1: all });
+    const { result } = await loadedTogether({ m1: INSIDE_ONE });
     expect(starts(result.current[0])).toEqual([
       [[1, 0, 2999]],
       [[2, 3000, 5999]],
@@ -725,19 +725,67 @@ describe("a Franchise Match's Matches together", () => {
     ]);
     expect(result.current[0].message).toContain("Games 2 and 3 marked inside another Game");
     await flush();
+    // Game 1 gives them up last, once the others have them.
     expect(vi.mocked(replaceGames).mock.calls).toEqual([
-      ["m1", [game(1, 0, 2999)]],
       ["m2", [game(1, 3000, 5999)]],
       ["m3", [game(1, 6000, LAST)]],
+      ["m1", [game(1, 0, 2999)]],
     ]);
 
     act(() => result.current[1].undo());
     await flush();
     expect(vi.mocked(replaceGames).mock.calls.slice(3)).toEqual([
-      ["m1", all],
+      ["m1", INSIDE_ONE],
       ["m2", []],
       ["m3", []],
     ]);
+  });
+
+  it("keeps every Game in Game 1's Match when another can't save its own", async () => {
+    vi.mocked(replaceGames).mockImplementation(async (id, games) => {
+      if (id === "m2") throw new ApiError(422, "No");
+      return games;
+    });
+    const { result } = await loadedTogether({ m1: INSIDE_ONE });
+    await waitFor(() => expect(result.current[0].saveStatus.state).toBe("refused"));
+    await flush();
+    expect(vi.mocked(replaceGames).mock.calls.map(([id]) => id)).toEqual(["m2", "m3"]);
+  });
+
+  it("finishes a hand-over that stopped halfway", async () => {
+    const { result } = await loadedTogether({
+      m1: INSIDE_ONE,
+      m2: [game(1, 3000, 5999)],
+      m3: [game(1, 6000, LAST)],
+    });
+    expect(starts(result.current[0]).map((games) => games.length)).toEqual([1, 1, 1]);
+    await flush();
+    expect(vi.mocked(replaceGames).mock.calls).toEqual([["m1", [game(1, 0, 2999)]]]);
+  });
+
+  it("gives nothing up when the hand-over is undone before it is saved", async () => {
+    const saves: (() => void)[] = [];
+    vi.mocked(replaceGames).mockImplementation(async (_id, games) => {
+      await new Promise<void>((resolve) => saves.push(resolve));
+      return games;
+    });
+    const { result } = await loadedTogether({ m1: INSIDE_ONE });
+    act(() => result.current[1].undo());
+    for (let i = 0; i < 5; i++) {
+      for (const save of saves.splice(0)) save();
+      await flush();
+    }
+    const last = new Map(vi.mocked(replaceGames).mock.calls);
+    expect(last.get("m1")).toEqual(INSIDE_ONE);
+    expect(last.get("m2")).toEqual([]);
+    expect(vi.mocked(replaceGames).mock.calls.filter(([id]) => id === "m1")).toHaveLength(1);
+  });
+
+  it("says whose Review a hand-over clears", async () => {
+    vi.mocked(getGames).mockImplementation(async (id) => (id === "m1" ? INSIDE_ONE : []));
+    const reviewed = MATCHES.map((match) => ({ ...match, reviewed: match.matchId === "m1" }));
+    const { result } = renderHook(() => useRecordings(reviewed, "m1", LAST));
+    await waitFor(() => expect(result.current[0].message).toMatch(/; Game 1 needs Review again$/));
   });
 
   it("keeps them, unsaved and untouched, when one has Rallies", async () => {

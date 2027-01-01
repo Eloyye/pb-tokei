@@ -1095,12 +1095,23 @@ export function markRallyInProgress(ctx: AnnotateContext): AnnotateEdit {
   return { games, selection, message: `${label} In progress` };
 }
 
-/** The Rally `direction` steps from the selected one, across Games; undefined at either end. */
+/**
+ * The Rally `direction` steps from the selected one, across Games; undefined at either end. In a
+ * Franchise Match, entering a Game selects none of its Rallies: `playhead` then says which Rallies
+ * are behind, and stands in for a Game that hasn't started.
+ */
 export function nextRallySelection(
   games: readonly Game[],
   selection: Selection,
   direction: 1 | -1,
+  playhead: number | null = null,
 ): Selection | undefined {
+  const startOf = ([gi, ri]: [number, number]) => games[gi]!.rallies[ri]!.start_frame;
+  const isBehind = (at: [number, number], frame: number) => {
+    if (selection.game >= 0 && at[0] !== selection.game) return at[0] < selection.game;
+    const start = startOf(at);
+    return start !== null && start < frame;
+  };
   const flat: [number, number][] = games.flatMap((g, gi) =>
     g.rallies.map((_, ri) => [gi, ri] as [number, number]),
   );
@@ -1109,8 +1120,14 @@ export function nextRallySelection(
   const target =
     current < 0
       ? direction === 1
-        ? flat.findIndex(([gi]) => gi >= selection.game)
-        : flat.length - 1
+        ? flat.findIndex((at) =>
+            selection.game < 0 && playhead !== null
+              ? (startOf(at) ?? -1) >= playhead
+              : at[0] >= selection.game,
+          )
+        : playhead === null
+          ? flat.length - 1
+          : flat.findLastIndex((at) => isBehind(at, playhead))
       : current + direction;
   const found = flat[target];
   return found ? selectRally(games, found[0], found[1]) : undefined;
@@ -1956,18 +1973,22 @@ export function setContactZone(ctx: AnnotateContext, value: Zone | null): Annota
   );
 }
 
-/** Sync from tracking: re-pulls every Player's position and Settled fact for the Shot. */
+/**
+ * Sync from tracking: re-pulls every Player's position and Settled fact for the Shot. Without
+ * tracking (none there, or it couldn't be read) the Shot keeps what it has.
+ */
 export function syncShotPositions(
   ctx: AnnotateContext,
   snapshot: Record<string, ShotPosition> | null,
 ): AnnotateEdit {
+  if (!snapshot) return unchanged(ctx, "No Player Tracking for this Shot: positions unchanged");
   return editShot(
     ctx,
     (s) => {
-      const next = { ...s, positions: withAllPositions(ctx.roster, snapshot ?? {}) };
+      const next = { ...s, positions: withAllPositions(ctx.roster, snapshot) };
       return { ...next, contact_zone: syncedZone(next) };
     },
-    () => (snapshot ? "Positions synced from Player Tracking" : "No Player Tracking at this frame"),
+    () => "Positions synced from Player Tracking",
   );
 }
 

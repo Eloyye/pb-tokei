@@ -103,6 +103,7 @@ import {
 } from "../lib/annotate";
 import { derivedJobs } from "../lib/derivedWork";
 import {
+  grownGame,
   combinedSelection,
   combineGames,
   gamesForRallyAt,
@@ -334,17 +335,19 @@ function otherPlaySegments(
   return matches.flatMap(({ id, franchise_position }) => {
     const recording = recordings?.[id];
     if (id === activeId || !recording || franchise_position === null) return [];
-    return recording.segments
-      .filter((segment) =>
-        recording.games.some(
-          ({ start_frame, end_frame }) =>
-            start_frame !== null &&
-            end_frame !== null &&
-            segment.start_frame <= end_frame &&
-            start_frame <= segment.end_frame,
-        ),
-      )
-      .map((segment) => ({ game: franchise_position, segment }));
+    return recording.segments.flatMap((segment) => {
+      const own = recording.games.find(
+        ({ start_frame, end_frame }) =>
+          start_frame !== null &&
+          end_frame !== null &&
+          segment.start_frame <= end_frame &&
+          start_frame <= segment.end_frame,
+      );
+      if (!own) return [];
+      // A Play Segment can begin in the Game before: go to where it is in its own.
+      const goTo = Math.max(segment.start_frame, own.start_frame!);
+      return [{ game: franchise_position, segment, goTo }];
+    });
   });
 }
 
@@ -433,9 +436,10 @@ export function Workspace({
   const gridRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const [recordingState, recording] = useRecordings(
-    matches.map(({ id, franchise_position }) => ({
+    matches.map(({ id, franchise_position, reviewed }) => ({
       matchId: id,
       position: franchise_position ?? null,
+      reviewed,
     })),
     match.id,
     lastFrame,
@@ -1055,7 +1059,8 @@ export function Workspace({
     return run((c) => {
       const edit = operation({ ...c, games: own.games, selection: c.selection });
       // Refused: leave the Match without the Game made for it.
-      return edit.games === own.games ? { ...edit, games: c.games } : edit;
+      if (edit.games === own.games) return { ...edit, games: c.games };
+      return { ...edit, message: edit.message + grownGame(c.games, edit.games) };
     });
   };
 
@@ -1310,6 +1315,11 @@ export function Workspace({
     const at = currentShot?.contact_frame.value;
     if (at === undefined || at === null) return recording.notify("Select a Shot first");
     const snapshot = await snapshotAt(at);
+    if (!snapshot && activeIdRef.current !== match.id) {
+      return recording.notify(
+        "The video reached another Game before tracking loaded: sync that Shot again",
+      );
+    }
     annotateEdit((c) => syncShotPositions(c, snapshot), { matchId: match.id });
   };
 
@@ -1458,7 +1468,12 @@ export function Workspace({
         return goToEntry(next);
       }
       case "rally": {
-        const next = nextRallySelection(combined.games, combinedCurrent, action.direction);
+        const next = nextRallySelection(
+          combined.games,
+          combinedCurrent,
+          action.direction,
+          together ? at : null,
+        );
         const slot = next && combined.slots[next.game];
         if (!slot) return recording.notify(action.direction === 1 ? "Last Rally" : "First Rally");
         return goToRally({ ...next, game: slot.index }, slot.matchId);

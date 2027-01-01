@@ -51,6 +51,8 @@ export interface Recording {
 export interface RecordingMatch {
   matchId: string;
   position: FranchisePosition | null;
+  /** Saving its Games clears its Review. */
+  reviewed?: boolean;
 }
 
 type Recordings = Readonly<Record<string, Recording>>;
@@ -188,12 +190,33 @@ export function useRecordings(
     setAllFits((previous) => ({ ...previous, [matchId]: change(previous[matchId] ?? NO_FITS) }));
 
   const videoEnd = useEffectEvent(() => lastFrame);
-  const saveHandover = useEffectEvent((before: Recordings, after: Recordings) => {
-    for (const [matchId, recording] of Object.entries(after)) {
-      if (toStored(before[matchId]!.games) !== toStored(recording.games)) {
-        queuesRef.current?.get(matchId)?.queues.games.push(recording.games);
+  /**
+   * Saves a hand-over, which no operator asked for, so that no Game is ever lost: a Match gives its
+   * Games up only once the Matches they went to have saved them. Until then the Rally Log has them
+   * twice, and the next load hands them over again. Returns the Positions whose Review it clears.
+   */
+  const saveHandover = useEffectEvent((before: Recordings, after: Recordings): number[] => {
+    const changed = Object.entries(after).flatMap(([matchId, { games }]) => {
+      const was = before[matchId]!.games;
+      const queue = queuesRef.current?.get(matchId)?.queues.games;
+      if (!queue || toStored(was) === toStored(games)) return [];
+      return [{ matchId, games, queue, givesUp: games.length < was.length }];
+    });
+    const receivers = changed.filter(({ givesUp }) => !givesUp);
+    for (const { queue, games } of receivers) queue.push(games);
+    void Promise.all(receivers.map(({ queue }) => queue.settled())).then(() => {
+      if (receivers.some(({ queue }) => queue.status().state !== "saved")) return;
+      for (const { matchId, games, queue, givesUp } of changed) {
+        // An undo or a later edit has already saved its own Games.
+        const current = historyRef.current?.present[matchId]?.games;
+        if (givesUp && current === games) queue.push(games);
       }
-    }
+    });
+    return matches.flatMap(({ matchId, position, reviewed }) =>
+      reviewed && position !== null && changed.some((change) => change.matchId === matchId)
+        ? [position]
+        : [],
+    );
   });
   // Reloads only when the Matches change, not whenever the caller makes a new list of them.
   const matchKey = JSON.stringify(
@@ -324,9 +347,13 @@ export function useRecordings(
           if (moved.length > 0) {
             const after = recordingsWith(separated(handed));
             start = commit(start, after);
-            saveHandover(before, after);
+            const unreviewed = saveHandover(before, after);
+            const review =
+              unreviewed.length > 0
+                ? `; ${gameNumbers(unreviewed)} ${unreviewed.length === 1 ? "needs" : "need"} Review again`
+                : "";
             setMessage(
-              `${gameNumbers(moved)} marked inside another Game now ${moved.length === 1 ? "has its" : "have their"} own (⌘Z to undo)`,
+              `${gameNumbers(moved)} marked inside another Game now ${moved.length === 1 ? "has its" : "have their"} own (⌘Z to undo)${review}`,
             );
           } else if (kept.length > 0) {
             setMessage(

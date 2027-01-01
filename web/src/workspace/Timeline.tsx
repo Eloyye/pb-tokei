@@ -292,7 +292,7 @@ export function Timeline({
   /** The Match's Play Segments in frame order; null until loaded. */
   segments: PlaySegment[] | null;
   /** The Play Segments of the Franchise Match's other Games, which are edited from those Games. */
-  otherSegments?: readonly { game: number; segment: PlaySegment }[];
+  otherSegments?: readonly { game: number; segment: PlaySegment; goTo: number }[];
   selectedSegment?: PlaySegment | null;
   onSelectSegment?: (segment: PlaySegment | null) => void;
   onContextMenu?: OpenContextMenu;
@@ -935,7 +935,7 @@ export function Timeline({
               onContextMenu={openLaneMenu}
             >
               {track.id === "segments" &&
-                otherSegments.map(({ game, segment }) => (
+                otherSegments.map(({ game, segment, goTo }) => (
                   <button
                     key={`other-${game}-${segment.start_frame}`}
                     type="button"
@@ -946,7 +946,7 @@ export function Timeline({
                       left: `${toPercent(view, segment.start_frame)}%`,
                       width: `${toPercent(view, segment.end_frame + 1) - toPercent(view, segment.start_frame)}%`,
                     }}
-                    {...selectOnly(() => onSeek(segment.start_frame))}
+                    {...selectOnly(() => onSeek(goTo))}
                   />
                 ))}
               {track.id === "segments" && shownSegments?.length ? (

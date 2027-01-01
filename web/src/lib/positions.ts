@@ -44,6 +44,9 @@ export interface CombinedGames {
  * little between when a Game was saved and now. */
 const END_SLACK_FRAMES = FPS;
 
+const isEndMoved = ({ end_frame }: GameBounds, lastFrame: number) =>
+  end_frame < lastFrame - END_SLACK_FRAMES;
+
 /**
  * Where a Match was played, or null when nothing says yet. A Match's first Game covers the whole
  * video until an operator moves its edges, so an edge still at the video's start or end says
@@ -56,7 +59,7 @@ export function playedSpan(
 ): GameBounds | null {
   if (!games) return rallies;
   const startMoved = games.start_frame > 0;
-  const endMoved = games.end_frame < lastFrame - END_SLACK_FRAMES;
+  const endMoved = isEndMoved(games, lastFrame);
   if (!startMoved && !endMoved) return rallies;
   return {
     start_frame: startMoved ? games.start_frame : (rallies?.start_frame ?? games.start_frame),
@@ -304,6 +307,18 @@ export function gamesForRallyAt(
   return { ok: true, games: [bounds ? { ...first, ...bounds } : first, ...rest] };
 }
 
+/** Says which Game an edit made longer, or nothing: a Rally started between Games joins the last. */
+export function grownGame(before: readonly Game[], after: readonly Game[]): string {
+  const grown = after.find((game, i) => {
+    const was = before[i] && boundsOf(before[i]);
+    const now = boundsOf(game);
+    return was && now && (now.start_frame < was.start_frame || now.end_frame > was.end_frame);
+  });
+  return grown
+    ? `; Game ${grown.number} now covers frames ${grown.start_frame}–${grown.end_frame}`
+    : "";
+}
+
 /** Commits a Games lane edge drag on the combined list. Every Rally stays in its own Match. */
 export function moveCombinedGameEdge(
   { games, slots }: CombinedGames,
@@ -407,7 +422,8 @@ function acceptsBounds(own: Game, bounds: GameBounds | null, lastFrame: number):
 
 /**
  * Shrinks Games that still cover the whole video to where their Match was played, so the Games of
- * separately annotated Matches no longer overlap. A Game that overlaps nothing keeps its frames.
+ * separately annotated Matches no longer overlap. An edge nobody moved then stops at the
+ * neighbouring Game. A Game that overlaps nothing keeps its frames.
  */
 export function separateGames(
   matches: readonly MatchGames[],
@@ -420,7 +436,46 @@ export function separateGames(
   }));
   // Untouched Games first: once they shrink, one with a moved edge may overlap nothing.
   const untouched = (bounds: GameBounds) => playedSpan(bounds, null, last) === null;
-  return shrinkOverlapping(shrinkOverlapping(framed, last, untouched), last, () => true);
+  const shrunk = shrinkOverlapping(shrinkOverlapping(framed, last, untouched), last, () => true);
+  return clipUnmovedEdges(shrunk, last);
+}
+
+/** Ends a Game before the next one, and starts it after the one before, where its own edge is still
+ * the video's. Its Rallies stay inside. */
+function clipUnmovedEdges(matches: readonly MatchGames[], lastFrame: number): MatchGames[] {
+  const clip = (
+    list: readonly MatchGames[],
+    change: (game: Game, bounds: GameBounds, others: readonly Game[]) => GameBounds,
+  ): MatchGames[] => {
+    const marked = list.flatMap(({ games }) => games.filter((game) => boundsOf(game)));
+    return list.map((match) => ({
+      ...match,
+      games: match.games.map((game) => {
+        const bounds = boundsOf(game);
+        if (!bounds) return game;
+        const clipped = change(game, bounds, marked);
+        return clipped === bounds ? game : withBounds(game, clipped);
+      }),
+    }));
+  };
+  const ended = clip(matches, (game, bounds, others) => {
+    const starts = others
+      .filter((other) => other.number > game.number)
+      .map((other) => other.start_frame!)
+      .filter((start) => start > bounds.start_frame && start <= bounds.end_frame);
+    if (isEndMoved(bounds, lastFrame) || starts.length === 0) return bounds;
+    const end_frame = Math.max(Math.min(...starts) - 1, rallyBounds(game)?.end_frame ?? 0);
+    return { ...bounds, end_frame };
+  });
+  return clip(ended, (game, bounds, others) => {
+    const ends = others
+      .filter((other) => other.number < game.number)
+      .map((other) => other.end_frame!)
+      .filter((end) => end >= bounds.start_frame && end < bounds.end_frame);
+    if (bounds.start_frame > 0 || ends.length === 0) return bounds;
+    const first = rallyBounds(game)?.start_frame ?? Infinity;
+    return { ...bounds, start_frame: Math.min(Math.max(...ends) + 1, first) };
+  });
 }
 
 function shrinkOverlapping(
