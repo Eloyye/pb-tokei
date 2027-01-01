@@ -116,8 +116,74 @@ export function findDetectionAtPoint(
 }
 
 /**
- * Next Player to select after anchoring `currentId` on `frame`: prefers a Player not yet anchored
- * on `frame`, falling back to any Player not yet anchored anywhere, or `currentId` if all are done.
+ * `frameData` with the identity anchors on its frame already applied, for showing a label before
+ * the court solve that reads it lands. An unanchored partner is named too when theirs is the only
+ * other box on that side of the net, as `_infer_partner_anchors` does in
+ * `src/pb_tokei/player_tracking.py`. Returns `frameData` itself when the names already agree.
+ */
+export function withPendingIdentities(
+  frameData: PlayerTrackingFrameOut,
+  anchors: readonly PlayerAnchor[],
+  players: readonly MatchPlayer[],
+): PlayerTrackingFrameOut {
+  const { detections } = frameData;
+  const onFrame = anchors.filter((a) => a.frame === frameData.frame);
+  const named = new Map<string, FrameDetectionOut>();
+  for (const anchor of onFrame) {
+    if (anchor.kind !== "identity" || anchor.player_id === null) continue;
+    const box = findDetectionAtPoint(detections, { x: anchor.image_x, y: anchor.image_y });
+    if (box) named.set(anchor.player_id, box);
+  }
+  for (const [playerId, box] of Array.from(named)) {
+    const team = players.find((p) => p.id === playerId)?.team;
+    const partner = players.find((p) => p.team === team && p.id !== playerId);
+    if (!partner || onFrame.some((a) => a.player_id === partner.id)) continue;
+    const sameSide = detections.filter(
+      (det) =>
+        det !== box &&
+        det.court_y !== null &&
+        box.court_y !== null &&
+        det.court_y * box.court_y > 0,
+    );
+    const [other] = sameSide;
+    if (sameSide.length === 1 && other && ![...named.values()].includes(other)) {
+      named.set(partner.id, other);
+    }
+  }
+  if ([...named].every(([playerId, box]) => box.player_id === playerId)) return frameData;
+
+  const playerOf = new Map([...named].map(([playerId, box]) => [box, playerId]));
+  const pendingDetections = detections.map((det) => {
+    const playerId =
+      playerOf.get(det) ?? (det.player_id && named.has(det.player_id) ? null : det.player_id);
+    return playerId === det.player_id ? det : { ...det, player_id: playerId };
+  });
+  const pendingPlayers = frameData.players.map((tracked): TrackedPlayerOut => {
+    const index = pendingDetections.findIndex((det) => det.player_id === tracked.player_id);
+    const box = detections[index];
+    if (box?.player_id === tracked.player_id) return tracked;
+    const lostBox = detections.some((det) => det.player_id === tracked.player_id);
+    if (!box && !lostBox) return tracked;
+    return {
+      ...tracked,
+      position_x: box?.court_x ?? null,
+      position_y: box?.court_y ?? null,
+      position_certainty: box && box.court_y !== null ? "observed" : "unknown",
+      zone: null,
+      settled: null,
+      settled_certainty: "unknown",
+      image_x: box?.foot_x ?? null,
+      image_y: box?.foot_y ?? null,
+      bbox: box ? [box.x1, box.y1, box.x2, box.y2] : null,
+    };
+  });
+  return { ...frameData, detections: pendingDetections, players: pendingPlayers };
+}
+
+/**
+ * Next Player to select after anchoring `currentId` on `frame`: prefers a Team with nobody anchored
+ * on `frame`, since one label also names the partner, then a Player not yet anchored on `frame`, or
+ * `currentId` if all are done.
  */
 export function nextUnanchoredPlayer(
   players: readonly MatchPlayer[],
@@ -127,12 +193,13 @@ export function nextUnanchoredPlayer(
 ): string | null {
   if (players.length === 0) return null;
   const anchoredOnFrame = new Set(anchors.filter((a) => a.frame === frame).map((a) => a.player_id));
+  const startedTeams = new Set(players.filter((p) => anchoredOnFrame.has(p.id)).map((p) => p.team));
   const start = currentId ? players.findIndex((p) => p.id === currentId) + 1 : 0;
-  for (let i = 0; i < players.length; i++) {
-    const candidate = players[(start + i) % players.length]!;
-    if (!anchoredOnFrame.has(candidate.id)) return candidate.id;
-  }
-  return currentId ?? players[0]!.id;
+  const inOrder = [...players.slice(start), ...players.slice(0, start)];
+  const next =
+    inOrder.find((p) => !startedTeams.has(p.team)) ??
+    inOrder.find((p) => !anchoredOnFrame.has(p.id));
+  return next?.id ?? currentId ?? players[0]!.id;
 }
 
 /**

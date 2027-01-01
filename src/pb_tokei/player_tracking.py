@@ -93,7 +93,11 @@ from pb_tokei.vision_tasks.request import (
 )
 
 METHOD_VERSION = 2
-"""Bump whenever Layer 1 or Layer 2 algorithms change so cached Player Tracking rebuilds."""
+"""Bump whenever Layer 1 changes so cached Player Tracking rebuilds. This re-runs GPU inference; for
+a change to the court solve alone, bump `LAYER2_VERSION`."""
+
+LAYER2_VERSION = 2
+"""Bump whenever only the Layer 2 court solve changes, so it re-solves from cached Layer 1."""
 
 VIDEO_FPS = float(TARGET_FPS)
 """Converted footage frame rate (shared with `pb_tokei.convert.TARGET_FPS`)."""
@@ -524,6 +528,7 @@ def layer2_cache_key(
     payload = {
         "layer": 2,
         "method_version": method_version,
+        "layer2_version": LAYER2_VERSION,
         "calibration_fit_version": FIT_VERSION,
         "roster": {
             "match_id": str(roster.match_id),
@@ -1157,6 +1162,7 @@ def solve_match_tracking(
         raw_seg = layer1_by_segment.get(bounds)
         seg_anchors = anchors_by_seg.get(bounds, [])
         work = _prepare_segment(seg, raw_seg, seg_anchors, court_mapping, default_stride)
+        work.anchors.extend(_infer_partner_anchors(work, roster))
         works.append(work)
         if on_progress is not None:
             on_progress((idx + 1) // 2, total)
@@ -1593,6 +1599,55 @@ def _bind_segment_anchors(
                 _BoundAnchor(anchor=anchor, player_id=pid, tracklet_id=tid, court_pt=court_pt)
             )
     return bound
+
+
+def _infer_partner_anchors(work: _SegmentWork, roster: MatchRoster) -> list[_BoundAnchor]:
+    """Names the partner of each anchored Player whom the operator left unnamed.
+
+    A Team has two Players on its side of the net, so when exactly one other person stands on an
+    anchored Player's side, that person is the partner. With more (say a line judge) or none,
+    nothing is inferred. The partner's own anchors always win over an inferred one.
+    """
+    inferred_anchors: list[_BoundAnchor] = []
+    for ba in work.anchors:
+        if ba.tracklet_id is None or ba.court_pt is None:
+            continue
+        frame = ba.anchor.frame
+        teammates = roster.team_players(roster.team_id_for(ba.player_id))
+        partner = next(p.id for p in teammates if p.id != ba.player_id)
+        present = {
+            tid: box
+            for tid, tr in work.tracklets.items()
+            if tid != ba.tracklet_id
+            and (box := _tracklet_box_at(tr, frame, max_gap=MAX_OCCLUSION_GAP_FRAMES)) is not None
+        }
+        if any(
+            other.player_id == partner
+            and (other.anchor.frame == frame or other.tracklet_id in present)
+            for other in work.anchors
+        ):
+            continue
+        same_side = [
+            (tid, pt)
+            for tid in present
+            if (pt := _tracklet_court_near(work.tracklets[tid], frame)) is not None
+            and pt.y * ba.court_pt.y > 0.0
+        ]
+        if len(same_side) != 1:
+            continue
+        tid, court_pt = same_side[0]
+        x1, y1, x2, y2 = present[tid]
+        inferred_anchors.append(
+            _BoundAnchor(
+                anchor=PlayerAnchor(
+                    frame, partner, AnchorKind.IDENTITY, 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+                ),
+                player_id=partner,
+                tracklet_id=tid,
+                court_pt=court_pt,
+            )
+        )
+    return inferred_anchors
 
 
 def _hit_test_tracklet(

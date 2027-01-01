@@ -433,9 +433,21 @@ export function usePlayerTracking(
     [enabled, matchId, statusRequest, loadedAt],
   );
 
+  // While an edit saves and its new window loads, the last window for the same Play Segments stays
+  // on screen, so the Player boxes don't vanish under the pointer.
+  const shownWindow =
+    loadedWindow ??
+    (statusScope !== null && (windowKey === null || failedWindowKey !== windowKey)
+      ? [...windows].findLast(
+          ([key, stored]) =>
+            key.startsWith(`${statusScope}:`) &&
+            frame >= stored.start_frame &&
+            frame <= stored.end_frame,
+        )?.[1]
+      : undefined);
   const frameData =
-    loadedWindow && frame >= loadedWindow.start_frame && frame <= loadedWindow.end_frame
-      ? loadedWindow.frames[frame - loadedWindow.start_frame]
+    shownWindow && frame >= shownWindow.start_frame && frame <= shownWindow.end_frame
+      ? shownWindow.frames[frame - shownWindow.start_frame]
       : undefined;
 
   const currentAction = queueAction?.request === statusRequest ? queueAction : null;

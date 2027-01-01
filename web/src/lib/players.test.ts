@@ -19,6 +19,7 @@ import {
   swapTeamEnds,
   swapTeamPartners,
   teamEndAt,
+  withPendingIdentities,
 } from "./players";
 
 const MATCH: Pick<MatchDetail, "team_a_id" | "team_b_id" | "team_a" | "team_b" | "players"> = {
@@ -61,6 +62,47 @@ const MATCH: Pick<MatchDetail, "team_a_id" | "team_b_id" | "team_a" | "team_b" |
     },
   ],
 };
+
+const box = (x: number, courtY: number, playerId: string | null = null): FrameDetectionOut => ({
+  x1: x - 0.05,
+  y1: 0.4,
+  x2: x + 0.05,
+  y2: 0.7,
+  foot_x: x,
+  foot_y: 0.7,
+  score: 0.9,
+  ankles_visible: true,
+  feet_cropped: false,
+  court_x: 0,
+  court_y: courtY,
+  player_id: playerId,
+});
+const frameWith = (detections: FrameDetectionOut[]): PlayerTrackingFrameOut => ({
+  frame: 90,
+  near_team_id: null,
+  players: MATCH.players.map(({ id }) => ({
+    player_id: id,
+    position_x: null,
+    position_y: null,
+    position_certainty: "unknown",
+    zone: null,
+    settled: null,
+    settled_certainty: "unknown",
+    image_x: null,
+    image_y: null,
+    bbox: null,
+    anchor_kind: null,
+  })),
+  detections,
+});
+const label = (playerId: string, x: number, frame = 90): PlayerAnchor => ({
+  frame,
+  player_id: playerId,
+  kind: "identity",
+  image_x: x,
+  image_y: 0.5,
+});
+const names = (data: PlayerTrackingFrameOut) => data.detections.map((d) => d.player_id);
 
 describe("players helpers", () => {
   it("resolves teamEndAt with effective-from semantics and nearTeamKeyFor", () => {
@@ -150,7 +192,8 @@ describe("players helpers", () => {
       { frame: 120, player_id: "p-a1", kind: "identity", image_x: 0.3, image_y: 0.7 },
     ]);
     expect(first.teamEnds).toEqual([{ effective_from_frame: 0, near_team_id: "team-a" }]);
-    expect(first.nextSelected).toBe("p-a2");
+    // One label names both partners, so the other Team comes next.
+    expect(first.nextSelected).toBe("p-b1");
 
     // Placing Team A player clearly on the far end (y = +10) records an end flip from frame 600.
     const flipped = setPlayerAnchor(
@@ -201,6 +244,41 @@ describe("players helpers", () => {
       setPlayerAnchor(shown.anchors, ends, MATCH, 90, "p-a2", "identity", { x: 0.6, y: 0.7 })
         .nextSelected,
     ).toBe("p-b1");
+  });
+
+  describe("withPendingIdentities", () => {
+    it("names all four Players from one label per Team", () => {
+      const data = frameWith([box(0.1, -8), box(0.3, -9), box(0.6, 8), box(0.8, 9)]);
+      const pending = withPendingIdentities(
+        data,
+        [label("p-a2", 0.1), label("p-b1", 0.8)],
+        MATCH.players,
+      );
+      expect(names(pending)).toEqual(["p-a2", "p-a1", "p-b2", "p-b1"]);
+      expect(pending.players.find((p) => p.player_id === "p-a1")).toMatchObject({
+        position_y: -9,
+        position_certainty: "observed",
+        image_x: 0.3,
+      });
+    });
+
+    it("leaves the partner unnamed when a third person stands on their side", () => {
+      const data = frameWith([box(0.1, -8), box(0.3, -9), box(0.5, -20)]);
+      const pending = withPendingIdentities(data, [label("p-a1", 0.1)], MATCH.players);
+      expect(names(pending)).toEqual(["p-a1", null, null]);
+    });
+
+    it("moves both names when a label corrects swapped partners", () => {
+      const data = frameWith([box(0.1, -8, "p-a1"), box(0.3, -9, "p-a2")]);
+      const pending = withPendingIdentities(data, [label("p-a1", 0.3)], MATCH.players);
+      expect(names(pending)).toEqual(["p-a2", "p-a1"]);
+    });
+
+    it("returns the same frame when nothing changes or the label is on another frame", () => {
+      const named = frameWith([box(0.1, -8, "p-a1"), box(0.3, -9, "p-a2")]);
+      expect(withPendingIdentities(named, [label("p-a1", 0.1)], MATCH.players)).toBe(named);
+      expect(withPendingIdentities(named, [label("p-a2", 0.1, 50)], MATCH.players)).toBe(named);
+    });
   });
 
   it("swaps Team partners and Team ends from playhead forward", () => {
