@@ -5,10 +5,14 @@ import { type CalibrateProgress, calibrateDone } from "../lib/calibrateProgress"
 
 export function MatchReviewAction({
   match,
+  name = "Match",
   games,
   saved,
 }: {
   match: Pick<MatchDetail, "id" | "video_status" | "reviewed"> & CalibrateProgress;
+  /** What is reviewed: one Game of a Franchise Match, or the Match. */
+  name?: string;
+  /** The Match's Games as the Rally Log has them. */
   games: Game[];
   saved: boolean;
 }) {
@@ -31,7 +35,7 @@ export function MatchReviewAction({
     rallies.filter((rally) => rally.status === "done").length,
     rallies.length,
   );
-  if (match.reviewed && allDone) return <span>Match reviewed</span>;
+  if (match.reviewed && allDone) return <span>{name} reviewed</span>;
   return (
     <span>
       <button
@@ -40,7 +44,7 @@ export function MatchReviewAction({
         title="Finish Calibration and mark every Rally Done before completing Review"
         onClick={() => confirm.mutate({ snapshot: games, rallyLog: getTabRallyLog() })}
       >
-        {confirm.isPending ? "Confirming Review…" : "Mark Match reviewed"}
+        {confirm.isPending ? "Confirming Review…" : `Mark ${name} reviewed`}
       </button>
       {confirm.error && <span role="alert"> {confirm.error.message}</span>}
     </span>

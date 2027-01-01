@@ -189,33 +189,59 @@ function followingAdjustments(
 /**
  * The frames a Game edge can move between: the neighbouring Game (or frame 0) and the Game's
  * other edge. Null for a Game with no bounds. Used to keep Timeline snapping inside them.
+ * `separate` Games are each a Match of their own (ADR 0037) and can't take in another's Rallies.
  */
 export function gameEdgeBounds(
   games: readonly Game[],
   gameIndex: number,
   edge: GameEdge,
+  separate = false,
 ): { min: number; max: number } | null {
   const game = games[gameIndex];
   const bounds = game && boundsOf(game);
   if (!bounds) return null;
+  const other = separate ? otherRallyBeyond(games, gameIndex, edge) : null;
   if (edge === "start") {
     const previous = games[boundedNeighbour(games, gameIndex, -1)];
-    return { min: previous ? previous.end_frame! + 1 : 0, max: bounds.end_frame };
+    const min = Math.max(previous ? previous.end_frame! + 1 : 0, other ? other.last + 1 : 0);
+    return { min, max: bounds.end_frame };
   }
   const next = games[boundedNeighbour(games, gameIndex, 1)];
-  return { min: bounds.start_frame, max: next ? next.start_frame! - 1 : Infinity };
+  const max = Math.min(next ? next.start_frame! - 1 : Infinity, other ? other.first - 1 : Infinity);
+  return { min: bounds.start_frame, max };
+}
+
+/** The nearest framed Rally of another Game that lies past this Game's edge. */
+function otherRallyBeyond(games: readonly Game[], gameIndex: number, edge: GameEdge) {
+  const { start_frame, end_frame } = games[gameIndex]!;
+  if (start_frame === null || end_frame === null) return null;
+  const beyond = games.flatMap((game, gi) =>
+    gi === gameIndex
+      ? []
+      : game.rallies.flatMap((rally) => {
+          const span = rallySpan(rally);
+          if (!span || (edge === "start" ? span[1] >= start_frame : span[0] <= end_frame)) {
+            return [];
+          }
+          return [{ game, rally, first: span[0], last: span[1] }];
+        }),
+  );
+  beyond.sort((a, b) => (edge === "start" ? b.last - a.last : a.first - b.first));
+  return beyond[0] ?? null;
 }
 
 /**
  * The nearest legal frame for a Game edge drag, and why it stopped there. An edge stops at the
  * neighbouring Game (Games can't overlap), at the Game's other edge, and at the edge of a Rally
  * it would otherwise cut in two: the edge it reaches first coming from where the Game edge is.
+ * Between `separate` Games it also stops before taking in another Game's Rally.
  */
 export function moveGameEdge(
   games: readonly Game[],
   gameIndex: number,
   edge: GameEdge,
   frame: number,
+  separate = false,
 ): { frame: number | null; reason: string | null } {
   const game = games[gameIndex];
   const bounds = game && boundsOf(game);
@@ -241,6 +267,17 @@ export function moveGameEdge(
     lowReason = `Stopped at this Game's start (frame ${low})`;
     high = next ? next.start_frame! - 1 : Infinity;
     highReason = next ? `Stopped before Game ${next.number} (frame ${high})` : "";
+  }
+  const blocker = separate ? otherRallyBeyond(games, gameIndex, edge) : null;
+  if (blocker) {
+    const label = `G${blocker.game.number} R${blocker.rally.number}`;
+    if (start && blocker.last + 1 > low) {
+      low = blocker.last + 1;
+      lowReason = `Stopped after ${label} (frame ${low}), a Rally of another Game`;
+    } else if (!start && blocker.first - 1 < high) {
+      high = blocker.first - 1;
+      highReason = `Stopped before ${label} (frame ${high}), a Rally of another Game`;
+    }
   }
   if (low > high) return { frame: current, reason: `No frame fits this Game's ${edge} limits` };
 

@@ -22,13 +22,15 @@ A **Video Setup** is the Play Segments and Calibrations of one video. `matches` 
 
 The Match whose Game span holds the playhead is the active one. It sets the Players, Discipline, score, rule checks and where a Rally is saved. Between Games the last active Match stays on screen, but a Rally can't be started there.
 
-**Start Game N + 1 at playhead** (`Shift+Enter`) ends this Match's Game and starts the next Position's Match. ADR 0017 re-nests Rallies when a boundary moves. Across Matches that is refused, with a reason, because the Players differ: a boundary stops at the first Rally of the other Match.
+**Start Game N + 1 at playhead** (`Shift+Enter`) ends this Match's Game and starts the next Position's Match. There is one Game per Position and no more. ADR 0017 re-nests Rallies when a boundary moves. Across Matches that is refused, with a reason, because the Players differ: a boundary stops at the first Rally of the other Match.
 
-G1–G4 buttons and `Shift+PgUp` / `Shift+PgDn` jump to a Match. The Games lane shows every Match's span.
+G1–G4 buttons and `Shift+PgUp` / `Shift+PgDn` move the playhead to the start of a Match's Game. The Games lane and the Rallies panel list every Match's Game.
+
+Games an operator marked inside one Match move to the Matches at those Positions when the video opens, as an edit that can be undone. They stay, with a notice, if any has Rallies: those name the first Match's Players.
 
 ### 4. One undo history, separate saves
 
-`useRecording` holds the Video Setup and every Match's Games, anchors and Team ends in one history, so undo follows the order of work. Undoing a change to another Match moves there first. Each Match keeps its own save queues, and the status bar shows the worst status.
+`useRecording` holds the Video Setup and every Match's Games, anchors and Team ends in one history, so undo follows the order of work. Undoing a change to another Match says which Game changed. Each Match keeps its own save queues, and the status bar shows the worst status.
 
 Operator time goes to the active Match. Time between Games goes to the last active one.
 
@@ -48,13 +50,14 @@ Player detections and ball tracks are cached by video and Play Segment, so kept 
 
 Each is one pull request and leaves the app usable.
 
-1. **Switcher.** G1–G4 in the top bar for every workspace and the report, the playhead kept across a switch, other Matches' spans on the Games lane, and a warning when the playhead is in another Match's span. No storage change.
-2. **Video Setup.** The schema, the preview command, the migration and the per-Match reads. Each Match's Calibrate now edits the shared set-up.
-3. **One workspace.** The active Match follows the playhead, with one history and the boundary rules.
+1. **One workspace.** Every Match on the video in one Timeline and Rallies list, G1–G4 as jumps to each Game's start, the active Match following the playhead, one history and the boundary rules. No storage change: Play Segments and Calibrations are still the active Match's.
+2. **Video Setup.** The schema, the preview command, the migration and the per-Match reads. Calibrate then edits the shared set-up.
+
+A switcher that only moved between the Matches was built first and tried. Its tabs and the Rallies panel both listed Games and meant different things, so an operator marked all four Games inside Game 1.
 
 ## Considered Options
 
-- **Switcher only:** rejected as the end state. It removes the clicks but not the repeated set-up. It is step 1.
+- **Switcher only:** rejected after trying it (see Steps). It removes the clicks, but each Match still looks like the whole video.
 - **One Match holding all four Games:** rejected. Teams and Discipline would move from the Match to each Game, and every report reads them from the Match. The screen would look the same as it does here.
 - **Keep set-up per Match and copy every edit to the other Matches:** rejected. Four copies can drift apart, and a failed save would leave them different.
 - **Key set-up by the video's SHA-256:** rejected. It is unknown until the video is converted and hashed, and two unrelated Matches could come to share set-up by accident.

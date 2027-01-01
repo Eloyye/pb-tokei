@@ -1,32 +1,38 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { currentPlayhead } from "../lib/playhead";
-import type { PositionMatch } from "../lib/positions";
+import { playedStart, type PositionMatch } from "../lib/positions";
 import type { Workspace } from "../lib/workspaces";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
-    /** The frame a Match opens at, carried from another Match on the same video. */
+    /** The frame a Match opens at. */
     playhead?: number;
   }
 }
 
-/** Opens another Match of the Franchise Match in `workspace`, at the playhead if it shares the video. */
+/**
+ * Opens another Match of the Franchise Match in `workspace`, where its Game starts. Until it has
+ * started, it opens at the playhead if it shares the video.
+ */
 export function useSwitchMatch(workspace: Workspace): (target: PositionMatch) => void {
   const navigate = useNavigate();
   const router = useRouter();
   return (target) => {
     // Until this Match's video loads, the frame it was itself opened at still stands.
-    const playhead = currentPlayhead() ?? router.state.location.state.playhead;
+    const carried = target.same_video
+      ? (currentPlayhead() ?? router.state.location.state.playhead)
+      : undefined;
+    const playhead = playedStart(target) ?? carried;
     void navigate({
       to: "/matches/$matchId/$workspace",
       params: { matchId: target.match_id, workspace },
-      state: target.same_video && playhead !== undefined ? { playhead } : {},
+      state: playhead === undefined ? {} : { playhead },
     });
   };
 }
 
-/** A link to another Match of the Franchise Match that keeps the playhead. */
+/** A link to another Match of the Franchise Match. */
 export function MatchSwitchLink({
   target,
   workspace,

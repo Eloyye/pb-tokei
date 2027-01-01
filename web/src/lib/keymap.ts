@@ -1,4 +1,4 @@
-import type { ErrorKind } from "../api/client";
+import type { ErrorKind, FranchisePosition } from "../api/client";
 import { FPS } from "./frames";
 
 /**
@@ -141,7 +141,7 @@ export function ruleIssueKeyAction(event: KeyInput): 1 | -1 | null {
 }
 
 /**
- * `Shift+PgDn` opens the Franchise Match's next Match and `Shift+PgUp` the one before; `null` for
+ * `Shift+PgDn` goes to the Franchise Match's next Game and `Shift+PgUp` to the one before; `null` for
  * anything else.
  */
 export function matchSwitchKeyAction(event: KeyInput): 1 | -1 | null {
@@ -205,7 +205,8 @@ export type AnnotateAction =
   | { type: "deleteRally" }
   | { type: "done" }
   | { type: "undone" }
-  | { type: "nextGame" }
+  /** Starts the next Game at the playhead, or a Franchise Match's Game at `position`. */
+  | { type: "nextGame"; position?: FranchisePosition }
   | { type: "mergeGame"; game: number }
   | { type: "deleteGame"; game: number }
   | { type: "addAdjustment"; game: number; afterRally: number }

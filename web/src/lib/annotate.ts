@@ -424,10 +424,12 @@ type RallyEdgeLimits =
       innerLabel: string;
     };
 
+/** With `separate` Games, each a Match of its own (ADR 0037), a Rally can't enter another Game. */
 function rallyEdgeLimits(
   games: readonly Game[],
   selection: Selection,
   edge: RallyEdge,
+  separate = false,
 ): RallyEdgeLimits {
   const rally = selectedRally(games, selection);
   if (!rally || rally.start_frame === null) {
@@ -455,6 +457,14 @@ function rallyEdgeLimits(
     const label = `G${gameNumber} R${other.number}`;
     const limit = start && other.end_frame === null ? `the start of ${label}` : label;
     outerReason = `Stopped ${start ? "after" : "before"} ${limit} (frame ${boundary})`;
+  }
+  for (const [gi, game] of separate ? games.entries() : []) {
+    const bounds = gi === selection.game ? null : boundsOf(game);
+    if (!bounds || (start ? bounds.end_frame >= current : bounds.start_frame <= current)) continue;
+    const boundary = start ? bounds.end_frame + 1 : bounds.start_frame - 1;
+    if (start ? boundary <= outerFrame : boundary >= outerFrame) continue;
+    outerFrame = boundary;
+    outerReason = `Stopped ${start ? "after" : "before"} Game ${game.number} (frame ${boundary})`;
   }
   const firstStart = start ? firstRallyStartAfterLets(letsOf(rally)) : null;
   if (firstStart !== null && firstStart > outerFrame) {
@@ -488,8 +498,9 @@ export function rallyEdgeBounds(
   games: readonly Game[],
   selection: Selection,
   edge: RallyEdge,
+  separate = false,
 ): { min: number; max: number } | null {
-  const limits = rallyEdgeLimits(games, selection, edge);
+  const limits = rallyEdgeLimits(games, selection, edge, separate);
   return limits.ok ? { min: limits.low, max: limits.high } : null;
 }
 
@@ -499,8 +510,9 @@ export function moveRallyEdge(
   selection: Selection,
   edge: RallyEdge,
   frame: number,
+  separate = false,
 ): { frame: number | null; reason: string | null } {
-  const limits = rallyEdgeLimits(games, selection, edge);
+  const limits = rallyEdgeLimits(games, selection, edge, separate);
   if (!limits.ok) return { frame: limits.frame, reason: limits.reason };
   const { start, low, high, outerReason, innerLabel } = limits;
   if (frame < low || frame > high) {

@@ -1,9 +1,10 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   type Calibration,
   type CalibrationOut,
   type CameraView,
+  type FranchisePosition,
   type Game,
   getCalibrations,
   getGames,
@@ -26,6 +27,8 @@ import {
 } from "../api/client";
 import { commit, type History, redo, startHistory, undo } from "../lib/history";
 import type { PlayerEdit } from "../lib/players";
+import { handOverGames, type MatchGames, numberByPosition, separateGames } from "../lib/positions";
+import { renumberGames } from "../lib/rallyLog";
 import { withRetries } from "../lib/retry";
 import { combineStatus, createSaveQueue, type SaveQueue, type SaveStatus } from "../lib/saveQueue";
 import { reportSaveStatus } from "../lib/unsavedChanges";
@@ -44,9 +47,21 @@ export interface Recording {
   games: Game[];
 }
 
+/** One of the Matches edited together. Its Position in their Franchise Match names its Games. */
+export interface RecordingMatch {
+  matchId: string;
+  position: FranchisePosition | null;
+}
+
+type Recordings = Readonly<Record<string, Recording>>;
+
 export interface RecordingState {
-  /** Null until loaded. */
+  /** The active Match's, null until loaded. */
   recording: Recording | null;
+  /** Every Match's, by its id, null until loaded. */
+  recordings: Recordings | null;
+  /** A Match's Games as the Rally Log has them, where every Match numbers its own from 1. */
+  storedGames: (matchId: string) => Game[];
   pending: PendingSegment | null;
   /** The last edit's hint, or a load error. */
   message: string | null;
@@ -63,13 +78,14 @@ export interface RecordingState {
   fitRefreshError: string | null;
 }
 
+/** Edits go to the active Match unless they name another. */
 export interface RecordingControls {
   /** Applies a segment edit from `lib/segments` to the current segments and pending segment. */
   editSegments(
     edit: (segments: PlaySegment[], pending: PendingSegment | null) => SegmentEdit,
   ): void;
   /** Applies a Calibration edit from `lib/calibrations` to the current Calibrations. */
-  editCalibrations(edit: (calibrations: Calibration[]) => CalibrationEdit): void;
+  editCalibrations(edit: (calibrations: Calibration[]) => CalibrationEdit, matchId?: string): void;
   /** Applies a Player anchor / `team_ends` edit from `lib/players`. */
   editPlayers(
     edit: (anchors: PlayerAnchor[], teamEnds: TeamEnd[]) => PlayerEdit,
@@ -78,14 +94,19 @@ export interface RecordingControls {
    * Applies a Rally Log edit (`lib/annotate`) to the Games, returning its result. Edits that
    * leave the Games as they were record nothing.
    */
-  editGames<R extends { games: Game[]; message: string }>(edit: (games: Game[]) => R): R | null;
+  editGames<R extends { games: Game[]; message: string }>(
+    edit: (games: Game[]) => R,
+    matchId?: string,
+  ): R | null;
+  /** Replaces the Games of several Matches, by Match id, as a single undo step. */
+  replaceMatchGames(games: Readonly<Record<string, Game[]>>, message: string): void;
   /** Applies one edit across the whole Recording as a single undo step. */
   editRecording(edit: (recording: Recording) => { recording: Recording; message: string }): void;
   cancelPending(): void;
   /** Shows a hint in the status bar. */
   notify(message: string): void;
   retryCalibrationFits(): void;
-  settleGameSaves(): Promise<void>;
+  settleGameSaves(matchId?: string): Promise<void>;
   undo(): void;
   redo(): void;
 }
@@ -106,50 +127,97 @@ interface Queues {
   games: SaveQueue<Game[]>;
 }
 
-/**
- * Loads a Match's Play Segments and Calibrations and keeps them editable: every change is
- * recorded for undo and autosaved, each list in its own queue so saves never land out of order.
- */
+interface MatchQueues {
+  queues: Queues;
+  tracking: SaveQueue<never>[];
+  all: SaveQueue<never>[];
+}
+
+interface MatchFits {
+  fits: Map<string, CalibrationOut>;
+  /** False once a segment edit may have left off-reference fits stale. */
+  matchSegments: boolean;
+  error: string | null;
+}
+
+const NO_FITS: MatchFits = { fits: new Map(), matchSegments: true, error: null };
+const SAVED: SaveStatus = { state: "saved" };
+
+/** One Match's Recording, as `useRecordings` keeps several. */
 export function useRecording(
   matchId: string,
-  onProgressSaved?: () => void,
+  onProgressSaved?: (matchId: string) => void,
 ): [RecordingState, RecordingControls] {
-  const [history, setHistory] = useState<History<Recording> | null>(null);
-  const [pending, setPending] = useState<PendingSegment | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [{ saveStatus, trackingSaveStatus }, setSaveStatuses] = useState<
-    Pick<RecordingState, "saveStatus" | "trackingSaveStatus">
-  >({ saveStatus: { state: "saved" }, trackingSaveStatus: { state: "saved" } });
-  const [fits, setFits] = useState<Map<string, CalibrationOut>>(() => new Map());
-  const [fitsMatchSegments, setFitsMatchSegments] = useState(true);
-  const [fitRefreshError, setFitRefreshError] = useState<string | null>(null);
-  // Key handlers run outside render, so they read the latest state from refs.
-  const historyRef = useRef<History<Recording> | null>(null);
-  const pendingRef = useRef<PendingSegment | null>(null);
-  const queuesRef = useRef<Queues | null>(null);
-  const progressSaved = useEffectEvent((rallyLog: string | null) => {
-    if (getTabRallyLog() === rallyLog) onProgressSaved?.();
-  });
+  return useRecordings([{ matchId, position: null }], matchId, null, onProgressSaved);
+}
 
+/**
+ * Loads the Recordings of the Matches worked on together (a Franchise Match's, on one video) and
+ * keeps them editable. Every change is recorded in one undo history and autosaved to its own Match,
+ * each list in its own queue so saves never land out of order. Matches annotated one at a time are
+ * first brought into one order of Games (`handOverGames`, `separateGames`).
+ */
+export function useRecordings(
+  matches: readonly RecordingMatch[],
+  activeId: string,
+  lastFrame: number | null,
+  onProgressSaved?: (matchId: string) => void,
+): [RecordingState, RecordingControls] {
+  const [history, setHistory] = useState<History<Recordings> | null>(null);
+  const [pendingState, setPendingState] = useState<{
+    matchId: string;
+    segment: PendingSegment;
+  } | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [{ saveStatus, tracking }, setSaveStatuses] = useState<{
+    saveStatus: SaveStatus;
+    tracking: Readonly<Record<string, SaveStatus>>;
+  }>({ saveStatus: SAVED, tracking: {} });
+  const [allFits, setAllFits] = useState<Readonly<Record<string, MatchFits>>>({});
+  // Key handlers run outside render, so they read the latest state from refs.
+  const historyRef = useRef<History<Recordings> | null>(null);
+  const pendingRef = useRef<typeof pendingState>(null);
+  const queuesRef = useRef<Map<string, MatchQueues> | null>(null);
+  // Games shown with other numbers or frames than the Rally Log has, until an edit saves them.
+  const [stored] = useState(() => new WeakMap<Game[], Game[]>());
+  const toStored = (games: Game[]) => stored.get(games) ?? renumberGames(games);
+  const progressSaved = useEffectEvent((matchId: string, rallyLog: string | null) => {
+    if (getTabRallyLog() === rallyLog) onProgressSaved?.(matchId);
+  });
+  const changeFits = (matchId: string, change: (fits: MatchFits) => MatchFits) =>
+    setAllFits((previous) => ({ ...previous, [matchId]: change(previous[matchId] ?? NO_FITS) }));
+
+  const videoEnd = useEffectEvent(() => lastFrame);
+  const saveHandover = useEffectEvent((before: Recordings, after: Recordings) => {
+    for (const [matchId, recording] of Object.entries(after)) {
+      if (toStored(before[matchId]!.games) !== toStored(recording.games)) {
+        queuesRef.current?.get(matchId)?.queues.games.push(recording.games);
+      }
+    }
+  });
+  // Reloads only when the Matches change, not whenever the caller makes a new list of them.
+  const matchKey = JSON.stringify(
+    matches.map(({ matchId, position }): RecordingMatch => ({ matchId, position })),
+  );
+  const openMatches = useMemo(() => JSON.parse(matchKey) as RecordingMatch[], [matchKey]);
   useEffect(() => {
+    const end = videoEnd();
     let cancelled = false;
     const saveStatusOwner = {};
+    const byMatch = new Map<string, MatchQueues>();
+    const everyQueue = () => [...byMatch.values()].flatMap(({ all }) => all);
     const onStatus = () => {
-      const trackingStatus = combineStatus(trackingQueues.map((q) => q.status()));
-      const combined = combineStatus(allQueues.map((q) => q.status()));
+      const combined = combineStatus(everyQueue().map((q) => q.status()));
       reportSaveStatus(saveStatusOwner, combined);
-      if (!cancelled) setSaveStatuses({ saveStatus: combined, trackingSaveStatus: trackingStatus });
-    };
-    // A view's saved Calibrations come back fitted; their fits replace that view's.
-    const saveCalibrations = async (view: CameraView, list: Calibration[]) => {
-      const rallyLog = getTabRallyLog();
-      const saved = await replaceCalibrations(matchId, view, list);
-      progressSaved(rallyLog);
       if (cancelled) return;
-      setFits((previous) => {
-        const next = new Map([...previous].filter(([, fit]) => fit.camera_view !== view));
-        for (const fit of saved) next.set(fitKey(fit), fit);
-        return next;
+      setSaveStatuses({
+        saveStatus: combined,
+        tracking: Object.fromEntries(
+          [...byMatch].map(([id, queues]) => [
+            id,
+            combineStatus(queues.tracking.map((q) => q.status())),
+          ]),
+        ),
       });
     };
     const queue = <T>(save: (value: T) => Promise<unknown>) =>
@@ -169,56 +237,116 @@ export function useRecording(
         },
         { retryable: isRetryable, onStatus },
       );
-    const queues: Queues = {
-      segments: queue((segments: PlaySegment[]) => replacePlaySegments(matchId, segments)),
-      calibrations: {
-        main: queue((list: Calibration[]) => saveCalibrations("main", list)),
-        sideline: queue((list: Calibration[]) => saveCalibrations("sideline", list)),
-      },
-      anchors: queue((anchors: PlayerAnchor[]) => replacePlayerAnchors(matchId, anchors)),
-      teamEnds: queue((teamEnds: TeamEnd[]) => replaceTeamEnds(matchId, teamEnds)),
-      games: queue(async (games: Game[]) => {
+    const openQueues = (matchId: string): MatchQueues => {
+      // A view's saved Calibrations come back fitted; their fits replace that view's.
+      const saveCalibrations = async (view: CameraView, list: Calibration[]) => {
         const rallyLog = getTabRallyLog();
-        await replaceGames(matchId, games);
-        progressSaved(rallyLog);
-      }),
-    };
-    const trackingQueues = [
-      queues.segments,
-      ...VIEWS.map((view) => queues.calibrations[view]),
-      queues.anchors,
-      queues.teamEnds,
-    ];
-    // Games save the Rally Log's manually recorded facts, including Shot snapshots.
-    const allQueues = [...trackingQueues, queues.games];
-    queuesRef.current = queues;
-
-    // The Rally Log answers 503 while another request holds the file; that passes, so retry.
-    withRetries(
-      () =>
-        Promise.all([
-          getPlaySegments(matchId),
-          getCalibrations(matchId),
-          getPlayerAnchors(matchId),
-          getTeamEnds(matchId),
-          getGames(matchId),
-        ]),
-      { retryable: isRetryable },
-    ).then(
-      ([segments, calibrations, anchors, teamEnds, games]) => {
+        const saved = await replaceCalibrations(matchId, view, list);
+        progressSaved(matchId, rallyLog);
         if (cancelled) return;
-        const start = startHistory<Recording>({
-          segments,
-          calibrations: calibrations.map(toCalibration),
-          anchors,
-          teamEnds,
-          games,
+        setAllFits((previous) => {
+          const current = previous[matchId] ?? NO_FITS;
+          const next = new Map([...current.fits].filter(([, fit]) => fit.camera_view !== view));
+          for (const fit of saved) next.set(fitKey(fit), fit);
+          return { ...previous, [matchId]: { ...current, fits: next } };
         });
+      };
+      const queues: Queues = {
+        segments: queue((segments: PlaySegment[]) => replacePlaySegments(matchId, segments)),
+        calibrations: {
+          main: queue((list: Calibration[]) => saveCalibrations("main", list)),
+          sideline: queue((list: Calibration[]) => saveCalibrations("sideline", list)),
+        },
+        anchors: queue((anchors: PlayerAnchor[]) => replacePlayerAnchors(matchId, anchors)),
+        teamEnds: queue((teamEnds: TeamEnd[]) => replaceTeamEnds(matchId, teamEnds)),
+        games: queue(async (games: Game[]) => {
+          const rallyLog = getTabRallyLog();
+          await replaceGames(matchId, stored.get(games) ?? renumberGames(games));
+          progressSaved(matchId, rallyLog);
+        }),
+      };
+      const trackingQueues = [
+        queues.segments,
+        ...VIEWS.map((view) => queues.calibrations[view]),
+        queues.anchors,
+        queues.teamEnds,
+      ];
+      // Games save the Rally Log's manually recorded facts, including Shot snapshots.
+      return { queues, tracking: trackingQueues, all: [...trackingQueues, queues.games] };
+    };
+    for (const { matchId } of openMatches) byMatch.set(matchId, openQueues(matchId));
+    queuesRef.current = byMatch;
+
+    const load = async ({ matchId }: RecordingMatch) => {
+      const [segments, calibrations, anchors, teamEnds, games] = await Promise.all([
+        getPlaySegments(matchId),
+        getCalibrations(matchId),
+        getPlayerAnchors(matchId),
+        getTeamEnds(matchId),
+        getGames(matchId),
+      ]);
+      return { segments, calibrations, anchors, teamEnds, games };
+    };
+    // The Rally Log answers 503 while another request holds the file; that passes, so retry.
+    Promise.all(
+      openMatches.map((match) => withRetries(() => load(match), { retryable: isRetryable })),
+    ).then(
+      (loaded) => {
+        if (cancelled) return;
+        const original = openMatches.map((match, i) => ({
+          ...match,
+          games: numberByPosition(loaded[i]!.games, match.position),
+        }));
+        const recordingsWith = (list: readonly MatchGames[]): Recordings =>
+          Object.fromEntries(
+            list.map(({ matchId, games }, i) => {
+              const { calibrations, ...rest } = loaded[i]!;
+              return [
+                matchId,
+                { ...rest, calibrations: calibrations.map(toCalibration), games: games as Game[] },
+              ];
+            }),
+          );
+        original.forEach(({ games }, i) => stored.set(games, loaded[i]!.games));
+        /** Shown Games that a hand-over didn't change still stand for what the Rally Log has. */
+        const separated = (list: readonly MatchGames[]) => {
+          if (list.length < 2) return list;
+          return separateGames(list, end).map((match, i) => {
+            const games = match.games as Game[];
+            if (list[i]!.games === original[i]!.games) stored.set(games, loaded[i]!.games);
+            return { ...match, games };
+          });
+        };
+        const before = recordingsWith(separated(original));
+        let start = startHistory(before);
+        if (original[0]?.position !== null) {
+          const { matches: handed, moved, kept } = handOverGames(original, end);
+          if (moved.length > 0) {
+            const after = recordingsWith(separated(handed));
+            start = commit(start, after);
+            saveHandover(before, after);
+            setMessage(
+              `${gameNumbers(moved)} marked inside another Game now ${moved.length === 1 ? "has its" : "have their"} own (⌘Z to undo)`,
+            );
+          } else if (kept.length > 0) {
+            setMessage(
+              `${gameNumbers(kept)} can't be separated yet: each needs a Match of its own, and no Rallies saved with another Game's Players`,
+            );
+          }
+        }
         historyRef.current = start;
         setHistory(start);
-        setFits(new Map(calibrations.map((fit) => [fitKey(fit), fit])));
-        setFitsMatchSegments(true);
-        setFitRefreshError(null);
+        setAllFits(
+          Object.fromEntries(
+            openMatches.map(({ matchId }, i) => [
+              matchId,
+              {
+                ...NO_FITS,
+                fits: new Map(loaded[i]!.calibrations.map((fit) => [fitKey(fit), fit])),
+              },
+            ]),
+          ),
+        );
       },
       (error: unknown) => {
         if (!cancelled) setMessage(`Couldn't load the Rally Log: ${errorMessage(error)}`);
@@ -226,6 +354,7 @@ export function useRecording(
     );
     return () => {
       cancelled = true;
+      const allQueues = everyQueue();
       for (const q of allQueues) q.close();
       // A closing queue still flushes its latest value; Rally Log switches and beforeunload wait for it.
       if (allQueues.some((q) => q.status().state !== "saved")) {
@@ -235,9 +364,25 @@ export function useRecording(
         reportSaveStatus(saveStatusOwner, null),
       );
     };
-  }, [matchId]);
+  }, [openMatches, stored]);
 
-  const { segments: currentSegments, calibrations: currentCalibrations } = history?.present ?? {};
+  // Kept: rule checks are computed from it, and a new identity would rerun them on every frame.
+  const present = history?.present;
+  const storedGames = useCallback(
+    (matchId: string) => {
+      const games = present?.[matchId]?.games ?? [];
+      return stored.get(games) ?? renumberGames(games);
+    },
+    [present, stored],
+  );
+  const active = history?.present[activeId] ?? null;
+  const { segments: currentSegments, calibrations: currentCalibrations } = active ?? {};
+  const {
+    fits,
+    matchSegments: fitsMatchSegments,
+    error: fitRefreshError,
+  } = allFits[activeId] ?? NO_FITS;
+  const trackingSaveStatus = tracking[activeId] ?? SAVED;
   // A segment boundary can change which off-reference Landmarks register to the reference frame.
   const fitsRefreshing =
     !fitsMatchSegments &&
@@ -247,48 +392,55 @@ export function useRecording(
     if (!fitsRefreshing || trackingSaveStatus.state !== "saved") return;
     let cancelled = false;
     const isCurrent = () => {
-      const current = historyRef.current?.present;
+      const current = historyRef.current?.present[activeId];
       return (
         !cancelled &&
         current?.segments === currentSegments &&
         current?.calibrations === currentCalibrations
       );
     };
-    void withRetries(() => getCalibrations(matchId), { retryable: isRetryable }).then(
+    void withRetries(() => getCalibrations(activeId), { retryable: isRetryable }).then(
       (updated) => {
         if (!isCurrent()) return;
-        setFits(new Map(updated.map((fit) => [fitKey(fit), fit])));
-        setFitsMatchSegments(true);
+        setAllFits((previous) => ({
+          ...previous,
+          [activeId]: {
+            ...(previous[activeId] ?? NO_FITS),
+            fits: new Map(updated.map((fit) => [fitKey(fit), fit])),
+            matchSegments: true,
+          },
+        }));
       },
       (error: unknown) => {
         if (!isCurrent()) return;
         const reason = `Couldn't refresh Calibration fits (${errorMessage(error)})`;
-        setFitRefreshError(reason);
+        setAllFits((previous) => ({
+          ...previous,
+          [activeId]: { ...(previous[activeId] ?? NO_FITS), error: reason },
+        }));
         setMessage(reason);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [matchId, currentSegments, currentCalibrations, fitsRefreshing, trackingSaveStatus.state]);
+  }, [activeId, currentSegments, currentCalibrations, fitsRefreshing, trackingSaveStatus.state]);
   const currentFits = fitsMatchSegments
     ? fits
     : new Map([...fits].filter(([, fit]) => !hasOffReferenceLandmarks(fit)));
 
-  const update = (next: History<Recording>) => {
-    const previous = historyRef.current;
-    historyRef.current = next;
-    setHistory(next);
-    const queues = queuesRef.current;
-    if (!previous || !queues) return;
-    const before = previous.present;
-    const after = next.present;
+  const saveChanges = (matchId: string, before: Recording, after: Recording) => {
+    const queues = queuesRef.current?.get(matchId)?.queues;
+    if (!queues) return;
     const segmentsChanged = before.segments !== after.segments;
-    if (segmentsChanged || before.calibrations !== after.calibrations) setFitRefreshError(null);
-    if (segmentsChanged) {
-      setFitsMatchSegments(false);
-      queues.segments.push(after.segments);
+    if (segmentsChanged || before.calibrations !== after.calibrations) {
+      changeFits(matchId, (current) => ({
+        ...current,
+        error: null,
+        matchSegments: current.matchSegments && !segmentsChanged,
+      }));
     }
+    if (segmentsChanged) queues.segments.push(after.segments);
     for (const view of VIEWS) {
       const list = ofView(after.calibrations, view);
       if (JSON.stringify(ofView(before.calibrations, view)) !== JSON.stringify(list)) {
@@ -300,101 +452,131 @@ export function useRecording(
     if (before.games !== after.games) queues.games.push(after.games);
   };
 
-  const setPendingSegment = (next: PendingSegment | null) => {
-    pendingRef.current = next;
-    setPending(next);
+  const update = (next: History<Recordings>) => {
+    const previous = historyRef.current;
+    historyRef.current = next;
+    setHistory(next);
+    if (!previous || !queuesRef.current) return;
+    for (const [matchId, after] of Object.entries(next.present)) {
+      const before = previous.present[matchId];
+      if (before && before !== after) saveChanges(matchId, before, after);
+    }
   };
+
+  const recordingOf = (matchId = activeId) => historyRef.current?.present[matchId] ?? null;
+  const change = (matchId: string, recording: Recording) => {
+    const current = historyRef.current;
+    if (!current) return;
+    const position = matches.find((match) => match.matchId === matchId)?.position ?? null;
+    const games = position === null ? recording.games : numberByPosition(recording.games, position);
+    const next = games === recording.games ? recording : { ...recording, games };
+    update(commit(current, { ...current.present, [matchId]: next }));
+  };
+
+  const setPendingSegment = (segment: PendingSegment | null) => {
+    const next = segment && { matchId: activeId, segment };
+    pendingRef.current = next;
+    setPendingState(next);
+  };
+  const pendingOf = (state: typeof pendingState) =>
+    state?.matchId === activeId ? state.segment : null;
 
   const editSegments: RecordingControls["editSegments"] = (edit) => {
-    const current = historyRef.current;
+    const current = recordingOf();
     if (!current) return;
-    const result = edit(current.present.segments, pendingRef.current);
+    const result = edit(current.segments, pendingOf(pendingRef.current));
     setPendingSegment(result.pending);
     setMessage(result.message);
-    if (result.segments === current.present.segments) return;
-    const { calibrations } = current.present;
-    update(
-      commit(current, {
-        ...current.present,
-        segments: result.segments,
-        calibrations: result.startMoved
-          ? followStart(calibrations, result.startMoved)
-          : calibrations,
-      }),
-    );
+    if (result.segments === current.segments) return;
+    change(activeId, {
+      ...current,
+      segments: result.segments,
+      calibrations: result.startMoved
+        ? followStart(current.calibrations, result.startMoved)
+        : current.calibrations,
+    });
   };
 
-  const editCalibrations: RecordingControls["editCalibrations"] = (edit) => {
-    const current = historyRef.current;
+  const editCalibrations: RecordingControls["editCalibrations"] = (edit, matchId = activeId) => {
+    const current = recordingOf(matchId);
     if (!current) return;
-    const result = edit(current.present.calibrations);
+    const result = edit(current.calibrations);
     setMessage(result.message);
-    if (result.calibrations === current.present.calibrations) return;
-    update(commit(current, { ...current.present, calibrations: result.calibrations }));
+    if (result.calibrations === current.calibrations) return;
+    change(matchId, { ...current, calibrations: result.calibrations });
   };
 
   const editPlayers: RecordingControls["editPlayers"] = (edit) => {
-    const current = historyRef.current;
+    const current = recordingOf();
     if (!current) return null;
-    const result = edit(current.present.anchors, current.present.teamEnds);
+    const result = edit(current.anchors, current.teamEnds);
     setMessage(result.message);
-    if (
-      result.anchors === current.present.anchors &&
-      result.teamEnds === current.present.teamEnds
-    ) {
-      return result;
-    }
-    update(
-      commit(current, {
-        ...current.present,
-        anchors: result.anchors,
-        teamEnds: result.teamEnds,
-      }),
-    );
+    if (result.anchors === current.anchors && result.teamEnds === current.teamEnds) return result;
+    change(activeId, { ...current, anchors: result.anchors, teamEnds: result.teamEnds });
     return result;
   };
 
   const editGames = <R extends { games: Game[]; message: string }>(
     edit: (games: Game[]) => R,
+    matchId = activeId,
   ): R | null => {
-    const current = historyRef.current;
+    const current = recordingOf(matchId);
     if (!current) return null;
-    const result = edit(current.present.games);
+    const result = edit(current.games);
     setMessage(result.message);
-    if (result.games !== current.present.games) {
-      update(commit(current, { ...current.present, games: result.games }));
-    }
+    if (result.games !== current.games) change(matchId, { ...current, games: result.games });
     return result;
   };
 
-  const editRecording: RecordingControls["editRecording"] = (edit) => {
+  const replaceMatchGames: RecordingControls["replaceMatchGames"] = (games, hint) => {
     const current = historyRef.current;
     if (!current) return;
-    const result = edit(current.present);
+    setMessage(hint);
+    const changed = Object.entries(games).map(([matchId, list]) => [
+      matchId,
+      { ...current.present[matchId]!, games: list },
+    ]);
+    update(commit(current, { ...current.present, ...Object.fromEntries(changed) }));
+  };
+
+  const editRecording: RecordingControls["editRecording"] = (edit) => {
+    const current = recordingOf();
+    if (!current) return;
+    const result = edit(current);
     setMessage(result.message);
-    update(commit(current, result.recording));
+    change(activeId, result.recording);
   };
 
   const cancelPending = () => {
-    if (!pendingRef.current) return;
+    if (!pendingOf(pendingRef.current)) return;
     setPendingSegment(null);
     setMessage("Pending Play Segment dropped");
+  };
+
+  /** Steps through the history, naming the other Games it changed: they may be off screen. */
+  const stepHistory = (next: History<Recordings>, hint: string) => {
+    const before = historyRef.current!.present;
+    const others = matches.flatMap(({ matchId, position }) =>
+      matchId !== activeId && position !== null && before[matchId] !== next.present[matchId]
+        ? [position]
+        : [],
+    );
+    update(next);
+    setMessage(others.length > 0 ? `${hint} in ${gameNumbers(others)}` : hint);
   };
 
   const undoEdit = () => {
     const current = historyRef.current;
     if (!current) return;
     if (current.past.length === 0) return setMessage("Nothing to undo");
-    update(undo(current));
-    setMessage("Undone");
+    stepHistory(undo(current), "Undone");
   };
 
   const redoEdit = () => {
     const current = historyRef.current;
     if (!current) return;
     if (current.future.length === 0) return setMessage("Nothing to redo");
-    update(redo(current));
-    setMessage("Redone");
+    stepHistory(redo(current), "Redone");
   };
 
   const controls: RecordingControls = {
@@ -402,22 +584,26 @@ export function useRecording(
     editCalibrations,
     editPlayers,
     editGames,
+    replaceMatchGames,
     editRecording,
     cancelPending,
     notify: setMessage,
     retryCalibrationFits: () => {
-      setFitRefreshError(null);
+      changeFits(activeId, (current) => ({ ...current, error: null }));
       setMessage((current) => (current === fitRefreshError ? null : current));
     },
-    settleGameSaves: () => queuesRef.current?.games.settled() ?? Promise.resolve(),
+    settleGameSaves: (matchId = activeId) =>
+      queuesRef.current?.get(matchId)?.queues.games.settled() ?? Promise.resolve(),
     undo: undoEdit,
     redo: redoEdit,
   };
 
   return [
     {
-      recording: history?.present ?? null,
-      pending,
+      recording: active,
+      recordings: history?.present ?? null,
+      storedGames,
+      pending: pendingOf(pendingState),
       message,
       saveStatus,
       trackingSaveStatus,
@@ -435,4 +621,13 @@ function ofView(calibrations: Calibration[], view: CameraView): Calibration[] {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** "Game 2", "Games 2 and 3" or "Games 2, 3 and 4". */
+function gameNumbers(numbers: readonly number[]): string {
+  const sorted = numbers.toSorted((a, b) => a - b);
+  const last = sorted.at(-1);
+  return sorted.length === 1
+    ? `Game ${last}`
+    : `Games ${sorted.slice(0, -1).join(", ")} and ${last}`;
 }

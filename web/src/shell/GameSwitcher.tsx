@@ -8,7 +8,8 @@ import { positionLabel } from "../routes/discipline";
 import { MatchSwitchLink, useSwitchMatch } from "./MatchSwitchLink";
 
 /**
- * G1–G4: the Matches of the open Match's Franchise Match. Each opens in the same workspace.
+ * G1–G4 on the pages that show one Match at a time (Label ball and the report): the Matches of the
+ * open Match's Franchise Match. Each opens in the same workspace.
  * Nothing shows for a Match that has no others.
  */
 export function GameSwitcher({ matchId, workspace }: { matchId: string; workspace: Workspace }) {

@@ -1,11 +1,12 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { type MouseEvent, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   type Calibration,
   type CalibrationOut,
   type ComputeBackend,
   deleteRuleCheckFlag,
   detectLandmarks,
+  type FranchisePosition,
   type FrameDetectionOut,
   type Game,
   getRuleCheckFlags,
@@ -16,6 +17,7 @@ import {
   matchVideoUrl,
   type PlayerAnchor,
   type PlaySegment,
+  type RuleCheckFlag,
   setRuleCheckFlag,
 } from "../api/client";
 import {
@@ -100,7 +102,17 @@ import {
   toggleShot,
 } from "../lib/annotate";
 import { derivedJobs } from "../lib/derivedWork";
-import { openMatchSpan, otherMatchAt, otherMatchSpans } from "../lib/positions";
+import {
+  combinedSelection,
+  combineGames,
+  gamesForRallyAt,
+  type MatchGames,
+  matchHolding,
+  matchOwning,
+  moveCombinedGameEdge,
+  neighbourMatch,
+  planGameStart,
+} from "../lib/positions";
 import { COURT_BOUNDS, type CourtView, FIT_COURT } from "../lib/courtView";
 import {
   type AnnotateAction,
@@ -112,6 +124,7 @@ import {
   isSplitKey,
   isTextEntry,
   keyAction,
+  matchSwitchKeyAction,
   type PlayerAction,
   ruleIssueKeyAction,
   type SegmentAction,
@@ -163,9 +176,11 @@ import {
 } from "../lib/segments";
 import { fitRange, type FrameRange, fullView, reconcileView, zoomView } from "../lib/timeline";
 import { ZOOM_STEP } from "../lib/wheel";
+import { clampFrame } from "../lib/frames";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
 import { usePlayer } from "../player/usePlayer";
 import { useOpenSettings } from "../shell/settings";
+import { GameTabs } from "./GameTabs";
 import { MatchReviewAction } from "./MatchReviewAction";
 import { RuleIssueAction } from "./RuleIssueBadge";
 import { Monitor } from "./Monitor";
@@ -199,7 +214,7 @@ import { BALL_TRAIL_FRAMES, useBallEvents, useBallTracking } from "./useBallTrac
 import { type CameraMotionState, useCameraMotion } from "./useCameraMotion";
 import { usePlayerTracking } from "./usePlayerTracking";
 import { useActionQueue } from "./useActionQueue";
-import { type RecordingControls, useRecording } from "./useRecording";
+import { type RecordingControls, useRecordings } from "./useRecording";
 
 /**
  * Extra feet beyond `COURT_BOUNDS` that a Monitor landing click may unproject to before we treat
@@ -263,6 +278,18 @@ interface MenuSelection {
   selection: Selection;
 }
 
+/** The Match being worked on, and the one the playhead last counted as (`matchOwning`). */
+interface Focus {
+  matchId: string;
+  owner: string | null;
+  /** The frame the video opens at, null until it is known. */
+  openAt: number | null;
+  /** False until the playhead gets there, so nothing follows it before it is in place. */
+  opened: boolean;
+}
+
+const NO_FLAGS: RuleCheckFlag[] = [];
+
 /** A cloud run waiting on the operator's confirmation. */
 interface PendingCloudTrack {
   target: CloudTrackTarget;
@@ -276,6 +303,42 @@ interface OpenMenu {
   position: { x: number; y: number };
   trigger: HTMLElement;
   selection?: MenuSelection;
+}
+
+const NO_GAMES: Game[] = [];
+
+const ruleFlagsKey = (id: string) => ["rule-check-flags", getTabRallyLog(), id];
+
+/** Every Match's flags in order once all have loaded, and the first error. */
+function flagsOf(results: { data?: RuleCheckFlag[]; error: Error | null }[]) {
+  const flags = results.flatMap(({ data }) => (data ? [data] : []));
+  return {
+    flags: flags.length === results.length ? flags : undefined,
+    error: results.find(({ error }) => error)?.error ?? null,
+  };
+}
+
+/** The Play Segments of the Matches not being worked on, where their own Game is. */
+function otherPlaySegments(
+  matches: readonly MatchDetail[],
+  recordings: Readonly<Record<string, { segments: PlaySegment[]; games: Game[] }>> | null,
+  activeId: string,
+) {
+  return matches.flatMap(({ id, franchise_position }) => {
+    const recording = recordings?.[id];
+    if (id === activeId || !recording || franchise_position === null) return [];
+    return recording.segments
+      .filter((segment) =>
+        recording.games.some(
+          ({ start_frame, end_frame }) =>
+            start_frame !== null &&
+            end_frame !== null &&
+            segment.start_frame <= end_frame &&
+            start_frame <= segment.end_frame,
+        ),
+      )
+      .map((segment) => ({ game: franchise_position, segment }));
+  });
 }
 
 function swapPanels(): void {
@@ -296,29 +359,55 @@ function resize(key: keyof PanelSizes, value: number): void {
 /**
  * A Match open in one workspace: Monitor, Court and Inspector over Rallies and Timeline, with
  * resizable gutters. The player lives here so the Monitor and the Timeline share it.
+ *
+ * The Matches of a Franchise Match open together as one video with one list of Games (ADR 0037).
+ * The playhead decides which is active: its Players, set-up and Games are the ones edited. In the
+ * Rallies panel and Timeline a Game is its index in that list (`combined`). Everywhere else here
+ * it is its index among the active Match's own Games.
  */
 export function Workspace({
-  match,
+  match: openedMatch,
+  matches: openedMatches,
+  onActiveMatch,
   workspace,
   resume = false,
   startFrame,
   onOpenCalibrate,
 }: {
   match: MatchDetail;
+  /** The Franchise Match's Matches on this video, `match` included; `match` alone by default. */
+  matches?: readonly MatchDetail[];
+  /** Called when the playhead makes another Match active. */
+  onActiveMatch?: (matchId: string) => void;
   workspace: WorkspaceName;
   resume?: boolean;
-  /** The frame the video opens at, the first by default. */
+  /** The frame the video opens at, the start of the Match's Game by default. */
   startFrame?: number;
   onOpenCalibrate: () => void;
 }) {
+  const matches = useMemo(() => openedMatches ?? [openedMatch], [openedMatches, openedMatch]);
+  const together = openedMatch.franchise_position != null;
+  const [focus, setFocus] = useState<Focus>({
+    matchId: openedMatch.id,
+    owner: null,
+    openAt: null,
+    opened: false,
+  });
+  const match = matches.find(({ id }) => id === focus.matchId) ?? openedMatch;
+  const { id: activeId } = match;
+  // The Matches share one video. Its URL names one of them, and a new URL would reload it.
+  const [videoMatchId] = useState(
+    () => (matches.find(({ video_status }) => video_status === "ready") ?? openedMatch).id,
+  );
+  const videoMatch = matches.find(({ id }) => id === videoMatchId) ?? openedMatch;
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [state, controls] = usePlayer(videoRef, match.video_frames, undefined, startFrame);
+  const [state, controls] = usePlayer(videoRef, videoMatch.video_frames, undefined, startFrame);
   const { frame, previewFrame, totalFrames, playing, speed } = state;
   const lastFrame =
     totalFrames > 0
       ? totalFrames - 1
-      : match.video_frames !== null && match.video_frames > 0
-        ? match.video_frames - 1
+      : videoMatch.video_frames !== null && videoMatch.video_frames > 0
+        ? videoMatch.video_frames - 1
         : null;
   const { step, togglePlay, setSpeed } = controls;
   const [gotoOpen, setGotoOpen] = useState(false);
@@ -336,15 +425,22 @@ export function Workspace({
   const [focused, setFocused] = useState<PanelId>("monitor");
   const gridRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
-  const ruleFlagsKey = ["rule-check-flags", getTabRallyLog(), match.id];
-  const [recordingState, recording] = useRecording(match.id, () => {
-    void queryClient.invalidateQueries({ queryKey: ["matches"], exact: true });
-    // The Franchise Match's other Matches show where this one is on the video.
-    for (const id of new Set([match.id, ...match.positions.map((other) => other.match_id)])) {
-      void queryClient.invalidateQueries({ queryKey: ["matches", id], exact: true });
-    }
-    void queryClient.invalidateQueries({ queryKey: ruleFlagsKey, exact: true });
-  });
+  const [recordingState, recording] = useRecordings(
+    matches.map(({ id, franchise_position }) => ({
+      matchId: id,
+      position: franchise_position ?? null,
+    })),
+    match.id,
+    lastFrame,
+    (savedId) => {
+      void queryClient.invalidateQueries({ queryKey: ["matches"], exact: true });
+      // The Franchise Match's other Matches show where this one is on the video.
+      for (const id of new Set([savedId, ...match.positions.map((other) => other.match_id)])) {
+        void queryClient.invalidateQueries({ queryKey: ["matches", id], exact: true });
+      }
+      void queryClient.invalidateQueries({ queryKey: ruleFlagsKey(savedId), exact: true });
+    },
+  );
   const defaultMessage =
     workspace === "review" && match.annotation_mode === "gold"
       ? "Gold Matches have no Review step."
@@ -360,10 +456,13 @@ export function Workspace({
   const annotating = workspace === "annotate";
   const reviewing = workspace === "review";
   const showRuleChecks = annotating || reviewing;
-  const { data: ruleFlags, error: ruleFlagsError } = useQuery({
-    queryKey: ruleFlagsKey,
-    queryFn: () => getRuleCheckFlags(match.id),
-    enabled: showRuleChecks,
+  const { flags: ruleFlags, error: ruleFlagsError } = useQueries({
+    queries: matches.map(({ id }) => ({
+      queryKey: ruleFlagsKey(id),
+      queryFn: () => getRuleCheckFlags(id),
+      enabled: showRuleChecks,
+    })),
+    combine: flagsOf,
   });
   const [calibrateTab, setCalibrateTab] = useState<CalibrateTab>("landmarks");
   const [courtView, setCourtView] = useState<CourtView>(FIT_COURT);
@@ -396,9 +495,9 @@ export function Workspace({
         };
       }),
   };
-  const [calibrateSelectedPlayerId, setCalibrateSelectedPlayerId] = useState<string | null>(
-    () => match.players[0]?.id ?? null,
-  );
+  const [chosenPlayerId, setCalibrateSelectedPlayerId] = useState<string | null>(null);
+  const calibrateSelectedPlayerId =
+    match.players.find(({ id }) => id === chosenPlayerId)?.id ?? match.players[0]?.id ?? null;
   // In Annotate, no Player is selected until the operator explicitly clicks one in CourtPanel or
   // the Monitor overlay; clicking the already-selected Player again deselects them.
   const [annotateSelectedPlayerId, setAnnotateSelectedPlayerId] = useState<string | null>(null);
@@ -414,14 +513,25 @@ export function Workspace({
   // Kept: the compiler assumes checkMatch may mutate games, so without this it caches nothing
   // derived from games across the hooks below.
   const games = useMemo(() => recordingState.recording?.games ?? [], [recordingState.recording]);
-  const otherMatches = otherMatchSpans(match, lastFrame);
-  // Before the Games load, the open Match's own span is unknown and any frame could look wrong.
-  const wrongMatch =
-    recordingState.recording && totalFrames > 0
-      ? otherMatchAt(frame, openMatchSpan(games, totalFrames - 1), otherMatches)
-      : null;
+  const { recordings } = recordingState;
+  const matchGames = useMemo(
+    (): MatchGames[] =>
+      matches.map(({ id, franchise_position }) => ({
+        matchId: id,
+        position: franchise_position ?? null,
+        games: recordings?.[id]?.games ?? NO_GAMES,
+      })),
+    [matches, recordings],
+  );
+  const combined = useMemo(() => combineGames(matchGames), [matchGames]);
+  const rosters = useMemo(() => {
+    const byMatch = new Map(matches.map((each) => [each.id, rosterOf(each)]));
+    return combined.slots.map(({ matchId }) => byMatch.get(matchId)!);
+  }, [matches, combined]);
+  const gamesOf = (matchId: string) => recordings?.[matchId]?.games ?? NO_GAMES;
   const [rallySelection, setRallySelection] = useState<Selection>(NO_SELECTION);
   const current = clampSelection(games, rallySelection);
+  const combinedCurrent = combinedSelection(combined, match.id, current);
   const currentRally = selectedRally(games, current);
   const currentShot = selectedShot(games, current);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("shot");
@@ -429,6 +539,76 @@ export function Workspace({
   const [editor, setEditor] = useState<RallyEditor | null>(null);
   // Undo can remove the Challenge while its rows are expanded.
   if (editor === "challenge" && !currentRally?.challenge) setEditor(null);
+  const resetSelection = (next: Selection = NO_SELECTION) => {
+    setEditor(null);
+    setRallySelection(next);
+    setAnnotateSelectedPlayerId(null);
+  };
+  // The playhead entered another Game: work on that one. An edit that moves a Game does the same.
+  const owner = focus.opened ? matchOwning(combined, frame) : focus.owner;
+  if (owner !== focus.owner) {
+    setFocus({ ...focus, owner, matchId: owner ?? focus.matchId });
+    if (owner !== null && owner !== match.id) {
+      resetSelection();
+      setMenu(null);
+      setPendingCloudTrack(null);
+    }
+  }
+  const followActive = useEffectEvent((id: string) => onActiveMatch?.(id));
+  useEffect(() => {
+    if (match.id !== openedMatch.id) followActive(match.id);
+  }, [match.id, openedMatch.id]);
+
+  // For work that finishes later: by then the playhead may have made another Match active.
+  const activeIdRef = useRef(openedMatch.id);
+  useEffect(() => {
+    activeIdRef.current = match.id;
+  }, [match.id]);
+
+  /** Selects something in a Match and seeks to it, making that Match the active one. */
+  const moveTo = (matchId: string, next: Selection, at: number | null) => {
+    if (matchId === match.id) changeRallySelection(next);
+    else resetSelection(next);
+    const target = at === null ? frame : clampFrame(at, totalFrames);
+    setFocus({ ...focus, matchId, owner: focus.opened ? matchOwning(combined, target) : null });
+    if (at !== null) controls.seek(at);
+  };
+  /** Where a Game starts, or null before it has frames. */
+  const startOf = (matchId: string, game: number) => gamesOf(matchId)[game]?.start_frame ?? null;
+
+  // The video opens where the opened Match's Game starts, or in the free frames where it could. In
+  // another Match's Game, that one is active: what is on screen is what is edited.
+  if (recordings !== null && totalFrames > 0 && focus.openAt === null) {
+    const own = gamesOf(openedMatch.id).find((game) => game.start_frame !== null);
+    const earlier = combined.games.findLast(
+      (game) => game.end_frame !== null && game.number < (openedMatch.franchise_position ?? 0),
+    );
+    const free = earlier && earlier.end_frame! < totalFrames - 1 ? earlier.end_frame! + 1 : 0;
+    // Already elsewhere: the player opened at `startFrame`, or the operator moved on.
+    const stay = !together || startFrame !== undefined || frame !== 0;
+    const at = stay ? frame : clampFrame(own?.start_frame ?? free, totalFrames);
+    setFocus({
+      matchId: matchHolding(combined, at) ?? openedMatch.id,
+      owner: matchOwning(combined, at),
+      openAt: at,
+      opened: at === frame,
+    });
+  }
+  const { openAt, opened } = focus;
+  if (!opened && openAt !== null && frame === openAt) setFocus({ ...focus, opened: true });
+  const openVideo = useEffectEvent((at: number) => {
+    if (frame !== at) controls.seek(at);
+    if (match.id !== openedMatch.id) {
+      const position = openedMatch.franchise_position;
+      recording.notify(
+        `Game ${position} hasn't started yet: at its first Serve, click G${position}`,
+      );
+    }
+  });
+  useEffect(() => {
+    if (openAt !== null) openVideo(openAt);
+  }, [openAt]);
+
   // The editor belongs to the selected Rally and its Inspector tab.
   const changeRallySelection = (next: Selection) => {
     if (next.game !== current.game || next.rally !== current.rally) setEditor(null);
@@ -444,21 +624,36 @@ export function Workspace({
 
   // Live non-blocking rule checks (#13) across all Games in Annotate and Review.
   // Kept for the same reason as games: the compiler would rerun checkMatch on every frame.
-  const ruleIssues = useMemo(
-    () =>
-      showRuleChecks
-        ? attachRuleCheckFlags(games, roster, checkMatch(games, roster), ruleFlags ?? [])
-        : [],
-    [showRuleChecks, games, roster, ruleFlags],
-  );
+  const { storedGames } = recordingState;
+  const ruleIssues = useMemo(() => {
+    if (!showRuleChecks) return [];
+    const inMatch = matchGames.map(({ matchId, games: own }, i) => {
+      const its = rosterOf(matches[i]!);
+      const issues = checkMatch(own, its);
+      const flags = ruleFlags?.[i] ?? NO_FLAGS;
+      return attachRuleCheckFlags(storedGames(matchId), its, issues, flags).map((issue) => ({
+        ...issue,
+        gameIndex: combined.slots.findIndex(
+          (slot) => slot.matchId === matchId && slot.index === issue.gameIndex,
+        ),
+      }));
+    });
+    return inMatch.flat();
+  }, [showRuleChecks, matchGames, matches, combined, ruleFlags, storedGames]);
   const issueCounts = countIssues(ruleIssues);
-  const changeRuleFlag = async (issue: RuleIssue, note: string | null) => {
+  const changeRuleFlag = async (shown: RuleIssue, note: string | null) => {
+    const slot = combined.slots[shown.gameIndex];
+    if (!slot) return;
+    const { matchId } = slot;
+    const issue = { ...shown, gameIndex: slot.index };
+    const its = rosters[shown.gameIndex]!;
+    const own = storedGames(matchId);
     const log = getTabRallyLog();
-    await recording.settleGameSaves();
+    await recording.settleGameSaves(matchId);
     if (getTabRallyLog() !== log) return;
-    if (note === null) await deleteRuleCheckFlag(match.id, ruleCheckFlagKey(games, issue));
-    else await setRuleCheckFlag(match.id, ruleCheckFlag(games, roster, issue, note || null));
-    await queryClient.invalidateQueries({ queryKey: ruleFlagsKey, exact: true });
+    if (note === null) await deleteRuleCheckFlag(matchId, ruleCheckFlagKey(own, issue));
+    else await setRuleCheckFlag(matchId, ruleCheckFlag(own, its, issue, note || null));
+    await queryClient.invalidateQueries({ queryKey: ruleFlagsKey(matchId), exact: true });
   };
 
   const segments = recordingState.recording?.segments ?? null;
@@ -779,22 +974,75 @@ export function Workspace({
       swapTeamEnds(curAnchors, curEnds, match, frame, playerTracking.frameData?.near_team_id),
     );
   };
-  /** Runs a Rally Log edit (`lib/annotate`) and follows its selection. */
+  /**
+   * Runs a Rally Log edit (`lib/annotate`) and follows its selection, unless it is on a Match that
+   * isn't (or is no longer) the active one.
+   */
   const annotateEdit = (
     edit: (ctx: AnnotateContext) => AnnotateEdit,
-    at: { frame?: number; selection?: Selection } = {},
+    at: { frame?: number; selection?: Selection; matchId?: string } = {},
   ): AnnotateEdit | null => {
-    const result = recording.editGames((list) =>
-      edit({
-        games: list,
-        selection: clampSelection(list, at.selection ?? rallySelection),
-        roster,
-        frame: at.frame ?? frame,
-        lastFrame,
-      }),
+    const matchId = at.matchId ?? match.id;
+    const active = matchId === match.id;
+    const edited = matches.find(({ id }) => id === matchId);
+    if (!edited) return null;
+    const result = recording.editGames(
+      (list) =>
+        edit({
+          games: list,
+          selection: clampSelection(list, at.selection ?? (active ? rallySelection : NO_SELECTION)),
+          roster: active ? roster : rosterOf(edited),
+          frame: at.frame ?? frame,
+          lastFrame,
+        }),
+      matchId,
     );
-    if (result) changeRallySelection(result.selection);
+    if (result && active && activeIdRef.current === matchId) {
+      changeRallySelection(result.selection);
+    }
     return result;
+  };
+  /** `annotateEdit` on a Game of the combined list; `edit` gets its index in its own Match. */
+  const editCombined = (
+    game: number,
+    edit: (ctx: AnnotateContext, game: number) => AnnotateEdit,
+    at: { rally: number | null; entry: number | null } | null = null,
+  ) => {
+    const slot = combined.slots[game];
+    if (!slot) return;
+    const own = slot.matchId === match.id ? current : NO_SELECTION;
+    const selection =
+      at === null || (own.game === slot.index && own.rally === at.rally && at.entry === null)
+        ? own
+        : { game: slot.index, ...at };
+    annotateEdit((c) => edit(c, slot.index), { selection, matchId: slot.matchId });
+  };
+  /** How a Franchise Match's Game would start at `at`; the next one in order by default. */
+  const planStart = (at: number, position?: FranchisePosition) =>
+    planGameStart(matchGames, at, lastFrame, position);
+  const startGame = (at: number, position?: FranchisePosition) => {
+    if (totalFrames === 0) return recording.notify("Load the video first");
+    const plan = planStart(at, position);
+    if (plan.ok) recording.replaceMatchGames(plan.games, plan.message);
+    else recording.notify(plan.reason);
+  };
+  /**
+   * Runs an edit that can create the active Match's Game. In a Franchise Match that Game first gets
+   * the free frames around `at`, and another Match's Game refuses it.
+   */
+  const startInOwnGame = (
+    at: number,
+    operation: (ctx: AnnotateContext) => AnnotateEdit,
+    run: (operation: (ctx: AnnotateContext) => AnnotateEdit) => AnnotateEdit | null,
+  ) => {
+    if (!together) return run(operation);
+    const own = gamesForRallyAt(matchGames, match.id, at, lastFrame);
+    if (!own.ok) return recording.notify(own.reason);
+    return run((c) => {
+      const edit = operation({ ...c, games: own.games, selection: c.selection });
+      // Refused: leave the Match without the Game made for it.
+      return edit.games === own.games ? { ...edit, games: c.games } : edit;
+    });
   };
 
   /** The field under the cursor on the shown Inspector tab, which `C` and `A` act on. */
@@ -863,14 +1111,27 @@ export function Workspace({
   const fitVideo = () => setView(fullView(totalFrames));
 
   /** Selects a Rally (its first Shot), fits the Timeline to it and seeks to its start. */
-  const goToRally = (next: Selection) => {
-    changeRallySelection(next);
-    const rally = selectedRally(games, next);
-    if (!rally) return;
+  const goToRally = (next: Selection, matchId = activeId) => {
+    const rally = selectedRally(gamesOf(matchId), next);
+    if (!rally) return changeRallySelection(next);
     fitRally(rally);
     const shot = next.entry === null ? undefined : rally.entries[next.entry];
     const target = isShot(shot) ? shot.contact_frame.value : rally.start_frame;
-    if (target !== null) controls.seek(target);
+    // An Unseen Rally has no frame: in another Game, go to where that Game starts.
+    moveTo(matchId, next, target ?? (matchId === match.id ? null : startOf(matchId, next.game)));
+  };
+  /** Goes to where a Game of the combined list starts. */
+  const goToGame = (game: number) => {
+    const slot = combined.slots[game];
+    if (!slot) return;
+    const same = slot.matchId === match.id && slot.index === current.game;
+    const next = same ? current : { game: slot.index, rally: null, entry: null };
+    moveTo(slot.matchId, next, startOf(slot.matchId, slot.index));
+  };
+  /** Makes a Game the active one; a Franchise Match's opens where it starts. */
+  const selectGame = (game: number) => {
+    if (together) return goToGame(game);
+    changeRallySelection({ game, rally: null, entry: null });
   };
 
   const didResume = useRef(false);
@@ -900,11 +1161,11 @@ export function Workspace({
   }, [annotating, resume, loadedGames, totalFrames]);
 
   /** Selects a Shot or Observation Gap and seeks to a Shot's contact. */
-  const goToEntry = (next: Selection) => {
-    changeRallySelection(next);
-    const entry = selectedRally(games, next)?.entries[next.entry ?? -1];
-    if (isShot(entry) && entry.contact_frame.value !== null)
-      controls.seek(entry.contact_frame.value);
+  const goToEntry = (next: Selection, matchId = activeId) => {
+    const rally = selectedRally(gamesOf(matchId), next);
+    const entry = rally?.entries[next.entry ?? -1];
+    const contact = isShot(entry) ? entry.contact_frame.value : null;
+    moveTo(matchId, next, contact ?? (matchId === match.id ? null : (rally?.start_frame ?? null)));
   };
 
   /** Applies a deselection step, choosing the Inspector tab and status hint. */
@@ -930,7 +1191,12 @@ export function Workspace({
 
   /** Selects a Rally, or deselects it when clicked again. */
   const selectOrToggleRally = (gi: number, ri: number) => {
-    const next = toggleRally(games, current, gi, ri);
+    const slot = combined.slots[gi];
+    if (!slot) return;
+    if (slot.matchId !== match.id) {
+      return goToRally(selectRally(gamesOf(slot.matchId), slot.index, ri), slot.matchId);
+    }
+    const next = toggleRally(games, current, slot.index, ri);
     if (next.rally === null) applyDeselect(next);
     else goToRally(next);
   };
@@ -955,28 +1221,25 @@ export function Workspace({
     const index = activeIssues.findIndex((i) => i.id === issue.id);
     lastJumpedIssueIdRef.current = issue.id;
     setEditor(null);
+    const slot = combined.slots[issue.gameIndex];
+    if (!slot) return;
+    const { matchId, index: game } = slot;
+    const active = matchId === match.id;
+    const rally = gamesOf(matchId)[game]?.rallies[issue.rallyIndex];
+    const entering = active ? null : (rally?.start_frame ?? startOf(matchId, game));
     if (isAdjustmentIssue(issue)) {
-      changeRallySelection(adjustmentRallySelection(issue));
+      moveTo(matchId, { ...adjustmentRallySelection(issue), game }, entering);
       setFocused("rallies");
       document.getElementById(issue.id)?.focus();
     } else if (issue.entryIndex !== null) {
-      changeRallySelection({
-        game: issue.gameIndex,
-        rally: issue.rallyIndex,
-        entry: issue.entryIndex,
-      });
-      if (issue.shotFrame !== null) controls.seek(issue.shotFrame);
+      const next = { game, rally: issue.rallyIndex, entry: issue.entryIndex };
+      moveTo(matchId, next, issue.shotFrame ?? entering);
       focusField("shot", issue.field as ShotField);
     } else {
-      const sameRally = current.game === issue.gameIndex && current.rally === issue.rallyIndex;
-      changeRallySelection(
-        sameRally ? current : selectRally(games, issue.gameIndex, issue.rallyIndex),
-      );
-      const rally = games[issue.gameIndex]?.rallies[issue.rallyIndex];
-      if (rally && rally.start_frame !== null) {
-        fitRally(rally);
-        controls.seek(rally.start_frame);
-      }
+      const sameRally = active && current.game === game && current.rally === issue.rallyIndex;
+      const next = sameRally ? current : selectRally(gamesOf(matchId), game, issue.rallyIndex);
+      if (rally) fitRally(rally);
+      moveTo(matchId, next, rally?.start_frame ?? entering);
       focusField("rally", issue.field as RallyField);
     }
     recording.notify(
@@ -991,7 +1254,7 @@ export function Workspace({
     const next = nextRuleIssue(
       ruleIssues,
       {
-        selection: current,
+        selection: combinedCurrent,
         inspectorTab,
         focusedField,
         lastIssueId: lastJumpedIssueIdRef.current,
@@ -1016,8 +1279,11 @@ export function Workspace({
     const add = (tracking: Parameters<typeof positionsFromTracking>[1]) => {
       const result = annotateEdit((c) => addShot(c, positionsFromTracking(roster, tracking)), {
         frame: at,
+        matchId: match.id,
       });
-      if (result && result.games !== games) focusField("shot", "hitter_id");
+      if (result && result.games !== games && activeIdRef.current === match.id) {
+        focusField("shot", "hitter_id");
+      }
     };
     if (cached !== undefined) {
       add(cached ?? undefined);
@@ -1030,7 +1296,7 @@ export function Workspace({
     const at = currentShot?.contact_frame.value;
     if (at === undefined || at === null) return recording.notify("Select a Shot first");
     const snapshot = await snapshotAt(at);
-    annotateEdit((c) => syncShotPositions(c, snapshot));
+    annotateEdit((c) => syncShotPositions(c, snapshot), { matchId: match.id });
   };
 
   // Annotate's Space: at the selected Rally's end, replay it (or play on once it is Done).
@@ -1055,12 +1321,18 @@ export function Workspace({
   const executeAnnotate = ({
     action,
     frame: at,
+    matchId,
     target,
   }: {
     action: AnnotateAction;
     frame: number;
+    matchId: string;
     target?: MenuSelection;
   }) => {
+    // It waited behind another action while the video played on into the next Game.
+    if (matchId !== match.id) {
+      return recording.notify("The video reached another Game before that ran: try it again");
+    }
     // An earlier queued edit (for example, adding a Shot) can change these indices.
     if (target && target.games !== games) {
       return recording.notify("Rallies changed. Open the context menu again");
@@ -1071,8 +1343,11 @@ export function Workspace({
     switch (action.type) {
       case "rallyStart":
         focusField("rally", "frames");
-        return edit(markRallyStart);
+        return startInOwnGame(at, markRallyStart, edit);
       case "rallyEnd":
+        if (together && (matchHolding(combined, at) ?? match.id) !== match.id) {
+          return recording.notify("The playhead is in another Game: a Rally ends in its own");
+        }
         focusField("rally", "frames");
         return edit(markRallyEnd);
       case "splitRally": {
@@ -1097,7 +1372,7 @@ export function Workspace({
         return toggleChallenge();
       case "unseenRally":
         focusField("rally", "score");
-        return edit(insertUnseenRally);
+        return startInOwnGame(at, insertUnseenRally, edit);
       case "deleteRally":
         setEditor(null);
         return edit(deleteRally);
@@ -1109,6 +1384,7 @@ export function Workspace({
       case "undone":
         return edit(markRallyInProgress);
       case "nextGame":
+        if (together) return startGame(at, action.position);
         return edit(startNextGame);
       case "mergeGame":
         return edit((c) => mergeIntoPreviousGame(c, action.game));
@@ -1168,9 +1444,10 @@ export function Workspace({
         return goToEntry(next);
       }
       case "rally": {
-        const next = nextRallySelection(games, current, action.direction);
-        if (!next) return recording.notify(action.direction === 1 ? "Last Rally" : "First Rally");
-        return goToRally(next);
+        const next = nextRallySelection(combined.games, combinedCurrent, action.direction);
+        const slot = next && combined.slots[next.game];
+        if (!slot) return recording.notify(action.direction === 1 ? "Last Rally" : "First Rally");
+        return goToRally({ ...next, game: slot.index }, slot.matchId);
       }
       case "cursor": {
         const length = inspectorTab === "shot" ? SHOT_FIELDS.length : RALLY_FIELDS.length;
@@ -1188,7 +1465,7 @@ export function Workspace({
   // Keyboard commands follow the latest selection, while menu commands keep their target.
   const queueAnnotate = useActionQueue(executeAnnotate);
   const runAnnotate = (action: AnnotateAction, at = frame, target?: MenuSelection) =>
-    queueAnnotate({ action, frame: at, target });
+    queueAnnotate({ action, frame: at, matchId: match.id, target });
 
   const editPlaySegments: RecordingControls["editSegments"] = (edit) =>
     recording.editSegments((list, pending) => {
@@ -1232,13 +1509,17 @@ export function Workspace({
     });
   };
 
-  const openMenu: OpenContextMenu = (event, target) => {
+  const openMenu: OpenContextMenu = (event, shown) => {
     event.preventDefault();
     event.stopPropagation();
     let selection: Selection | undefined;
+    // Panels name a Game by its place in the combined list; the menu acts on its own Match.
+    const slot = "game" in shown ? combined.slots[shown.game] : undefined;
+    const target = slot && "game" in shown ? { ...shown, game: slot.index } : shown;
+    const own = gamesOf(slot?.matchId ?? match.id);
     switch (target.kind) {
       case "rally":
-        selection = selectRally(games, target.game, target.rally);
+        selection = selectRally(own, target.game, target.rally);
         showInspectorTab("rally");
         // The menu also replaces an open editor on the same Rally.
         setEditor(null);
@@ -1252,7 +1533,12 @@ export function Workspace({
         selection = { game: target.game, rally: null, entry: null };
         break;
     }
-    if (selection) changeRallySelection(selection);
+    if (selection && slot && slot.matchId !== match.id) {
+      const rally = selectedRally(own, selection);
+      moveTo(slot.matchId, selection, rally?.start_frame ?? startOf(slot.matchId, selection.game));
+    } else if (selection) {
+      changeRallySelection(selection);
+    }
     if (target.kind === "segment") setSegmentSelection(target.segment);
     else if (target.kind !== "lane") setSegmentSelection(null);
     const trigger = event.currentTarget;
@@ -1264,8 +1550,24 @@ export function Workspace({
       target,
       position: rect ? { x: rect.left, y: rect.bottom } : { x, y },
       trigger,
-      selection: selection && { games, selection },
+      selection: selection && { games: own, selection },
     });
+  };
+
+  /** G1–G4: goes to where a Game starts, or offers to start it at the playhead. */
+  const openGame = (position: FranchisePosition, event?: MouseEvent<HTMLElement>) => {
+    const game = combined.games.findIndex(
+      ({ number, start_frame }) => number === position && start_frame !== null,
+    );
+    if (game >= 0) return goToGame(game);
+    if (event) return openMenu(event, { kind: "start", position });
+    recording.notify(
+      `Game ${position} hasn't started yet: at its first Serve, click G${position} to start it`,
+    );
+  };
+  const openNeighbourGame = (direction: 1 | -1) => {
+    const neighbour = neighbourMatch(match.positions, match.id, direction);
+    if (neighbour?.same_video) openGame(neighbour.position);
   };
 
   const runMenuCommand = (command: MenuCommand) => {
@@ -1347,6 +1649,7 @@ export function Workspace({
   // Auto-detect's session state, for the Calibration `key` it ran on (or created). For Undo,
   // `edited` is the Calibration it changed and `before` how it was, null if Auto-detect made it.
   const [autoDetectRun, setAutoDetectRun] = useState<{
+    matchId: string;
     key: string;
     status: AutoDetectStatus;
     undo?: { edited: Calibration; before: Calibration | null };
@@ -1354,12 +1657,15 @@ export function Workspace({
   const autoDetectRequest = useRef(0);
   if (
     autoDetectRun &&
-    autoDetectRun.key !== calibrationKey &&
+    (autoDetectRun.key !== calibrationKey || autoDetectRun.matchId !== match.id) &&
     autoDetectRun.status.state !== "running"
   ) {
     setAutoDetectRun(null);
   }
-  const autoDetect = autoDetectRun?.key === calibrationKey ? autoDetectRun : null;
+  const autoDetect =
+    autoDetectRun?.key === calibrationKey && autoDetectRun.matchId === match.id
+      ? autoDetectRun
+      : null;
 
   const runAutoDetect = async () => {
     if (!segment || !calibrationKey) {
@@ -1380,17 +1686,22 @@ export function Workspace({
         .map(([landmark, placed]) => [landmark, { x: placed.x, y: placed.y }]),
     );
     const request = ++autoDetectRequest.current;
-    setAutoDetectRun({ key, status: { state: "running", frame: at } });
+    setAutoDetectRun({ matchId: match.id, key, status: { state: "running", frame: at } });
     let detected;
     try {
       detected = await detectLandmarks(match.id, onSegment.camera_view, at, hints);
     } catch (error) {
       if (request !== autoDetectRequest.current) return;
       const message = error instanceof Error ? error.message : String(error);
-      return setAutoDetectRun({ key, status: { state: "error", frame: at, message } });
+      return setAutoDetectRun({
+        matchId: match.id,
+        key,
+        status: { state: "error", frame: at, message },
+      });
     }
     if (request !== autoDetectRequest.current) return;
-    if (!detected.found) return setAutoDetectRun({ key, status: { state: "failed", frame: at } });
+    if (!detected.found)
+      return setAutoDetectRun({ matchId: match.id, key, status: { state: "failed", frame: at } });
     recording.editCalibrations((list) => {
       const before = calibrationAt(list, onSegment.camera_view, at) ?? null;
       const edit = fillDetectedLandmarks(list, onSegment, at, detected);
@@ -1402,6 +1713,7 @@ export function Workspace({
         }),
       );
       setAutoDetectRun({
+        matchId: match.id,
         key: editedKey,
         undo: edit.edited && { edited: edit.edited, before },
         status: {
@@ -1419,7 +1731,7 @@ export function Workspace({
         setSelection({ key: editedKey, landmark: first });
       }
       return edit;
-    });
+    }, match.id);
   };
 
   const undoAutoDetect = () => {
@@ -1537,6 +1849,12 @@ export function Workspace({
       if (!event.repeat && keyAction(event, speed)?.type === "togglePlay") {
         spaceKey.current = "control";
       }
+      return;
+    }
+    const gameDirection = matchSwitchKeyAction(event);
+    if (gameDirection !== null && match.positions.length > 1) {
+      event.preventDefault();
+      if (!event.repeat) openNeighbourGame(gameDirection);
       return;
     }
     if (!calibrating && isPanelSwapKey(event)) {
@@ -1679,11 +1997,23 @@ export function Workspace({
     return () => grid.removeEventListener("pointerdown", onPointerDown);
   }, []);
 
+  const gameStarts = new Map(
+    combined.games.flatMap(({ number, start_frame }) =>
+      start_frame === null ? [] : [[number, start_frame] as const],
+    ),
+  );
+  const unstarted = matches.flatMap(({ franchise_position: position }) =>
+    position !== null && !combined.games.some(({ number }) => number === position)
+      ? [position]
+      : [],
+  );
+  const otherSegments = otherPlaySegments(matches, recordings, match.id);
+
   const gridRect = () => gridRef.current?.getBoundingClientRect();
 
-  // Fixed per Match: a URL that changed on a later render would reload the video. Keep this a
+  // Fixed while open: a URL that changed on a later render would reload the video. Keep this a
   // plain string derived only from id and video_status so equal renders compare equal.
-  const src = match.video_status === "ready" ? matchVideoUrl(match.id) : null;
+  const src = videoMatch.video_status === "ready" ? matchVideoUrl(videoMatch.id) : null;
 
   const swapButton = !calibrating && (
     <button
@@ -1942,6 +2272,7 @@ export function Workspace({
           />
           {calibrating ? (
             <CalibrationPanel
+              key={match.id}
               matchId={match.id}
               focused={focused === "calibration"}
               frame={frame}
@@ -2099,9 +2430,8 @@ export function Workspace({
                 focused={focused === "inspector"}
                 tab={inspectorTab}
                 onTabChange={showInspectorTab}
-                games={games}
-                position={match.franchise_position}
-                selection={current}
+                games={combined.games}
+                selection={combinedCurrent}
                 roster={roster}
                 frame={frame}
                 cursor={cursor}
@@ -2136,19 +2466,28 @@ export function Workspace({
         />
         <RalliesPanel
           focused={focused === "rallies"}
-          games={games}
-          position={match.franchise_position}
-          selection={current}
+          games={combined.games}
+          selection={combinedCurrent}
           roster={roster}
+          rosters={together ? rosters : undefined}
+          franchise={
+            together
+              ? {
+                  unstarted,
+                  next: planStart(frame),
+                  onStart: (position) => runAnnotate({ type: "nextGame", position }),
+                }
+              : undefined
+          }
           issues={showRuleChecks ? ruleIssues : undefined}
           onSelectRally={selectOrToggleRally}
           onContextMenu={openMenu}
-          onSelectGame={(gi) => changeRallySelection({ game: gi, rally: null, entry: null })}
+          onSelectGame={selectGame}
           onAddUnseen={() => runAnnotate({ type: "unseenRally" })}
           onAddGame={() => runAnnotate({ type: "nextGame" })}
-          onDeleteGame={(gi) => annotateEdit((c) => deleteGame(c, gi))}
+          onDeleteGame={(gi) => editCombined(gi, deleteGame)}
           onEditAdjustment={(gi, index, change) =>
-            annotateEdit((c) => editAdjustment(c, gi, index, change))
+            editCombined(gi, (c, game) => editAdjustment(c, game, index, change))
           }
         />
         <Splitter
@@ -2173,6 +2512,7 @@ export function Workspace({
           onZoom={zoom}
           focused={focused === "timeline"}
           segments={segments}
+          otherSegments={otherSegments}
           selectedSegment={selectedSegment}
           onSelectSegment={setSegmentSelection}
           onContextMenu={openMenu}
@@ -2189,52 +2529,60 @@ export function Workspace({
           ballEventsModel={ballEvents.model}
           ballEventsFrom={ballEvents.from}
           rallyLog={{
-            games,
-            position: match.franchise_position,
-            otherMatches,
-            selection: current,
+            games: combined.games,
+            selection: combinedCurrent,
             roster,
+            ...(together && { rosters }),
             onSelectRally: (gi, ri, mode) => {
+              const slot = combined.slots[gi];
+              if (!slot) return;
+              const own = slot.matchId === match.id;
               if (calibrating) {
-                changeRallySelection({ game: gi, rally: ri, entry: null });
-                const start = games[gi]?.rallies[ri]?.start_frame;
-                if (start != null) controls.seek(start);
-              } else if (mode === "edge-drag") {
-                changeRallySelection(selectRally(games, gi, ri));
-                showInspectorTab("rally");
-              } else {
+                const start = gamesOf(slot.matchId)[slot.index]?.rallies[ri]?.start_frame ?? null;
+                moveTo(slot.matchId, { game: slot.index, rally: ri, entry: null }, start);
+              } else if (mode !== "edge-drag") {
                 selectOrToggleRally(gi, ri);
+              } else if (own) {
+                // Another Match's Rally is dragged without leaving the active one.
+                changeRallySelection(selectRally(games, slot.index, ri));
+                showInspectorTab("rally");
               }
             },
             onSelectEntry: (gi, ri, ei) => {
+              const slot = combined.slots[gi];
+              if (!slot) return;
+              const own = slot.matchId === match.id;
               if (calibrating) {
-                goToEntry({ game: gi, rally: ri, entry: ei });
+                goToEntry({ game: slot.index, rally: ri, entry: ei }, slot.matchId);
                 return;
               }
-              const next = toggleShot(current, gi, ri, ei);
+              const next = own
+                ? toggleShot(current, slot.index, ri, ei)
+                : { game: slot.index, rally: ri, entry: ei };
               if (next.entry === null) {
                 applyDeselect(next);
               } else {
                 showInspectorTab("shot");
-                goToEntry(next);
+                goToEntry(next, slot.matchId);
               }
             },
             ...(showRuleChecks && { issues: ruleIssues, onSelectIssue: jumpToIssue }),
-            onSelectGame: (gi) => changeRallySelection({ game: gi, rally: null, entry: null }),
+            onSelectGame: selectGame,
             ...(!calibrating && {
               // The selection follows the Rally if it moves to another Game (ADR 0017).
               onMoveRallyEdge: (gi, ri, edge, to) =>
-                annotateEdit((c) => setRallyEdge(c, edge, to), {
-                  selection:
-                    current.game === gi && current.rally === ri
-                      ? current
-                      : { game: gi, rally: ri, entry: null },
-                }),
-              onMoveGameEdge: (gi, edge, to) => annotateEdit((c) => setGameEdge(c, gi, edge, to)),
+                editCombined(gi, (c) => setRallyEdge(c, edge, to), { rally: ri, entry: null }),
+              onMoveGameEdge: (gi, edge, to) => {
+                if (!together) return void annotateEdit((c) => setGameEdge(c, gi, edge, to));
+                const { slot, message, ...moved } = moveCombinedGameEdge(combined, gi, edge, to);
+                if (!slot || !("game" in moved)) return recording.notify(message);
+                const list = gamesOf(slot.matchId).map((game, i) =>
+                  i === slot.index ? moved.game : game,
+                );
+                recording.replaceMatchGames({ [slot.matchId]: list }, message);
+              },
               onMoveContact: (gi, ri, ei, to) =>
-                annotateEdit((c) => moveContact(c, ei, to), {
-                  selection: { game: gi, rally: ri, entry: ei },
-                }),
+                editCombined(gi, (c) => moveContact(c, ei, to), { rally: ri, entry: ei }),
               onFitRally: () => {
                 if (!fitRally()) fitVideo();
               },
@@ -2261,19 +2609,27 @@ export function Workspace({
         })}
         match={match}
         workspace={workspace}
-        wrongMatch={wrongMatch}
         issueCounts={showRuleChecks ? issueCounts : undefined}
         onNextIssue={() => cycleRuleIssue(1)}
         reviewAction={
           reviewing &&
           match.annotation_mode === "assisted" && (
             <MatchReviewAction
+              key={match.id}
               match={match}
-              games={games}
+              name={together ? `Game ${match.franchise_position}` : "Match"}
+              games={storedGames(match.id)}
               saved={recordingState.saveStatus.state === "saved"}
             />
           )
         }
+      />
+      <GameTabs
+        positions={match.positions}
+        workspace={workspace}
+        activeId={match.id}
+        starts={gameStarts}
+        onOpen={(target, event) => openGame(target.position, event)}
       />
       {menu && (
         <ContextMenu
@@ -2289,6 +2645,7 @@ export function Workspace({
             entry: selectedEntry(games, current),
             pending: recordingState.pending,
             selectedSegment,
+            planGameStart: together ? (position) => planStart(frame, position) : undefined,
           })}
           onRun={runMenuCommand}
           onClose={closeMenu}

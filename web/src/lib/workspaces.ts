@@ -20,3 +20,7 @@ export const WORKSPACE_LABELS: Record<Workspace, string> = {
 export function isWorkspace(value: string): value is Workspace {
   return (WORKSPACES as readonly string[]).includes(value);
 }
+
+export function isOperatorWorkspace(value: string): value is OperatorWorkspace {
+  return (OPERATOR_WORKSPACES as readonly string[]).includes(value);
+}

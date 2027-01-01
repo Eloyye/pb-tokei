@@ -181,6 +181,8 @@ export function usePlayer(
         }
       }
       if (!video.paused) {
+        // A frame from before a seek must not pull the playhead back to where it was.
+        if (video.seeking) return;
         frameRef.current = shown;
         setFrame(shown);
       } else if (

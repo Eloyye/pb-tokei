@@ -9,7 +9,6 @@ import {
 import type {
   Challenge,
   ErrorKind,
-  FranchisePosition,
   Game,
   Let,
   LetReason,
@@ -19,7 +18,6 @@ import type {
   Shot,
   WinnerSource,
 } from "../api/client";
-import { shownGameNumber } from "../lib/positions";
 import {
   type AnnotateContext,
   type AnnotateEdit,
@@ -277,7 +275,6 @@ export function InspectorPanel({
   tab,
   onTabChange,
   games,
-  position,
   selection,
   roster,
   frame,
@@ -298,8 +295,6 @@ export function InspectorPanel({
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   games: readonly Game[];
-  /** The Match's Position in its Franchise Match, which names its Game. */
-  position?: FranchisePosition | null;
   selection: Selection;
   roster: Roster;
   frame: number;
@@ -415,7 +410,7 @@ export function InspectorPanel({
                 ? []
                 : stepsBefore(roster, games[selection.game]!, selection.rally)
             }
-            gameNumber={shownGameNumber(games, selection.game, position)}
+            gameNumber={games[selection.game]?.number ?? 1}
             roster={roster}
             cursor={cursor.rally}
             onCursor={(i) => onCursor("rally", i)}

@@ -495,3 +495,40 @@ describe("Timeline lane menu items", () => {
     expect(end.disabledReason).toBe("Move the playhead to or after this Rally’s start");
   });
 });
+
+const canStart = () => ({ ok: true, number: 3, games: {}, message: "" }) as const;
+const cantStart = () => ({ ok: false, number: 3, reason: "Game 4 starts first" }) as const;
+
+describe("a Franchise Match's Games", () => {
+  const context = {
+    workspace: "calibrate" as const,
+    hasVideo: true,
+    frame: 20,
+    games: [{ number: 2, start_frame: 0, end_frame: 90, rallies: [] }],
+    rally: undefined,
+    entry: undefined,
+  };
+
+  it("start from any workspace, with the reason when they can't", () => {
+    const ready = { ...context, planGameStart: canStart };
+    expect(contextMenuItems({ kind: "start", position: 3 }, ready)).toEqual([
+      {
+        label: "Start Game 3 at playhead",
+        command: { kind: "annotate", action: { type: "nextGame", position: 3 } },
+        disabledReason: undefined,
+      },
+    ]);
+    expect(
+      contextMenuItems({ kind: "games" }, { ...context, planGameStart: cantStart }),
+    ).toMatchObject([{ disabledReason: "Game 4 starts first" }]);
+  });
+
+  it("can't merge: each has its own Players", () => {
+    const target = { kind: "game", game: 0 } as const;
+    const merge = { label: "Merge into previous Game" };
+    expect(contextMenuItems(target, context)).toContainEqual(expect.objectContaining(merge));
+    expect(contextMenuItems(target, { ...context, planGameStart: canStart })).not.toContainEqual(
+      expect.objectContaining(merge),
+    );
+  });
+});

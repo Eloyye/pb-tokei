@@ -23,13 +23,20 @@ function renderTimeline(
     rallyLog,
     totalFrames = 3000,
     segments = SEGMENTS,
+    otherSegments,
     ballEvents,
     ballEventsModel,
     ballEventsFrom,
   }: Partial<
     Pick<
       TimelineProps,
-      "rallyLog" | "totalFrames" | "segments" | "ballEvents" | "ballEventsModel" | "ballEventsFrom"
+      | "rallyLog"
+      | "totalFrames"
+      | "segments"
+      | "otherSegments"
+      | "ballEvents"
+      | "ballEventsModel"
+      | "ballEventsFrom"
     >
   > = {},
 ) {
@@ -58,6 +65,7 @@ function renderTimeline(
         onZoom={onZoom}
         focused={false}
         segments={segments}
+        otherSegments={otherSegments}
         onSelectSegment={onSelectSegment}
         pending={null}
         onMoveEdge={onMoveEdge}
@@ -551,28 +559,17 @@ describe("Timeline Games lane", () => {
     expect(heads.indexOf("Games")).toBe(heads.indexOf("Rallies") - 1);
   });
 
-  it("names a Franchise Match's Game by its Position, and shows the other Matches", () => {
-    const { container } = renderTimeline(undefined, {
-      rallyLog: {
-        games: [{ ...GAME, start_frame: 700, end_frame: 900 }],
-        position: 2,
-        otherMatches: [
-          {
-            start_frame: 410,
-            end_frame: 599,
-            match: { match_id: "m1", position: 1, same_video: true, games: null, rallies: null },
-          },
-        ],
-        selection: { game: 0, rally: null, entry: null },
-        roster: ROSTER,
-        onSelectRally: () => {},
-        onSelectEntry: () => {},
-      },
+  it("shows the other Games' Play Segments, which only seek", () => {
+    const { onSeek } = renderTimeline(undefined, {
+      otherSegments: [
+        { game: 2, segment: { start_frame: 700, end_frame: 800, camera_view: "main" } },
+      ],
     });
-    const spans = [...container.querySelectorAll<HTMLElement>(".lane.games .game-span")];
-    expect(spans.map((s) => s.textContent)).toEqual(["Game 2", "Game 1"]);
-    expect(spans.map((s) => s.tagName)).toEqual(["BUTTON", "DIV"]);
-    expect(spans[1]!.title).toBe("Game 1, another Match: frames 410–599");
+    const other = screen.getByRole("button", { name: /^Game 2: / });
+    fireEvent.pointerDown(other, { pointerId: 1, clientX: 320 });
+    fireEvent.pointerUp(other, { pointerId: 1, clientX: 320 });
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(700);
+    expect(other.querySelector(".seg-handle")).toBeNull();
   });
 
   it("stops an edge at the neighbouring Game and commits the clamped frame", () => {

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FranchisePosition, Game, MatchDetail, ShotPosition } from "../api/client";
 import {
@@ -117,13 +117,13 @@ function rallyScoreCell(label: string): Element {
 function renderedRalliesPanel(
   games: AnnotateEdit["games"],
   selection: Selection = NO_SELECTION,
-  position: FranchisePosition | null = null,
+  franchise?: ComponentProps<typeof RalliesPanel>["franchise"],
 ) {
   return (
     <RalliesPanel
       focused={false}
       games={games}
-      position={position}
+      franchise={franchise}
       selection={selection}
       roster={ROSTER}
       onSelectRally={vi.fn<(game: number, rally: number) => void>()}
@@ -162,17 +162,32 @@ describe("RalliesPanel", () => {
     expect(onSelectRally).toHaveBeenCalledWith(0, 0);
   });
 
-  it("names a Franchise Match's Game by its Position", () => {
-    const empty = { ...annotated().games[0]!, rallies: [] };
-    const { container, rerender } = render(renderedRalliesPanel([empty], NO_SELECTION, 3));
+  it("lists a Franchise Match's Games still to start, and stops after the last", () => {
+    const onStart = vi.fn<(position: FranchisePosition) => void>();
+    const third = { ...annotated().games[0]!, number: 3 };
+    const { rerender } = render(
+      renderedRalliesPanel([third], NO_SELECTION, {
+        unstarted: [4],
+        next: { ok: true, number: 4, games: {}, message: "" },
+        onStart,
+      }),
+    );
     expect(screen.getByRole("region", { name: "Game 3" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Delete Game 3" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "+ Game 4" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start here" }));
+    expect(onStart).toHaveBeenCalledExactlyOnceWith(4);
 
-    rerender(renderedRalliesPanel([], NO_SELECTION, 3));
-    expect(container.textContent).toContain("to start Game 3's first Rally");
-
-    rerender(renderedRalliesPanel([empty]));
-    expect(screen.getByRole("region", { name: "Game 1" })).toBeTruthy();
+    rerender(
+      renderedRalliesPanel([third], NO_SELECTION, {
+        unstarted: [],
+        next: { ok: false, number: null, reason: "Game 4 is the last Game on this video" },
+        onStart,
+      }),
+    );
+    const add = screen.getByRole("button", { name: "+ Game" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    expect(add.title).toBe("Game 4 is the last Game on this video");
+    expect(screen.queryByRole("button", { name: "Start here" })).toBeNull();
   });
 
   it("shows an Inferred score called dimmed and italic until it is confirmed as Observed", () => {
@@ -273,12 +288,10 @@ describe("RalliesPanel Adjustments", () => {
 function InspectorHarness({
   initial,
   tab: initialTab = "shot",
-  position,
   onEditSpy,
 }: {
   initial: AnnotateEdit;
   tab?: InspectorTab;
-  position?: FranchisePosition;
   onEditSpy?: (edit: AnnotateEdit) => void;
 }) {
   const [state, setState] = useState(initial);
@@ -296,7 +309,6 @@ function InspectorHarness({
       tab={tab}
       onTabChange={setTab}
       games={state.games}
-      position={position}
       selection={state.selection}
       roster={ROSTER}
       frame={150}
@@ -354,11 +366,6 @@ function typeKeys(keys: readonly string[]) {
 }
 
 describe("InspectorPanel", () => {
-  it("names a Franchise Match's Game by its Position", () => {
-    render(<InspectorHarness initial={onFirstShot()} tab="rally" position={3} />);
-    expect(screen.getByRole("region", { name: "Game 3 · Rally 1" })).toBeTruthy();
-  });
-
   it("shows the Shot's facts by certainty, positions and a Derived preview", () => {
     render(<InspectorHarness initial={onFirstShot()} />);
     expect(screen.getByText("Shot 1")).toBeTruthy();

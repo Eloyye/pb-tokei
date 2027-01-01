@@ -1,8 +1,9 @@
 import type { MouseEvent } from "react";
-import type { Game, PlaySegment, Rally, RallyEntry } from "../api/client";
+import type { FranchisePosition, Game, PlaySegment, Rally, RallyEntry } from "../api/client";
 import { rallyStartTarget, splitRallyReason } from "../lib/annotate";
 import { nextGameLabel, planNextGame } from "../lib/games";
 import type { AnnotateAction, SegmentAction } from "../lib/keymap";
+import type { GameStartPlan } from "../lib/positions";
 import { type PendingSegment, segmentSplitBlocker } from "../lib/segments";
 import type { OperatorWorkspace } from "../lib/workspaces";
 
@@ -12,6 +13,8 @@ export type ContextMenuTarget =
   | { kind: "segment"; segment: PlaySegment }
   | { kind: "game"; game: number }
   | { kind: "games" }
+  /** A Franchise Match's Game that hasn't started. */
+  | { kind: "start"; position: FranchisePosition }
   | { kind: "lane" };
 
 export type OpenContextMenu<Target = ContextMenuTarget> = (
@@ -40,6 +43,7 @@ export const CONTEXT_MENU_LABELS: Record<ContextMenuTarget["kind"], string> = {
   segment: "Play Segment actions",
   game: "Game actions",
   games: "Games lane actions",
+  start: "Start Game",
   lane: "Timeline actions",
 };
 
@@ -55,6 +59,7 @@ export function contextMenuItems(
     entry,
     pending = null,
     selectedSegment = null,
+    planGameStart,
   }: {
     workspace: OperatorWorkspace;
     hasVideo: boolean;
@@ -66,6 +71,8 @@ export function contextMenuItems(
     entry: RallyEntry | undefined;
     pending?: PendingSegment | null;
     selectedSegment?: PlaySegment | null;
+    /** How a Franchise Match's Game would start at the playhead, the next one by default. */
+    planGameStart?: (position?: FranchisePosition) => GameStartPlan;
   },
 ): MenuItem[] {
   const noVideo = hasVideo ? undefined : "Load the video first";
@@ -112,7 +119,23 @@ export function contextMenuItems(
     disabledReason: segmentOnly ?? options.reason,
   });
 
+  /** Works in every workspace: calibrating a Franchise Match's Game needs to know where it is. */
+  const startGame = (position?: FranchisePosition): MenuItem => {
+    const plan = planGameStart!(position);
+    const isNext = plan.number !== null && plan.number === planGameStart!().number;
+    return {
+      ...annotate(
+        plan.number === null
+          ? "Start next Game at playhead"
+          : `Start Game ${plan.number} at playhead`,
+        isNext && workspace === "annotate" ? "Shift+Enter" : undefined,
+        { type: "nextGame", ...(position !== undefined && { position }) },
+      ),
+      disabledReason: noVideo ?? (plan.ok ? undefined : plan.reason),
+    };
+  };
   const nextGame = () => {
+    if (planGameStart) return startGame();
     const plan = planNextGame(games, frame, lastFrame);
     return annotate(
       nextGameLabel(plan),
@@ -127,12 +150,17 @@ export function contextMenuItems(
       const game = games[target.game];
       return [
         nextGame(),
-        annotate(
-          "Merge into previous Game",
-          undefined,
-          { type: "mergeGame", game: target.game },
-          target.game === 0 ? `Game ${game?.number ?? 1} has no previous Game` : undefined,
-        ),
+        // A Franchise Match's Games have different Players, so they never merge.
+        ...(planGameStart && target.game === 0
+          ? []
+          : [
+              annotate(
+                "Merge into previous Game",
+                undefined,
+                { type: "mergeGame", game: target.game },
+                target.game === 0 ? `Game ${game?.number ?? 1} has no previous Game` : undefined,
+              ),
+            ]),
         annotate(
           "Delete Game",
           undefined,
@@ -149,6 +177,8 @@ export function contextMenuItems(
     }
     case "games":
       return [nextGame()];
+    case "start":
+      return [startGame(target.position)];
     case "rally":
       return [
         annotate(

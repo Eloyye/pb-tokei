@@ -1,13 +1,7 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  RouterProvider,
-} from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type BallFlightsOut,
@@ -49,12 +43,13 @@ import {
 import { setComputeBackend, setShowBallOverlay, setUiScale, SETTINGS_KEY } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
+import { GameTabsSlotContext } from "../shell/gameTabsSlot";
 import { type OpenSettings, OpenSettingsContext } from "../shell/settings";
 import { ShortcutSheet } from "../shell/ShortcutSheet";
 import { Workspace } from "./Workspace";
 
 const apiMocks = vi.hoisted(() => ({
-  getPlaySegments: vi.fn<() => Promise<PlaySegment[]>>(),
+  getPlaySegments: vi.fn<(id: string) => Promise<PlaySegment[]>>(),
   replacePlaySegments: vi.fn<(id: string, segments: PlaySegment[]) => Promise<PlaySegment[]>>(),
   getCalibrations: vi.fn<() => Promise<CalibrationOut[]>>(),
   replaceCalibrations:
@@ -72,7 +67,7 @@ const apiMocks = vi.hoisted(() => ({
   replacePlayerAnchors: vi.fn<(id: string, anchors: PlayerAnchor[]) => Promise<PlayerAnchor[]>>(),
   getTeamEnds: vi.fn<() => Promise<TeamEnd[]>>(),
   replaceTeamEnds: vi.fn<(id: string, ends: TeamEnd[]) => Promise<TeamEnd[]>>(),
-  getGames: vi.fn<() => Promise<Game[]>>(),
+  getGames: vi.fn<(id: string) => Promise<Game[]>>(),
   markMatchReviewed: vi.fn<(id: string, games: Game[], rallyLog: string | null) => Promise<void>>(),
   replaceGames: vi.fn<(id: string, games: Game[]) => Promise<Game[]>>(),
   getCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
@@ -4729,69 +4724,200 @@ describe("Calibrate Auto-detect", () => {
   });
 });
 
-describe("a Franchise Match's other Matches", () => {
-  const position = (number: 1 | 2, rallies: [number, number] | null) => ({
-    match_id: number === 2 ? MATCH.id : `match-${number}`,
-    position: number,
-    same_video: true,
-    games: null,
-    rallies: rallies && { start_frame: rallies[0], end_frame: rallies[1] },
+const LAST_FRAME = 1199;
+const POSITIONS = ([1, 2, 3, 4] as const).map((position) => ({
+  match_id: `m${position}`,
+  position,
+  same_video: true,
+  games: null,
+  rallies: null,
+}));
+const FRANCHISE_MATCHES = POSITIONS.map(({ match_id, position }): MatchDetail => {
+  const player = (id: string, name: string, team_id: string) => ({
+    ...ROSTER.players[0]!,
+    id: `${match_id}-${id}`,
+    name: `${name} ${position}`,
+    team_id,
   });
-  const game2: MatchDetail = {
+  return {
     ...MATCH,
-    franchise_position: 2,
-    positions: [position(1, [400, 700]), position(2, null)],
+    id: match_id,
+    franchise_position: position,
+    positions: POSITIONS,
+    team_a_id: `${match_id}-A`,
+    team_b_id: `${match_id}-B`,
+    players: [
+      player("a1", "Ada", `${match_id}-A`),
+      player("a2", "Ann", `${match_id}-A`),
+      player("b1", "Bea", `${match_id}-B`),
+      player("b2", "Bo", `${match_id}-B`),
+    ],
   };
+});
+const savedGame = (
+  start_frame: number,
+  end_frame: number,
+  rallies: Game["rallies"] = [],
+): Game => ({
+  number: 1,
+  start_frame,
+  end_frame,
+  rallies,
+});
+const TWO_GAMES = {
+  m1: [savedGame(0, 499, [{ ...newRally(1, 100), end_frame: 200 }])],
+  m2: [savedGame(500, LAST_FRAME, [{ ...newRally(1, 600), end_frame: 700 }])],
+};
 
-  /** Annotate inside a router, which the warning's link needs. */
-  async function renderGame2(startFrame: number) {
-    apiMocks.getGames.mockResolvedValue(sampleGames());
-    const root = createRootRoute();
-    const router = createRouter({
-      routeTree: root.addChildren([
-        createRoute({
-          getParentRoute: () => root,
-          path: "/matches/$matchId/$workspace",
-          component: () => (
-            <Workspace
-              match={game2}
-              workspace="annotate"
-              startFrame={startFrame}
-              onOpenCalibrate={() => {}}
-            />
-          ),
-        }),
-      ]),
-      history: createMemoryHistory({ initialEntries: [`/matches/${MATCH.id}/annotate`] }),
-    });
-    const view = render(
-      <QueryClientProvider client={new QueryClient()}>
-        <RouterProvider router={router as never} />
-      </QueryClientProvider>,
-    );
-    const video = await waitFor(() => {
-      const found = view.container.querySelector("video");
-      expect(found).not.toBeNull();
-      return found!;
-    });
-    Object.defineProperty(video, "duration", { value: 20, configurable: true });
-    fireEvent(video, new Event("loadedmetadata"));
-    return { ...view, router };
-  }
+/** The page around the workspace: the tabs' place in the top bar, and the Match in the URL. */
+function FranchisePage({ initial, workspace }: { initial: string; workspace: WorkspaceName }) {
+  const [activeId, setActiveId] = useState(initial);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <output aria-label="Open Match">{activeId}</output>
+      <div ref={setSlot} />
+      <GameTabsSlotContext.Provider value={slot}>
+        <Workspace
+          match={FRANCHISE_MATCHES.find(({ id }) => id === activeId)!}
+          matches={FRANCHISE_MATCHES}
+          onActiveMatch={setActiveId}
+          workspace={workspace}
+          onOpenCalibrate={() => {}}
+        />
+      </GameTabsSlotContext.Provider>
+    </>
+  );
+}
 
-  it("opens at the carried frame, warns there, and switches with the playhead", async () => {
-    const { router } = await renderGame2(500);
-    await screen.findByText(/This is Game 1, but Game 2 is open/);
-    fireEvent.click(screen.getByRole("link", { name: "Switch to Game 1" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/matches/match-1/annotate"));
-    expect(router.state.location.state.playhead).toBe(500);
+async function renderTogether(
+  games: Record<string, Game[]>,
+  { initial = "m1", workspace = "annotate" as WorkspaceName } = {},
+) {
+  apiMocks.getGames.mockImplementation(async (id) => games[id] ?? []);
+  apiMocks.replaceGames.mockImplementation(async (_id, next) => next);
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <FranchisePage initial={initial} workspace={workspace} />
+    </QueryClientProvider>,
+  );
+  const video = view.container.querySelector("video")!;
+  Object.defineProperty(video, "duration", { value: 20, configurable: true });
+  fireEvent(video, new Event("loadedmetadata"));
+  await waitFor(() => expect(tab(1).getAttribute("title")).toBeTruthy());
+  await act(async () => {});
+  return { ...view, video };
+}
+const tab = (position: number) =>
+  screen.getByRole("button", { name: new RegExp(`^Game ${position} · `) });
+const activeTab = () =>
+  [1, 2, 3, 4].filter((position) => tab(position).getAttribute("aria-current") === "true");
+const onCourt = () =>
+  [...document.querySelectorAll("[data-player-id]")].map((el) => el.getAttribute("data-player-id"));
+const openMatch = () => screen.getByLabelText("Open Match").textContent;
+const shownFrame = (video: HTMLVideoElement) => timeToFrame(video.currentTime);
+
+describe("a Franchise Match as one", () => {
+  it("moves the playhead to a Game's start from its tab, without reloading the video", async () => {
+    const { video } = await renderTogether(TWO_GAMES);
+    const src = video.src;
+    expect(shownFrame(video)).toBe(0);
+    expect(activeTab()).toEqual([1]);
+    expect(onCourt()).toContain("m1-a1");
+
+    fireEvent.click(tab(2));
+    expect(shownFrame(video)).toBe(500);
+    expect(activeTab()).toEqual([2]);
+    expect(openMatch()).toBe("m2");
+    expect(onCourt()).toContain("m2-a1");
+    expect(onCourt()).not.toContain("m1-a1");
+
+    fireEvent.click(tab(1));
+    expect(shownFrame(video)).toBe(0);
+    expect(openMatch()).toBe("m1");
+    expect(video.src).toBe(src);
+    expect(video.isConnected).toBe(true);
   });
 
-  it("doesn't warn inside the open Match's own Rallies", async () => {
-    const { container } = await renderGame2(200);
+  it("lists every Game in Rallies and follows the playhead into the next", async () => {
+    const { video, container } = await renderTogether(TWO_GAMES);
+    const rallies = container.querySelector<HTMLElement>('[data-panel="rallies"]')!;
+    expect(within(rallies).getByRole("region", { name: "Game 1" })).toBeTruthy();
+    expect(within(rallies).getByRole("region", { name: "Game 2" })).toBeTruthy();
+    expect(container.querySelectorAll(".lane.games .game-span")).toHaveLength(2);
+
+    // PgDn steps through the Rallies of both Games.
+    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
+    fireEvent.keyDown(window, { key: "PageDown" });
+    fireEvent.keyDown(window, { key: "PageDown" });
+    expect(shownFrame(video)).toBe(600);
+    expect(activeTab()).toEqual([2]);
+    expect(screen.getByRole("region", { name: "Game 2 · Rally 1" })).toBeTruthy();
+
+    // Stepping back over the boundary works on Game 1 again.
+    fireEvent.click(tab(2));
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(shownFrame(video)).toBe(499);
+    expect(activeTab()).toEqual([1]);
+    expect(openMatch()).toBe("m1");
+  });
+
+  it("starts a dimmed Game at the playhead, as one undo step", async () => {
+    const { video } = await renderTogether(TWO_GAMES);
+    fireEvent.click(tab(2));
+    for (let i = 0; i < 5; i++) fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    const start = shownFrame(video);
+    expect(start).toBeGreaterThan(700);
+    expect(tab(3).className).toBe("unstarted");
+
+    fireEvent.click(tab(3));
+    expect(shownFrame(video)).toBe(start);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Start Game 3 at playhead/ }));
+    expect(activeTab()).toEqual([3]);
     await waitFor(() =>
-      expect(container.querySelector(".lane.games .game-span.other")).not.toBeNull(),
+      expect(apiMocks.replaceGames.mock.calls).toEqual([
+        ["m2", [{ ...TWO_GAMES.m2[0], end_frame: start - 1 }]],
+        ["m3", [{ ...savedGame(start, LAST_FRAME), adjustments: [] }]],
+      ]),
     );
-    expect(screen.queryByText(/This is Game 1/)).toBeNull();
+
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ", metaKey: true });
+    expect(tab(3).className).toBe("unstarted");
+    expect(activeTab()).toEqual([2]);
+  });
+
+  it("opens at the Match's own Game", async () => {
+    const { video } = await renderTogether(TWO_GAMES, { initial: "m2" });
+    await waitFor(() => expect(shownFrame(video)).toBe(500));
+    expect(openMatch()).toBe("m2");
+  });
+
+  it("opens a Game not started yet in the Game on screen, and says so", async () => {
+    await renderTogether(TWO_GAMES, { initial: "m4" });
+    await waitFor(() => expect(openMatch()).toBe("m1"));
+    expect(screen.getByText(/Game 4 hasn't started yet/)).toBeTruthy();
+  });
+
+  it("saves a Rally to the Match whose Game holds the playhead", async () => {
+    const { video } = await renderTogether(TWO_GAMES);
+    fireEvent.click(tab(2));
+    fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalled());
+    const [id, saved] = apiMocks.replaceGames.mock.calls[0]!;
+    expect(id).toBe("m2");
+    expect(saved[0]!.number).toBe(1);
+    expect(saved[0]!.rallies.map(({ start_frame }) => start_frame)).toEqual([500, 600]);
+    expect(shownFrame(video)).toBe(500);
+  });
+
+  it("calibrates the Game at the playhead", async () => {
+    apiMocks.getPlaySegments.mockImplementation(async (id) =>
+      id === "m2" ? [{ start_frame: 500, end_frame: 800, camera_view: "main" }] : [],
+    );
+    const { container } = await renderTogether(TWO_GAMES, { workspace: "calibrate" });
+    expect(container.querySelector(".seg.other")).not.toBeNull();
+    fireEvent.click(tab(2));
+    expect(container.querySelector(".seg.other")).toBeNull();
+    expect(container.querySelector(".lane.segments .seg, .seg.main")).not.toBeNull();
   });
 });

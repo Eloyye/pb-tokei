@@ -1,6 +1,6 @@
 /**
- * The open player's playhead, for the top bar: a switch to another Match on the same video carries
- * it along. The player re-renders on every frame, so it is kept outside React and read on a switch.
+ * The open player's playhead, for the top bar: opening another Match on the same video carries it
+ * along while that Match's Game hasn't started. The player re-renders on every frame, so it is kept outside React and read on a switch.
  * `usePlayer` writes it and `useSwitchMatch` reads it. It holds one frame, so only one player may be
  * mounted at a time.
  */
