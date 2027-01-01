@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   type BallFlightsOut,
   type BallTrackingEventsOut,
@@ -2665,6 +2665,41 @@ describe("Monitor Player box actions", () => {
     await waitFor(() =>
       expect(apiMocks.replacePlayerAnchors).toHaveBeenCalledExactlyOnceWith(MATCH.id, [
         identityAnchor,
+      ]),
+    );
+  });
+
+  it("keeps the next Player's menu open while the last label is still solving", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    apiMocks.getPlayerTrackingFrames.mockImplementation(async () => {
+      const tracking = trackingAtStart(null);
+      const other = { ...detection, x1: 0.65, x2: 0.75, foot_x: 0.7, player_id: null };
+      tracking.frames[0]!.detections.push(other);
+      return { ...tracking, solve: "solving" };
+    });
+    renderAnnotateWorkspace();
+    const assign = async (box: HTMLElement, name: string) => {
+      box.focus();
+      fireEvent.keyDown(box, { key: "ContextMenu" });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Assign to…" }));
+      // Tracking is read again every second while it solves, and each read is a new object.
+      const reads = apiMocks.getPlayerTrackingFrames.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(1100));
+      expect(apiMocks.getPlayerTrackingFrames.mock.calls.length).toBeGreaterThan(reads);
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+    };
+
+    const [first] = await screen.findAllByRole("button", { name: "Unassigned (Unknown)" });
+    await assign(first!, "Anna Bright");
+    // The label shows at once, and the other box can be named without waiting for the solve.
+    expect(screen.getByRole("button", { name: /^Anna Bright \(/ })).toBeTruthy();
+    await assign(screen.getByRole("button", { name: "Unassigned (Unknown)" }), "Dan Kim");
+    expect(screen.getByRole("button", { name: /^Dan Kim \(/ })).toBeTruthy();
+    await waitFor(() =>
+      expect(apiMocks.replacePlayerAnchors).toHaveBeenLastCalledWith(MATCH.id, [
+        expect.objectContaining({ player_id: "a1", kind: "identity" }),
+        expect.objectContaining({ player_id: "b2", kind: "identity" }),
       ]),
     );
   });

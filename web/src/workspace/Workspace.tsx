@@ -135,6 +135,7 @@ import {
   setPlayerAnchor,
   swapTeamEnds,
   swapTeamPartners,
+  withPendingIdentities,
 } from "../lib/players";
 import { isShot, positionsFromTracking, rosterOf, shotsOf, teamKey } from "../lib/rallyLog";
 import { attachRuleCheckFlags, ruleCheckFlag, ruleCheckFlagKey } from "../lib/ruleCheckFlags";
@@ -200,6 +201,9 @@ import { type CameraMotionState, useCameraMotion } from "./useCameraMotion";
 import { usePlayerTracking } from "./usePlayerTracking";
 import { useActionQueue } from "./useActionQueue";
 import { type RecordingControls, useRecording } from "./useRecording";
+
+/** One shared list, so `anchors` keeps its identity until the recording loads. */
+const NO_ANCHORS: PlayerAnchor[] = [];
 
 /**
  * Extra feet beyond `COURT_BOUNDS` that a Monitor landing click may unproject to before we treat
@@ -469,7 +473,7 @@ export function Workspace({
   // Calibration at the playhead: the one in effect for its Play Segment's Camera View, and the
   // Landmark to place next. The selection belongs to one Calibration; on another, it restarts.
   const calibrations = recordingState.recording?.calibrations ?? [];
-  const anchors = recordingState.recording?.anchors ?? [];
+  const anchors = recordingState.recording?.anchors ?? NO_ANCHORS;
   const teamEnds = recordingState.recording?.teamEnds ?? [];
   const videoReady = match.video_status === "ready";
   const showingTrackingQueue = calibrating && calibrateTab !== "landmarks";
@@ -494,6 +498,16 @@ export function Workspace({
     cameraMotion.motion?.tracked_spans ?? 0,
     frame,
     showingTrackingQueue,
+  );
+  const { frameData: solvedPlayerFrame, windowSolve } = playerTracking;
+  // A new label shows at once, without waiting for the court solve that carries it further.
+  // Memoized so the panels keyed on the frame data don't recompute on every render of a solve.
+  const playerFrame = useMemo(
+    () =>
+      solvedPlayerFrame && windowSolve !== "idle" && windowSolve !== "error"
+        ? withPendingIdentities(solvedPlayerFrame, anchors, match.players)
+        : solvedPlayerFrame,
+    [solvedPlayerFrame, windowSolve, anchors, match.players],
   );
   const ballTracking = useBallTracking(
     match.id,
@@ -740,7 +754,7 @@ export function Workspace({
           match,
           team,
           frame,
-          playerTracking.frameData,
+          playerFrame,
         );
         const shot = swapShotTeammates(
           { games: rec.games, selection: current, roster, frame },
@@ -758,13 +772,13 @@ export function Workspace({
       });
     }
     recording.editPlayers((curAnchors, curEnds) =>
-      swapTeamPartners(curAnchors, curEnds, match, team, frame, playerTracking.frameData),
+      swapTeamPartners(curAnchors, curEnds, match, team, frame, playerFrame),
     );
   };
 
   const swapEnds = () => {
     recording.editPlayers((curAnchors, curEnds) =>
-      swapTeamEnds(curAnchors, curEnds, match, frame, playerTracking.frameData?.near_team_id),
+      swapTeamEnds(curAnchors, curEnds, match, frame, playerFrame?.near_team_id),
     );
   };
   /** Runs a Rally Log edit (`lib/annotate`) and follows its selection. */
@@ -1711,7 +1725,7 @@ export function Workspace({
         key={workspace}
         videoRef={videoRef}
         players={match.players}
-        frameData={playerTracking.frameData}
+        frameData={playerFrame}
         selectedPlayerId={selectedPlayerId}
         editable={Boolean(segment)}
         showPlayers={calibrating || showPlayerOverlay}
@@ -2010,7 +2024,7 @@ export function Workspace({
                   match={match}
                   frame={frame}
                   tracking={playerTracking.status}
-                  frameData={playerTracking.frameData}
+                  frameData={playerFrame}
                   anchors={anchors}
                   teamEnds={teamEnds}
                   selectedPlayerId={selectedPlayerId}
@@ -2057,7 +2071,7 @@ export function Workspace({
                 playersPending={showTrackingBanner}
                 ballFlights={ballFlights}
                 frame={frame}
-                frameData={playerTracking.frameData}
+                frameData={playerFrame}
                 teamEnds={teamEnds}
                 selectedPlayerId={selectedPlayerId}
                 onSelectPlayer={setSelectedPlayerId}
