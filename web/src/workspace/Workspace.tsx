@@ -1,5 +1,5 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   type Calibration,
   type CalibrationOut,
@@ -182,7 +182,6 @@ import { clampFrame } from "../lib/frames";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
 import { usePlayer } from "../player/usePlayer";
 import { useOpenSettings } from "../shell/settings";
-import { GameTabs } from "./GameTabs";
 import { MatchReviewAction } from "./MatchReviewAction";
 import { RuleIssueAction } from "./RuleIssueBadge";
 import { Monitor } from "./Monitor";
@@ -217,6 +216,9 @@ import { type CameraMotionState, useCameraMotion } from "./useCameraMotion";
 import { usePlayerTracking } from "./usePlayerTracking";
 import { useActionQueue } from "./useActionQueue";
 import { type RecordingControls, useRecordings } from "./useRecording";
+
+const notStarted = (position: FranchisePosition) =>
+  `Game ${position} hasn't started yet: at its first Serve, click Start here in Rallies`;
 
 /** One shared list, so `anchors` keeps its identity until the recording loads. */
 const NO_ANCHORS: PlayerAnchor[] = [];
@@ -604,10 +606,7 @@ export function Workspace({
   const openVideo = useEffectEvent((at: number) => {
     if (frame !== at) controls.seek(at);
     if (match.id !== openedMatch.id) {
-      const position = openedMatch.franchise_position;
-      recording.notify(
-        `Game ${position} hasn't started yet: at its first Serve, click G${position}`,
-      );
+      recording.notify(notStarted(openedMatch.franchise_position!));
     }
   });
   useEffect(() => {
@@ -1569,20 +1568,16 @@ export function Workspace({
     });
   };
 
-  /** G1–G4: goes to where a Game starts, or offers to start it at the playhead. */
-  const openGame = (position: FranchisePosition, event?: MouseEvent<HTMLElement>) => {
+  /** Goes to where the Franchise Match's previous or next Game starts. */
+  const openNeighbourGame = (direction: 1 | -1) => {
+    const neighbour = neighbourMatch(match.positions, match.id, direction);
+    if (!neighbour?.same_video) return;
+    const { position } = neighbour;
     const game = combined.games.findIndex(
       ({ number, start_frame }) => number === position && start_frame !== null,
     );
     if (game >= 0) return goToGame(game);
-    if (event) return openMenu(event, { kind: "start", position });
-    recording.notify(
-      `Game ${position} hasn't started yet: at its first Serve, click G${position} to start it`,
-    );
-  };
-  const openNeighbourGame = (direction: 1 | -1) => {
-    const neighbour = neighbourMatch(match.positions, match.id, direction);
-    if (neighbour?.same_video) openGame(neighbour.position);
+    recording.notify(notStarted(position));
   };
 
   const runMenuCommand = (command: MenuCommand) => {
@@ -2012,11 +2007,6 @@ export function Workspace({
     return () => grid.removeEventListener("pointerdown", onPointerDown);
   }, []);
 
-  const gameStarts = new Map(
-    combined.games.flatMap(({ number, start_frame }) =>
-      start_frame === null ? [] : [[number, start_frame] as const],
-    ),
-  );
   const unstarted = matches.flatMap(({ franchise_position: position }) =>
     position !== null && !combined.games.some(({ number }) => number === position)
       ? [position]
@@ -2641,13 +2631,6 @@ export function Workspace({
           )
         }
       />
-      <GameTabs
-        positions={match.positions}
-        workspace={workspace}
-        activeId={match.id}
-        starts={gameStarts}
-        onOpen={(target, event) => openGame(target.position, event)}
-      />
       {menu && (
         <ContextMenu
           label={CONTEXT_MENU_LABELS[menu.target.kind]}
@@ -2662,7 +2645,7 @@ export function Workspace({
             entry: selectedEntry(games, current),
             pending: recordingState.pending,
             selectedSegment,
-            planGameStart: together ? (position) => planStart(frame, position) : undefined,
+            planGameStart: together ? () => planStart(frame) : undefined,
           })}
           onRun={runMenuCommand}
           onClose={closeMenu}

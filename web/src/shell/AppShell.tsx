@@ -9,10 +9,8 @@ import {
   subscribeTabRallyLog,
 } from "../api/client";
 import { isTextEntry } from "../lib/keymap";
-import { isOperatorWorkspace, isWorkspace, WORKSPACE_LABELS, WORKSPACES } from "../lib/workspaces";
+import { WORKSPACE_LABELS, WORKSPACES } from "../lib/workspaces";
 import { teamsLabel } from "../routes/teams";
-import { GameSwitcher } from "./GameSwitcher";
-import { GameTabsSlotContext } from "./gameTabsSlot";
 import { OpenHelpContext } from "./help";
 import { keepButtonKeysLocal } from "./keepButtonKeysLocal";
 import { QuitBar } from "./QuitBar";
@@ -38,7 +36,6 @@ export function AppShell() {
   // Null until the operator opens or closes the picker: it starts open when no Rally Log is.
   const [pickerChoice, setPickerChoice] = useState<boolean | null>(null);
   const openPicker = () => setPickerChoice(true);
-  const [gameTabsSlot, setGameTabsSlot] = useState<HTMLElement | null>(null);
   const queryClient = useQueryClient();
   // Refetched on every focus so a tab notices another tab's switch (ADR 0008).
   const rallyLog = useQuery({
@@ -109,11 +106,8 @@ export function AppShell() {
               onPicker={openPicker}
               onSettings={openSettings}
               rallyLog={rallyLog}
-              gameTabsSlot={setGameTabsSlot}
             />
-            <GameTabsSlotContext.Provider value={gameTabsSlot}>
-              <Outlet />
-            </GameTabsSlotContext.Provider>
+            <Outlet />
             <QuitBar />
           </div>
           {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} />}
@@ -152,13 +146,11 @@ function TopBar({
   onPicker,
   onSettings,
   rallyLog,
-  gameTabsSlot,
 }: {
   onHelp: () => void;
   onPicker: () => void;
   onSettings: () => void;
   rallyLog: RallyLogQuery;
-  gameTabsSlot: (element: HTMLElement | null) => void;
 }) {
   const { matchId, workspace } = useParams({ strict: false });
   const isNewMatch = useMatch({ from: "/matches/new", shouldThrow: false, select: () => true });
@@ -198,14 +190,6 @@ function TopBar({
             )}
           </nav>
         )}
-        {matchId !== undefined &&
-          workspace !== undefined &&
-          isWorkspace(workspace) &&
-          (isOperatorWorkspace(workspace) ? (
-            <div className="game-tabs-slot" ref={gameTabsSlot} />
-          ) : (
-            <GameSwitcher matchId={matchId} workspace={workspace} />
-          ))}
       </div>
       {matchId === undefined ? (
         <nav className="workspace-tabs" aria-label="Dashboard">

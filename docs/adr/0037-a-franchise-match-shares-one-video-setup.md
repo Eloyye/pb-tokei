@@ -24,7 +24,7 @@ The Match whose Game span holds the playhead is the active one. It sets the Play
 
 **Start Game N + 1 at playhead** (`Shift+Enter`) ends this Match's Game and starts the next Position's Match. There is one Game per Position and no more. ADR 0017 re-nests Rallies when a boundary moves. Across Matches that is refused, with a reason, because the Players differ: a boundary stops at the first Rally of the other Match.
 
-G1–G4 buttons and `Shift+PgUp` / `Shift+PgDn` move the playhead to the start of a Match's Game. The Games lane and the Rallies panel list every Match's Game.
+The Games lane and the Rallies panel list every Match's Game. Clicking a Game in Rallies, or `Shift+PgUp` / `Shift+PgDn`, moves the playhead to its start.
 
 Games an operator marked inside one Match move to the Matches at those Positions when the video opens, as an edit that can be undone. They stay, with a notice, if any has Rallies: those name the first Match's Players.
 
@@ -50,10 +50,10 @@ Player detections and ball tracks are cached by video and Play Segment, so kept 
 
 Each is one pull request and leaves the app usable.
 
-1. **One workspace.** Every Match on the video in one Timeline and Rallies list, G1–G4 as jumps to each Game's start, the active Match following the playhead, one history and the boundary rules. No storage change: Play Segments and Calibrations are still the active Match's.
+1. **One workspace.** Every Match on the video in one Timeline and Rallies list, each Game in Rallies as a jump to its start, the active Match following the playhead, one history and the boundary rules. No storage change: Play Segments and Calibrations are still the active Match's.
 2. **Video Setup.** The schema, the preview command, the migration and the per-Match reads. Calibrate then edits the shared set-up.
 
-A switcher that only moved between the Matches was built first and tried. Its tabs and the Rallies panel both listed Games and meant different things, so an operator marked all four Games inside Game 1.
+A switcher that only moved between the Matches was built first and tried. Its tabs and the Rallies panel both listed Games and meant different things, so an operator marked all four Games inside Game 1. G1–G4 tabs that only moved the playhead were tried next, and removed because the Rallies panel already does that.
 
 ## Considered Options
 

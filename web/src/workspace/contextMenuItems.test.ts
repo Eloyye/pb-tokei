@@ -511,10 +511,10 @@ describe("a Franchise Match's Games", () => {
 
   it("start from any workspace, with the reason when they can't", () => {
     const ready = { ...context, planGameStart: canStart };
-    expect(contextMenuItems({ kind: "start", position: 3 }, ready)).toEqual([
+    expect(contextMenuItems({ kind: "games" }, ready)).toEqual([
       {
         label: "Start Game 3 at playhead",
-        command: { kind: "annotate", action: { type: "nextGame", position: 3 } },
+        command: { kind: "annotate", action: { type: "nextGame" } },
         disabledReason: undefined,
       },
     ]);

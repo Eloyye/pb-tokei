@@ -43,7 +43,6 @@ import {
 import { setComputeBackend, setShowBallOverlay, setUiScale, SETTINGS_KEY } from "../lib/settings";
 import { ROSTER } from "../lib/testRoster";
 import type { OperatorWorkspace as WorkspaceName } from "../lib/workspaces";
-import { GameTabsSlotContext } from "../shell/gameTabsSlot";
 import { type OpenSettings, OpenSettingsContext } from "../shell/settings";
 import { ShortcutSheet } from "../shell/ShortcutSheet";
 import { Workspace } from "./Workspace";
@@ -4806,23 +4805,19 @@ const TWO_GAMES = {
   m2: [savedGame(500, LAST_FRAME, [{ ...newRally(1, 600), end_frame: 700 }])],
 };
 
-/** The page around the workspace: the tabs' place in the top bar, and the Match in the URL. */
+/** The page around the workspace, which keeps the open Match in the URL. */
 function FranchisePage({ initial, workspace }: { initial: string; workspace: WorkspaceName }) {
   const [activeId, setActiveId] = useState(initial);
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
   return (
     <>
       <output aria-label="Open Match">{activeId}</output>
-      <div ref={setSlot} />
-      <GameTabsSlotContext.Provider value={slot}>
-        <Workspace
-          match={FRANCHISE_MATCHES.find(({ id }) => id === activeId)!}
-          matches={FRANCHISE_MATCHES}
-          onActiveMatch={setActiveId}
-          workspace={workspace}
-          onOpenCalibrate={() => {}}
-        />
-      </GameTabsSlotContext.Provider>
+      <Workspace
+        match={FRANCHISE_MATCHES.find(({ id }) => id === activeId)!}
+        matches={FRANCHISE_MATCHES}
+        onActiveMatch={setActiveId}
+        workspace={workspace}
+        onOpenCalibrate={() => {}}
+      />
     </>
   );
 }
@@ -4841,35 +4836,37 @@ async function renderTogether(
   const video = view.container.querySelector("video")!;
   Object.defineProperty(video, "duration", { value: 20, configurable: true });
   fireEvent(video, new Event("loadedmetadata"));
-  await waitFor(() => expect(tab(1).getAttribute("title")).toBeTruthy());
+  await waitFor(() => expect(gameCard(1)).not.toBeNull());
   await act(async () => {});
   return { ...view, video };
 }
-const tab = (position: number) =>
-  screen.getByRole("button", { name: new RegExp(`^Game ${position} · `) });
-const activeTab = () =>
-  [1, 2, 3, 4].filter((position) => tab(position).getAttribute("aria-current") === "true");
+const gameCard = (number: number) => screen.queryByRole("region", { name: `Game ${number}` });
+const openGame = (number: number) =>
+  fireEvent.click(within(gameCard(number)!).getByRole("button", { name: `Game ${number}` }));
+/** The Games Rallies marks as the one being worked on. */
+const activeGames = () =>
+  [1, 2, 3, 4].filter((number) => gameCard(number)?.classList.contains("active"));
 const onCourt = () =>
   [...document.querySelectorAll("[data-player-id]")].map((el) => el.getAttribute("data-player-id"));
 const openMatch = () => screen.getByLabelText("Open Match").textContent;
 const shownFrame = (video: HTMLVideoElement) => timeToFrame(video.currentTime);
 
 describe("a Franchise Match as one", () => {
-  it("moves the playhead to a Game's start from its tab, without reloading the video", async () => {
+  it("moves the playhead to a Game's start from Rallies, without reloading the video", async () => {
     const { video } = await renderTogether(TWO_GAMES);
     const src = video.src;
     expect(shownFrame(video)).toBe(0);
-    expect(activeTab()).toEqual([1]);
+    expect(activeGames()).toEqual([1]);
     expect(onCourt()).toContain("m1-a1");
 
-    fireEvent.click(tab(2));
+    openGame(2);
     expect(shownFrame(video)).toBe(500);
-    expect(activeTab()).toEqual([2]);
+    expect(activeGames()).toEqual([2]);
     expect(openMatch()).toBe("m2");
     expect(onCourt()).toContain("m2-a1");
     expect(onCourt()).not.toContain("m1-a1");
 
-    fireEvent.click(tab(1));
+    openGame(1);
     expect(shownFrame(video)).toBe(0);
     expect(openMatch()).toBe("m1");
     expect(video.src).toBe(src);
@@ -4888,29 +4885,28 @@ describe("a Franchise Match as one", () => {
     fireEvent.keyDown(window, { key: "PageDown" });
     fireEvent.keyDown(window, { key: "PageDown" });
     expect(shownFrame(video)).toBe(600);
-    expect(activeTab()).toEqual([2]);
+    expect(activeGames()).toEqual([2]);
     expect(screen.getByRole("region", { name: "Game 2 · Rally 1" })).toBeTruthy();
 
     // Stepping back over the boundary works on Game 1 again.
-    fireEvent.click(tab(2));
+    openGame(2);
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(shownFrame(video)).toBe(499);
-    expect(activeTab()).toEqual([1]);
+    expect(activeGames()).toEqual([1]);
     expect(openMatch()).toBe("m1");
   });
 
-  it("starts a dimmed Game at the playhead, as one undo step", async () => {
+  it("starts a Game from Rallies at the playhead, as one undo step", async () => {
     const { video } = await renderTogether(TWO_GAMES);
-    fireEvent.click(tab(2));
+    openGame(2);
     for (let i = 0; i < 5; i++) fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
     const start = shownFrame(video);
     expect(start).toBeGreaterThan(700);
-    expect(tab(3).className).toBe("unstarted");
+    expect(gameCard(3)).toBeNull();
 
-    fireEvent.click(tab(3));
+    fireEvent.click(screen.getByTitle("Start Game 3 at the playhead"));
     expect(shownFrame(video)).toBe(start);
-    fireEvent.click(screen.getByRole("menuitem", { name: /Start Game 3 at playhead/ }));
-    expect(activeTab()).toEqual([3]);
+    expect(activeGames()).toEqual([3]);
     await waitFor(() =>
       expect(apiMocks.replaceGames.mock.calls).toEqual([
         ["m2", [{ ...TWO_GAMES.m2[0], end_frame: start - 1 }]],
@@ -4919,8 +4915,23 @@ describe("a Franchise Match as one", () => {
     );
 
     fireEvent.keyDown(window, { key: "z", code: "KeyZ", metaKey: true });
-    expect(tab(3).className).toBe("unstarted");
-    expect(activeTab()).toEqual([2]);
+    expect(gameCard(3)).toBeNull();
+    expect(activeGames()).toEqual([2]);
+  });
+
+  it("steps through the Games' starts with Shift+PgDn and Shift+PgUp", async () => {
+    const { video } = await renderTogether(TWO_GAMES);
+    fireEvent.keyDown(window, { key: "PageDown", shiftKey: true });
+    expect(shownFrame(video)).toBe(500);
+    expect(activeGames()).toEqual([2]);
+
+    fireEvent.keyDown(window, { key: "PageDown", shiftKey: true });
+    expect(shownFrame(video)).toBe(500);
+    expect(screen.getByText(/Game 3 hasn't started yet: .* click Start here/)).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "PageUp", shiftKey: true });
+    expect(shownFrame(video)).toBe(0);
+    expect(activeGames()).toEqual([1]);
   });
 
   it("opens at the Match's own Game", async () => {
@@ -4937,7 +4948,7 @@ describe("a Franchise Match as one", () => {
 
   it("saves a Rally to the Match whose Game holds the playhead", async () => {
     const { video } = await renderTogether(TWO_GAMES);
-    fireEvent.click(tab(2));
+    openGame(2);
     fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
     await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalled());
     const [id, saved] = apiMocks.replaceGames.mock.calls[0]!;
@@ -4953,7 +4964,7 @@ describe("a Franchise Match as one", () => {
     );
     const { container } = await renderTogether(TWO_GAMES, { workspace: "calibrate" });
     expect(container.querySelector(".seg.other")).not.toBeNull();
-    fireEvent.click(tab(2));
+    openGame(2);
     expect(container.querySelector(".seg.other")).toBeNull();
     expect(container.querySelector(".lane.segments .seg, .seg.main")).not.toBeNull();
   });

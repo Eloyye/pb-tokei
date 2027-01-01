@@ -406,48 +406,6 @@ h1 {
   color: var(--text);
 }
 
-.game-tabs-slot {
-  flex: none;
-}
-
-.game-switcher {
-  display: flex;
-  flex: none;
-  gap: 0.125rem;
-}
-
-/* The breadcrumb gives way to the switcher in a narrow window. */
-.crumbs:has(+ .game-switcher, + .game-tabs-slot > .game-switcher) {
-  overflow: hidden;
-}
-
-.game-switcher :is(a, button) {
-  border: 0;
-  border-radius: 0.25rem;
-  padding: 0.125rem 0.4375rem;
-  background: none;
-  color: var(--dim);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.125rem;
-  cursor: pointer;
-}
-
-.game-switcher button.unstarted {
-  color: var(--faint);
-  font-weight: 400;
-}
-
-.game-switcher :is(a, button):hover {
-  background: var(--raised);
-  color: var(--text);
-}
-
-.game-switcher :is(a, button)[aria-current] {
-  background: color-mix(in srgb, var(--accent) 30%, var(--app));
-  color: color-mix(in srgb, var(--accent) 45%, var(--text));
-}
-
 .workspace-tabs {
   --tab-width: clamp(1.125rem, 11vw, 2.375rem);
   --tab-step: calc(var(--tab-width) + 0.125rem);

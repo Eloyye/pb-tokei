@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { getRouteApi, useBlocker, useLocation } from "@tanstack/react-router";
 import { getMatch, type MatchDetail } from "../api/client";
+import { useGameSwitchKeys } from "../shell/useGameSwitchKeys";
 import { tabSaveStatus } from "../lib/unsavedChanges";
 import { isWorkspace, type OperatorWorkspace } from "../lib/workspaces";
 import { BallLabelPage } from "../workspace/BallLabelPage";
@@ -86,6 +87,7 @@ function AnnotationPage({
 }
 
 function LabelPage({ matchId, startFrame }: { matchId: string; startFrame: number | undefined }) {
+  useGameSwitchKeys(matchId, "label");
   // `unsavedChanges` guards closing the tab; this guards moving to another page in the app.
   useBlocker({
     shouldBlockFn: () =>
