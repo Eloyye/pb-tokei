@@ -17,12 +17,17 @@ import numpy as np
 
 from pb_tokei.vision_tasks.ball import BallPoint
 
-_HEIGHT_OVER_WIDTH = 9 / 16
+HEIGHT_OVER_WIDTH = 9 / 16
+"""Shape of broadcast footage. The costs here and the solver's weak-stretch limits use it to measure
+up and down on the same scale as sideways. The solver's other limits use plain x and y."""
 
 # Costs are in the units of `log(confidence)`. They were chosen on ball labels from half of the
 # tournaments and checked on the other half, both ways round. Nearby values score much the same.
 TURN_COST = 5.0
-"""The most a change of motion costs, and what it costs to start again elsewhere."""
+"""The most a change of motion costs, however sharp the turn."""
+
+RESTART_COST = TURN_COST
+"""What it costs to start again elsewhere after a long gap."""
 
 SKIP_COST = 0.25
 """The cost of each frame the path passes without using a peak."""
@@ -31,7 +36,8 @@ KEEP_BONUS = 1.0
 """What a peak the track already uses gains, so a near tie doesn't change it."""
 
 SURE_CONFIDENCE = 0.8
-"""From here on a peak is rarely a paddle, so one the track already uses gains more."""
+"""From here on a peak is rarely a paddle, so one the track already uses gets a bigger head
+start."""
 
 SURE_KEEP_BONUS = 3.0
 """What such a peak gains instead of `KEEP_BONUS`."""
@@ -44,12 +50,6 @@ MOTION_SCALE_PER_SPEED = 0.15
 
 FIRST_STEP_SPEED = 40 / 1920
 """The speed that costs 1 on a path's first step, when it has no motion to compare with."""
-
-MAX_STEP = 150 / 1920
-"""The furthest the ball can go in a frame, in image widths."""
-
-MAX_JUMP = 540 / 1920
-"""The furthest it can go between two peaks."""
 
 ALONG_FRAMES = 2
 """How many of the path's points on each side of a frame show which way the ball is going."""
@@ -64,7 +64,7 @@ _IMPOSSIBLE = 1e9
 
 
 def _positions(points: Sequence[BallPoint]) -> np.ndarray:
-    return np.array([(p.x, p.y * _HEIGHT_OVER_WIDTH) for p in points]).reshape(-1, 2)
+    return np.array([(p.x, p.y * HEIGHT_OVER_WIDTH) for p in points]).reshape(-1, 2)
 
 
 def _keep_bonus(peak: BallPoint) -> float:
@@ -76,12 +76,16 @@ def choose_path(
     current: Sequence[BallPoint | None],
     *,
     max_gap_frames: int,
+    max_step_per_frame: float,
+    max_gap_jump: float,
     min_confidence: float,
 ) -> list[BallPoint | None]:
     """The best path through each frame's `candidates`, with None where it uses none of them.
 
     `current` is the peak the track uses now on each frame. Two peaks in a row are at most
-    `max_gap_frames` apart. Past that the path starts again, with no motion to carry on.
+    `max_gap_frames` apart. Past that the path starts again, with no motion to carry on. They are
+    also no further apart than the solver lets a track jump, measured as it does, in plain image
+    coordinates. Every cost uses image widths instead, so a turn costs the same in any direction.
     """
     n = len(candidates)
     width = max((len(peaks) for peaks in candidates), default=0)
@@ -89,6 +93,7 @@ def choose_path(
         return [None] * n
     steps = np.arange(1, max_gap_frames + 2)
     reach = len(steps)
+    max_jump = np.minimum(max_step_per_frame * steps, max_gap_jump)
 
     # Arrays start `reach` frames early, so looking back never runs off the front.
     at = np.full((n + reach, width, 2), np.nan)
@@ -121,7 +126,7 @@ def choose_path(
         if not len(peaks):
             continue
         fresh = SKIP_COST * (f - reach)
-        again = earlier + SKIP_COST * (f - 1) + TURN_COST
+        again = earlier + SKIP_COST * (f - 1) + RESTART_COST
         cost[f, peaks, 0, 0] = min(fresh, again) - gain[f, peaks]
         restarts_from[f] = -1 if fresh <= again else earlier_frame
 
@@ -142,9 +147,8 @@ def choose_path(
             total = np.nan_to_num(before + turn, nan=_IMPOSSIBLE).reshape(reach, width, -1)
             state = total.argmin(axis=2)
             cheapest = np.take_along_axis(total, state[..., None], axis=2)[..., 0]
-            possible = (cheapest < _IMPOSSIBLE / 2) & (
-                distance <= np.minimum(MAX_STEP * steps, MAX_JUMP)[:, None]
-            )
+            jump = np.hypot(moved[..., 0], moved[..., 1] / HEIGHT_OVER_WIDTH)
+            possible = (cheapest < _IMPOSSIBLE / 2) & (jump <= max_jump[:, None])
             cost[f, j, 1:] = np.where(
                 possible, cheapest + SKIP_COST * (steps[:, None] - 1) - gain[f, j], _IMPOSSIBLE
             )

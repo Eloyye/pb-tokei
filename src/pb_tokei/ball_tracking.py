@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from pb_tokei.ball_candidate_path import choose_path, surest_along
+from pb_tokei.ball_candidate_path import HEIGHT_OVER_WIDTH, choose_path, surest_along
 from pb_tokei.ball_events import (
     BALL_EVENTS_METHOD_VERSION,
     FramePlayerLookup,
@@ -73,7 +73,7 @@ BALL_CACHE_DIR_NAME = "ball_tracking"
 LAYER2_PAYLOAD_VERSION = 1
 """Bump whenever the Layer 2 cache layout changes, so older files are rejected."""
 
-LAYER2_METHOD_VERSION = 6
+LAYER2_METHOD_VERSION = 7
 """Bump whenever the Layer 2 solver changes, so cached ball tracks rebuild."""
 
 MAX_STEP_PER_FRAME = 0.08
@@ -120,10 +120,6 @@ HYSTERESIS_MAX_TAIL_STEPS = 0
 
 HYSTERESIS_MAX_BRIDGE_STEPS = 25
 """Maximum missing-frame gap bridged between two strong tracks by two-sided Viterbi hysteresis."""
-
-_HEIGHT_OVER_WIDTH = 9 / 16
-"""Shape of broadcast footage. The weak-stretch limits are tight enough for it to matter, so they
-measure up and down on the same scale as sideways. The solver's other limits use plain x and y."""
 
 WEAK_STRETCH_MAX_STEP = 0.02
 """Maximum distance per 60 fps frame, in image widths, along a stretch of weak
@@ -1279,7 +1275,7 @@ def _drop_static(tracks: Sequence[_Track], params: BallSolverParams) -> list[_Tr
 def _speed(before: tuple[int, BallPoint], after: tuple[int, BallPoint]) -> float:
     """Image widths per frame between two detections."""
     (f0, p0), (f1, p1) = before, after
-    return math.hypot(p1.x - p0.x, (p1.y - p0.y) * _HEIGHT_OVER_WIDTH) / (f1 - f0)
+    return math.hypot(p1.x - p0.x, (p1.y - p0.y) * HEIGHT_OVER_WIDTH) / (f1 - f0)
 
 
 def _weak_stretches(
@@ -1395,6 +1391,8 @@ def _choose_best_path(
             peaks,
             [tracked.get(frame) for frame in frames],
             max_gap_frames=params.max_gap_frames,
+            max_step_per_frame=params.max_step_per_frame,
+            max_gap_jump=params.max_gap_jump,
             min_confidence=params.hysteresis_min_confidence,
         ),
         max_gap_frames=params.max_gap_frames,

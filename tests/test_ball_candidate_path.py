@@ -1,10 +1,12 @@
 import pytest
 
 from pb_tokei.ball_candidate_path import choose_path, surest_along
-from pb_tokei.ball_tracking import solve_layer1
+from pb_tokei.ball_tracking import SOLVER_PARAMS, _choose_best_path, solve_layer1
+from pb_tokei.rally_log import CameraView
 from pb_tokei.vision_tasks.ball import BallPoint, DeviceKind, SegmentBall
 
-MAX_GAP_FRAMES = 5
+PARAMS = SOLVER_PARAMS[CameraView.MAIN]
+MAX_GAP_FRAMES = PARAMS.max_gap_frames
 THRESHOLD = 0.25
 
 type Peaks = list[BallPoint]
@@ -24,6 +26,8 @@ def choose(candidates: list[Peaks], current: list[BallPoint | None] | None = Non
         candidates,
         current or [None] * len(candidates),
         max_gap_frames=MAX_GAP_FRAMES,
+        max_step_per_frame=PARAMS.max_step_per_frame,
+        max_gap_jump=PARAMS.max_gap_jump,
         min_confidence=0.05,
     )
     return surest_along(candidates, path, max_gap_frames=MAX_GAP_FRAMES, min_confidence=THRESHOLD)
@@ -109,3 +113,79 @@ def test_a_jump_further_than_the_ball_can_go_splits_the_track() -> None:
     assert all(p is not None for p in points)
     assert len({p.track_id for p in points[:10] if p}) == 1
     assert len({p.track_id for p in points if p}) == 2
+
+
+@pytest.mark.parametrize(("down", "reachable"), [(0.07, True), (0.09, False)])
+def test_the_path_takes_no_step_the_solver_could_not_join(down: float, reachable: bool) -> None:
+    # The solver allows 0.08 a frame in plain image coordinates, up and down as well as sideways.
+    above = [BallPoint(0.3, 0.4, 0.7)] * 10
+    below = [BallPoint(0.3, 0.4 + down, 0.7)] * 10
+
+    path = choose([[p] for p in above + below])
+
+    assert (path[9] is not None and path[10] is not None) == reachable
+
+
+type Track = list[tuple[int, BallPoint]]
+
+
+def best_path(
+    accepted: list[Track],
+    candidates: list[Peaks],
+    static_spots: list[tuple[float, float]] | None = None,
+) -> list[Track]:
+    return _choose_best_path(accepted, candidates, 0, THRESHOLD, PARAMS, static_spots or [])
+
+
+@pytest.mark.parametrize("past_limit", [0, 1])
+def test_a_gap_is_filled_only_up_to_the_bridge_limit(past_limit: int) -> None:
+    gap = PARAMS.hysteresis_max_bridge_steps + past_limit
+    second = 10 + gap
+    points = [BallPoint(0.2 + 0.005 * f, 0.5, 0.7) for f in range(second + 10)]
+    tracks = [
+        [(f, points[f]) for f in range(10)],
+        [(f, points[f]) for f in range(second, len(points))],
+    ]
+
+    solved = best_path(tracks, [[p] for p in points])
+
+    assert solved == ([list(enumerate(points))] if past_limit == 0 else tracks)
+
+
+def test_a_detection_off_the_path_goes_only_when_the_path_passes_it_by() -> None:
+    points = [ball(f) for f in range(20)]
+    for f in (10, 19):
+        points[f] = BallPoint(ball(f).x, 0.57, 0.2)
+    assert [
+        p for p in choose([[p] for p in points], list(points)) if p in (points[10], points[19])
+    ] == []
+
+    solved = best_path([list(enumerate(points))], [[p] for p in points])
+
+    # Between two points of the path it was a paddle. At the end, nothing says so.
+    assert solved == [[(f, p) for f, p in enumerate(points) if f != 10]]
+
+
+@pytest.mark.parametrize("confidence", [0.2, 0.04])
+def test_static_and_very_faint_peaks_are_never_chosen(confidence: float) -> None:
+    points = [ball(f) for f in range(20)]
+    weak = BallPoint(ball(10).x, 0.5, confidence)
+    candidates = [[weak] if f == 10 else [p] for f, p in enumerate(points)]
+    track = [(f, p) for f, p in enumerate(points) if f != 10]
+
+    def chosen(static_spots: list[tuple[float, float]]) -> bool:
+        return (10, weak) in best_path([track], candidates, static_spots)[0]
+
+    assert chosen([]) == (confidence == 0.2)
+    assert not chosen([(weak.x, weak.y)])
+
+
+def test_a_track_splits_at_a_gap_too_long_to_join() -> None:
+    gap = MAX_GAP_FRAMES + 1
+    first = [(f, ball(f)) for f in range(10)]
+    second = [(f, ball(f)) for f in range(10 + gap, 20 + gap)]
+    candidates: list[Peaks] = [[] for _ in range(20 + gap)]
+    for f, p in first + second:
+        candidates[f] = [p]
+
+    assert best_path([first + second], candidates) == [first, second]

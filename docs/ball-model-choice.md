@@ -223,11 +223,11 @@ Measured on 31 December 2026 with `tracknetv3/pickleball-v3-overlap` on 247 Play
 | Frames that show the ball | Right before | Right after | Wrong or lost |
 | --- | ---: | ---: | ---: |
 | Within 6 frames of a marked contact (2,244) | 91.3% | 93.0% | 195 to 158 |
-| All others (8,404) | 96.1% | 96.7% | 329 to 280 |
+| All others (8,404) | 96.1% | 96.7% | 329 to 279 |
 
-Wrong or lost frames fell 16%, with a 90% interval of 11% to 22% from resampling Play Segments. The model trained on many of these clips, and the last adjustments were made on all of them, so read this as a best case. Settings picked on either half of the tournaments also improved the other half. The gain comes mainly from Hong Kong, Daytona Beach, Nationals and Worlds. MLP Austin lost 2 frames.
+Wrong or lost frames fell 17%, with a 90% interval of 11% to 23% from resampling Play Segments. The model trained on many of these clips, and the last adjustments were made on all of them, so read this as a best case. Settings picked on either half of the tournaments also improved the other half. The gain comes mainly from Hong Kong, Daytona Beach, Nationals and Worlds. MLP Austin lost 2 frames.
 
-On 40 unlabelled frames where the old and new tracks disagree, compared without knowing which was which, the new spot was better on 20, the old on 8, and 12 were unclear. A guard for very sure peaks (`SURE_CONFIDENCE`) was added after that.
+On 40 unlabelled frames where the old and new tracks disagree, compared without knowing which was which, the new spot was better on 20, the old on 8, and 12 were unclear. After that, a very sure peak the track already uses (`SURE_CONFIDENCE`) was given a bigger head start.
 
 Of the 56 marked contacts where at least half the labelled frames around the hit were wrong, 13 got better, and 4 others became that bad. In most of the rest the model barely saw the ball, so choosing between its peaks can't help. The event model [gains when retrained on the new tracks](#event-model-retrained-on-the-chosen-paths). Greater Zion hasn't been scored.
 
@@ -273,7 +273,7 @@ Trained on 30 December 2026 on 332 checked clips from 9 tournaments (`ball-event
 
 #### Event model retrained on the chosen paths
 
-Trained on 31 December 2026 on the same 332 clips and labels, after ball tracking began [choosing between the ball and a paddle](#choosing-between-the-ball-and-a-paddle). It is registered as `ball-events/pickleball-v3`, and the app uses it only on `tracknetv3/pickleball-v3-overlap` tracks. Other ball models keep `pickleball-v1`, which hasn't been scored on the chosen paths. Each tournament is scored by networks that never trained on its events, at ±5 frames and each model's own thresholds:
+Trained on 31 December 2026 on the same 332 clips and labels, after ball tracking began [choosing between the ball and a paddle](#choosing-between-the-ball-and-a-paddle). A later change to how far apart two points of a path can be moved 14 frames of the tracks it learned from. It is registered as `ball-events/pickleball-v3`, and the app uses it only on `tracknetv3/pickleball-v3-overlap` tracks. Other ball models keep `pickleball-v1`, which hasn't been scored on the chosen paths. Each tournament is scored by networks that never trained on its events, at ±5 frames and each model's own thresholds:
 
 | Event model and tracks | Contact F1 | Bounce F1 |
 | --- | ---: | ---: |
