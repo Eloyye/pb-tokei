@@ -3897,6 +3897,7 @@ describe("Monitor Ball overlay", () => {
           confidence: 0.92,
           hitter_id: "a1",
           hitter_confidence: 0.88,
+          hidden_path: [],
         },
         {
           kind: "bounce",
@@ -4037,6 +4038,7 @@ describe("Monitor Ball overlay", () => {
           confidence: 0.9,
           hitter_id: "a1",
           hitter_confidence: 0.88,
+          hidden_path: [],
         },
       ],
       model: "wasb-sbdt/pickleball-v1",

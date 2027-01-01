@@ -138,6 +138,7 @@ import {
 } from "../lib/players";
 import { isShot, positionsFromTracking, rosterOf, shotsOf, teamKey } from "../lib/rallyLog";
 import { attachRuleCheckFlags, ruleCheckFlag, ruleCheckFlagKey } from "../lib/ruleCheckFlags";
+import { type TrailPoint, withHiddenBall } from "../lib/hiddenBall";
 import { ON_BACKEND, toggleBallOverlay, updateSettings, useSettings } from "../lib/settings";
 import { findResumeRally } from "../lib/rallyProgress";
 import {
@@ -1731,8 +1732,10 @@ export function Workspace({
       />
     ) : null;
   const markedBallEvents: MarkedBallEvent[] = [];
+  let ballTrail: readonly TrailPoint[] = ballTracking.trail;
   if (showBallOverlay && segment) {
     const firstMarked = Math.max(segment.start_frame, frame - BALL_TRAIL_FRAMES);
+    ballTrail = withHiddenBall(ballTracking.trail, ballEvents.events, firstMarked, frame);
     for (const ev of ballEvents.events) {
       if (ev.kind !== "net_crossing" && ev.frame >= firstMarked && ev.frame <= frame) {
         markedBallEvents.push(ev);
@@ -1801,8 +1804,8 @@ export function Workspace({
         <BallOverlay
           videoRef={videoRef}
           frame={frame}
-          currentPoint={ballTracking.currentPoint}
-          trail={ballTracking.trail}
+          currentPoint={ballTrail.findLast((point) => point.frame === frame) ?? null}
+          trail={ballTrail}
           events={markedBallEvents}
           model={ballTracking.model}
           warning={playheadTracking?.ball_model_warning ?? null}

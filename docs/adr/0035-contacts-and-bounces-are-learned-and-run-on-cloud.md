@@ -11,6 +11,7 @@ Six networks trained on checked Label Clips now score every frame instead. Three
 - **The payload is scores, not events.** Thresholds are applied when the Timeline asks.
 - **The rules stay.** They still find net crossings, and they still find contacts and bounces on Main View Play Segments the networks haven't scored. The Timeline says how many Play Segments are learned.
 - **No Calibration needed.** Everything is in image coordinates, so Sideline View gets events too. A bounce there has no court point.
+- **A contact that hides the ball is placed by estimate.** The path before the gap is carried forward, the path after it is carried back, and the contact goes where they agree best (`ball_hidden_path.py`). The Monitor draws that path dashed. It is only for showing: the networks and the Flights still read the track, so it changes no score.
 - **Long Play Segments are scored in stretches of 600 frames** with 64 frames of context on either side. The networks normalise over all they are given, and their accuracy was measured on clips of about that length.
 
 ## Measurements
@@ -25,6 +26,12 @@ Each tournament was scored by networks that never trained on it. An event counts
 | Bounces, all clips | 88.5% | |
 
 The thresholds, 0.45 for contacts and 0.50 for bounces, were chosen on these same scores, so the figures are slightly high. The ball models also learned from some of these videos. Greater Zion, the held-out test video, has not been scored.
+
+### Contacts that hide the ball
+
+We drew the estimated contact and the old one, on the straight line across the gap, on 33 held-out frames where they differed by 18 pixels or more, and picked the one nearer the paddle without knowing which was which. The estimate won 21, the line 7, and 5 were unclear. Four of the line's wins were frames that the estimate now leaves alone. With the ball hidden on purpose for 10 frames around visible hits near the camera, the median error fell from 61 to 15 pixels of a 1920-pixel frame.
+
+Marks on occluded contacts can't judge this. Many were drafted from the old line, and against all marks the two are about even. Gaps of more than 20 frames are not estimated.
 
 ## Considered Options
 

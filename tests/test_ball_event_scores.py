@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ import torch
 from fake_cloud import FakeComputePlatform, FakeObjectStore
 from fastapi.testclient import TestClient
 from test_ball_events import _player_state
+from test_ball_hidden_path import turning_ball
 from test_cloud_tracking import Uploads, wait_for
 from test_player_tracking import LOCAL, _FakeVisionBackend, _setup_api_match, _write_dummy_video
 
@@ -28,14 +29,16 @@ from pb_tokei.ball_event_scores import BallEventScoresCache, learned_events, lik
 from pb_tokei.ball_flight import BallFlightEventKind, SolvedBallFlights, solve_ball_flights
 from pb_tokei.ball_labels import BallMark
 from pb_tokei.ball_tracking import BallTrackingCache, SolvedBallSegment, TrackedBallPoint
+from pb_tokei.camera_motion import CameraMotionCache
 from pb_tokei.cli import main
 from pb_tokei.cloud.r2 import R2ObjectStore
 from pb_tokei.player_tracking import FramePlayerState, PlayerTrackingCache
 from pb_tokei.player_vision import DeviceKind, PlayerTrackingCancelledError
 from pb_tokei.rally_log import CameraView, CourtPoint, PlayerId, PlaySegment, RallyLog, new_id
 from pb_tokei.repeated_frames import RepeatedFramesCache
+from pb_tokei.vision_tasks import ball as ball_task
 from pb_tokei.vision_tasks import ball_events, event_networks
-from pb_tokei.vision_tasks.ball import BallPoint, Candidates
+from pb_tokei.vision_tasks.ball import BallPoint, Candidates, SegmentBall
 from pb_tokei.vision_tasks.ball_events import (
     DEFAULT_EVENT_MODEL_ID,
     EVENT_MODELS,
@@ -67,12 +70,14 @@ class FakeEvents:
 
 
 class MovingBall:
-    """Finds the ball crossing the picture, so the solver keeps its track."""
+    """Finds the ball crossing the picture, so the solver keeps its track, but not on `hidden`
+    frames."""
 
     device = DeviceKind.CPU
     threshold = 0.5
 
-    def __init__(self) -> None:
+    def __init__(self, hidden: Collection[int] = ()) -> None:
+        self.hidden = hidden
         self.windows = 0
 
     def load(self) -> None:
@@ -83,7 +88,12 @@ class MovingBall:
         for window in windows:
             first = (self.windows * 3) % 17
             found.append(
-                [(BallPoint(0.10 + 0.03 * (first + j), 0.5, 0.9),) for j in range(len(window))]
+                [
+                    ()
+                    if first + j in self.hidden
+                    else (BallPoint(0.10 + 0.03 * (first + j), 0.5, 0.9),)
+                    for j in range(len(window))
+                ]
             )
             self.windows += 1
         return found
@@ -177,6 +187,8 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     weighed: list[object] = []
+    # The networks see a contact on frame 4.
+    hidden = range(3, 6)
 
     def solve(*args: Any, likely: object = None, **kwargs: Any) -> SolvedBallFlights:
         weighed.append(likely)
@@ -190,7 +202,7 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
     store = FakeObjectStore()
     events = FakeEvents()
     platform = FakeComputePlatform(
-        store, _FakeVisionBackend(), ball_backend=MovingBall(), event_backend=events
+        store, _FakeVisionBackend(), ball_backend=MovingBall(hidden), event_backend=events
     )
     services = CloudServices(store, platform, worker_version, Uploads())
     static = tmp_path / "static"
@@ -199,7 +211,7 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
         db,
         static_dir=static,
         player_backend_factory=lambda _pref: _FakeVisionBackend(),
-        ball_backend_factory=lambda _pref: MovingBall(),
+        ball_backend_factory=lambda _pref: MovingBall(hidden),
         cloud_factory=lambda: services,
     )
     match = f"/api/matches/{match_id}"
@@ -267,11 +279,61 @@ def test_learned_events_reach_the_timeline_in_both_camera_views(
         found = [e for e in after["events"] if e["kind"] != "net_crossing"]
         assert [(e["kind"], e["frame"]) for e in found] == [("contact", 4), ("bounce", 12)]
         assert found[0]["x"] == pytest.approx(0.22, abs=0.02)
+        assert [point["frame"] for point in found[0]["hidden_path"]] == list(hidden)
         assert found[1]["court_x"] is not None
         # Net crossings still come from the rules.
         assert [e for e in after["events"] if e["kind"] == "net_crossing"] == [
             e for e in before["events"] if e["kind"] == "net_crossing"
         ]
+
+
+def test_a_side_view_contacts_hidden_path_leaves_out_repeated_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha, side = "a" * 64, PlaySegment(100, 140, CameraView.SIDELINE)
+    balls = BallTrackingCache(tmp_path / "ball", model="fake-ball")
+    repeated_frames = RepeatedFramesCache(tmp_path / "repeated")
+    scores = BallEventScoresCache(balls, PlayerTrackingCache(tmp_path / "players"), repeated_frames)
+    # The picture on frame 115, just before the gap, repeats the one on 114.
+    before = turning_ball().point_at(114)
+    assert before is not None
+    ball = turning_ball(lost=range(116, 124), moved={115: (before.x, before.y)})
+    found = tuple(None if p is None else BallPoint(p.x, p.y, p.confidence) for p in ball.points)
+    track = SegmentBall(side.start_frame, side.end_frame, "fake-ball", found, DeviceKind.CPU)
+    balls.put(sha, side, ball_task.encode_payload(balls.request(sha, side), track))
+    seen = np.zeros((side.end_frame - side.start_frame + 1, len(MARKS)))
+    seen[120 - side.start_frame, CONTACT] = 0.9
+    request = scores.request(sha, side)
+    scores.put(sha, side, ball_events.encode_payload(request, seen, DeviceKind.CPU))
+
+    asked: list[PlaySegment] = []
+    repeats: frozenset[int] = frozenset()
+
+    def in_segments(
+        _self: object, _video: object, _sha: object, segments: Collection[PlaySegment]
+    ) -> dict[PlaySegment, frozenset[int]]:
+        asked.extend(segments)
+        return dict.fromkeys(segments, repeats)
+
+    monkeypatch.setattr(RepeatedFramesCache, "in_segments", in_segments)
+    service = annotate_ball.BallTrackingService(
+        lambda: balls,
+        CameraMotionCache(tmp_path / "motion"),
+        repeated_frames,
+        event_scores=lambda: scores,
+    )
+
+    def contact_y() -> float:
+        (contact,) = service.events(None, sha, (side,), ()).events
+        assert isinstance(contact, annotate_ball.ContactBallEventOut)
+        assert [point.frame for point in contact.hidden_path] == list(range(116, 124))
+        return contact.y
+
+    misled = contact_y()
+    assert asked == [side]
+    repeats = frozenset({115})
+    assert contact_y() == pytest.approx(0.7, abs=1e-3)
+    assert misled != pytest.approx(0.7, abs=1e-3)
 
 
 def test_publish_model_joins_two_rounds_and_uploads_them_once(
@@ -472,6 +534,25 @@ def test_learned_events_place_a_lost_ball_between_its_neighbours() -> None:
     assert bounce.x == pytest.approx(0.5, abs=0.01)
     assert bounce.court_point is None
     assert learned_events(scores, _solved(lost=range(100, 140))) == ()
+
+
+def test_a_contact_that_hides_the_ball_goes_where_the_paths_either_side_meet() -> None:
+    scores = _scores({120: (0.9, 0.9)})
+    solved = turning_ball(lost=range(115, 124))
+
+    contact, bounce = learned_events(scores, solved)
+
+    assert (contact.x, contact.y) == (pytest.approx(0.5), pytest.approx(0.7))
+    assert [point.frame for point in contact.hidden_path] == list(range(115, 124))
+    # A bounce keeps its place on the line across the gap.
+    assert bounce.y < 0.66
+    assert bounce.hidden_path == ()
+
+
+def test_a_contact_the_track_shows_has_no_hidden_path() -> None:
+    (contact,) = learned_events(_scores({120: (0.9, 0)}), turning_ball())
+    assert (contact.x, contact.y) == (pytest.approx(0.5), pytest.approx(0.7))
+    assert contact.hidden_path == ()
 
 
 def test_cached_scores_stop_matching_when_what_they_came_from_changes(

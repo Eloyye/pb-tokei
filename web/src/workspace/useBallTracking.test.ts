@@ -561,6 +561,7 @@ const SAMPLE_EVENTS: readonly BallEventOut[] = [
     confidence: 0.9,
     hitter_id: "a1",
     hitter_confidence: 0.85,
+    hidden_path: [],
   },
   {
     kind: "bounce",
@@ -888,6 +889,7 @@ describe("useBallEvents", () => {
           confidence: 0.9,
           hitter_id: null,
           hitter_confidence: 0,
+          hidden_path: [],
         },
       ];
       vi.mocked(getBallTrackingEvents)
