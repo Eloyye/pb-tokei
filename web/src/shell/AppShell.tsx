@@ -9,8 +9,9 @@ import {
   subscribeTabRallyLog,
 } from "../api/client";
 import { isTextEntry } from "../lib/keymap";
-import { WORKSPACE_LABELS, WORKSPACES } from "../lib/workspaces";
+import { isWorkspace, WORKSPACE_LABELS, WORKSPACES } from "../lib/workspaces";
 import { teamsLabel } from "../routes/teams";
+import { GameSwitcher } from "./GameSwitcher";
 import { OpenHelpContext } from "./help";
 import { keepButtonKeysLocal } from "./keepButtonKeysLocal";
 import { QuitBar } from "./QuitBar";
@@ -189,6 +190,9 @@ function TopBar({
               </>
             )}
           </nav>
+        )}
+        {matchId !== undefined && workspace !== undefined && isWorkspace(workspace) && (
+          <GameSwitcher matchId={matchId} workspace={workspace} />
         )}
       </div>
       {matchId === undefined ? (

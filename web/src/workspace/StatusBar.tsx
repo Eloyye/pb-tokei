@@ -12,7 +12,9 @@ import {
 import type { IssueCounts } from "../lib/ruleChecks";
 import type { SaveStatus } from "../lib/saveQueue";
 import type { OperatorWorkspace } from "../lib/workspaces";
+import type { PositionMatch } from "../lib/positions";
 import { useOpenHelp } from "../shell/help";
+import { MatchSwitchLink } from "../shell/MatchSwitchLink";
 import { DerivedWorkIndicator } from "./DerivedWorkIndicator";
 import { type StatusKind, StatusMark } from "./StatusMark";
 import { useOperatorTime } from "./useOperatorTime";
@@ -33,7 +35,8 @@ const SAVE_STATUS_MARK: Record<SaveStatus["state"], StatusKind> = {
 
 /**
  * Save state, the derived work an edit set off, the current hint, operator time, and the shortcut button.
- * On a Franchise Match's Game 4, it also warns when one Franchise already won Games 1-3.
+ * On a Franchise Match's Game 4, it also warns when one Franchise already won Games 1-3, and in any
+ * of its Matches it warns while the playhead is in another one, which `wrongMatch` names.
  */
 export function StatusBar({
   message,
@@ -41,6 +44,7 @@ export function StatusBar({
   derivedJobs,
   match,
   workspace,
+  wrongMatch,
   issueCounts,
   onNextIssue,
   reviewAction,
@@ -57,8 +61,10 @@ export function StatusBar({
     | "broadcast_seconds"
     | "assisted_ratio_budget"
     | "swept_by"
+    | "franchise_position"
   >;
   workspace: OperatorWorkspace;
+  wrongMatch?: PositionMatch | null;
   issueCounts?: IssueCounts;
   onNextIssue?: () => void;
   reviewAction?: ReactNode;
@@ -95,6 +101,16 @@ export function StatusBar({
         )}
       </output>
       {saveStatus.state === "saved" && <DerivedWorkIndicator jobs={derivedJobs} />}
+      {wrongMatch && (
+        <span className="sb-wrong-match">
+          <output>
+            ⚠ This is Game {wrongMatch.position}, but Game {match.franchise_position} is open.
+          </output>
+          <MatchSwitchLink target={wrongMatch} workspace={workspace}>
+            Switch to Game {wrongMatch.position}
+          </MatchSwitchLink>
+        </span>
+      )}
       <span className="message">{message}</span>
       <span
         className={`mono active-time${idle ? " idle" : ""}`}

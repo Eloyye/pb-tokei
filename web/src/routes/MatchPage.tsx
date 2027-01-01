@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi, useBlocker } from "@tanstack/react-router";
+import { getRouteApi, useBlocker, useLocation } from "@tanstack/react-router";
 import { getMatch } from "../api/client";
 import { tabSaveStatus } from "../lib/unsavedChanges";
 import { isWorkspace, type OperatorWorkspace } from "../lib/workspaces";
@@ -12,20 +12,31 @@ const route = getRouteApi("/matches/$matchId/$workspace");
 export function MatchPage() {
   const { matchId, workspace } = route.useParams();
   const { resume } = route.useSearch();
+  // Carried here by a switch from another Match on the same video.
+  const startFrame = useLocation({ select: (location) => location.state.playhead });
   if (!isWorkspace(workspace)) return <p className="notice">Page not found.</p>;
   if (workspace === "report") return <ReportPage matchId={matchId} />;
-  if (workspace === "label") return <LabelPage matchId={matchId} />;
-  return <AnnotationPage matchId={matchId} workspace={workspace} resume={resume === true} />;
+  if (workspace === "label") return <LabelPage matchId={matchId} startFrame={startFrame} />;
+  return (
+    <AnnotationPage
+      matchId={matchId}
+      workspace={workspace}
+      resume={resume === true}
+      startFrame={startFrame}
+    />
+  );
 }
 
 function AnnotationPage({
   matchId,
   workspace,
   resume,
+  startFrame,
 }: {
   matchId: string;
   workspace: OperatorWorkspace;
   resume: boolean;
+  startFrame: number | undefined;
 }) {
   const match = useQuery({ queryKey: ["matches", matchId], queryFn: () => getMatch(matchId) });
   const navigate = route.useNavigate();
@@ -43,6 +54,7 @@ function AnnotationPage({
       match={match.data}
       workspace={workspace}
       resume={resume}
+      startFrame={startFrame}
       onOpenCalibrate={() =>
         void navigate({
           to: "/matches/$matchId/$workspace",
@@ -53,7 +65,7 @@ function AnnotationPage({
   );
 }
 
-function LabelPage({ matchId }: { matchId: string }) {
+function LabelPage({ matchId, startFrame }: { matchId: string; startFrame: number | undefined }) {
   // `unsavedChanges` guards closing the tab; this guards moving to another page in the app.
   useBlocker({
     shouldBlockFn: () =>
@@ -66,5 +78,11 @@ function LabelPage({ matchId }: { matchId: string }) {
   if (match.isError) return <p className="notice error">{match.error.message}</p>;
   // Keyed like the annotation workspaces: a fresh player when the video becomes ready.
   const playable = match.data.video_status === "ready";
-  return <BallLabelPage key={`${matchId}:${playable}:${match.data.gold_set}`} match={match.data} />;
+  return (
+    <BallLabelPage
+      key={`${matchId}:${playable}:${match.data.gold_set}`}
+      match={match.data}
+      startFrame={startFrame}
+    />
+  );
 }

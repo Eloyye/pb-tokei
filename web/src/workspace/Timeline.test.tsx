@@ -551,6 +551,30 @@ describe("Timeline Games lane", () => {
     expect(heads.indexOf("Games")).toBe(heads.indexOf("Rallies") - 1);
   });
 
+  it("names a Franchise Match's Game by its Position, and shows the other Matches", () => {
+    const { container } = renderTimeline(undefined, {
+      rallyLog: {
+        games: [{ ...GAME, start_frame: 700, end_frame: 900 }],
+        position: 2,
+        otherMatches: [
+          {
+            start_frame: 410,
+            end_frame: 599,
+            match: { match_id: "m1", position: 1, same_video: true, games: null, rallies: null },
+          },
+        ],
+        selection: { game: 0, rally: null, entry: null },
+        roster: ROSTER,
+        onSelectRally: () => {},
+        onSelectEntry: () => {},
+      },
+    });
+    const spans = [...container.querySelectorAll<HTMLElement>(".lane.games .game-span")];
+    expect(spans.map((s) => s.textContent)).toEqual(["Game 2", "Game 1"]);
+    expect(spans.map((s) => s.tagName)).toEqual(["BUTTON", "DIV"]);
+    expect(spans[1]!.title).toBe("Game 1, another Match: frames 410–599");
+  });
+
   it("stops an edge at the neighbouring Game and commits the clamped frame", () => {
     const { container, onMoveGameEdge } = renderGames();
     const game1 = screen.getByLabelText("Game 1: frames 400–599");

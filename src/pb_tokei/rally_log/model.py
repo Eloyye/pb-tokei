@@ -1209,6 +1209,24 @@ class GameProgress:
     rallies: tuple[RallyProgress, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class PositionFrames:
+    """One Position's Match in a Franchise Match, and the frames its Games and Rallies cover.
+
+    The Game frames are as stored: a Match's first Game covers the whole video until an operator
+    moves its edges, so on their own they don't say where the Match was played."""
+
+    match_id: MatchId
+    position: FranchisePosition
+    source_video: SourceVideo | None
+    # The earliest start and latest end of the Games with bounds.
+    games_start: int | None
+    games_end: int | None
+    # The first and last frame of the framed Rallies. An open-ended Rally counts by its start.
+    rallies_start: int | None
+    rallies_end: int | None
+
+
 @dataclass(frozen=True)
 class MatchSummary:
     """A Match's roster, by name, without its Games: one line of a Match listing."""

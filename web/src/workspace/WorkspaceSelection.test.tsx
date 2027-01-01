@@ -1,5 +1,12 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -176,6 +183,7 @@ const MATCH: MatchDetail = {
   rulebook: "ppa-2026",
   rules: null,
   franchise_match_id: null,
+  positions: [],
   franchise_a_id: null,
   franchise_b_id: null,
   team_a_id: "A",
@@ -4718,5 +4726,72 @@ describe("Calibrate Auto-detect", () => {
 
     expect((await panel.findByRole("alert")).textContent).toContain("boom");
     expect(apiMocks.replaceCalibrations).not.toHaveBeenCalled();
+  });
+});
+
+describe("a Franchise Match's other Matches", () => {
+  const position = (number: 1 | 2, rallies: [number, number] | null) => ({
+    match_id: number === 2 ? MATCH.id : `match-${number}`,
+    position: number,
+    same_video: true,
+    games: null,
+    rallies: rallies && { start_frame: rallies[0], end_frame: rallies[1] },
+  });
+  const game2: MatchDetail = {
+    ...MATCH,
+    franchise_position: 2,
+    positions: [position(1, [400, 700]), position(2, null)],
+  };
+
+  /** Annotate inside a router, which the warning's link needs. */
+  async function renderGame2(startFrame: number) {
+    apiMocks.getGames.mockResolvedValue(sampleGames());
+    const root = createRootRoute();
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({
+          getParentRoute: () => root,
+          path: "/matches/$matchId/$workspace",
+          component: () => (
+            <Workspace
+              match={game2}
+              workspace="annotate"
+              startFrame={startFrame}
+              onOpenCalibrate={() => {}}
+            />
+          ),
+        }),
+      ]),
+      history: createMemoryHistory({ initialEntries: [`/matches/${MATCH.id}/annotate`] }),
+    });
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RouterProvider router={router as never} />
+      </QueryClientProvider>,
+    );
+    const video = await waitFor(() => {
+      const found = view.container.querySelector("video");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    Object.defineProperty(video, "duration", { value: 20, configurable: true });
+    fireEvent(video, new Event("loadedmetadata"));
+    return { ...view, router };
+  }
+
+  it("opens at the carried frame, warns there, and switches with the playhead", async () => {
+    const { router } = await renderGame2(500);
+    await screen.findByText(/This is Game 1, but Game 2 is open/);
+    fireEvent.click(screen.getByRole("link", { name: "Switch to Game 1" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/matches/match-1/annotate"));
+    expect(router.state.location.state.playhead).toBe(500);
+  });
+
+  it("doesn't warn inside the open Match's own Rallies", async () => {
+    const { container } = await renderGame2(200);
+    await waitFor(() =>
+      expect(container.querySelector(".lane.games .game-span.other")).not.toBeNull(),
+    );
+    expect(screen.queryByText(/This is Game 1/)).toBeNull();
   });
 });

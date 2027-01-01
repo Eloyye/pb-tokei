@@ -406,6 +406,36 @@ h1 {
   color: var(--text);
 }
 
+.game-switcher {
+  display: flex;
+  flex: none;
+  gap: 0.125rem;
+}
+
+/* The breadcrumb gives way to the switcher in a narrow window. */
+.crumbs:has(+ .game-switcher) {
+  overflow: hidden;
+}
+
+.game-switcher a {
+  border-radius: 0.25rem;
+  padding: 0.125rem 0.4375rem;
+  color: var(--dim);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.125rem;
+}
+
+.game-switcher a:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.game-switcher a[aria-current="page"] {
+  background: color-mix(in srgb, var(--accent) 30%, var(--app));
+  color: color-mix(in srgb, var(--accent) 45%, var(--text));
+}
+
 .workspace-tabs {
   --tab-width: clamp(1.125rem, 11vw, 2.375rem);
   --tab-step: calc(var(--tab-width) + 0.125rem);
@@ -5471,6 +5501,20 @@ svg.stroke-icon {
   color: var(--text);
 }
 
+/* Another Match of the Franchise Match: seen, but not edited from here. */
+.game-span.other {
+  z-index: 4;
+  overflow: hidden;
+  border-style: dashed;
+  border-color: var(--faint);
+  background: repeating-linear-gradient(
+    135deg,
+    var(--header) 0 0.375rem,
+    var(--app) 0.375rem 0.75rem
+  );
+  pointer-events: none;
+}
+
 .lane.rallies {
   height: 1.875rem;
 }
@@ -8040,6 +8084,31 @@ svg.stroke-icon {
 .statusbar .sb-swept {
   color: var(--warn);
   white-space: nowrap;
+}
+
+.statusbar .sb-wrong-match {
+  flex: none;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* First in a narrow window, where the status bar's end is cut off. */
+@container app (max-width: 39rem) {
+  .statusbar .sb-wrong-match {
+    order: -1;
+  }
+}
+
+.statusbar .sb-wrong-match a {
+  border-radius: 0.125rem;
+  padding: 0 0.375rem;
+  background: var(--warn);
+  color: var(--app);
+  font-weight: 600;
+}
+
+.statusbar .sb-wrong-match a:hover {
+  text-decoration: underline;
 }
 
 .statusbar .sb-amber {

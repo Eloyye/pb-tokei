@@ -7,7 +7,14 @@ import {
   useRef,
   useState,
 } from "react";
-import type { BallEventOut, Game, PlaySegment, Rally, UnmappedRangeOut } from "../api/client";
+import type {
+  BallEventOut,
+  FranchisePosition,
+  Game,
+  PlaySegment,
+  Rally,
+  UnmappedRangeOut,
+} from "../api/client";
 import {
   moveRallyEdge,
   rallyEdgeBounds,
@@ -25,6 +32,7 @@ import {
 import { layoutShotLane, type ShotLaneItem } from "../lib/shotLayout";
 import { clampFrame, formatTimecode } from "../lib/frames";
 import { boundsOf, type GameEdge, gameEdgeBounds, moveGameEdge, withGameEdge } from "../lib/games";
+import { type PositionSpan, shownGameNumber } from "../lib/positions";
 import {
   describe,
   moveEdge,
@@ -225,6 +233,10 @@ function preventMiddleDefault(event: MouseEvent<HTMLElement>) {
 /** Rally Log content and the actions available for its tracks. */
 export interface TimelineRallies {
   games: readonly Game[];
+  /** The Match's Position in its Franchise Match, which names its Game. */
+  position?: FranchisePosition | null;
+  /** Where the Franchise Match's other Matches are on this video. */
+  otherMatches?: readonly PositionSpan[];
   selection: Selection;
   roster: Roster;
   issues?: readonly RuleIssue[];
@@ -953,16 +965,19 @@ export function Timeline({
                     </button>
                   );
                 })
-              ) : track.id === "games" && rallyLog && rallyLog.games.some(boundsOf) ? (
-                gameSpans(
-                  rallyLog,
-                  view,
-                  labelLaneRem,
-                  edgePreview,
-                  edgeHandle,
-                  selectOnly,
-                  onContextMenu,
-                )
+              ) : track.id === "games" && rallyLog && hasGameSpans(rallyLog) ? (
+                <>
+                  {gameSpans(
+                    rallyLog,
+                    view,
+                    labelLaneRem,
+                    edgePreview,
+                    edgeHandle,
+                    selectOnly,
+                    onContextMenu,
+                  )}
+                  {otherGameSpans(rallyLog, view, labelLaneRem)}
+                </>
               ) : track.id === "rallies" && rallyLog && hasFramedRallies(rallyLog.games) ? (
                 rallyClips(
                   rallyLog,
@@ -1102,6 +1117,9 @@ function gameWithPreview(game: Game, index: number, preview: EdgeDrag | undefine
     : game;
 }
 
+const hasGameSpans = ({ games, otherMatches = [] }: TimelineRallies) =>
+  games.some(boundsOf) || otherMatches.length > 0;
+
 /** The Games lane: each Game with bounds as a span labelled "Game N", with draggable edges. */
 function gameSpans(
   rallyLog: TimelineRallies,
@@ -1112,7 +1130,7 @@ function gameSpans(
   selectOnly: SelectOnly,
   onContextMenu?: OpenContextMenu,
 ) {
-  const { games, selection } = rallyLog;
+  const { games, selection, position } = rallyLog;
   return games.map((original, gi) => {
     const game = gameWithPreview(original, gi, preview);
     const bounds = boundsOf(game);
@@ -1120,8 +1138,9 @@ function gameSpans(
     const on = gi === selection.game;
     const target = { kind: "game", game: gi } as const;
     const select = () => rallyLog.onSelectGame?.(gi);
-    const label = `Game ${game.number}: frames ${bounds.start_frame}–${bounds.end_frame}`;
-    const forms = [`Game ${game.number}`, `G${game.number}`];
+    const number = shownGameNumber(game, games, position);
+    const label = `Game ${number}: frames ${bounds.start_frame}–${bounds.end_frame}`;
+    const forms = [`Game ${number}`, `G${number}`];
     const room = labelRoom(view, bounds.start_frame, bounds.end_frame + 1, laneRem);
     return (
       <button
@@ -1158,6 +1177,33 @@ function gameSpans(
       </button>
     );
   });
+}
+
+/**
+ * The Franchise Match's other Matches on the Games lane. They show where not to work, and a press
+ * goes through them to the lane: their Games are edited in their own Match.
+ */
+function otherGameSpans(
+  { otherMatches = [] }: TimelineRallies,
+  view: FrameRange,
+  laneRem: number | null,
+) {
+  return otherMatches.map(({ match, start_frame, end_frame }) => (
+    <div
+      key={match.match_id}
+      title={`Game ${match.position}, another Match: frames ${start_frame}–${end_frame}`}
+      className="game-span other"
+      style={{
+        left: `${toPercent(view, start_frame)}%`,
+        width: `${toPercent(view, end_frame + 1) - toPercent(view, start_frame)}%`,
+      }}
+    >
+      <BarLabel
+        forms={[`Game ${match.position}`, `G${match.position}`]}
+        room={labelRoom(view, start_frame, end_frame + 1, laneRem)}
+      />
+    </div>
+  ));
 }
 
 /**

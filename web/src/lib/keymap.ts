@@ -140,6 +140,17 @@ export function ruleIssueKeyAction(event: KeyInput): 1 | -1 | null {
   return event.shiftKey ? -1 : 1;
 }
 
+/**
+ * `Shift+PgDn` opens the Franchise Match's next Match and `Shift+PgUp` the one before; `null` for
+ * anything else.
+ */
+export function matchSwitchKeyAction(event: KeyInput): 1 | -1 | null {
+  if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (event.key === "PageDown") return 1;
+  if (event.key === "PageUp") return -1;
+  return null;
+}
+
 /** `⌘Z` (`Ctrl+Z`) undoes and `⇧⌘Z` (`Ctrl+Shift+Z`, `Ctrl+Y`) redoes; `null` for anything else. */
 export function historyKeyAction(event: KeyInput): "undo" | "redo" | null {
   if (event.altKey || !(event.metaKey || event.ctrlKey)) return null;

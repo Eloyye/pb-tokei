@@ -32,6 +32,7 @@ from pb_tokei.rally_log import (
     RallyLog,
     RallyStatus,
     Shot,
+    SourceVideo,
     TeamId,
     new_id,
     observed,
@@ -739,3 +740,78 @@ def test_positions_carry_their_discipline() -> None:
         Discipline.MIXED_DOUBLES,
     ]
     assert FranchisePosition.THIRD.label == "Game 3"
+
+
+# --- Where each Position is on the video ------------------------------------------------------
+
+
+def record_source_video(db: Path, match_id: str, url: str) -> None:
+    with RallyLog.open(db) as log:
+        log.set_match_source_video(
+            MatchId(UUID(match_id)), SourceVideo(url, url, Path(f"{url}.mp4"))
+        )
+
+
+def positions(client: TestClient, match_id: str) -> list[dict[str, Any]]:
+    return client.get(f"/api/matches/{match_id}").json()["positions"]
+
+
+def test_a_match_lists_where_every_position_is_on_the_video(client: TestClient, db: Path) -> None:
+    game_1, game_2, game_3, game_4 = create(client)
+    for match_id in (game_1, game_2, game_3):
+        record_source_video(db, match_id, "shared")
+    record_source_video(db, game_4, "other")
+    with RallyLog.open(db) as log:
+        log.replace_games(
+            MatchId(UUID(game_1)),
+            (
+                Game(
+                    1,
+                    (
+                        Rally(1, start_frame=100, end_frame=200),
+                        Rally(2),  # Unseen
+                        Rally(3, start_frame=300),
+                    ),
+                    start_frame=0,
+                    end_frame=7199,
+                ),
+            ),
+        )
+        log.replace_games(MatchId(UUID(game_2)), (Game(1, (Rally(1),)),))
+
+    def entry(match_id: str, position: int, **overrides: Any) -> dict[str, Any]:
+        return {
+            "match_id": match_id,
+            "position": position,
+            "same_video": True,
+            "games": None,
+            "rallies": None,
+            **overrides,
+        }
+
+    assert positions(client, game_2) == [
+        entry(
+            game_1,
+            1,
+            games={"start_frame": 0, "end_frame": 7199},
+            # An open-ended Rally counts by its start, and an Unseen Rally doesn't count.
+            rallies={"start_frame": 100, "end_frame": 300},
+        ),
+        entry(game_2, 2),
+        entry(game_3, 3),
+        entry(game_4, 4, same_video=False),
+    ]
+    assert [p["same_video"] for p in positions(client, game_4)] == [False, False, False, True]
+
+
+def test_matches_without_a_source_video_share_none(client: TestClient) -> None:
+    game_1, *_ = create(client)
+    assert not any(p["same_video"] for p in positions(client, game_1))
+
+
+def test_a_match_without_a_position_lists_no_positions(client: TestClient) -> None:
+    game_1, _, game_3, _ = create(client)
+    response = client.patch(f"/api/matches/{game_3}", json={"franchise_position": None})
+    assert response.status_code == 200, response.text
+    assert positions(client, game_3) == []
+    assert [p["position"] for p in positions(client, game_1)] == [1, 2, 4]

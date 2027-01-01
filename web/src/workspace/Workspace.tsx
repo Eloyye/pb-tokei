@@ -100,6 +100,7 @@ import {
   toggleShot,
 } from "../lib/annotate";
 import { derivedJobs } from "../lib/derivedWork";
+import { openMatchSpan, otherMatchAt, otherMatchSpans } from "../lib/positions";
 import { COURT_BOUNDS, type CourtView, FIT_COURT } from "../lib/courtView";
 import {
   type AnnotateAction,
@@ -300,15 +301,18 @@ export function Workspace({
   match,
   workspace,
   resume = false,
+  startFrame,
   onOpenCalibrate,
 }: {
   match: MatchDetail;
   workspace: WorkspaceName;
   resume?: boolean;
+  /** The frame the video opens at, the first by default. */
+  startFrame?: number;
   onOpenCalibrate: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [state, controls] = usePlayer(videoRef, match.video_frames);
+  const [state, controls] = usePlayer(videoRef, match.video_frames, undefined, startFrame);
   const { frame, previewFrame, totalFrames, playing, speed } = state;
   const lastFrame =
     totalFrames > 0
@@ -335,7 +339,10 @@ export function Workspace({
   const ruleFlagsKey = ["rule-check-flags", getTabRallyLog(), match.id];
   const [recordingState, recording] = useRecording(match.id, () => {
     void queryClient.invalidateQueries({ queryKey: ["matches"], exact: true });
-    void queryClient.invalidateQueries({ queryKey: ["matches", match.id], exact: true });
+    // The Franchise Match's other Matches show where this one is on the video.
+    for (const id of new Set([match.id, ...match.positions.map((other) => other.match_id)])) {
+      void queryClient.invalidateQueries({ queryKey: ["matches", id], exact: true });
+    }
     void queryClient.invalidateQueries({ queryKey: ruleFlagsKey, exact: true });
   });
   const defaultMessage =
@@ -407,6 +414,12 @@ export function Workspace({
   // Kept: the compiler assumes checkMatch may mutate games, so without this it caches nothing
   // derived from games across the hooks below.
   const games = useMemo(() => recordingState.recording?.games ?? [], [recordingState.recording]);
+  const otherMatches = otherMatchSpans(match, lastFrame);
+  // Before the Games load, the open Match's own span is unknown and any frame could look wrong.
+  const wrongMatch =
+    recordingState.recording && totalFrames > 0
+      ? otherMatchAt(frame, openMatchSpan(games, totalFrames - 1), otherMatches)
+      : null;
   const [rallySelection, setRallySelection] = useState<Selection>(NO_SELECTION);
   const current = clampSelection(games, rallySelection);
   const currentRally = selectedRally(games, current);
@@ -2087,6 +2100,7 @@ export function Workspace({
                 tab={inspectorTab}
                 onTabChange={showInspectorTab}
                 games={games}
+                position={match.franchise_position}
                 selection={current}
                 roster={roster}
                 frame={frame}
@@ -2123,6 +2137,7 @@ export function Workspace({
         <RalliesPanel
           focused={focused === "rallies"}
           games={games}
+          position={match.franchise_position}
           selection={current}
           roster={roster}
           issues={showRuleChecks ? ruleIssues : undefined}
@@ -2175,6 +2190,8 @@ export function Workspace({
           ballEventsFrom={ballEvents.from}
           rallyLog={{
             games,
+            position: match.franchise_position,
+            otherMatches,
             selection: current,
             roster,
             onSelectRally: (gi, ri, mode) => {
@@ -2244,6 +2261,7 @@ export function Workspace({
         })}
         match={match}
         workspace={workspace}
+        wrongMatch={wrongMatch}
         issueCounts={showRuleChecks ? issueCounts : undefined}
         onNextIssue={() => cycleRuleIssue(1)}
         reviewAction={

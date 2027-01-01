@@ -13,6 +13,7 @@ type StatusMatch = ComponentProps<typeof StatusBar>["match"];
 const match: StatusMatch = {
   id: "match",
   video_status: "not_converted",
+  franchise_position: null,
   annotation_mode: "gold",
   assisted_ratio_budget: 0.25,
   broadcast_seconds: 3600,

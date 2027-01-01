@@ -108,6 +108,7 @@ function makeDetail(overrides: Partial<MatchDetail> = {}): MatchDetail {
     franchise_a: null,
     franchise_b: null,
     franchise_position: null,
+    positions: [],
     franchise_a_id: null,
     franchise_b_id: null,
     video_status: "ready",

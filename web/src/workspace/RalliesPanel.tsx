@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { Adjustment, Game } from "../api/client";
+import type { Adjustment, FranchisePosition, Game } from "../api/client";
 import type { Selection } from "../lib/annotate";
+import { shownGameNumber } from "../lib/positions";
 import {
   adjustmentsOf,
   formatScore,
@@ -43,6 +44,7 @@ export function gameStatusKind(game: Game): StatusKind {
 export function RalliesPanel({
   focused,
   games,
+  position,
   selection,
   roster,
   issues,
@@ -58,6 +60,8 @@ export function RalliesPanel({
   games: readonly Game[];
   selection: Selection;
   roster: Roster;
+  /** The Match's Position in its Franchise Match, which names its Game. */
+  position?: FranchisePosition | null;
   issues?: readonly RuleIssue[];
   onSelectRally: (game: number, rally: number) => void;
   onContextMenu?: OpenContextMenu;
@@ -143,10 +147,12 @@ export function RalliesPanel({
       <div className="rally-list" aria-label="Rallies">
         {games.length === 0 && (
           <p className="empty">
-            No Rallies yet. Press <kbd>⇧I</kbd> at a Serve to start Game 1's first Rally.
+            No Rallies yet. Press <kbd>⇧I</kbd> at a Serve to start Game {position ?? 1}'s first
+            Rally.
           </p>
         )}
         {games.map((game, gi) => {
+          const number = shownGameNumber(game, games, position);
           const doneCount = game.rallies.filter((r) => r.status === "done").length;
           const finished = isFinishedGame(game);
           const hasSelectedRally = selection.rally !== null && selection.game === gi;
@@ -154,7 +160,7 @@ export function RalliesPanel({
           return (
             <Card
               key={game.number}
-              label={`Game ${game.number}`}
+              label={`Game ${number}`}
               className={`game-card${gi === selection.game ? " active" : ""}${finished ? " finished" : ""}`}
               leading={<StatusMark kind={gameStatusKind(game)} decorative />}
               header={
@@ -165,7 +171,7 @@ export function RalliesPanel({
                   onContextMenu={(event) => onContextMenu?.(event, { kind: "game", game: gi })}
                   title="Make this the active Game (right-click for Game actions)"
                 >
-                  Game {game.number}
+                  Game {number}
                 </button>
               }
               summary={
@@ -176,8 +182,8 @@ export function RalliesPanel({
                   <button
                     type="button"
                     className="game-card-delete"
-                    title={`Delete the empty Game ${game.number}`}
-                    aria-label={`Delete Game ${game.number}`}
+                    title={`Delete the empty Game ${number}`}
+                    aria-label={`Delete Game ${number}`}
                     onClick={() => onDeleteGame(gi)}
                   >
                     ×
