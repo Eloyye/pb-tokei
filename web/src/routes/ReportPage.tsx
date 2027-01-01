@@ -1,6 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
 import { getMatchReport } from "../api/client";
 import type { components } from "../api/schema";
+import { useGameSwitchKeys } from "../shell/useGameSwitchKeys";
 import { disciplineLabel } from "./discipline";
 import { asReportSplit, type ReportSplit } from "./reportOptions";
 import { ReportLoadError, useReportQuery } from "./reportQuery";
@@ -11,6 +12,7 @@ type MatchReport = components["schemas"]["MatchReport"];
 const route = getRouteApi("/matches/$matchId/$workspace");
 
 export function ReportPage({ matchId }: { matchId: string }) {
+  useGameSwitchKeys(matchId, "report");
   const { by } = route.useSearch();
   const navigate = route.useNavigate();
   const report = useReportQuery(["match-report", matchId], (signal) =>

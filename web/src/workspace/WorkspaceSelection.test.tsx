@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   type BallFlightsOut,
@@ -47,7 +48,7 @@ import { ShortcutSheet } from "../shell/ShortcutSheet";
 import { Workspace } from "./Workspace";
 
 const apiMocks = vi.hoisted(() => ({
-  getPlaySegments: vi.fn<() => Promise<PlaySegment[]>>(),
+  getPlaySegments: vi.fn<(id: string) => Promise<PlaySegment[]>>(),
   replacePlaySegments: vi.fn<(id: string, segments: PlaySegment[]) => Promise<PlaySegment[]>>(),
   getCalibrations: vi.fn<() => Promise<CalibrationOut[]>>(),
   replaceCalibrations:
@@ -65,7 +66,7 @@ const apiMocks = vi.hoisted(() => ({
   replacePlayerAnchors: vi.fn<(id: string, anchors: PlayerAnchor[]) => Promise<PlayerAnchor[]>>(),
   getTeamEnds: vi.fn<() => Promise<TeamEnd[]>>(),
   replaceTeamEnds: vi.fn<(id: string, ends: TeamEnd[]) => Promise<TeamEnd[]>>(),
-  getGames: vi.fn<() => Promise<Game[]>>(),
+  getGames: vi.fn<(id: string) => Promise<Game[]>>(),
   markMatchReviewed: vi.fn<(id: string, games: Game[], rallyLog: string | null) => Promise<void>>(),
   replaceGames: vi.fn<(id: string, games: Game[]) => Promise<Game[]>>(),
   getCameraMotion: vi.fn<() => Promise<CameraMotionOut>>(),
@@ -176,6 +177,7 @@ const MATCH: MatchDetail = {
   rulebook: "ppa-2026",
   rules: null,
   franchise_match_id: null,
+  positions: [],
   franchise_a_id: null,
   franchise_b_id: null,
   team_a_id: "A",
@@ -4755,5 +4757,288 @@ describe("Calibrate Auto-detect", () => {
 
     expect((await panel.findByRole("alert")).textContent).toContain("boom");
     expect(apiMocks.replaceCalibrations).not.toHaveBeenCalled();
+  });
+});
+
+const LAST_FRAME = 1199;
+const POSITIONS = ([1, 2, 3, 4] as const).map((position) => ({
+  match_id: `m${position}`,
+  position,
+  same_video: true,
+  games: null,
+  rallies: null,
+}));
+const FRANCHISE_MATCHES = POSITIONS.map(({ match_id, position }): MatchDetail => {
+  const player = (id: string, name: string, team_id: string) => ({
+    ...ROSTER.players[0]!,
+    id: `${match_id}-${id}`,
+    name: `${name} ${position}`,
+    team_id,
+  });
+  return {
+    ...MATCH,
+    id: match_id,
+    franchise_position: position,
+    positions: POSITIONS,
+    team_a_id: `${match_id}-A`,
+    team_b_id: `${match_id}-B`,
+    players: [
+      player("a1", "Ada", `${match_id}-A`),
+      player("a2", "Ann", `${match_id}-A`),
+      player("b1", "Bea", `${match_id}-B`),
+      player("b2", "Bo", `${match_id}-B`),
+    ],
+  };
+});
+const savedGame = (
+  start_frame: number,
+  end_frame: number,
+  rallies: Game["rallies"] = [],
+): Game => ({
+  number: 1,
+  start_frame,
+  end_frame,
+  rallies,
+});
+const TWO_GAMES = {
+  m1: [savedGame(0, 499, [{ ...newRally(1, 100), end_frame: 200 }])],
+  m2: [savedGame(500, LAST_FRAME, [{ ...newRally(1, 600), end_frame: 700 }])],
+};
+
+/** The page around the workspace, which keeps the open Match in the URL. */
+function FranchisePage({ initial, workspace }: { initial: string; workspace: WorkspaceName }) {
+  const [activeId, setActiveId] = useState(initial);
+  return (
+    <>
+      <output aria-label="Open Match">{activeId}</output>
+      <Workspace
+        match={FRANCHISE_MATCHES.find(({ id }) => id === activeId)!}
+        matches={FRANCHISE_MATCHES}
+        onActiveMatch={setActiveId}
+        workspace={workspace}
+        onOpenCalibrate={() => {}}
+      />
+    </>
+  );
+}
+
+async function renderTogether(
+  games: Record<string, Game[]>,
+  { initial = "m1", workspace = "annotate" as WorkspaceName } = {},
+) {
+  apiMocks.getGames.mockImplementation(async (id) => games[id] ?? []);
+  apiMocks.replaceGames.mockImplementation(async (_id, next) => next);
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <FranchisePage initial={initial} workspace={workspace} />
+    </QueryClientProvider>,
+  );
+  const video = view.container.querySelector("video")!;
+  Object.defineProperty(video, "duration", { value: 20, configurable: true });
+  fireEvent(video, new Event("loadedmetadata"));
+  await waitFor(() => expect(gameCard(1)).not.toBeNull());
+  await act(async () => {});
+  return { ...view, video };
+}
+const gameCard = (number: number) => screen.queryByRole("region", { name: `Game ${number}` });
+const openGame = (number: number) =>
+  fireEvent.click(within(gameCard(number)!).getByRole("button", { name: `Game ${number}` }));
+/** The Games Rallies marks as the one being worked on. */
+const activeGames = () =>
+  [1, 2, 3, 4].filter((number) => gameCard(number)?.classList.contains("active"));
+const onCourt = () =>
+  [...document.querySelectorAll("[data-player-id]")].map((el) => el.getAttribute("data-player-id"));
+const openMatch = () => screen.getByLabelText("Open Match").textContent;
+const shownFrame = (video: HTMLVideoElement) => timeToFrame(video.currentTime);
+
+/** Makes Player Tracking wait; call the result to answer. */
+function holdTracking(): () => void {
+  const waiting: ((frames: PlayerTrackingFramesOut) => void)[] = [];
+  apiMocks.getPlayerTrackingFrames.mockImplementation(
+    () => new Promise((resolve) => waiting.push(resolve)),
+  );
+  return () => waiting.splice(0).forEach((resolve) => resolve(liveTrackingFrames()));
+}
+
+describe("a Franchise Match as one", () => {
+  it("moves the playhead to a Game's start from Rallies, without reloading the video", async () => {
+    const { video } = await renderTogether(TWO_GAMES);
+    const src = video.src;
+    expect(shownFrame(video)).toBe(0);
+    expect(activeGames()).toEqual([1]);
+    expect(onCourt()).toContain("m1-a1");
+
+    openGame(2);
+    expect(shownFrame(video)).toBe(500);
+    expect(activeGames()).toEqual([2]);
+    expect(openMatch()).toBe("m2");
+    expect(onCourt()).toContain("m2-a1");
+    expect(onCourt()).not.toContain("m1-a1");
+
+    openGame(1);
+    expect(shownFrame(video)).toBe(0);
+    expect(openMatch()).toBe("m1");
+    expect(video.src).toBe(src);
+    expect(video.isConnected).toBe(true);
+  });
+
+  it("lists every Game in Rallies and follows the playhead into the next", async () => {
+    const { video, container } = await renderTogether(TWO_GAMES);
+    const rallies = container.querySelector<HTMLElement>('[data-panel="rallies"]')!;
+    expect(within(rallies).getByRole("region", { name: "Game 1" })).toBeTruthy();
+    expect(within(rallies).getByRole("region", { name: "Game 2" })).toBeTruthy();
+    expect(container.querySelectorAll(".lane.games .game-span")).toHaveLength(2);
+
+    // PgDn steps through the Rallies of both Games.
+    fireEvent.click(screen.getByRole("tab", { name: "Rally" }));
+    fireEvent.keyDown(window, { key: "PageDown" });
+    fireEvent.keyDown(window, { key: "PageDown" });
+    expect(shownFrame(video)).toBe(600);
+    expect(activeGames()).toEqual([2]);
+    expect(screen.getByRole("region", { name: "Game 2 · Rally 1" })).toBeTruthy();
+
+    // Stepping back over the boundary works on Game 1 again.
+    openGame(2);
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(shownFrame(video)).toBe(499);
+    expect(activeGames()).toEqual([1]);
+    expect(openMatch()).toBe("m1");
+  });
+
+  it("starts a Game from Rallies at the playhead, as one undo step", async () => {
+    const { video } = await renderTogether(TWO_GAMES);
+    openGame(2);
+    for (let i = 0; i < 5; i++) fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    const start = shownFrame(video);
+    expect(start).toBeGreaterThan(700);
+    expect(gameCard(3)).toBeNull();
+
+    fireEvent.click(screen.getByTitle("Start Game 3 at the playhead"));
+    expect(shownFrame(video)).toBe(start);
+    expect(activeGames()).toEqual([3]);
+    await waitFor(() =>
+      expect(apiMocks.replaceGames.mock.calls).toEqual([
+        ["m2", [{ ...TWO_GAMES.m2[0], end_frame: start - 1 }]],
+        ["m3", [{ ...savedGame(start, LAST_FRAME), adjustments: [] }]],
+      ]),
+    );
+
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ", metaKey: true });
+    expect(gameCard(3)).toBeNull();
+    expect(activeGames()).toEqual([2]);
+  });
+
+  it("steps through the Games' starts with Shift+PgDn and Shift+PgUp", async () => {
+    const { video } = await renderTogether(TWO_GAMES);
+    fireEvent.keyDown(window, { key: "PageDown", shiftKey: true });
+    expect(shownFrame(video)).toBe(500);
+    expect(activeGames()).toEqual([2]);
+
+    fireEvent.keyDown(window, { key: "PageDown", shiftKey: true });
+    expect(shownFrame(video)).toBe(500);
+    expect(screen.getByText(/Game 3 hasn't started yet: .* click Start here/)).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "PageUp", shiftKey: true });
+    expect(shownFrame(video)).toBe(0);
+    expect(activeGames()).toEqual([1]);
+  });
+
+  it("goes to the Rally before a Game from its start", async () => {
+    const { video } = await renderTogether({
+      ...TWO_GAMES,
+      m2: [savedGame(500, 799, [{ ...newRally(1, 600), end_frame: 700 }])],
+      m3: [savedGame(800, LAST_FRAME, [{ ...newRally(1, 900), end_frame: 950 }])],
+    });
+    openGame(2);
+    fireEvent.keyDown(window, { key: "PageUp" });
+    expect(shownFrame(video)).toBe(100);
+    expect(activeGames()).toEqual([1]);
+  });
+
+  it("names the Game that a Rally started between Games joins", async () => {
+    const { video } = await renderTogether({
+      ...TWO_GAMES,
+      m1: [savedGame(0, 299, TWO_GAMES.m1[0]!.rallies)],
+    });
+    openGame(2);
+    fireEvent.keyDown(window, { key: "ArrowLeft", shiftKey: true });
+    const gap = shownFrame(video);
+    expect(gap).toBeGreaterThan(299);
+    expect(activeGames()).toEqual([1]);
+    fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+    expect(screen.getByText(new RegExp(`Game 1 now covers frames 0–${gap}$`))).toBeTruthy();
+  });
+
+  it("keeps a Shot's positions when another Game opens while Sync from tracking waits", async () => {
+    const shot: Shot = {
+      ...newShot(120),
+      positions: {
+        "m1-a1": { position: observed({ x: -4, y: -20 }), settled: observed(true) },
+      },
+    };
+    const first = { ...TWO_GAMES.m1[0]!.rallies[0]!, entries: [shot] };
+    await renderTogether({ ...TWO_GAMES, m1: [savedGame(0, 499, [first])] });
+    fireEvent.keyDown(window, { key: "PageDown" });
+    fireEvent.click(screen.getByRole("tab", { name: "Shot" }));
+    const answer = holdTracking();
+    fireEvent.click(screen.getByRole("button", { name: "Sync from tracking" }));
+    openGame(2);
+    await act(async () => answer());
+    expect(screen.getByText(/sync that Shot again/)).toBeTruthy();
+    expect(apiMocks.replaceGames).not.toHaveBeenCalled();
+  });
+
+  it("adds a Shot to the Game it was marked in when tracking answers after a switch", async () => {
+    const open = { ...newRally(1, 100), end_frame: 200 };
+    await renderTogether({ ...TWO_GAMES, m1: [savedGame(0, 499, [open])] });
+    fireEvent.keyDown(window, { key: "PageDown" });
+    const answer = holdTracking();
+    fireEvent.keyDown(window, { key: "m", code: "KeyM" });
+    openGame(2);
+    await act(async () => answer());
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalledOnce());
+    const [id, saved] = apiMocks.replaceGames.mock.calls[0]!;
+    expect(id).toBe("m1");
+    expect(saved[0]!.rallies[0]!.entries).toHaveLength(1);
+    expect(activeGames()).toEqual([2]);
+  });
+
+  it("opens at the Match's own Game", async () => {
+    const { video } = await renderTogether(TWO_GAMES, { initial: "m2" });
+    await waitFor(() => expect(shownFrame(video)).toBe(500));
+    expect(openMatch()).toBe("m2");
+  });
+
+  it("opens a Game not started yet in the Game on screen, and says so", async () => {
+    await renderTogether(TWO_GAMES, { initial: "m4" });
+    await waitFor(() => expect(openMatch()).toBe("m1"));
+    expect(screen.getByText(/Game 4 hasn't started yet/)).toBeTruthy();
+  });
+
+  it("saves a Rally to the Match whose Game holds the playhead", async () => {
+    const { video } = await renderTogether(TWO_GAMES);
+    openGame(2);
+    fireEvent.keyDown(window, { key: "I", code: "KeyI", shiftKey: true });
+    await waitFor(() => expect(apiMocks.replaceGames).toHaveBeenCalled());
+    const [id, saved] = apiMocks.replaceGames.mock.calls[0]!;
+    expect(id).toBe("m2");
+    expect(saved[0]!.number).toBe(1);
+    expect(saved[0]!.rallies.map(({ start_frame }) => start_frame)).toEqual([500, 600]);
+    expect(shownFrame(video)).toBe(500);
+  });
+
+  it("calibrates the Game at the playhead", async () => {
+    apiMocks.getPlaySegments.mockImplementation(async (id) =>
+      // It begins in Game 1, as a cut between Games can.
+      id === "m2" ? [{ start_frame: 300, end_frame: 800, camera_view: "main" }] : [],
+    );
+    const { container, video } = await renderTogether(TWO_GAMES, { workspace: "calibrate" });
+    const other = container.querySelector(".seg.other")!;
+    fireEvent.pointerDown(other, { pointerId: 1, clientX: 320 });
+    fireEvent.pointerUp(other, { pointerId: 1, clientX: 320 });
+    expect(shownFrame(video)).toBe(500);
+    expect(activeGames()).toEqual([2]);
+    expect(container.querySelector(".seg.other")).toBeNull();
+    expect(container.querySelector(".lane.segments .seg, .seg.main")).not.toBeNull();
   });
 });

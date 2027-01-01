@@ -27,8 +27,12 @@ function evidenceSnapshot(games: readonly Game[], roster: Roster) {
   return { games, team_a_id: roster.teamA, team_b_id: roster.teamB };
 }
 
+/**
+ * The Rally Log's key for an issue. `games` are numbered as the Rally Log has them, which for a
+ * Franchise Match isn't the number the issue shows.
+ */
 export function ruleCheckFlagKey(games: readonly Game[], issue: RuleIssue): string {
-  const prefix = `${issue.gameNumber}:${issue.rallyNumber}`;
+  const prefix = `${games[issue.gameIndex]?.number ?? issue.gameNumber}:${issue.rallyNumber}`;
   if (isAdjustmentIssue(issue))
     return `${prefix}:adjustment-${issue.adjustmentIndex}:${issue.code}`;
   if (issue.entryIndex === null) return `${prefix}:rally:${issue.code}`;

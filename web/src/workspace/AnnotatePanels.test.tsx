@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Game, MatchDetail, ShotPosition } from "../api/client";
+import type { FranchisePosition, Game, MatchDetail, ShotPosition } from "../api/client";
 import {
   acceptInferred,
   type AnnotateContext,
@@ -79,6 +79,7 @@ const MATCH: MatchDetail = {
   rulebook: "ppa-2026",
   rules: null,
   franchise_match_id: null,
+  positions: [],
   franchise_a_id: null,
   franchise_b_id: null,
   team_a_id: "A",
@@ -113,11 +114,16 @@ function rallyScoreCell(label: string): Element {
 }
 
 /** The Rallies panel for `games` with no-op handlers. */
-function renderedRalliesPanel(games: AnnotateEdit["games"], selection: Selection = NO_SELECTION) {
+function renderedRalliesPanel(
+  games: AnnotateEdit["games"],
+  selection: Selection = NO_SELECTION,
+  franchise?: ComponentProps<typeof RalliesPanel>["franchise"],
+) {
   return (
     <RalliesPanel
       focused={false}
       games={games}
+      franchise={franchise}
       selection={selection}
       roster={ROSTER}
       onSelectRally={vi.fn<(game: number, rally: number) => void>()}
@@ -154,6 +160,34 @@ describe("RalliesPanel", () => {
     expect(screen.getByRole("button", { pressed: true }).textContent).toContain("600–…");
     fireEvent.click(first);
     expect(onSelectRally).toHaveBeenCalledWith(0, 0);
+  });
+
+  it("lists a Franchise Match's Games still to start, and stops after the last", () => {
+    const onStart = vi.fn<(position: FranchisePosition) => void>();
+    const third = { ...annotated().games[0]!, number: 3 };
+    const { rerender } = render(
+      renderedRalliesPanel([third], NO_SELECTION, {
+        unstarted: [4],
+        next: { ok: true, number: 4, games: {}, message: "" },
+        onStart,
+      }),
+    );
+    expect(screen.getByRole("region", { name: "Game 3" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "+ Game 4" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start here" }));
+    expect(onStart).toHaveBeenCalledExactlyOnceWith(4);
+
+    rerender(
+      renderedRalliesPanel([third], NO_SELECTION, {
+        unstarted: [],
+        next: { ok: false, number: null, reason: "Game 4 is the last Game on this video" },
+        onStart,
+      }),
+    );
+    const add = screen.getByRole("button", { name: "+ Game" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    expect(add.title).toBe("Game 4 is the last Game on this video");
+    expect(screen.queryByRole("button", { name: "Start here" })).toBeNull();
   });
 
   it("shows an Inferred score called dimmed and italic until it is confirmed as Observed", () => {

@@ -3,6 +3,7 @@ import type { Game, PlaySegment, Rally, RallyEntry } from "../api/client";
 import { rallyStartTarget, splitRallyReason } from "../lib/annotate";
 import { nextGameLabel, planNextGame } from "../lib/games";
 import type { AnnotateAction, SegmentAction } from "../lib/keymap";
+import type { GameStartPlan } from "../lib/positions";
 import { type PendingSegment, segmentSplitBlocker } from "../lib/segments";
 import type { OperatorWorkspace } from "../lib/workspaces";
 
@@ -55,6 +56,7 @@ export function contextMenuItems(
     entry,
     pending = null,
     selectedSegment = null,
+    planGameStart,
   }: {
     workspace: OperatorWorkspace;
     hasVideo: boolean;
@@ -66,6 +68,8 @@ export function contextMenuItems(
     entry: RallyEntry | undefined;
     pending?: PendingSegment | null;
     selectedSegment?: PlaySegment | null;
+    /** How a Franchise Match's next Game would start at the playhead. */
+    planGameStart?: () => GameStartPlan;
   },
 ): MenuItem[] {
   const noVideo = hasVideo ? undefined : "Load the video first";
@@ -112,7 +116,21 @@ export function contextMenuItems(
     disabledReason: segmentOnly ?? options.reason,
   });
 
-  const nextGame = () => {
+  const nextGame = (): MenuItem => {
+    if (planGameStart) {
+      const plan = planGameStart();
+      const label =
+        plan.number === null
+          ? "Start next Game at playhead"
+          : `Start Game ${plan.number} at playhead`;
+      return {
+        ...annotate(label, workspace === "annotate" ? "Shift+Enter" : undefined, {
+          type: "nextGame",
+        }),
+        // Works in every workspace: calibrating a Franchise Match's Game needs to know where it is.
+        disabledReason: noVideo ?? (plan.ok ? undefined : plan.reason),
+      };
+    }
     const plan = planNextGame(games, frame, lastFrame);
     return annotate(
       nextGameLabel(plan),
@@ -127,12 +145,17 @@ export function contextMenuItems(
       const game = games[target.game];
       return [
         nextGame(),
-        annotate(
-          "Merge into previous Game",
-          undefined,
-          { type: "mergeGame", game: target.game },
-          target.game === 0 ? `Game ${game?.number ?? 1} has no previous Game` : undefined,
-        ),
+        // A Franchise Match's Games have different Players, so they never merge.
+        ...(planGameStart && target.game === 0
+          ? []
+          : [
+              annotate(
+                "Merge into previous Game",
+                undefined,
+                { type: "mergeGame", game: target.game },
+                target.game === 0 ? `Game ${game?.number ?? 1} has no previous Game` : undefined,
+              ),
+            ]),
         annotate(
           "Delete Game",
           undefined,

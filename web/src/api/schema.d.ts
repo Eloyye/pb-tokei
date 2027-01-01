@@ -2537,6 +2537,16 @@ export interface components {
       /** Y */
       y: number;
     };
+    /**
+     * FrameRangeOut
+     * @description Frames from `start_frame` to `end_frame`, inclusive.
+     */
+    FrameRangeOut: {
+      /** End Frame */
+      end_frame: number;
+      /** Start Frame */
+      start_frame: number;
+    };
     /** Franchise */
     Franchise: {
       /**
@@ -3007,6 +3017,8 @@ export interface components {
       original_present: boolean;
       /** Players */
       players: components["schemas"]["MatchPlayerOut"][];
+      /** Positions */
+      positions: components["schemas"]["PositionMatchOut"][];
       /** Reviewed */
       reviewed: boolean;
       /** Rulebook */
@@ -3543,6 +3555,22 @@ export interface components {
      * @enum {string}
      */
     PlayerTrackingStatus: "no_video" | "idle" | "tracking" | "ready" | "error";
+    /**
+     * PositionMatchOut
+     * @description The Match at one Position of a Franchise Match, and where its Game is on the video.
+     */
+    PositionMatchOut: {
+      games: components["schemas"]["FrameRangeOut"] | null;
+      /**
+       * Match Id
+       * Format: uuid
+       */
+      match_id: string;
+      position: components["schemas"]["FranchisePosition"];
+      rallies: components["schemas"]["FrameRangeOut"] | null;
+      /** Same Video */
+      same_video: boolean;
+    };
     /** R2Config */
     R2Config: {
       /**

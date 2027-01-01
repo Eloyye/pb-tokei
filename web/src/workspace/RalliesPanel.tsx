@@ -1,6 +1,8 @@
 import { useState } from "react";
-import type { Adjustment, Game } from "../api/client";
+import type { Adjustment, FranchisePosition, Game } from "../api/client";
+import { positionLabel } from "../routes/discipline";
 import type { Selection } from "../lib/annotate";
+import type { GameStartPlan } from "../lib/positions";
 import {
   adjustmentsOf,
   formatScore,
@@ -45,6 +47,8 @@ export function RalliesPanel({
   games,
   selection,
   roster,
+  rosters,
+  franchise,
   issues,
   onSelectRally,
   onContextMenu,
@@ -58,6 +62,14 @@ export function RalliesPanel({
   games: readonly Game[];
   selection: Selection;
   roster: Roster;
+  /** Each Game's own Roster, when the Games are a Franchise Match's. */
+  rosters?: readonly Roster[];
+  /** Set when the Games are a Franchise Match's: the ones still to start, and how the next would. */
+  franchise?: {
+    unstarted: readonly FranchisePosition[];
+    next: GameStartPlan;
+    onStart: (position: FranchisePosition) => void;
+  };
   issues?: readonly RuleIssue[];
   onSelectRally: (game: number, rally: number) => void;
   onContextMenu?: OpenContextMenu;
@@ -89,6 +101,7 @@ export function RalliesPanel({
   }
 
   const all = games.flatMap((g) => g.rallies);
+  const nextStart = franchise?.next;
   const done = all.filter((r) => r.status === "done").length;
   const countsByRally = issues ? countIssuesByRally(issues) : null;
   const adjustmentIssues = new Map<string, AdjustmentIssue>();
@@ -105,7 +118,7 @@ export function RalliesPanel({
             key={`adj-${index}`}
             adjustment={adjustment}
             issue={adjustmentIssues.get(`${gi}:${index}`)}
-            roster={roster}
+            roster={rosters?.[gi] ?? roster}
             onChange={(change) => onEditAdjustment?.(gi, index, change)}
           />
         ),
@@ -132,29 +145,35 @@ export function RalliesPanel({
           <button
             type="button"
             className="icon-button"
-            title="Start the next Game at the playhead (Shift+Enter)"
+            title={
+              nextStart && !nextStart.ok
+                ? nextStart.reason
+                : `Start ${nextStart ? `Game ${nextStart.number}` : "the next Game"} at the playhead (Shift+Enter)`
+            }
+            aria-disabled={nextStart && !nextStart.ok ? true : undefined}
             onClick={onAddGame}
           >
-            + Game
+            + Game{nextStart?.ok && ` ${nextStart.number}`}
           </button>
         </span>
       }
     >
       <div className="rally-list" aria-label="Rallies">
-        {games.length === 0 && (
+        {games.length === 0 && !franchise && (
           <p className="empty">
             No Rallies yet. Press <kbd>⇧I</kbd> at a Serve to start Game 1's first Rally.
           </p>
         )}
         {games.map((game, gi) => {
+          const { number } = game;
           const doneCount = game.rallies.filter((r) => r.status === "done").length;
           const finished = isFinishedGame(game);
           const hasSelectedRally = selection.rally !== null && selection.game === gi;
           const open = foldOverrides[game.number] ?? (!finished || hasSelectedRally);
           return (
             <Card
-              key={game.number}
-              label={`Game ${game.number}`}
+              key={`${gi}:${game.number}`}
+              label={`Game ${number}`}
               className={`game-card${gi === selection.game ? " active" : ""}${finished ? " finished" : ""}`}
               leading={<StatusMark kind={gameStatusKind(game)} decorative />}
               header={
@@ -163,9 +182,13 @@ export function RalliesPanel({
                   className="game-card-select"
                   onClick={() => onSelectGame(gi)}
                   onContextMenu={(event) => onContextMenu?.(event, { kind: "game", game: gi })}
-                  title="Make this the active Game (right-click for Game actions)"
+                  title={
+                    franchise
+                      ? "Go to this Game's start (right-click for Game actions)"
+                      : "Make this the active Game (right-click for Game actions)"
+                  }
                 >
-                  Game {game.number}
+                  Game {number}
                 </button>
               }
               summary={
@@ -176,8 +199,8 @@ export function RalliesPanel({
                   <button
                     type="button"
                     className="game-card-delete"
-                    title={`Delete the empty Game ${game.number}`}
-                    aria-label={`Delete Game ${game.number}`}
+                    title={`Delete the empty Game ${number}`}
+                    aria-label={`Delete Game ${number}`}
                     onClick={() => onDeleteGame(gi)}
                   >
                     ×
@@ -193,7 +216,7 @@ export function RalliesPanel({
                 {adjustmentRows(gi, 0)}
                 {game.rallies
                   .map((rally, ri) => {
-                    const team = teamKey(roster, rally.serving_team_id.value);
+                    const team = teamKey(rosters?.[gi] ?? roster, rally.serving_team_id.value);
                     const on = gi === selection.game && ri === selection.rally;
                     const counts = countsByRally?.get(rallyIssueKey(gi, ri));
                     const hasIssues = Boolean(counts && (counts.red > 0 || counts.amber > 0));
@@ -250,6 +273,19 @@ export function RalliesPanel({
             </Card>
           );
         })}
+        {franchise?.unstarted.map((position) => (
+          <div key={`start-${position}`} className="game-unstarted">
+            <span>{positionLabel(position)}</span>
+            <button
+              type="button"
+              className="icon-button"
+              title={`Start Game ${position} at the playhead`}
+              onClick={() => franchise.onStart(position)}
+            >
+              Start here
+            </button>
+          </div>
+        ))}
       </div>
     </Panel>
   );

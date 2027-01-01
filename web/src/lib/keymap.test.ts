@@ -10,6 +10,7 @@ import {
   isTextEntry,
   keyAction,
   type KeyInput,
+  matchSwitchKeyAction,
   ruleIssueKeyAction,
   SPEEDS,
   segmentKeyAction,
@@ -314,5 +315,20 @@ describe("ruleIssueKeyAction", () => {
     expect(ruleIssueKeyAction(press("F8", { altKey: true }))).toBeNull();
     expect(ruleIssueKeyAction(press("F7"))).toBeNull();
     expect(ruleIssueKeyAction(press("n"))).toBeNull();
+  });
+});
+
+describe("matchSwitchKeyAction", () => {
+  it("maps Shift+PgDn to the next Match and Shift+PgUp to the one before", () => {
+    expect(matchSwitchKeyAction(press("PageDown", { shiftKey: true }))).toBe(1);
+    expect(matchSwitchKeyAction(press("PageUp", { shiftKey: true }))).toBe(-1);
+  });
+
+  it("leaves plain PgUp and PgDn to Rallies, and other modifiers alone", () => {
+    expect(matchSwitchKeyAction(press("PageDown"))).toBeNull();
+    expect(matchSwitchKeyAction(press("PageDown", { shiftKey: true, ctrlKey: true }))).toBeNull();
+    expect(matchSwitchKeyAction(press("PageUp", { shiftKey: true, altKey: true }))).toBeNull();
+    const shifted = { shiftKey: true, code: "PageDown" };
+    expect(annotateKeyAction(press("PageDown", shifted))).toBeNull();
   });
 });

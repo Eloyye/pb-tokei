@@ -71,6 +71,7 @@ function makeMatch(overrides: Partial<MatchDetail> = {}): MatchDetail {
     rulebook: "ppa-2026",
     rules: null,
     franchise_match_id: null,
+    positions: [],
     franchise_a_id: null,
     franchise_b_id: null,
     team_a_id: "11111111-1111-1111-1111-111111111111",

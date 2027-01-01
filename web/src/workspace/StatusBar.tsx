@@ -57,6 +57,7 @@ export function StatusBar({
     | "broadcast_seconds"
     | "assisted_ratio_budget"
     | "swept_by"
+    | "franchise_position"
   >;
   workspace: OperatorWorkspace;
   issueCounts?: IssueCounts;

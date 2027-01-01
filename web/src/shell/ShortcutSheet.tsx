@@ -24,6 +24,7 @@ const GROUPS: [string, [string[], string][]][] = [
       [["[", "]"], "Slower / faster"],
       [["\\"], "Back to 1×"],
       [["/"], "Go to a frame or time"],
+      [["⇧PgUp", "⇧PgDn"], "Previous / next Game's start in a Franchise Match"],
     ],
   ],
   [

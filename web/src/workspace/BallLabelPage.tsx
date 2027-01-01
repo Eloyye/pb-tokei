@@ -310,7 +310,7 @@ function useBallTracking(matchId: string) {
  * ball model's proposals (docs/annotation-ui.md, "Label ball"). Gold Set Matches are refused.
  * Labelling is training-data work, so it records no operator time.
  */
-export function BallLabelPage({ match }: { match: MatchDetail }) {
+export function BallLabelPage({ match, startFrame }: { match: MatchDetail; startFrame?: number }) {
   if (match.gold_set) {
     return (
       <div className="notice ball-label-refusal" role="alert">
@@ -325,10 +325,10 @@ export function BallLabelPage({ match }: { match: MatchDetail }) {
       <p className="notice">Ball labelling needs the converted video. Fetch it in Annotate.</p>
     );
   }
-  return <BallLabelLoader match={match} />;
+  return <BallLabelLoader match={match} startFrame={startFrame} />;
 }
 
-function BallLabelLoader({ match }: { match: MatchDetail }) {
+function BallLabelLoader({ match, startFrame }: { match: MatchDetail; startFrame?: number }) {
   // Not kept once closed: labels saved meanwhile would make a cached copy stale.
   const overview = useQuery({
     queryKey: ["ball-labels", match.id],
@@ -343,6 +343,7 @@ function BallLabelLoader({ match }: { match: MatchDetail }) {
   return (
     <BallLabeller
       match={match}
+      startFrame={startFrame}
       segments={overview.data.segments}
       otherMatches={overview.data.other_matches}
       initial={fromServer(overview.data)}
@@ -472,6 +473,7 @@ function useLabelSync(
 
 function BallLabeller({
   match,
+  startFrame,
   segments,
   otherMatches,
   initial,
@@ -479,6 +481,7 @@ function BallLabeller({
   initialTestVideo,
 }: {
   match: MatchDetail;
+  startFrame?: number;
   segments: BallLabelSegment[];
   otherMatches: number;
   initial: Labelling;
@@ -491,7 +494,7 @@ function BallLabeller({
   const [watchPasses, setWatchPasses] = useState<ReadonlyMap<string, ReadonlySet<number>>>(
     () => new Map(),
   );
-  const [state, controls] = usePlayer(videoRef, match.video_frames, watchFrame);
+  const [state, controls] = usePlayer(videoRef, match.video_frames, watchFrame, startFrame);
   const { frame, speed, totalFrames, playing } = state;
   const [history, setHistory] = useState<History<Labelling>>(() => startHistory(initial));
   const [clipMeta, setClipMeta] = useState<ClipMetaMap>(initialClipMeta);
@@ -883,11 +886,11 @@ function BallLabeller({
    * Moves a clip's edges to `range`, asking first when labels outside it would be deleted. Its
    * watch pass keeps the frames still inside, and the status bar says if its split changes.
    */
-  const resizeClipTo = (startFrame: number, range: ClipRange) => {
-    const from = labelling.clips.find((c) => c.start_frame === startFrame);
+  const resizeClipTo = (clipStart: number, range: ClipRange) => {
+    const from = labelling.clips.find((c) => c.start_frame === clipStart);
     if (!from) return;
     const inside = segmentFor(range);
-    const resized = typeof inside === "string" ? inside : resizeClip(labelling, startFrame, range);
+    const resized = typeof inside === "string" ? inside : resizeClip(labelling, clipStart, range);
     if (typeof resized === "string") return setMessage(resized);
     const lost = labelsOutside(labelling, from, range);
     const question = `Resize Label Clip ${rangeText(from)} to ${rangeText(range)}? Its ${labelsText(lost)} outside the new range will be deleted.`;

@@ -23,13 +23,20 @@ function renderTimeline(
     rallyLog,
     totalFrames = 3000,
     segments = SEGMENTS,
+    otherSegments,
     ballEvents,
     ballEventsModel,
     ballEventsFrom,
   }: Partial<
     Pick<
       TimelineProps,
-      "rallyLog" | "totalFrames" | "segments" | "ballEvents" | "ballEventsModel" | "ballEventsFrom"
+      | "rallyLog"
+      | "totalFrames"
+      | "segments"
+      | "otherSegments"
+      | "ballEvents"
+      | "ballEventsModel"
+      | "ballEventsFrom"
     >
   > = {},
 ) {
@@ -58,6 +65,7 @@ function renderTimeline(
         onZoom={onZoom}
         focused={false}
         segments={segments}
+        otherSegments={otherSegments}
         onSelectSegment={onSelectSegment}
         pending={null}
         onMoveEdge={onMoveEdge}
@@ -549,6 +557,19 @@ describe("Timeline Games lane", () => {
     expect(Number.parseFloat(spans[1]!.style.left)).toBeCloseTo((300 / 600) * 100);
     const heads = [...container.querySelectorAll(".track-head")].map((h) => h.textContent);
     expect(heads.indexOf("Games")).toBe(heads.indexOf("Rallies") - 1);
+  });
+
+  it("shows the other Games' Play Segments, which only seek", () => {
+    const { onSeek } = renderTimeline(undefined, {
+      otherSegments: [
+        { game: 2, segment: { start_frame: 700, end_frame: 800, camera_view: "main" }, goTo: 750 },
+      ],
+    });
+    const other = screen.getByRole("button", { name: /^Game 2: / });
+    fireEvent.pointerDown(other, { pointerId: 1, clientX: 320 });
+    fireEvent.pointerUp(other, { pointerId: 1, clientX: 320 });
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(750);
+    expect(other.querySelector(".seg-handle")).toBeNull();
   });
 
   it("stops an edge at the neighbouring Game and commits the clamped frame", () => {

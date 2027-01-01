@@ -123,6 +123,7 @@ const MATCH: MatchDetail = {
   rulebook: "ppa-2026",
   rules: null,
   franchise_match_id: null,
+  positions: [],
   franchise_a_id: null,
   franchise_b_id: null,
   team_a_id: "A",

@@ -2,6 +2,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { frameToSeekTime } from "../lib/frames";
+import { currentPlayhead } from "../lib/playhead";
 import { DEFAULT_AUDIO, SETTINGS_KEY, setMuted, setVolume } from "../lib/settings";
 import { usePlayer } from "./usePlayer";
 
@@ -56,13 +57,17 @@ let video: FakeVideo;
 function renderPlayer(
   knownFrames: number | null = null,
   onPlaybackFrame?: (frame: number, rate: number) => void,
+  startFrame?: number,
 ) {
   const ref = { current: video as unknown as HTMLVideoElement };
-  const { result } = renderHook(() => usePlayer(ref, knownFrames, onPlaybackFrame));
+  const { result, unmount } = renderHook(() =>
+    usePlayer(ref, knownFrames, onPlaybackFrame, startFrame),
+  );
   video.loadMetadata();
   return {
     state: () => result.current[0],
     controls: () => result.current[1],
+    unmount,
   };
 }
 
@@ -91,6 +96,23 @@ describe("usePlayer", () => {
       speed: 1,
     });
     expect(video.currentTime).toBe(frameToSeekTime(0));
+  });
+
+  it("opens at the start frame it is given, kept inside the video", () => {
+    const player = renderPlayer(null, undefined, 250);
+    expect(player.state().frame).toBe(250);
+    expect(video.currentTime).toBe(frameToSeekTime(250));
+
+    video = new FakeVideo();
+    expect(renderPlayer(null, undefined, 5000).state().frame).toBe(599);
+  });
+
+  it("reports the playhead while its video is loaded", () => {
+    const player = renderPlayer();
+    act(() => player.controls().seek(120));
+    expect(currentPlayhead()).toBe(120);
+    player.unmount();
+    expect(currentPlayhead()).toBeNull();
   });
 
   it("adds up quick steps before any seek has finished", () => {

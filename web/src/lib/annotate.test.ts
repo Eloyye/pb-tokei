@@ -43,6 +43,7 @@ import {
   swapHitterToPartner,
   swapShotTeammates,
   switchHitterTeam,
+  syncShotPositions,
   toggleFlag,
   toggleGap,
   toggleRally,
@@ -378,6 +379,20 @@ describe("framing Rallies", () => {
     expect(markRallyInProgress(ctx(edit.games, NO_SELECTION)).message).toMatch(/Select a Rally/);
   });
 
+  it("keeps a Shot's positions when there is no Player Tracking to sync", () => {
+    const edit = run([
+      [100, markRallyStart],
+      [150, (c) => addShot(c, snapshot)],
+    ]);
+    const context = ctx(edit.games, { game: 0, rally: 0, entry: 0 }, 150);
+    expect(syncShotPositions(context, null)).toMatchObject({
+      games: edit.games,
+      message: "No Player Tracking for this Shot: positions unchanged",
+    });
+    expect(syncShotPositions(context, null).games).toBe(edit.games);
+    expect(syncShotPositions(context, { ...snapshot, a1: at(-1, -2) }).games).not.toBe(edit.games);
+  });
+
   it("navigates Rallies across Games and Shots within a Rally", () => {
     const edit = run([
       [100, markRallyStart],
@@ -392,6 +407,28 @@ describe("framing Rallies", () => {
     expect(nextShotSelection(edit.games, { ...start, entry: 1 }, 1)).toBeUndefined();
     expect(nextRallySelection(edit.games, start, 1)).toEqual({ game: 1, rally: 0, entry: null });
     expect(nextRallySelection(edit.games, { game: 1, rally: 0, entry: null }, -1)).toEqual(start);
+  });
+
+  it("steps from the playhead when a Franchise Match's Game has no Rally selected", () => {
+    const games = [1, 2, 3].map((number) => ({
+      number,
+      start_frame: number * 1000,
+      end_frame: number * 1000 + 999,
+      rallies: [newRally(1, number * 1000 + 100), newRally(2, number * 1000 + 500)],
+    }));
+    const from = (game: number, frame: number, direction: 1 | -1) => {
+      const found = nextRallySelection(games, { game, rally: null, entry: null }, direction, frame);
+      return found && [games[found.game]!.number, found.rally! + 1];
+    };
+    // At Game 2's start, its own Rallies are all ahead.
+    expect(from(1, 2000, -1)).toEqual([1, 2]);
+    expect(from(1, 2000, 1)).toEqual([2, 1]);
+    expect(from(1, 2300, -1)).toEqual([2, 1]);
+    expect(from(0, 1000, -1)).toBeUndefined();
+    // The active Match's Game hasn't started.
+    expect(from(-1, 2000, 1)).toEqual([2, 1]);
+    expect(from(-1, 2000, -1)).toEqual([1, 2]);
+    expect(from(-1, 9000, 1)).toBeUndefined();
   });
 
   it("toggles Shot and Rally selection and steps back with Esc", () => {

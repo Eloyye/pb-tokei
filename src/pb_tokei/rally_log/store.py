@@ -70,6 +70,7 @@ from .model import (
     PlayerId,
     PlayerPosition,
     PlaySegment,
+    PositionFrames,
     Rally,
     RallyProgress,
     RallyStartField,
@@ -658,6 +659,53 @@ class RallyLog:
                 franchise_match_id,
             )
         }
+
+    def franchise_match_frames(
+        self, franchise_match_id: FranchiseMatchId
+    ) -> tuple[PositionFrames, ...]:
+        """Each taken Position of a Franchise Match in order, with the frames it covers."""
+        rows = self._all(
+            """
+            SELECT m.id, m.franchise_position,
+                m.source_video_url, m.source_video_id, m.source_video_path,
+                g.start_frame, g.end_frame, r.start_frame, r.end_frame
+            FROM matches m
+            LEFT JOIN (
+                SELECT match_id, min(start_frame) AS start_frame, max(end_frame) AS end_frame
+                FROM games GROUP BY match_id
+            ) g ON g.match_id = m.id
+            LEFT JOIN (
+                SELECT match_id, min(start_frame) AS start_frame,
+                    max(COALESCE(end_frame, start_frame)) AS end_frame
+                FROM rallies WHERE start_frame IS NOT NULL GROUP BY match_id
+            ) r ON r.match_id = m.id
+            WHERE m.franchise_match_id = ? AND m.franchise_position IS NOT NULL
+            ORDER BY m.franchise_position
+            """,
+            franchise_match_id,
+        )
+        return tuple(
+            PositionFrames(
+                match_id=MatchId(match_id),
+                position=FranchisePosition(position),
+                source_video=_source_video(url, video_id, path),
+                games_start=games_start,
+                games_end=games_end,
+                rallies_start=rallies_start,
+                rallies_end=rallies_end,
+            )
+            for (
+                match_id,
+                position,
+                url,
+                video_id,
+                path,
+                games_start,
+                games_end,
+                rallies_start,
+                rallies_end,
+            ) in rows
+        )
 
     def franchise_match_has_both(self, franchise_a: FranchiseId, franchise_b: FranchiseId) -> bool:
         row = self._db.execute(

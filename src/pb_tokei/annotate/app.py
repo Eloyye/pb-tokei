@@ -213,6 +213,7 @@ from pb_tokei.rally_log import (
     PlayerAnchor,
     PlayerId,
     PlaySegment,
+    PositionFrames,
     RallyLog,
     RecordNotFound,
     RosterMismatchError,
@@ -485,6 +486,44 @@ class RulebookRulesOut(BaseModel):
         )
 
 
+class FrameRangeOut(BaseModel):
+    """Frames from `start_frame` to `end_frame`, inclusive."""
+
+    start_frame: int
+    end_frame: int
+
+    @classmethod
+    def of(cls, start_frame: int | None, end_frame: int | None) -> FrameRangeOut | None:
+        if start_frame is None or end_frame is None:
+            return None
+        return cls(start_frame=start_frame, end_frame=end_frame)
+
+
+class PositionMatchOut(BaseModel):
+    """The Match at one Position of a Franchise Match, and where its Game is on the video."""
+
+    match_id: UUID
+    position: FranchisePosition
+    # Whether it has the same source video as the Match asked for. Frames of another video mean
+    # nothing on this one's Timeline.
+    same_video: bool
+    # As stored. A first Game covers the whole video until an operator moves its edges.
+    games: FrameRangeOut | None
+    rallies: FrameRangeOut | None
+
+    @classmethod
+    def from_frames(
+        cls, frames: PositionFrames, source_video: SourceVideo | None
+    ) -> PositionMatchOut:
+        return cls(
+            match_id=frames.match_id,
+            position=frames.position,
+            same_video=source_video is not None and frames.source_video == source_video,
+            games=FrameRangeOut.of(frames.games_start, frames.games_end),
+            rallies=FrameRangeOut.of(frames.rallies_start, frames.rallies_end),
+        )
+
+
 class MatchDetailOut(MatchOut):
     """A Match, plus its recorded video metadata, roster IDs, and fix command."""
 
@@ -505,6 +544,9 @@ class MatchDetailOut(MatchOut):
     team_b_id: UUID
     players: list[MatchPlayerOut]
     games: tuple[GameProgress, ...]
+    # Every Match of this Match's Franchise Match in Position order, this one included. Empty
+    # without a Franchise Match, or when this Match has no Position.
+    positions: tuple[PositionMatchOut, ...]
     gold_set: bool
     # Game 4 of a Franchise Match only: the Franchise that won Games 1-3, so this Game should not
     # have been played. A warning, never a block.
@@ -526,6 +568,7 @@ class MatchDetailOut(MatchOut):
         games: tuple[GameProgress, ...],
         gold_set: bool,
         swept_by: str | None,
+        positions: tuple[PositionMatchOut, ...],
     ) -> MatchDetailOut:
         players = [
             *(
@@ -572,6 +615,7 @@ class MatchDetailOut(MatchOut):
             games=games,
             gold_set=gold_set,
             swept_by=swept_by,
+            positions=positions,
         )
 
 
@@ -1121,7 +1165,12 @@ class _OpenRallyLog:
         def load(
             log: RallyLog,
         ) -> tuple[
-            MatchSummary, MatchRoster, MatchSetup, tuple[GameProgress, ...], FranchiseId | None
+            MatchSummary,
+            MatchRoster,
+            MatchSetup,
+            tuple[GameProgress, ...],
+            FranchiseId | None,
+            tuple[PositionFrames, ...],
         ]:
             with log.transaction():
                 summary = _match_summary(log, match_id)
@@ -1138,9 +1187,12 @@ class _OpenRallyLog:
                     setup,
                     log.get_game_progress(mid),
                     sweeper,
+                    ()
+                    if setup.franchise_match is None or setup.franchise_position is None
+                    else log.franchise_match_frames(setup.franchise_match.id),
                 )
 
-        summary, roster, setup, games, sweeper = self.run(load)
+        summary, roster, setup, games, sweeper, positions = self.run(load)
         fm = setup.franchise_match
         [(match, video, video_frames)] = self.match_views([summary])
         return MatchDetailOut.from_match(
@@ -1161,6 +1213,9 @@ class _OpenRallyLog:
                 else summary.franchise_a
                 if sweeper == fm.franchise_a_id
                 else summary.franchise_b
+            ),
+            positions=tuple(
+                PositionMatchOut.from_frames(frames, summary.source_video) for frames in positions
             ),
         )
 

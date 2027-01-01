@@ -7,6 +7,7 @@ import {
   timeToFrame,
 } from "../lib/frames";
 import type { Speed } from "../lib/keymap";
+import { reportPlayhead } from "../lib/playhead";
 import { useSettings } from "../lib/settings";
 import { PlaybackCredit } from "./playbackCredit";
 
@@ -37,11 +38,13 @@ export interface PlayerControls {
  * Drives a `<video>` by frame number. Every seek goes to a frame's midpoint; while playing, the
  * frame on screen comes from `requestVideoFrameCallback`. When the server's frame count is known,
  * it caps the container duration so a longer audio track never produces frames past the video.
+ * The video opens at `startFrame`.
  */
 export function usePlayer(
   videoRef: RefObject<HTMLVideoElement | null>,
   knownFrames: number | null = null,
   onPlaybackFrame?: (frame: number, rate: number) => void,
+  startFrame = 0,
 ): [PlayerState, PlayerControls] {
   const { audio } = useSettings();
   const [frame, setFrame] = useState(0);
@@ -55,6 +58,7 @@ export function usePlayer(
   const previewRef = useRef<number | null>(null);
   const totalRef = useRef(0);
   const knownFramesRef = useRef<number | null>(knownFrames);
+  const startFrameRef = useRef(startFrame);
   const audioRef = useRef(audio);
   const playbackCreditRef = useRef<PlaybackCredit | null>(null);
   const reportPlaybackFrame = useEffectEvent((played: number, rate: number) => {
@@ -62,7 +66,7 @@ export function usePlayer(
   });
 
   // Kept: both Effects below depend on seek, and a new identity would re-attach the video's
-  // listeners and run onLoadedMetadata's seek(0). The compiler doesn't guarantee stability.
+  // listeners and run onLoadedMetadata's seek. The compiler doesn't guarantee stability.
   const seek = useCallback(
     (n: number) => {
       const video = videoRef.current;
@@ -142,7 +146,7 @@ export function usePlayer(
       const cap = knownFramesRef.current;
       totalRef.current = cap !== null && cap > 0 ? Math.min(count, cap) : count;
       setTotalFrames(totalRef.current);
-      seek(0);
+      seek(startFrameRef.current);
     };
     const onPlay = () => {
       setPlaying(true);
@@ -177,6 +181,8 @@ export function usePlayer(
         }
       }
       if (!video.paused) {
+        // A frame from before a seek must not pull the playhead back to where it was.
+        if (video.seeking) return;
         frameRef.current = shown;
         setFrame(shown);
       } else if (
@@ -225,6 +231,11 @@ export function usePlayer(
       if (frameRef.current >= knownFrames) seek(knownFrames - 1);
     }
   }, [knownFrames, seek]);
+
+  useEffect(() => {
+    reportPlayhead(totalFrames > 0 ? frame : null);
+    return () => reportPlayhead(null);
+  }, [frame, totalFrames]);
 
   return [
     { frame, previewFrame, totalFrames, playing, speed },

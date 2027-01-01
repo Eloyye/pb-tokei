@@ -1,4 +1,4 @@
-import type { ErrorKind } from "../api/client";
+import type { ErrorKind, FranchisePosition } from "../api/client";
 import { FPS } from "./frames";
 
 /**
@@ -140,6 +140,17 @@ export function ruleIssueKeyAction(event: KeyInput): 1 | -1 | null {
   return event.shiftKey ? -1 : 1;
 }
 
+/**
+ * `Shift+PgDn` goes to the Franchise Match's next Game and `Shift+PgUp` to the one before; `null` for
+ * anything else.
+ */
+export function matchSwitchKeyAction(event: KeyInput): 1 | -1 | null {
+  if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (event.key === "PageDown") return 1;
+  if (event.key === "PageUp") return -1;
+  return null;
+}
+
 /** `⌘Z` (`Ctrl+Z`) undoes and `⇧⌘Z` (`Ctrl+Shift+Z`, `Ctrl+Y`) redoes; `null` for anything else. */
 export function historyKeyAction(event: KeyInput): "undo" | "redo" | null {
   if (event.altKey || !(event.metaKey || event.ctrlKey)) return null;
@@ -194,7 +205,8 @@ export type AnnotateAction =
   | { type: "deleteRally" }
   | { type: "done" }
   | { type: "undone" }
-  | { type: "nextGame" }
+  /** Starts the next Game at the playhead, or a Franchise Match's Game at `position`. */
+  | { type: "nextGame"; position?: FranchisePosition }
   | { type: "mergeGame"; game: number }
   | { type: "deleteGame"; game: number }
   | { type: "addAdjustment"; game: number; afterRally: number }
