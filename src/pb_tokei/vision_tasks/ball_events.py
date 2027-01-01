@@ -90,10 +90,14 @@ PICKLEBALL_V2_EVENT_MODEL_ID = "ball-events/pickleball-v2"
 """`ball-events/pickleball-v1` retrained on more Label Clips and on the tracks of
 `tracknetv3/pickleball-v3-overlap` (docs/ball-model-choice.md)."""
 
+PICKLEBALL_V3_EVENT_MODEL_ID = "ball-events/pickleball-v3"
+"""`ball-events/pickleball-v2` retrained after ball tracking began choosing between the ball and a
+paddle beside it (docs/ball-model-choice.md)."""
+
 DEFAULT_EVENT_MODEL_ID = PICKLEBALL_V1_EVENT_MODEL_ID
 
 _EVENT_MODEL_FOR_BALL_MODEL: Mapping[str, str] = {
-    TRACKNETV3_PICKLEBALL_V3_OVERLAP_MODEL_ID: PICKLEBALL_V2_EVENT_MODEL_ID,
+    TRACKNETV3_PICKLEBALL_V3_OVERLAP_MODEL_ID: PICKLEBALL_V3_EVENT_MODEL_ID,
 }
 
 
@@ -105,6 +109,7 @@ def event_model_for(ball_model: str) -> str:
 
 _PICKLEBALL_V1_SHA256 = "a2d83a0add71f978c4c25b05af0bd394db48699a34ef140f2d7067580d9cb922"
 _PICKLEBALL_V2_SHA256 = "ff55c41739a0dac4393eaf58cae6ba95dcdb4fcf283dd584d3b04db4f470668d"
+_PICKLEBALL_V3_SHA256 = "470cc97f528673a606eeb421f45675d6a09f5b9da6fe22c33f2ada7cde6033d9"
 
 EVENT_MODELS: Mapping[str, EventModel] = {
     PICKLEBALL_V1_EVENT_MODEL_ID: EventModel(
@@ -120,6 +125,13 @@ EVENT_MODELS: Mapping[str, EventModel] = {
         sha256=_PICKLEBALL_V2_SHA256,
         contact_threshold=0.45,
         bounce_threshold=0.45,
+    ),
+    PICKLEBALL_V3_EVENT_MODEL_ID: EventModel(
+        source=PrivateR2(event_weights_key(_PICKLEBALL_V3_SHA256)),
+        filename="ball_events_pickleball_v3.pth",
+        sha256=_PICKLEBALL_V3_SHA256,
+        contact_threshold=0.45,
+        bounce_threshold=0.50,
     ),
 }
 """Every event model by ID. An entry never changes once used, because cached scores are keyed by

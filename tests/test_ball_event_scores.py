@@ -590,5 +590,5 @@ def test_each_ball_models_tracks_are_scored_by_the_event_model_that_learned_from
             RepeatedFramesCache(tmp_path / "repeated"),
         ).model
 
-    assert event_model("tracknetv3/pickleball-v3-overlap") == "ball-events/pickleball-v2"
+    assert event_model("tracknetv3/pickleball-v3-overlap") == "ball-events/pickleball-v3"
     assert event_model("tracknetv3/pickleball-v2-overlap") == "ball-events/pickleball-v1"

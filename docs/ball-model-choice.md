@@ -214,6 +214,23 @@ The two limits were set on these labels, so read the gain as a best case. Values
 
 The event rules find more real events on the longer tracks and also make more false ones. On the checked Main View clips tracked with this model, leaving out Greater Zion, contact F1 stays level (55.9% to 55.8%) and bounce F1 goes from 63.9% to 65.3%, at ±5 frames. The event model's scores are [below](#v3-more-near-court-hits).
 
+### Choosing between the ball and a paddle
+
+Near a hit the model often marks both the ball and the paddle or hand beside it, about equally sure of each. Ball tracking used to take the surest peak on each frame, so the track hopped to the paddle and back. It now weighs whole paths through all the peaks (`src/pb_tokei/ball_candidate_path.py`), for every model. A path gains by using sure peaks and pays for changing speed or direction, up to a fixed cost that one real turn can afford. A peak the track already uses gets a head start. Among peaks that lie along the chosen path, the surest wins, because footage with repeated frames leaves faint echoes ahead of and behind the ball.
+
+Measured on 31 December 2026 with `tracknetv3/pickleball-v3-overlap` on 247 Play Segments from 9 tournaments. It counts only positions set by hand, within 25 px in a 1920 px frame. Positions drawn between keyframes are up to 40 px off on fast balls.
+
+| Frames that show the ball | Right before | Right after | Wrong or lost |
+| --- | ---: | ---: | ---: |
+| Within 6 frames of a marked contact (2,244) | 91.3% | 93.0% | 195 to 158 |
+| All others (8,404) | 96.1% | 96.7% | 329 to 280 |
+
+Wrong or lost frames fell 16%, with a 90% interval of 11% to 22% from resampling Play Segments. The model trained on many of these clips, and the last adjustments were made on all of them, so read this as a best case. Settings picked on either half of the tournaments also improved the other half. The gain comes mainly from Hong Kong, Daytona Beach, Nationals and Worlds. MLP Austin lost 2 frames.
+
+On 40 unlabelled frames where the old and new tracks disagree, compared without knowing which was which, the new spot was better on 20, the old on 8, and 12 were unclear. A guard for very sure peaks (`SURE_CONFIDENCE`) was added after that.
+
+Of the 56 marked contacts where at least half the labelled frames around the hit were wrong, 13 got better, and 4 others became that bad. In most of the rest the model barely saw the ball, so choosing between its peaks can't help. The event model [gains when retrained on the new tracks](#event-model-retrained-on-the-chosen-paths). Greater Zion hasn't been scored.
+
 ### v3: more near-court hits
 
 `tracknetv3/pickleball-v3-overlap` is v2's recipe trained again with 30 more Label Clips around near-court hits, from 7 tournaments. The labels are drafts, not checked frame by frame. Its round picked epoch 9 and threshold 0.25 on Brisbane.
@@ -241,7 +258,7 @@ v3 finds 3 more of the 135 contacts and 3 fewer of the 78 bounces. The event mod
 
 #### Event model retrained on v3's tracks
 
-Trained on 30 December 2026 on 332 checked clips from 9 tournaments (`ball-events/pickleball-v1` had 264). It is registered as `ball-events/pickleball-v2`, and the app uses it only on `tracknetv3/pickleball-v3-overlap` tracks. Other ball models keep `pickleball-v1`. Each tournament is scored by networks that never trained on its events, on the 242 clips both rounds share, at ±5 frames, counting false events everywhere in a clip:
+Trained on 30 December 2026 on 332 checked clips from 9 tournaments (`ball-events/pickleball-v1` had 264). It is registered as `ball-events/pickleball-v2`, which [`pickleball-v3`](#event-model-retrained-on-the-chosen-paths) has since replaced in the app. Each tournament is scored by networks that never trained on its events, on the 242 clips both rounds share, at ±5 frames, counting false events everywhere in a clip:
 
 | Event model and tracks | Contact F1 | Bounce F1 |
 | --- | ---: | ---: |
@@ -253,6 +270,23 @@ Trained on 30 December 2026 on 332 checked clips from 9 tournaments (`ball-event
 - v3's ball model trained on footage from some of these tournaments. On Brisbane, which it never saw, contacts went from 96.1% to 96.8% and bounces from 95.1% to 92.9% (10 clips, 2 more false bounces).
 - On 24 Daytona Beach clips that `pickleball-v1` didn't train on, `pickleball-v1` still scores higher during rallies: 96.2% against 93.2% for contacts, 95.2% against 83.9% for bounces. It did train on 18 other clips of that match, while these networks saw none, so this can't rank them.
 - The best threshold over all 332 clips is 0.45 for both, so v2 uses that.
+
+#### Event model retrained on the chosen paths
+
+Trained on 31 December 2026 on the same 332 clips and labels, after ball tracking began [choosing between the ball and a paddle](#choosing-between-the-ball-and-a-paddle). It is registered as `ball-events/pickleball-v3`, and the app uses it only on `tracknetv3/pickleball-v3-overlap` tracks. Other ball models keep `pickleball-v1`, which hasn't been scored on the chosen paths. Each tournament is scored by networks that never trained on its events, at ±5 frames and each model's own thresholds:
+
+| Event model and tracks | Contact F1 | Bounce F1 |
+| --- | ---: | ---: |
+| `pickleball-v2`, before | 89.4% (568 of 631, 71 false) | 87.7% (396 of 422, 85 false) |
+| Retrained, on the chosen paths | 91.3% (580 of 631, 59 false) | 89.1% (399 of 422, 75 false) |
+| Change, 95% interval | +0.7 to +3.1 | +0.2 to +2.6 |
+
+- `pickleball-v3` uses 0.45 for contacts and 0.50 for bounces, the best over all 332 clips. Leaving out any one tournament also picks 0.50 for bounces. At `pickleball-v2`'s 0.45, bounce F1 is 88.3%, a change of -0.7 to +1.9.
+- Counting false events only from a clip's first marked event to its last, contacts go from 92.0% to 93.2%.
+- Within 10 frames of a place where the track changed, 7 more contacts are found and 10 fewer are false. Everywhere else it is 5 more and 2 fewer, which retraining alone could cause.
+- The interval resamples clips. It doesn't cover the luck of a single training run.
+- Contact F1 rises in 6 tournaments and falls in 3: Brisbane (96.8% to 94.5%, 3 more false), Worlds and MLP Austin. Brisbane is the one tournament the ball model never trained on.
+- The path choice was adjusted on these tournaments, so read this as a best case. Greater Zion hasn't been scored.
 
 ## BlurBall
 
