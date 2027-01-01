@@ -1607,6 +1607,9 @@ def _infer_partner_anchors(work: _SegmentWork, roster: MatchRoster) -> list[_Bou
     A Team has two Players on its side of the net, so when exactly one other person stands on an
     anchored Player's side, that person is the partner. With more (say a line judge) or none,
     nothing is inferred. The partner's own anchors always win over an inferred one.
+
+    `position` anchors count too: moving a labeled Player's feet replaces their `identity` anchor on
+    that frame, and the partner should keep their name.
     """
     inferred_anchors: list[_BoundAnchor] = []
     for ba in work.anchors:

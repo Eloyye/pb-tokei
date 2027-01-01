@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   type BallFlightsOut,
   type BallTrackingEventsOut,
@@ -2670,6 +2670,8 @@ describe("Monitor Player box actions", () => {
   });
 
   it("keeps the next Player's menu open while the last label is still solving", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
     apiMocks.getPlayerTrackingFrames.mockImplementation(async () => {
       const tracking = trackingAtStart(null);
       const other = { ...detection, x1: 0.65, x2: 0.75, foot_x: 0.7, player_id: null };
@@ -2683,11 +2685,8 @@ describe("Monitor Player box actions", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "Assign to…" }));
       // Tracking is read again every second while it solves, and each read is a new object.
       const reads = apiMocks.getPlayerTrackingFrames.mock.calls.length;
-      await waitFor(
-        () => expect(apiMocks.getPlayerTrackingFrames.mock.calls.length).toBeGreaterThan(reads),
-        { timeout: 3000 },
-      );
-      await act(async () => {});
+      await act(async () => vi.advanceTimersByTimeAsync(1100));
+      expect(apiMocks.getPlayerTrackingFrames.mock.calls.length).toBeGreaterThan(reads);
       fireEvent.click(screen.getByRole("menuitem", { name }));
     };
 

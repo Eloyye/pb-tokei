@@ -116,7 +116,7 @@ export function findDetectionAtPoint(
 }
 
 /**
- * `frameData` with the identity anchors on its frame already applied, for showing a label before
+ * `frameData` with the Player anchors on its frame already applied, for showing a label before
  * the court solve that reads it lands. An unanchored partner is named too when theirs is the only
  * other box on that side of the net, as `_infer_partner_anchors` does in
  * `src/pb_tokei/player_tracking.py`. Returns `frameData` itself when the names already agree.
@@ -130,8 +130,13 @@ export function withPendingIdentities(
   const onFrame = anchors.filter((a) => a.frame === frameData.frame);
   const named = new Map<string, FrameDetectionOut>();
   for (const anchor of onFrame) {
-    if (anchor.kind !== "identity" || anchor.player_id === null) continue;
-    const box = findDetectionAtPoint(detections, { x: anchor.image_x, y: anchor.image_y });
+    if (anchor.player_id === null) continue;
+    // A `position` anchor marks feet, so it only names a box whose lower quarter it falls in.
+    const candidates =
+      anchor.kind === "position"
+        ? detections.filter((det) => anchor.image_y >= det.y2 - (det.y2 - det.y1) / 4)
+        : detections;
+    const box = findDetectionAtPoint(candidates, { x: anchor.image_x, y: anchor.image_y });
     if (box) named.set(anchor.player_id, box);
   }
   for (const [playerId, box] of Array.from(named)) {

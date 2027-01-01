@@ -268,6 +268,14 @@ describe("players helpers", () => {
       expect(names(pending)).toEqual(["p-a1", null, null]);
     });
 
+    it("still names the partner once a labeled Player's feet are moved", () => {
+      const data = frameWith([box(0.1, -8), box(0.3, -9)]);
+      const moved: PlayerAnchor = { ...label("p-a1", 0.1), kind: "position", image_y: 0.69 };
+      expect(names(withPendingIdentities(data, [moved], MATCH.players))).toEqual(["p-a1", "p-a2"]);
+      // Feet placed high in a box belong to someone standing behind it.
+      expect(withPendingIdentities(data, [{ ...moved, image_y: 0.45 }], MATCH.players)).toBe(data);
+    });
+
     it("moves both names when a label corrects swapped partners", () => {
       const data = frameWith([box(0.1, -8, "p-a1"), box(0.3, -9, "p-a2")]);
       const pending = withPendingIdentities(data, [label("p-a1", 0.3)], MATCH.players);

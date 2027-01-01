@@ -202,6 +202,9 @@ import { usePlayerTracking } from "./usePlayerTracking";
 import { useActionQueue } from "./useActionQueue";
 import { type RecordingControls, useRecording } from "./useRecording";
 
+/** One shared list, so `anchors` keeps its identity until the recording loads. */
+const NO_ANCHORS: PlayerAnchor[] = [];
+
 /**
  * Extra feet beyond `COURT_BOUNDS` that a Monitor landing click may unproject to before we treat
  * it as a near-horizon / off-court click rather than clamping it to the surround.
@@ -470,7 +473,7 @@ export function Workspace({
   // Calibration at the playhead: the one in effect for its Play Segment's Camera View, and the
   // Landmark to place next. The selection belongs to one Calibration; on another, it restarts.
   const calibrations = recordingState.recording?.calibrations ?? [];
-  const anchors = recordingState.recording?.anchors ?? [];
+  const anchors = recordingState.recording?.anchors ?? NO_ANCHORS;
   const teamEnds = recordingState.recording?.teamEnds ?? [];
   const videoReady = match.video_status === "ready";
   const showingTrackingQueue = calibrating && calibrateTab !== "landmarks";
@@ -498,10 +501,14 @@ export function Workspace({
   );
   const { frameData: solvedPlayerFrame, windowSolve } = playerTracking;
   // A new label shows at once, without waiting for the court solve that carries it further.
-  const playerFrame =
-    solvedPlayerFrame && windowSolve !== "idle" && windowSolve !== "error"
-      ? withPendingIdentities(solvedPlayerFrame, anchors, match.players)
-      : solvedPlayerFrame;
+  // Memoized so the panels keyed on the frame data don't recompute on every render of a solve.
+  const playerFrame = useMemo(
+    () =>
+      solvedPlayerFrame && windowSolve !== "idle" && windowSolve !== "error"
+        ? withPendingIdentities(solvedPlayerFrame, anchors, match.players)
+        : solvedPlayerFrame,
+    [solvedPlayerFrame, windowSolve, anchors, match.players],
+  );
   const ballTracking = useBallTracking(
     match.id,
     videoReady && showBallOverlay,
