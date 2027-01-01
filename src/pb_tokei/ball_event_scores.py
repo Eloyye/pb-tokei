@@ -4,7 +4,7 @@ events they give (ADR 0035)."""
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +14,7 @@ from pb_tokei.ball_event_crops import crop_centres
 from pb_tokei.ball_event_model import MARKS, build_event_track, pick_events
 from pb_tokei.ball_events import FramePlayerLookup, player_in_reach_at
 from pb_tokei.ball_flight import BallFlightEventKind, LikelyEvent
+from pb_tokei.ball_hidden_path import HiddenBallPoint, hidden_path
 from pb_tokei.ball_labels import BallMark
 from pb_tokei.ball_tracking import (
     BALL_TRACKABLE_VIEWS,
@@ -172,15 +173,19 @@ class LearnedEvent:
     for a contact, without a Calibration, or where the track has no ball at all."""
     hitter_id: PlayerId | None = None
     hitter_confidence: float = 0.0
+    hidden_path: tuple[HiddenBallPoint, ...] = ()
+    """Where the ball probably went while a contact hid it. Empty where the track shows it."""
 
 
 def learned_events(
     scores: SegmentEventScores,
     solved: SolvedBallSegment,
     player_tracking: FramePlayerLookup | None = None,
+    repeated_frames: Collection[int] = (),
 ) -> tuple[LearnedEvent, ...]:
     """The contacts and bounces in `scores`, in frame order. Where the ball is lost, which is
-    common at a hit near the camera, an event is placed between its positions either side."""
+    common at a hit near the camera, a contact is placed where the paths either side meet. Without
+    enough track for that, and at a bounce, the event goes between the positions either side."""
     centres = crop_centres(build_event_track(solved, None, ()))
     if centres is None:
         return ()
@@ -192,14 +197,18 @@ def learned_events(
         for frame in pick_events(column, scores.start_frame, threshold):
             row = frame - scores.start_frame
             x, y = (float(v) for v in np.clip(centres[row], 0, 1))
+            hidden = hidden_path(solved, frame, repeated_frames) if mark is BallMark.CONTACT else ()
+            at_contact = next((point for point in hidden if point.frame == frame), None)
+            if at_contact is not None:
+                x, y = at_contact.x, at_contact.y
             hitter_id, hitter_confidence = (
                 player_in_reach_at(frame, x, y, player_tracking)
                 if mark is BallMark.CONTACT
                 else (None, 0.0)
             )
-            point = solved.point_at(frame)
+            tracked = solved.point_at(frame)
             court_point = (
-                None if point is None or mark is not BallMark.BOUNCE else point.court_point
+                None if tracked is None or mark is not BallMark.BOUNCE else tracked.court_point
             )
             found.append(
                 LearnedEvent(
@@ -211,6 +220,7 @@ def learned_events(
                     court_point,
                     hitter_id,
                     hitter_confidence,
+                    hidden,
                 )
             )
     return tuple(sorted(found, key=lambda event: (event.frame, MARKS.index(event.mark))))

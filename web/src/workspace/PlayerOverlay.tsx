@@ -145,10 +145,13 @@ export function PlayerOverlay({
   const initials = useMemo(() => playerInitialsMap(players), [players]);
   const playerById = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
 
-  const trackingSnapshotChanged =
-    interaction && "trackingSnapshot" in interaction && interaction.trackingSnapshot !== frameData;
-  const activeInteraction =
-    editable && showPlayers && !trackingSnapshotChanged ? interaction : null;
+  // Tracking re-reads the same frame every second while positions solve, so only another frame
+  // (not newer data for this one) ends an open menu, tap or move.
+  const leftSnapshotFrame =
+    interaction &&
+    "trackingSnapshot" in interaction &&
+    interaction.trackingSnapshot.frame !== frameData?.frame;
+  const activeInteraction = editable && showPlayers && !leftSnapshotFrame ? interaction : null;
   if (interaction !== activeInteraction) setInteraction(activeInteraction);
 
   const placingFeet = activeInteraction?.kind === "move";
@@ -340,7 +343,8 @@ export function PlayerOverlay({
           if (boxTap?.pointerId === event.pointerId) {
             setInteraction(null);
             const point = fraction(event.currentTarget, event.clientX, event.clientY);
-            if (findDetectionAtPoint(detections, point) === boxTap.detection) {
+            const tapped = findDetectionAtPoint(boxTap.trackingSnapshot.detections, point);
+            if (tapped === boxTap.detection) {
               activatePicture(event, boxTap.at, boxTap.detection);
             }
             return;

@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
-import type { BallTrackingFrameOut, BounceBallEventOut, ContactBallEventOut } from "../api/client";
+import type { BounceBallEventOut, ContactBallEventOut } from "../api/client";
 import { burstPath } from "../lib/burst";
+import type { TrailPoint } from "../lib/hiddenBall";
 import { BALL_TRAIL_FRAMES } from "./useBallTracking";
 import { usePictureRect } from "./usePictureRect";
 
@@ -28,10 +29,15 @@ function markLabel(event: MarkedBallEvent): string {
   return `Bounce at frame ${event.frame}${landing}`;
 }
 
+/** Whether one track, or an estimated path between two, runs through both points. */
+function joined(a: TrailPoint, b: TrailPoint): boolean {
+  return a.track_id === null || b.track_id === null || a.track_id === b.track_id;
+}
+
 /**
  * Read-only Layer 2 ball overlay over the Monitor picture. Draws a ~0.5 s fading trail broken
  * across frame gaps and track splits, plus a solid dot for detected frames or a hollow dashed
- * circle for interpolated frames. Marks a contact with a burst and a bounce with a ring.
+ * circle for interpolated and estimated frames. Marks a contact with a burst and a bounce with a ring.
  */
 export function BallOverlay({
   videoRef,
@@ -44,8 +50,8 @@ export function BallOverlay({
 }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   frame: number;
-  currentPoint: BallTrackingFrameOut | null;
-  trail: readonly BallTrackingFrameOut[];
+  currentPoint: TrailPoint | null;
+  trail: readonly TrailPoint[];
   /** Contacts and bounces at the playhead or just before it. */
   events?: readonly MarkedBallEvent[];
   model?: string | null;
@@ -58,7 +64,7 @@ export function BallOverlay({
   for (let i = 1; i < trail.length; i++) {
     const prev = trail[i - 1]!;
     const next = trail[i]!;
-    if (next.frame !== prev.frame + 1 || next.track_id !== prev.track_id) continue;
+    if (next.frame !== prev.frame + 1 || !joined(prev, next)) continue;
     const age = Math.max(0, frame - next.frame);
     const opacity = Math.max(0.18, 1 - age / (BALL_TRAIL_FRAMES + 1));
     segments.push({

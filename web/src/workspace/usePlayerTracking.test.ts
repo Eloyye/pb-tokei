@@ -425,7 +425,8 @@ describe("usePlayerTracking", () => {
     rerender({ frame: 400, saveStatus: { state: "saving" } });
     expect(result.current.status).toBeNull();
     expect(result.current.playhead.span).toEqual(readySpans[0]);
-    expect(result.current.frameData).toBeUndefined();
+    // The boxes stay on screen while an edit saves.
+    expect(result.current.frameData?.frame).toBe(400);
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(getPlayerTracking).toHaveBeenCalledTimes(2);
   });
@@ -723,6 +724,7 @@ describe("usePlayerTracking", () => {
     vi.mocked(getPlayerTrackingFrames).mockReturnValueOnce(edited.promise);
     rerender({ anchors: [anchor] });
     expect(result.current.windowSolve).toBe("solving");
+    expect(result.current.frameData?.frame).toBe(10);
 
     await act(async () => edited.resolve(makeFramesWindow(0, 299)));
     expect(result.current.windowSolve).toBe("idle");
@@ -730,6 +732,7 @@ describe("usePlayerTracking", () => {
     vi.mocked(getPlayerTrackingFrames).mockRejectedValueOnce(new Error("offline"));
     rerender({ anchors: EMPTY_ANCHORS });
     await waitFor(() => expect(result.current.windowSolve).toBeNull());
+    expect(result.current.frameData).toBeUndefined();
   });
 
   it("retries a failed solve and asks for the loaded window again", async () => {

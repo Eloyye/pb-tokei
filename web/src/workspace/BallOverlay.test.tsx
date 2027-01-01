@@ -51,6 +51,7 @@ const contact = (frame: number, x: number): ContactBallEventOut => ({
   confidence: 0.9,
   hitter_id: null,
   hitter_confidence: 0,
+  hidden_path: [],
 });
 
 describe("BallOverlay", () => {
@@ -175,6 +176,25 @@ describe("BallOverlay", () => {
     const closingDot = closing.container.querySelector<SVGCircleElement>(".ball-track-dot");
     expect(closingDot?.classList.contains("detected")).toBe(true);
     expect(closingDot?.dataset.interpolated).toBe("false");
+  });
+
+  it("joins two tracks through an estimated path, drawn dashed", () => {
+    const trail = [
+      point(10, 0.1, 0.1, { track_id: 1 }),
+      { frame: 11, x: 0.2, y: 0.2, interpolated: true, track_id: null },
+      { frame: 12, x: 0.3, y: 0.2, interpolated: true, track_id: null },
+      point(13, 0.4, 0.1, { track_id: 2 }),
+    ];
+
+    const { container } = render(
+      <BallOverlay videoRef={makeVideoRef()} frame={12} currentPoint={trail[2]!} trail={trail} />,
+    );
+
+    const segments = [...container.querySelectorAll<SVGLineElement>(".ball-trail-segment")];
+    expect(segments.map((seg) => seg.dataset.interpolated)).toEqual(["true", "true", "true"]);
+    expect(container.querySelector(".ball-track-dot")?.classList.contains("interpolated")).toBe(
+      true,
+    );
   });
 
   it("breaks the trail across frame gaps and track_id changes and labels trail-only frames", () => {

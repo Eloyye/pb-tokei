@@ -83,6 +83,14 @@ class BallTrackingFramesOut(BaseModel):
     )
 
 
+class HiddenBallPointOut(BaseModel):
+    """An estimated ball position on a frame where a hit hides the ball."""
+
+    frame: int
+    x: float
+    y: float
+
+
 class ContactBallEventOut(BaseModel):
     """A detected paddle or body contact event on a frame."""
 
@@ -93,6 +101,12 @@ class ContactBallEventOut(BaseModel):
     y: float
     hitter_id: UUID | None
     hitter_confidence: float
+    hidden_path: list[HiddenBallPointOut] = Field(
+        description=(
+            "The estimated ball on each frame around a learned contact that hides it, in frame "
+            "order. Empty where the ball track shows the contact."
+        )
+    )
 
 
 class BounceBallEventOut(BaseModel):
@@ -208,6 +222,7 @@ def _event_out(event: BallEvent) -> BallEventOut:
                 y=event.image_point.y,
                 hitter_id=event.hitter_id,
                 hitter_confidence=event.hitter_confidence,
+                hidden_path=[],
             )
         case BounceEvent():
             return BounceBallEventOut(
@@ -237,6 +252,9 @@ def _learned_event_out(event: LearnedEvent) -> BallEventOut:
             y=event.y,
             hitter_id=event.hitter_id,
             hitter_confidence=event.hitter_confidence,
+            hidden_path=[
+                HiddenBallPointOut(frame=p.frame, x=p.x, y=p.y) for p in event.hidden_path
+            ],
         )
     return BounceBallEventOut(
         frame=event.frame,
@@ -505,7 +523,10 @@ class BallTrackingService:
         inputs = _BallInputs(cache, video_sha256, calibrations, motion, reg_map)
         can_cache = _can_cache(player_solve, player_tracking, player_layer2_key)
         main = [seg for seg in tracked if seg.camera_view is CameraView.MAIN]
-        repeats = self._repeated_frames.in_segments(video_path, video_sha256, main)
+        # The rules leave repeated frames out, and so do the paths behind learned contacts.
+        repeats = self._repeated_frames.in_segments(
+            video_path, video_sha256, [seg for seg in tracked if seg in scored or seg in main]
+        )
 
         def rule_events(seg: PlaySegment, l2_key: str) -> SolvedBallEvents | None:
             graphs = self._segment_graphs(video_sha256, seg)
@@ -554,7 +575,7 @@ class BallTrackingService:
                 return _SegmentEvents([_event_out(event) for event in from_rules], learned=False)
             learned = [
                 _learned_event_out(event)
-                for event in learned_events(scores, solved, player_tracking)
+                for event in learned_events(scores, solved, player_tracking, repeats[seg])
             ]
             # The networks don't find net crossings, so those always come from the rules.
             crossings = [_event_out(e) for e in from_rules if isinstance(e, NetCrossingEvent)]

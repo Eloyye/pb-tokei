@@ -315,6 +315,7 @@ def test_filters_referees_and_spectators_but_keeps_ernes_and_operator_overrides(
 def test_occlusion_cropped_feet_unmapped_and_unanchored_certainty_rules() -> None:
     _, _, _, roster = _make_roster()
     a1, a2 = roster.team_a_players[0].id, roster.team_a_players[1].id
+    b1, b2 = roster.team_b_players[0].id, roster.team_b_players[1].id
     h = fit_landmarks(MAIN.clicks())
     assert h is not None
 
@@ -355,8 +356,9 @@ def test_occlusion_cropped_feet_unmapped_and_unanchored_certainty_rules() -> Non
                     force_bottom_y=0.995,
                 )
             )
-        # Unanchored Player A2 walks in court too, should stay Unknown.
+        # Unanchored A2 is A1's partner. Nobody on Team B is anchored, so they stay Unknown.
         frame_list.append(_det_at_court(h, 4.0, -14.0, emb=_unit_emb(1)))
+        frame_list.append(_det_at_court(h, 4.0, 14.0, emb=_unit_emb(2)))
         dets[f] = tuple(frame_list)
 
     img_a1 = h.to_image(CourtPoint(-3.0, -12.0))
@@ -385,8 +387,10 @@ def test_occlusion_cropped_feet_unmapped_and_unanchored_certainty_rules() -> Non
     assert positions_at(tracking, 84)[a1].position.certainty is not Certainty.OBSERVED
     # Unmapped Camera Motion frame 94 -> Unknown.
     assert positions_at(tracking, 94)[a1].position is UNKNOWN
-    # Unanchored Player A2 -> Unknown.
-    assert positions_at(tracking, 4)[a2].position is UNKNOWN
+    # Unanchored partner A2 -> named from A1's anchor. Team B without an anchor -> Unknown.
+    assert positions_at(tracking, 4)[a2].position.certainty is Certainty.OBSERVED
+    assert positions_at(tracking, 4)[b1].position is UNKNOWN
+    assert positions_at(tracking, 4)[b2].position is UNKNOWN
     # Outside Play Segment -> Unknown.
     assert positions_at(tracking, 500)[a1].position is UNKNOWN
 
@@ -583,6 +587,147 @@ def test_piecewise_anchor_override_and_manual_position_anchor() -> None:
     assert p36.anchor_kind is AnchorKind.POSITION
 
 
+def _court_xy(tracking: MatchPlayerTracking, frame: int, pid: PlayerId) -> tuple[float, float]:
+    point = positions_at(tracking, frame)[pid].position.value
+    assert point is not None
+    return point.x, point.y
+
+
+def _solve_two_play_segments(
+    roster: MatchRoster,
+    labels: Sequence[tuple[PlayerId, tuple[float, float]]],
+    *,
+    extra: tuple[float, float] | None = None,
+    kind: AnchorKind = AnchorKind.IDENTITY,
+) -> tuple[MatchPlayerTracking, dict[PlayerId, tuple[float, float]]]:
+    """Labels Players on frame 8 by their court spot, and solves that Play Segment and a later one
+    where both Teams' partners traded places. Also returns where each Player really stands later."""
+    a1, a2 = (p.id for p in roster.team_a_players)
+    b1, b2 = (p.id for p in roster.team_b_players)
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    segs = [PlaySegment(0, 40, CameraView.MAIN), PlaySegment(300, 340, CameraView.MAIN)]
+    spots = [
+        {a1: (-5.0, -10.0), a2: (5.0, -10.0), b1: (-5.0, 10.0), b2: (5.0, 10.0)},
+        {a1: (5.0, -9.0), a2: (-5.0, -9.0), b1: (5.0, 9.0), b2: (-5.0, 9.0)},
+    ]
+    kits = {pid: _unit_emb(i) for i, pid in enumerate((a1, a2, b1, b2))}
+    layer1: dict[tuple[int, int], SegmentDetections] = {}
+    for seg, at in zip(segs, spots, strict=True):
+        samples = sample_frames_for_segment(seg.start_frame, seg.end_frame, stride=4)
+        people = tuple(_det_at_court(h, *xy, emb=kits[pid]) for pid, xy in at.items())
+        if extra is not None:
+            people = (*people, _det_at_court(h, *extra, emb=_unit_emb(7)))
+        layer1[(seg.start_frame, seg.end_frame)] = SegmentDetections(
+            seg.start_frame,
+            seg.end_frame,
+            4,
+            "d",
+            "p",
+            samples,
+            dict.fromkeys(samples, people),
+            DeviceKind.CPU,
+        )
+    anchors: list[PlayerAnchor] = []
+    for pid, (x, y) in labels:
+        img = h.to_image(CourtPoint(x, y))
+        assert img is not None
+        # An `identity` anchor is a click inside the box, a `position` anchor marks the feet.
+        y_click = img.y if kind is AnchorKind.POSITION else max(0.0, img.y - 0.05)
+        anchors.append(PlayerAnchor(8, pid, kind, img.x, y_click))
+    tracking = solve_match_tracking(
+        roster=roster,
+        segments=segs,
+        layer1_by_segment=layer1,
+        court_mapping=CourtMapping(segs, [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]),
+        player_anchors=anchors,
+    )
+    return tracking, spots[1]
+
+
+def test_one_label_per_team_names_all_four_players_in_every_play_segment() -> None:
+    _, _, _, roster = _make_roster()
+    a1, b2 = roster.team_a_players[0].id, roster.team_b_players[1].id
+    tracking, later = _solve_two_play_segments(roster, [(a1, (-5.0, -10.0)), (b2, (5.0, 10.0))])
+    for pid, (x, y) in later.items():
+        assert positions_at(tracking, 0)[pid].position.certainty is Certainty.OBSERVED
+        assert _court_xy(tracking, 320, pid) == pytest.approx((x, y), abs=0.2)
+
+
+def test_one_label_names_only_that_players_team() -> None:
+    _, _, _, roster = _make_roster()
+    a1, a2 = (p.id for p in roster.team_a_players)
+    tracking, _ = _solve_two_play_segments(roster, [(a1, (-5.0, -10.0))])
+    named = {
+        pid
+        for pid, state in positions_at(tracking, 8).items()
+        if state.position.certainty is not Certainty.UNKNOWN
+    }
+    assert named == {a1, a2}
+
+
+def test_a_partner_is_not_inferred_with_a_third_person_on_their_side() -> None:
+    _, _, _, roster = _make_roster()
+    a1, a2 = (p.id for p in roster.team_a_players)
+    label = (a1, (-5.0, -10.0))
+    crowded, _ = _solve_two_play_segments(roster, [label], extra=(0.0, -18.0))
+    assert positions_at(crowded, 8)[a2].position.certainty is Certainty.UNKNOWN
+
+
+def test_a_partners_own_label_wins_over_an_inferred_one() -> None:
+    _, _, _, roster = _make_roster()
+    a1, a2 = (p.id for p in roster.team_a_players)
+    third = (0.0, -18.0)
+    tracking, _ = _solve_two_play_segments(roster, [(a1, (-5.0, -10.0)), (a2, third)], extra=third)
+    assert _court_xy(tracking, 8, a2) == pytest.approx(third, abs=0.2)
+
+
+def test_a_partners_label_on_another_frame_wins_while_they_reach_over_the_net() -> None:
+    _, _, _, roster = _make_roster()
+    a1, a2 = (p.id for p in roster.team_a_players)
+    h = fit_landmarks(MAIN.clicks())
+    assert h is not None
+    seg = PlaySegment(0, 40, CameraView.MAIN)
+    samples = sample_frames_for_segment(0, 40, stride=4)
+
+    def a2_y(frame: int) -> float:
+        return 1.0 - 0.1 * frame  # past the net on frame 8, back on their own side by frame 20
+
+    # On frame 8 the line judge is the only other person on A1's side.
+    dets = {
+        f: (
+            _det_at_court(h, -5.0, -10.0, emb=_unit_emb(0)),
+            _det_at_court(h, 5.0, a2_y(f), emb=_unit_emb(1)),
+            _det_at_court(h, 0.0, -18.0, emb=_unit_emb(7)),
+        )
+        for f in samples
+    }
+
+    def label(frame: int, pid: PlayerId, x: float, y: float) -> PlayerAnchor:
+        img = h.to_image(CourtPoint(x, y))
+        assert img is not None
+        return PlayerAnchor(frame, pid, AnchorKind.IDENTITY, img.x, img.y - 0.05)
+
+    tracking = solve_match_tracking(
+        roster=roster,
+        segments=[seg],
+        layer1_by_segment={
+            (0, 40): SegmentDetections(0, 40, 4, "d", "p", samples, dets, DeviceKind.CPU)
+        },
+        court_mapping=CourtMapping([seg], [Calibration(CameraView.MAIN, 0, 0, MAIN.placed(0))]),
+        player_anchors=[label(8, a1, -5.0, -10.0), label(20, a2, 5.0, a2_y(20))],
+    )
+    for f in (8, 20):
+        assert _court_xy(tracking, f, a2) == pytest.approx((5.0, a2_y(f)), abs=0.3)
+
+
+def test_moving_a_labeled_players_feet_keeps_their_partners_name() -> None:
+    _, _, _, roster = _make_roster()
+    a1, a2 = (p.id for p in roster.team_a_players)
+    tracking, _ = _solve_two_play_segments(roster, [(a1, (-5.0, -10.0))], kind=AnchorKind.POSITION)
+    assert _court_xy(tracking, 8, a2) == pytest.approx((5.0, -10.0), abs=0.2)
+
+
 @pytest.mark.parametrize("ignore_frame", [0, 16])
 def test_ignore_anchor_hides_a_non_player_box_from_its_frame_to_the_segment_end(
     ignore_frame: int,
@@ -672,6 +817,24 @@ def test_layer2_cache_key_follows_the_calibration_fit_version(
     before = key()
     monkeypatch.setattr(player_tracking, "FIT_VERSION", player_tracking.FIT_VERSION + 1)
     assert key() != before
+
+
+def test_a_court_solve_version_bump_keeps_the_layer1_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, _, roster = _make_roster()
+    seg = PlaySegment(0, 40, CameraView.MAIN)
+    cache = PlayerTrackingCache(tmp_path)
+
+    def keys() -> tuple[str, str]:
+        layer1 = cache.layer1_key("a" * 64, seg)
+        return layer1, layer2_cache_key(roster, [seg], {(0, 40): layer1}, [], None, [], [])
+
+    layer1_before, layer2_before = keys()
+    monkeypatch.setattr(player_tracking, "LAYER2_VERSION", -1)
+    layer1_after, layer2_after = keys()
+    assert layer2_after != layer2_before
+    assert layer1_after == layer1_before
 
 
 def test_layer2_cache_key_follows_ignore_anchors_not_their_order() -> None:

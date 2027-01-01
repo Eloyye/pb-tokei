@@ -11,6 +11,7 @@ Player Tracking derives all four Players' court positions, Zones, and `Settled` 
 Operator identity and position fixes (`player_anchors`) and near-end Team records (`team_ends`) are stored inside the Rally Log database, under the Match (included in `MATCH_CONTENT_TABLES`), extending ADR 0005. Event Processing never reads them.
 
 - `player_anchors (match_id, frame, player_id, kind, image_x, image_y)` stores normalised image coordinates `[0, 1]^2` and `kind IN ('identity', 'position', 'ignore')`, never ephemeral tracker IDs. An `ignore` anchor marks the detection under its point as not a Player, so Layer 2 drops that track from its frame to the end of its Play Segment or the next camera cut; its `player_id` is NULL. Mirroring `PlacedLandmark`, bumping `METHOD_VERSION` or changing detector/pose models preserves all operator work.
+- Layer 2 infers an unanchored partner at solve time: when exactly one other person stands on an anchored Player's side of the net on the anchor's frame, that person is the partner. `player_anchors` keeps only what the operator marked, so correcting or deleting a label also corrects or removes the partner it implied.
 - Partial anchors (1–4 Players on a frame) are allowed so Sideline View frames with off-screen Players work naturally.
 - `team_ends (match_id, effective_from_frame, near_team_id)` records which Team plays at the near end (`y < 0`, Main View camera end) with the same effective-from semantics as `Calibration`. It enables explicit Swap ends even on frames with missing detections, drives `CourtPanel`'s near/far labels, and narrows cross-gap partner matching without ever inferring identity from serve/receive court boxes (because pros stack).
 
@@ -36,6 +37,7 @@ Existing Rally Logs migrate automatically: rows with a known position outside Fr
 ## Consequences
 
 - `Shot.positions` pairs `position: Fact[CourtPoint]` and `settled: Fact[bool]` in `PlayerPosition`.
+- `LAYER2_VERSION` covers a change to the court solve alone. Bumping it re-solves Layer 2 from the cached Layer 1 detections, without GPU inference.
 - Bumping `METHOD_VERSION` invalidates `.pb-tokei-cache/player_tracking/` cleanly while keeping every operator anchor and `team_ends` record intact in `rally_log.duckdb`.
 - The annotation server solves Layer 2 in the background, one solve per Match keyed by `layer2_cache_key`. Each solve runs in a child process, because the pure-Python solve would otherwise hold the GIL and slow every request. A request with a new key cancels the running solve, and the cancelled solve caches nothing. The frames endpoint never waits for a solve. Until the solve lands it serves the last solved result marked outdated, or no positions before the first solve finishes.
 - Layer 1 uses strictly Apache-2.0 / BSD PyTorch models (`ustc-community/dfine-small-coco` + `usyd-community/vitpose-plus-small`, weights downloaded on first run into the `platformdirs` user cache), picking CUDA, Apple MPS, or CPU at runtime.
