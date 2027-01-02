@@ -69,11 +69,22 @@ _WASB = ARCHITECTURES[WASB]
 _SIGMA = DEFAULT_SIGMA_PX
 _POSITIVE_WEIGHT = 2.0
 _LEARNING_RATE = 1e-4
+_HIDDEN_RADIUS_PX = 12.0
+_HIDDEN_DRIFT_PX = 6.0
+_HIDDEN_ONE_SIDED_DRIFT_PX = 10.0
+"""How far from its estimated place a hidden ball can be, in input pixels: the radius, plus a drift
+for each frame to the nearest visible label. Measured on the training labels by hiding stretches
+where the ball is visible, over 98.7% of real positions fall inside, with or without a hit."""
+_HIDDEN_MAX_FRAMES = 20
+"""The furthest visible label those distances were measured at."""
 _BN_EPS = 1e-5
 """What BatchNorm adds to a variance, so a channel that never fires doesn't divide by zero."""
 
 type State = dict[str, torch.Tensor]
 type Predictions = dict[str, list[ball.BallPoint | None]]
+type HiddenDiscs = Mapping[str, Mapping[int, tuple[ImagePoint, float]]]
+"""Per clip and hidden frame, the disc the ball must be in: its centre and its radius in input
+pixels."""
 
 
 def _input_xy(width: int, height: int, point: ImagePoint) -> tuple[float, float]:
@@ -424,21 +435,72 @@ def _load(
     return result
 
 
-def _target(window: WindowLike, label: BallLabel | None) -> tuple[float, float, bool, bool]:
-    if label is None or label.state is LabelState.OCCLUDED:
-        return 0, 0, False, False
+def _target(
+    window: WindowLike, label: BallLabel | None, hidden: HiddenDiscs | None = None
+) -> tuple[float, float, bool, bool, float]:
+    """One frame's `x, y, visible, supervised, spared`. The loss skips pixels within `spared` of
+    `(x, y)`, which is above 0 only on a hidden frame."""
+    if label is None:
+        return 0, 0, False, False, 0
+    if label.state is LabelState.OCCLUDED:
+        disc = (hidden or {}).get(window.clip_id, {}).get(label.frame)
+        if disc is None:
+            return 0, 0, False, False, 0
+        centre, radius = disc
+        return *window.input_xy(centre), False, True, radius
     if label.point is None:
-        return 0, 0, False, True
-    x, y = window.input_xy(label.point)
-    return x, y, True, True
+        return 0, 0, False, True, 0
+    return *window.input_xy(label.point), True, True, 0
 
 
-def _target_params(batch: Sequence[WindowLike], device: torch.device | str) -> torch.Tensor:
+def _target_params(
+    batch: Sequence[WindowLike], device: torch.device | str, hidden: HiddenDiscs | None = None
+) -> torch.Tensor:
     return torch.tensor(
-        [[_target(w, label) for label in w.labels] for w in batch],
+        [[_target(w, label, hidden) for label in w.labels] for w in batch],
         device=device,
         dtype=torch.float32,
     )
+
+
+def _nearest_visible(labels: Sequence[BallLabel], index: int, step: int) -> int | None:
+    """The first visible label `step` by `step` from a hidden one, with only hidden ones between."""
+    index += step
+    while 0 <= index < len(labels) and labels[index].state is LabelState.OCCLUDED:
+        index += step
+    if 0 <= index < len(labels) and labels[index].state is LabelState.VISIBLE:
+        return index
+    return None
+
+
+def _hidden_discs(clips: Sequence[TrainingClip]) -> dict[str, dict[int, tuple[ImagePoint, float]]]:
+    """Where the ball must be on each hidden frame: around the label's own estimate, or else the
+    line between the visible labels on either side, or the only one. A frame with no visible label
+    within `_HIDDEN_MAX_FRAMES` is left out, so it teaches nothing."""
+    discs: dict[str, dict[int, tuple[ImagePoint, float]]] = {}
+    for item in clips:
+        labels = item.labelled.labels
+        for i, label in enumerate(labels):
+            if label.state is not LabelState.OCCLUDED:
+                continue
+            sides = [_nearest_visible(labels, i, step) for step in (-1, 1)]
+            points = [
+                (abs(i - j), point) for j in sides if j is not None if (point := labels[j].point)
+            ]
+            if not points:
+                continue
+            distance = min(away for away, _ in points)
+            if distance > _HIDDEN_MAX_FRAMES:
+                continue
+            (before, a), (after, b) = points[0], points[-1]
+            share = before / (before + after)
+            centre = label.point or ImagePoint(a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share)
+            drift = _HIDDEN_DRIFT_PX if len(points) == 2 else _HIDDEN_ONE_SIDED_DRIFT_PX
+            discs.setdefault(item.id, {})[label.frame] = (
+                centre,
+                _HIDDEN_RADIUS_PX + drift * distance,
+            )
+    return discs
 
 
 def _event_zone_frames(clips: Sequence[TrainingClip]) -> dict[str, frozenset[int]]:
@@ -496,7 +558,8 @@ def augment_batch(
     """Window-consistent spatial and photometric augmentation for training batches.
 
     Every transform applies identically across all frames in a window and (for TrackNetV3) its
-    median background, while keeping all visible ball targets inside the cropped frame.
+    median background, while keeping all visible ball targets inside the cropped frame. The disc
+    around a hidden ball moves and grows with the picture, but may leave the crop.
     """
     out_images = images.clone()
     out_params = target_params.clone()
@@ -514,11 +577,12 @@ def augment_batch(
     for b in range(batch_size):
         img = out_images[b]
         vis = out_params[b, :, 2] > 0.5
+        placed = vis | (out_params[b, :, 4] > 0)
 
         if rng.random() < 0.5:
             img = torch.flip(img, dims=[-1])
-            if vis.any():
-                out_params[b, vis, 0] = (width - 1.0) - out_params[b, vis, 0]
+            if placed.any():
+                out_params[b, placed, 0] = (width - 1.0) - out_params[b, placed, 0]
 
         if rng.random() < 0.5:
             scale = rng.uniform(0.85, 1.0)
@@ -545,13 +609,14 @@ def augment_batch(
                         mode="bilinear",
                         align_corners=False,
                     ).squeeze(0)
-                    if vis.any():
-                        out_params[b, vis, 0] = (out_params[b, vis, 0] - x0 + 0.5) * (
+                    if placed.any():
+                        out_params[b, placed, 0] = (out_params[b, placed, 0] - x0 + 0.5) * (
                             width / crop_w
                         ) - 0.5
-                        out_params[b, vis, 1] = (out_params[b, vis, 1] - y0 + 0.5) * (
+                        out_params[b, placed, 1] = (out_params[b, placed, 1] - y0 + 0.5) * (
                             height / crop_h
                         ) - 0.5
+                        out_params[b, placed, 4] *= max(width / crop_w, height / crop_h)
 
         if channels % 3 == 0 and rng.random() < 0.8:
             rgb = img.reshape(channels // 3, 3, height, width)
@@ -586,17 +651,19 @@ def heatmap_loss(
     target_params: torch.Tensor | None = None,
     frame_weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Mean heatmap loss per supervised frame. Absent frames teach an empty heatmap.
+    """Mean heatmap loss per supervised frame. Absent frames teach an empty heatmap, and hidden
+    frames with a disc in `target_params` teach one outside it.
 
     Supports `bce` (weighted BCE with `pos_weight=2.0`) and `wbce` (Quality Focal / TrackNetV3
     weighted BCE `(y - p)^2 * BCE(z, y)`, which equals TrackNetV3's focal WBCE on 0/1 pixels
     and has an unbiased optimum at `p = y` on soft Gaussian targets).
     """
     params = _target_params(batch, logits.device) if target_params is None else target_params
-    x, y, visible, supervised = params[..., None, None].unbind(2)
+    x, y, visible, supervised, spared = params[..., None, None].unbind(2)
     dx = torch.arange(logits.shape[-1], device=logits.device) - x
     dy = torch.arange(logits.shape[-2], device=logits.device)[:, None] - y
-    targets = visible * torch.exp(-(dx.square() + dy.square()) / (2 * sigma_px**2))
+    distance_squared = dx.square() + dy.square()
+    targets = visible * torch.exp(-distance_squared / (2 * sigma_px**2))
     z = logits.float()
     if loss_name == LOSS_WBCE:
         p = torch.sigmoid(z)
@@ -609,7 +676,8 @@ def heatmap_loss(
     else:
         raise ValueError(f"Unknown heatmap loss {loss_name!r}")
     weight = supervised if frame_weights is None else supervised * frame_weights[..., None, None]
-    return (loss * weight).sum() / weight.sum().clamp_min(1)
+    taught = distance_squared >= spared.square()
+    return (loss * weight * taught).sum() / weight.sum().clamp_min(1)
 
 
 def _inputs(batch: Sequence[WindowLike], device: torch.device | str = "cuda") -> torch.Tensor:
@@ -637,13 +705,10 @@ def _epochs(
     options: RoundOptions = DEFAULT_OPTIONS,
     *,
     event_zone_frames: Mapping[str, frozenset[int]] | None = None,
+    hidden: HiddenDiscs | None = None,
 ) -> Iterator[float]:
     """Trains `net` one epoch at a time and yields each epoch's mean heatmap loss."""
-    supervised = [
-        w
-        for w in data
-        if any(label and label.state is not LabelState.OCCLUDED for label in w.labels)
-    ]
+    supervised = [w for w in data if any(_target(w, label, hidden)[3] for label in w.labels)]
     if not supervised:
         raise ValueError("No supervised training frames")
     epochs = options.epochs
@@ -671,7 +736,7 @@ def _epochs(
         for step, batch in enumerate(batched(supervised, size, strict=False), 1):
             optimizer.zero_grad(set_to_none=True)
             images = _inputs(batch, device=device)
-            params = _target_params(batch, device)
+            params = _target_params(batch, device, hidden)
             if options.augment:
                 images, params = augment_batch(images, params, unit_scale=unit_scale, rng=rng)
             weights = _frame_weights(batch, event_zone_frames, options.event_zone_weight, device)
@@ -969,6 +1034,7 @@ def run_round(
         train_event_zones = (
             _event_zone_frames(by_split[Split.TRAIN]) if options.event_zone_weight > 1.0 else None
         )
+        hidden = _hidden_discs(by_split[Split.TRAIN]) if options.hidden_penalty else None
         baseline_val, baseline_val_by_t = val_f1(_peaks(baseline_net, val))
         fit_start = time.monotonic()
         losses: list[float] = []
@@ -981,6 +1047,7 @@ def run_round(
                 train,
                 options,
                 event_zone_frames=train_event_zones,
+                hidden=hidden,
             ),
             1,
         ):
@@ -1095,6 +1162,8 @@ def run_round(
             "augment": options.augment,
             "event_zone_weight": options.event_zone_weight,
             "half_rate": options.half_rate,
+            "hidden_penalty": options.hidden_penalty,
+            "hidden_frames_taught": sum(len(frames) for frames in (hidden or {}).values()),
             "batch_windows": arch.batch_windows,
             "sigma_px": options.sigma_px,
             "positive_weight": _POSITIVE_WEIGHT,

@@ -375,6 +375,14 @@ def build_parser() -> argparse.ArgumentParser:
             "training frames."
         ),
     )
+    training.add_argument(
+        "--hidden-penalty",
+        action="store_true",
+        help=(
+            "Also train on frames where the ball is hidden, as having no ball anywhere but near "
+            "where it must be. Without this they teach nothing."
+        ),
+    )
     mode = training.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Show frame counts and GPU estimate.")
     mode.add_argument("--resume", action="store_true", help="Fetch the last submitted round.")
@@ -1107,6 +1115,7 @@ def _ball_labels_round(args: argparse.Namespace) -> int:
             lr_schedule=args.lr_schedule,
             event_zone_weight=args.event_zone_weight,
             half_rate=args.half_rate,
+            hidden_penalty=args.hidden_penalty,
         )
         run(dbs, args.test_tournament, options, dry_run=args.dry_run, resume=args.resume)
 
