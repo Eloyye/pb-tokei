@@ -61,6 +61,7 @@ from pb_tokei.annotate.ball_labels import (
     LabelClipIn,
     LabelClipOut,
     LabelClipTagsIn,
+    RepeatedFramesOut,
     TestVideoIn,
     ball_label_target,
     match_name,
@@ -965,6 +966,7 @@ class _OpenRallyLog:
         self.ball_labels = BallLabelService(
             default_ball_labels_path(db_file),
             self.players.ball_cache_for,
+            repeated_frames,
             self.video_match_name,
         )
         self._hasher = _VideoHasher(self._record_video_sha256)
@@ -1230,9 +1232,8 @@ class _OpenRallyLog:
     def ball_label_target(self, match_id: UUID) -> BallLabelTarget:
         summary, video = self.lookup(match_id)
         gold_set_videos, matches = self.run(lambda log: (log.gold_set_videos(), log.list_matches()))
-        return ball_label_target(
-            summary, video.status is VideoStatus.READY, video.sha256, gold_set_videos, matches
-        )
+        video_path = video.converted_path if video.status is VideoStatus.READY else None
+        return ball_label_target(summary, video_path, video.sha256, gold_set_videos, matches)
 
     def motion_inputs(self, match_id: UUID) -> _MatchVideoInputs:
         mid = MatchId(match_id)
@@ -2872,6 +2873,20 @@ def create_app(
         Segment."""
         target = rally_log.ball_label_target(match_id)
         return rally_log.ball_labels.proposals(target, start_frame, end_frame)
+
+    @app.get(
+        "/api/matches/{match_id}/ball-labels/repeated-frames", operation_id="getRepeatedFrames"
+    )
+    def get_repeated_frames(
+        match_id: UUID,
+        rally_log: OpenLog,
+        start_frame: int = Query(ge=0),
+        end_frame: int = Query(ge=0),
+    ) -> RepeatedFramesOut:
+        """The Repeated Frames of the Play Segment holding these frames, which fill-in gives the
+        label of the picture they repeat. Reads the video the first time, which takes seconds."""
+        target = rally_log.ball_label_target(match_id)
+        return rally_log.ball_labels.repeated_frames(target, start_frame, end_frame)
 
     @app.post("/api/matches/{match_id}/ball-labels/clips", operation_id="addLabelClip")
     def add_label_clip(match_id: UUID, body: LabelClipCreateIn, rally_log: OpenLog) -> LabelClipOut:

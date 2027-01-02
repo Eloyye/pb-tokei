@@ -354,7 +354,7 @@ A ball label the operator placed by hand in a Label Clip. Label ball fills the f
 A frame in a Label Clip flagged for manual review because the ball proposal has low confidence, departs from the fitted path, is near a detection gap, or is close to a sharp turn, or because ball tracking doubts it: Layer 2 drops it or fills the frame in, it lies on a short track or at either end of one, or it stays still. Bulk acceptance leaves these frames for the operator to label.
 
 **Repeated Frame**:
-A frame of converted footage that shows the same picture as the frame before it, because the broadcast holds fewer than 60 pictures a second. The ball seems to stop there, so ball event detection leaves these frames out.
+A frame of converted footage that shows the same picture as the frame before it, because the broadcast holds fewer than 60 pictures a second. The ball seems to stop there, so ball event detection leaves these frames out and Label ball's fill-in gives them the label of the picture they repeat.
 
 **Watch pass**:
 A record of the frames played at 0.5× or slower during proposal review in Label ball. Bulk accept unlocks when the watch pass covers every frame in the Label Clip.

@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_player_tracking import _make_roster, _setup_api_match, _write_dummy_video
 
-from pb_tokei import main
+from pb_tokei import main, repeated_frames
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.ball_labels import BallLabelService, BallLabelTarget, LabelSegment
 from pb_tokei.ball_labels import (
@@ -57,6 +57,7 @@ from pb_tokei.rally_log import (
     RallyLog,
     SourceVideo,
 )
+from pb_tokei.repeated_frames import RepeatedFramesCache
 from pb_tokei.vision_tasks.ball import (
     DEFAULT_BALL_MODEL_ID,
     METHOD_VERSION,
@@ -1139,6 +1140,7 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
     bumped = BallLabelService(
         default_ball_labels_path(db),
         lambda _model=None: bumped_cache,
+        RepeatedFramesCache(tmp_path / "repeated"),
     )
     after = bumped.overview(target)
 
@@ -1152,6 +1154,7 @@ def test_labels_are_untouched_by_a_ball_method_version_bump(tmp_path: Path) -> N
     [
         ("GET", "", None),
         ("GET", "/proposals?start_frame=0&end_frame=3", None),
+        ("GET", "/repeated-frames?start_frame=0&end_frame=3", None),
         ("POST", "/clips", {"start_frame": 0, "end_frame": 3}),
         ("DELETE", "/clips/0", None),
         ("PUT", "/clips/0", {"start_frame": 0, "end_frame": 3}),
@@ -1174,6 +1177,50 @@ def test_every_ball_label_endpoint_refuses_a_gold_set_match(
     assert flagged.json()["gold_set"] is True
     assert refused.status_code == 409
     assert "Gold Set" in refused.json()["detail"]
+
+
+def test_http_names_the_repeated_frames_of_the_play_segment_holding_a_clip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    reads: list[tuple[Path, int, int]] = []
+
+    def every_other(path: Path, start: int, end: int) -> frozenset[int]:
+        reads.append((path, start, end))
+        return frozenset(range(start + 1, end + 1, 2))
+
+    monkeypatch.setattr(repeated_frames, "find_repeated_frames", every_other)
+    url = f"/api/matches/{match_id}/ball-labels/repeated-frames"
+
+    def frames(client: TestClient, start: int, end: int) -> list[int]:
+        response = client.get(url, params={"start_frame": start, "end_frame": end})
+        assert response.status_code == 200
+        return response.json()["frames"]
+
+    with _client(db, tmp_path) as client:
+        # Fill-in needs no proposals, so neither does this: the Sideline View isn't ball-tracked.
+        sideline = frames(client, 24, 26)
+        main_view = frames(client, 2, 6)
+        read = len(reads)
+        again = frames(client, 2, 9)
+        across = frames(client, 10, 24)
+        negative = client.get(url, params={"start_frame": -1, "end_frame": 3})
+
+    assert sideline == list(range(21, 37, 2))
+    assert main_view == again == list(range(1, 17, 2))
+    assert across == []
+    assert len(reads) == read
+    assert {path.name for path, _start, _end in reads} == {"demo.60fps.mp4"}
+    assert negative.status_code == 422
+
+
+def test_http_finds_no_repeated_frames_in_a_video_it_cannot_read(tmp_path: Path) -> None:
+    db, match_id, _sha256 = _labelling_match(tmp_path)
+    url = f"/api/matches/{match_id}/ball-labels/repeated-frames"
+    with _client(db, tmp_path) as client:
+        response = client.get(url, params={"start_frame": 0, "end_frame": 16})
+
+    assert (response.status_code, response.json()) == (200, {"frames": []})
 
 
 def test_http_tags_a_clip(tmp_path: Path) -> None:

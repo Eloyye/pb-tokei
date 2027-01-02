@@ -415,6 +415,223 @@ describe("fill-in", () => {
   });
 });
 
+/** A clip on footage that holds `rate` pictures a second at 60 fps. */
+function padded(rate: number): Labelling {
+  const pictureAt = (frame: number) => Math.floor((frame * rate) / 60);
+  const repeats = new Set<number>();
+  for (let frame = 1; frame <= LONG.end_frame; frame++) {
+    if (pictureAt(frame) === pictureAt(frame - 1)) repeats.add(frame);
+  }
+  return { ...withClip(LONG), repeats };
+}
+
+function expectPoints(labelling: Labelling, points: [number[], number, number][]) {
+  for (const [frames, x, y] of points) {
+    for (const frame of frames) {
+      expect(pointAt(labelling, frame)?.x, `x at ${frame}`).toBeCloseTo(x, 10);
+      expect(pointAt(labelling, frame)?.y, `y at ${frame}`).toBeCloseTo(y, 10);
+    }
+  }
+}
+
+/** A height that falls faster with each picture. */
+function parabola(picture: number): number {
+  return 0.9 - 0.02 * picture * picture;
+}
+
+describe("fill-in on Repeated Frames", () => {
+  it("gives both frames of a 2-frame hold one point", () => {
+    const labelling = place(padded(30), [
+      [0, 0, 0.1],
+      [8, 0.8, 0.5],
+    ]);
+    expectPoints(labelling, [
+      [[0, 1], 0, 0.1],
+      [[2, 3], 0.2, 0.2],
+      [[4, 5], 0.4, 0.3],
+      [[6, 7], 0.6, 0.4],
+      [[8, 9], 0.8, 0.5],
+    ]);
+    expect(filled(labelling)).toEqual([1, 2, 3, 4, 5, 6, 7, 9]);
+  });
+
+  it("moves evenly from picture to picture where holds of 3 and 2 frames alternate", () => {
+    const line = place(padded(25), [
+      [0, 0, 0.5],
+      [12, 0.5, 0],
+    ]);
+    expectPoints(line, [
+      [[0, 1, 2], 0, 0.5],
+      [[3, 4], 0.1, 0.4],
+      [[5, 6, 7], 0.2, 0.3],
+      [[8, 9], 0.3, 0.2],
+      [[10, 11], 0.4, 0.1],
+      [[12, 13, 14], 0.5, 0],
+    ]);
+    expect(filled(line)).toHaveLength(13);
+
+    // Keyframes on pictures 0, 2, 4 and 7 of a parabola: the fit finds the others on it.
+    const curve = place(padded(25), [
+      [0, 0, parabola(0)],
+      [5, 0.2, parabola(2)],
+      [10, 0.4, parabola(4)],
+      [17, 0.7, parabola(7)],
+    ]);
+    expectPoints(curve, [
+      [[3, 4], 0.1, parabola(1)],
+      [[8, 9], 0.3, parabola(3)],
+      [[12, 13, 14], 0.5, parabola(5)],
+      [[15, 16], 0.6, parabola(6)],
+    ]);
+  });
+
+  it("copies a Keyframe placed on any frame of a picture to its other frames", () => {
+    const alone = place(padded(25), [[6, 0.3, 0.4]]);
+    expect(filled(alone)).toEqual([5, 7]);
+    expectPoints(alone, [[[5, 7], 0.3, 0.4]]);
+    expect(alone.labels.get(5)).toEqual({
+      state: "visible",
+      point: { x: 0.3, y: 0.4 },
+      source: "interpolated",
+      mark: null,
+    });
+    expect(clearLabel(alone, 6).labels.size).toBe(0);
+
+    // The path reaches the picture when it was filmed, whichever of its frames has the Keyframe.
+    const path = place(padded(25), [
+      [2, 0, 0],
+      [11, 0.4, 0.8],
+    ]);
+    expectPoints(path, [
+      [[0, 1], 0, 0],
+      [[3, 4], 0.1, 0.2],
+      [[5, 6, 7], 0.2, 0.4],
+      [[8, 9], 0.3, 0.6],
+      [[10], 0.4, 0.8],
+    ]);
+
+    const hidden = markOccluded(alone, 6, NOTHING);
+    expect(hidden.labels.get(7)).toMatchObject({ state: "occluded", point: { x: 0.3, y: 0.4 } });
+  });
+
+  it("keeps several Keyframes on one picture, and bulk-accepted labels, as they are", () => {
+    const labelling = place(padded(25), [
+      [0, 0, 0.1],
+      [5, 0.2, 0.1],
+      [7, 0.3, 0.1],
+      [10, 0.5, 0.1],
+    ]);
+    // The path arrives at the picture's first Keyframe and leaves from its last.
+    expect(pointAt(labelling, 5)).toEqual({ x: 0.2, y: 0.1 });
+    expect(pointAt(labelling, 6)).toEqual({ x: 0.2, y: 0.1 });
+    expect(pointAt(labelling, 7)).toEqual({ x: 0.3, y: 0.1 });
+    const withMark = mustMark(markEvent(labelling, 7, "bounce", NOTHING));
+    expectPoints(withMark, [
+      [[3, 4], 0.1, 0.1],
+      [[8, 9], 0.4, 0.1],
+    ]);
+
+    const bulk: FrameLabel = {
+      state: "visible",
+      point: { x: 0.9, y: 0.9 },
+      source: "bulk_accepted",
+      mark: null,
+    };
+    const held = { ...padded(30), labels: new Map([[3, bulk]]) };
+    const around = place(held, [
+      [0, 0, 0],
+      [4, 0.4, 0],
+    ]);
+    expect(around.labels.get(3)).toBe(bulk);
+    expect(pointAt(around, 2)?.x).toBeCloseTo(0.2, 10);
+  });
+
+  it("copies a marked Keyframe without its mark, and fits each side apart", () => {
+    const points: [number, number, number][] = [
+      [0, 0, 0],
+      [5, 0.2, 0.2],
+      [10, 0.4, 0],
+      [15, 0.6, 0.2],
+    ];
+    const open = place(padded(25), points);
+    expect(pointAt(open, 3)?.y).not.toBeCloseTo(0.1, 3);
+
+    const withMark = mustMark(markEvent(open, 5, "contact", NOTHING));
+    expect(withMark.labels.get(5)?.mark).toBe("contact");
+    for (const frame of [6, 7]) {
+      expect(withMark.labels.get(frame)).toEqual({
+        state: "visible",
+        point: { x: 0.2, y: 0.2 },
+        source: "interpolated",
+        mark: null,
+      });
+    }
+    expect(markCounts(withMark, LONG)).toEqual({ contact: 1, bounce: 0 });
+    expectPoints(withMark, [[[3, 4], 0.1, 0.1]]);
+
+    // A mark on any Keyframe of the picture stops the fit.
+    const second = mustMark(markEvent(open, 7, "contact", NOTHING, { x: 0.2, y: 0.2 }));
+    expect(second.labels.get(5)?.mark).toBeNull();
+    expectPoints(second, [[[3, 4], 0.1, 0.1]]);
+  });
+
+  it("copies no absent Keyframe and fills no path next to one", () => {
+    const before = place(padded(30), [
+      [0, 0.1, 0.1],
+      [6, 0.3, 0.1],
+    ]);
+    const labelling = markAbsent(before, 2, NOTHING);
+    expect(filled(labelling)).toEqual([1, 7]);
+
+    const unseen = markOccluded(padded(30), 2, NOTHING);
+    expect(unseen.labels.get(2)?.point).toBeNull();
+    expect(filled(unseen)).toEqual([]);
+  });
+
+  it("starts a picture at the clip's first frame, and copies to frames a resize adds", () => {
+    const clip = { ...CLIP, start_frame: 11, end_frame: 12 };
+    const labelling = place({ ...withClip(clip), repeats: new Set([11, 13, 15]) }, [
+      [12, 0.2, 0.3],
+    ]);
+    expect(filled(labelling)).toEqual([]);
+    const grown = mustMark(resizeClip(labelling, 11, { start_frame: 11, end_frame: 14 }));
+    expect(filled(grown)).toEqual([13]);
+    expect(pointAt(grown, 13)).toEqual({ x: 0.2, y: 0.3 });
+  });
+
+  it("leaves events-only clips alone", () => {
+    const sparse = { ...withClip({ ...LONG, eventsOnly: true }), repeats: new Set([1, 2]) };
+    const withMark = mustMark(markEvent(sparse, 0, "contact", HIDDEN, { x: 0.1, y: 0.2 }));
+    expect([...withMark.labels.keys()]).toEqual([0]);
+  });
+
+  it("fills footage without repeats exactly as it did before they counted", () => {
+    const points: [number, number, number][] = [
+      [3, 0.11, 0.52],
+      [7, 0.27, 0.31],
+      [12, 0.43, 0.27],
+      [16, 0.61, 0.44],
+    ];
+    for (const repeats of [undefined, new Set<number>()]) {
+      const placed = place({ ...withClip(LONG), repeats }, points);
+      const labelling = mustMark(markEvent(placed, 12, "bounce", NOTHING));
+      // Recorded from the fill-in that interpolated by frame number.
+      expect(filled(labelling).map((f) => [f, pointAt(labelling, f)])).toEqual([
+        [4, { x: 0.15266666666666667, y: 0.45266666666666666 }],
+        [5, { x: 0.19355555555555556, y: 0.3952222222222222 }],
+        [6, { x: 0.23266666666666663, y: 0.3476666666666666 }],
+        [8, { x: 0.3055555555555556, y: 0.28222222222222226 }],
+        [9, { x: 0.3393333333333333, y: 0.2643333333333333 }],
+        [10, { x: 0.37133333333333335, y: 0.25633333333333336 }],
+        [11, { x: 0.40155555555555555, y: 0.25822222222222224 }],
+        [13, { x: 0.475, y: 0.3125 }],
+        [14, { x: 0.52, y: 0.355 }],
+        [15, { x: 0.5650000000000001, y: 0.3975 }],
+      ]);
+    }
+  });
+});
+
 describe("marks and tags", () => {
   it("toggles and replaces marks, promoting filled points to Keyframes", () => {
     const labelling = place(withClip(LONG), [

@@ -1,4 +1,4 @@
-import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type PointerEvent,
   type RefObject,
@@ -21,6 +21,7 @@ import {
   getBallLabels,
   getBallProposals,
   getPlayerTracking,
+  getRepeatedFrames,
   type HardCase,
   isRetryable,
   type LabelClipOut,
@@ -180,6 +181,7 @@ const WATCH_HINT = `Watch every frame at ${MAX_WATCH_RATE}× or slower before ac
 const START_HINT = "Mark a Label Clip on a Play Segment: ⇧I at its start, ⇧O at its end";
 const UNTRACKED_HINT =
   "Track the ball on this Play Segment to review its proposals: Track ball on its bar in the timeline";
+const REPEATS_HINT = "Looking for repeated frames in this Play Segment…";
 const POLL_MS = 1000;
 
 /** The test video flag as this Match's video sees it. */
@@ -226,6 +228,27 @@ function proposalsKey(
   model: string | null,
 ) {
   return ["ball-proposals", matchId, clip?.start_frame, clip?.end_frame, tracked, model];
+}
+
+/**
+ * The Repeated Frames of the Play Segment holding `range`, which fill-in needs. The footage
+ * doesn't change, so each Play Segment is asked for once.
+ */
+function repeatedFramesQuery(matchId: string, range: ClipRange) {
+  return queryOptions({
+    queryKey: ["repeated-frames", matchId, range.start_frame, range.end_frame],
+    queryFn: async ({ signal }): Promise<ReadonlySet<number>> =>
+      new Set(await getRepeatedFrames(matchId, range.start_frame, range.end_frame, signal)),
+    staleTime: Infinity,
+  });
+}
+
+/** The Play Segment holding all of `range`. */
+function segmentHolding(
+  segments: readonly BallLabelSegment[],
+  range: ClipRange,
+): BallLabelSegment | undefined {
+  return segments.find((s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame);
 }
 
 function clipMetaOf(clips: LabelClipOut[]): ClipMetaMap {
@@ -590,8 +613,7 @@ function BallLabeller({
   }, [reviewing, playing, frame, clip, controls]);
   const uncovered = reviewing ? nextFootage(segments, labelling.clips) : undefined;
   const viewOf = (c: LabelClip) =>
-    clipMeta.get(clipKey(c))?.camera_view ??
-    segments.find((s) => s.start_frame <= c.start_frame && c.end_frame <= s.end_frame)?.camera_view;
+    clipMeta.get(clipKey(c))?.camera_view ?? segmentHolding(segments, c)?.camera_view;
   const marks = useMemo(() => {
     if (!reviewing) return;
     const events: { frame: number; mark: BallMark }[] = [];
@@ -612,6 +634,20 @@ function BallLabeller({
         : skipToken,
     staleTime: Infinity,
   });
+  // A clip in a Play Segment that another Match's hides is asked for by its own frames.
+  const filledFootage = clip && !clip.eventsOnly ? (segmentHolding(segments, clip) ?? clip) : null;
+  const repeated = useQuery(
+    filledFootage
+      ? repeatedFramesQuery(match.id, filledFootage)
+      : { queryKey: ["repeated-frames"], queryFn: skipToken },
+  );
+  /** Why fill-in can't run on the playhead clip yet, or null when it can. */
+  const awaitingRepeats =
+    !filledFootage || repeated.data
+      ? null
+      : repeated.isError
+        ? `Could not look for repeated frames: ${repeated.error.message}`
+        : REPEATS_HINT;
   const proposalModel = clip && consulted ? (proposals.data?.model ?? null) : null;
   const points = proposals.data?.proposals;
   const trackerSuspects = proposals.data?.suspects;
@@ -713,8 +749,9 @@ function BallLabeller({
     save(next.present, (f) => consultedAt(next.present, f), proposalModelAt);
   };
   const edit = (change: (current: Labelling) => Labelling): Labelling => {
-    const next = change(labelling);
-    if (next !== labelling) record(commit(history, next));
+    const current: Labelling = { ...labelling, repeats: repeated.data };
+    const next = change(current);
+    if (next !== current) record(commit(history, next));
     return next;
   };
   const goTo = (target: number) => {
@@ -746,6 +783,7 @@ function BallLabeller({
     if (proposal === undefined) {
       return setMessage(awaitingProposals);
     }
+    if (awaitingRepeats !== null) return setMessage(awaitingRepeats);
     const model: ModelView = { consulted, proposal };
     const labelled = edit((current) => change(current, model)).labels.get(frame);
     setMessage(`Frame ${frame}: ${labelled ? labelText(labelled) : "unlabelled"}`);
@@ -756,7 +794,14 @@ function BallLabeller({
     controls.pause();
     if (!clip) return setMessage(START_HINT);
     if (proposal === undefined) return setMessage(awaitingProposals);
-    const result = markEvent(labelling, frame, mark, { consulted, proposal }, placement);
+    if (awaitingRepeats !== null) return setMessage(awaitingRepeats);
+    const result = markEvent(
+      { ...labelling, repeats: repeated.data },
+      frame,
+      mark,
+      { consulted, proposal },
+      placement,
+    );
     if (typeof result === "string") return setMessage(result);
     record(commit(history, result));
     const on = result.labels.get(frame)?.mark === mark;
@@ -849,11 +894,7 @@ function BallLabeller({
   };
   /** The Play Segment holding `range`, or why there is none. */
   const segmentFor = (range: ClipRange): BallLabelSegment | string => {
-    const inside = segments.find(
-      (s) => s.start_frame <= range.start_frame && range.end_frame <= s.end_frame,
-    );
-    if (!inside) return "A Label Clip must lie inside one Play Segment";
-    return inside;
+    return segmentHolding(segments, range) ?? "A Label Clip must lie inside one Play Segment";
   };
 
   /** Adds a Label Clip on `range` and seeks to its start, or says why it can't. */
@@ -890,7 +931,15 @@ function BallLabeller({
     const from = labelling.clips.find((c) => c.start_frame === clipStart);
     if (!from) return;
     const inside = segmentFor(range);
-    const resized = typeof inside === "string" ? inside : resizeClip(labelling, clipStart, range);
+    if (typeof inside === "string") return setMessage(inside);
+    // The clip may be away from the playhead, where nothing has asked for its repeated frames yet.
+    const query = repeatedFramesQuery(match.id, inside);
+    const repeats = queryClient.getQueryData(query.queryKey);
+    if (!from.eventsOnly && !repeats) {
+      void queryClient.prefetchQuery(query);
+      return setMessage(`${REPEATS_HINT} Resize the Label Clip again in a moment`);
+    }
+    const resized = resizeClip({ ...labelling, repeats }, clipStart, range);
     if (typeof resized === "string") return setMessage(resized);
     const lost = labelsOutside(labelling, from, range);
     const question = `Resize Label Clip ${rangeText(from)} to ${rangeText(range)}? Its ${labelsText(lost)} outside the new range will be deleted.`;
