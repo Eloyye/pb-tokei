@@ -7,6 +7,7 @@ import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Generator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,8 +26,19 @@ from pb_tokei.ball_labels import (
     LabelState,
     default_ball_labels_path,
 )
+from pb_tokei.convert import playable_path_for, video_sha256
 from pb_tokei.database_paths import existing_database_path
-from pb_tokei.rally_log import CameraView, MatchId, PlaySegment, RallyLog, check_play_segments
+from pb_tokei.frame_reader import FrameReader
+from pb_tokei.rally_log import (
+    CameraView,
+    MatchId,
+    MatchSummary,
+    PlaySegment,
+    RallyLog,
+    check_play_segments,
+    resolve_video_path,
+)
+from pb_tokei.repeated_frames import RepeatedFramesCache, default_repeated_frames_dir
 
 
 class Keyframe(BaseModel):
@@ -53,11 +65,45 @@ class ReviewedClip(BaseModel):
         return clip
 
 
-def refill(batch: list[ReviewedClip]) -> list[LabelledClip]:
+def converted_video(match: MatchSummary, db: Path) -> Path:
+    """The Match's converted video, checked against the sha256 in the Rally Log."""
+    source = match.source_video
+    video = None if source is None else playable_path_for(resolve_video_path(source.path, db))
+    if video is None or not video.is_file():
+        # Without it, Repeated Frames would pass for new pictures and the fill would drift.
+        raise ValueError(
+            f"Finding Repeated Frames needs the converted video of Match {match.id}: "
+            f"no file at {video}"
+        )
+    if video_sha256(video) != match.source_video_sha256:
+        raise ValueError(f"{video} is not the converted video recorded for Match {match.id}")
+    return video
+
+
+def repeated_frames(
+    cache: RepeatedFramesCache, video: Path, sha: str, segment: PlaySegment
+) -> frozenset[int]:
+    # The cache finds no repeats in a Play Segment it can't read to the end, so check that first.
+    with FrameReader(video) as reader:
+        reader.seek(segment.end_frame)
+        if reader.read() is None:
+            raise ValueError(
+                f"Cannot find Repeated Frames in Play Segment "
+                f"{segment.start_frame}-{segment.end_frame}: {video} can't be read to its end"
+            )
+    # One Play Segment at a time, as Label ball asks, so that both fill a clip alike.
+    return cache.in_segments(video, sha, (segment,))[segment]
+
+
+def refill(batch: list[ReviewedClip], repeats: list[frozenset[int]]) -> list[LabelledClip]:
     clips = [item.clip for item in batch]
+    clip_inputs = [
+        {"keyframes": [k.model_dump() for k in item.keyframes], "repeats": sorted(frames)}
+        for item, frames in zip(batch, repeats, strict=True)
+    ]
     result = subprocess.run(
         ["bun", Path(__file__).with_name("refill.ts")],
-        input=json.dumps([[k.model_dump() for k in item.keyframes] for item in batch]),
+        input=json.dumps(clip_inputs),
         text=True,
         stdout=subprocess.PIPE,
         check=True,
@@ -111,8 +157,35 @@ def insert_clips(
     )
 
 
+@dataclass(frozen=True)
+class Conflict:
+    """A Label Clip already saved with other labels than the import would give it."""
+
+    video_sha256: str
+    clip: LabelClip
+    same_keyframes: bool
+
+
+def overwrite_refusal(conflicts: list[Conflict]) -> str:
+    lines = ["Refusing to overwrite existing Label Clips, so nothing was saved:"]
+    for c in conflicts:
+        reason = "only filled labels differ" if c.same_keyframes else "Keyframes or marks differ"
+        lines.append(f"  {c.video_sha256} frames {c.clip.start_frame}-{c.clip.end_frame}: {reason}")
+    if any(c.same_keyframes for c in conflicts):
+        lines.append(
+            "Filled labels can differ because the clip was imported before the importer took "
+            "Repeated Frames into account."
+        )
+    lines.append(
+        "To keep the saved clips, leave them out of the manifest. Deleting a clip in Label ball "
+        "and importing it again replaces it, and loses its marks, tags and other edits."
+    )
+    return "\n".join(lines)
+
+
 def import_batch(
     log: RallyLog,
+    db: Path,
     store: BallLabelStore,
     batch: list[ReviewedClip],
     target: sqlite3.Connection | None,
@@ -125,6 +198,7 @@ def import_batch(
     }
     segments: dict[MatchId, list[PlaySegment]] = {}
     requested: dict[str, list[LabelClip]] = defaultdict(list)
+    placed: list[tuple[MatchSummary, PlaySegment]] = []
     for item in batch:
         sha, clip = item.video_sha256, item.clip
         match = matches.get(item.match_id)
@@ -139,30 +213,49 @@ def import_batch(
         ):
             raise ValueError(f"Overlapping Label Clip {clip}")
         requested[sha].append(clip)
-        if not any(
-            s.contains(clip.start_frame)
-            and s.contains(clip.end_frame)
-            and s.camera_view == clip.camera_view
-            for s in match.play_segments
-        ):
+        segment = next(
+            (
+                s
+                for s in match.play_segments
+                if s.contains(clip.start_frame)
+                and s.contains(clip.end_frame)
+                and s.camera_view == clip.camera_view
+            ),
+            None,
+        )
+        if segment is None:
             if clip in existing[sha]:
                 raise ValueError(f"Existing Label Clip {clip} lies outside this Match")
-            segments.setdefault(item.match_id, list(match.play_segments)).append(
-                PlaySegment(clip.start_frame, clip.end_frame, clip.camera_view)
-            )
+            segment = PlaySegment(clip.start_frame, clip.end_frame, clip.camera_view)
+            segments.setdefault(item.match_id, list(match.play_segments)).append(segment)
+        placed.append((match, segment))
     for updated in segments.values():
         check_play_segments(updated)
 
+    videos = {match.id: converted_video(match, db) for match, _ in placed}
+    cache = RepeatedFramesCache(default_repeated_frames_dir(db))
+    repeats = [
+        repeated_frames(cache, videos[match.id], item.video_sha256, segment)
+        for item, (match, segment) in zip(batch, placed, strict=True)
+    ]
+
     additions = []
+    conflicts: list[Conflict] = []
     counts: dict[str, Counter[CameraView]] = {sha: Counter() for sha in requested}
-    for item, labelled in zip(batch, refill(batch), strict=True):
+    for item, labelled in zip(batch, refill(batch, repeats), strict=True):
         sha, clip = item.video_sha256, item.clip
         if clip in existing[sha]:
-            if existing[sha][clip].labels != labelled.labels:
-                raise ValueError(f"Refusing to overwrite existing Label Clip {clip}")
+            saved = existing[sha][clip].labels
+            if saved != labelled.labels:
+                same_keyframes = [label for label in saved if label.is_keyframe] == [
+                    label for label in labelled.labels if label.is_keyframe
+                ]
+                conflicts.append(Conflict(sha, clip, same_keyframes))
             continue
         additions.append((sha, labelled))
         counts[sha][clip.camera_view] += clip.frame_count
+    if conflicts:
+        raise ValueError(overwrite_refusal(conflicts))
     if target is not None and additions:
         insert_clips(target, additions, staging)
         with log.transaction():
@@ -192,7 +285,7 @@ def main() -> None:
             open_labels(default_ball_labels_path(db), args.apply) as (store, target),
         ):
             counts = import_batch(
-                RallyLog(connection), store, batch, target, Path(directory) / "batch.sqlite"
+                RallyLog(connection), db, store, batch, target, Path(directory) / "batch.sqlite"
             )
         for sha, count in counts.items():
             views = " ".join(f"{v}={count[v]}" for v in CameraView)
