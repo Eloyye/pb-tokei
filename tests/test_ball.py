@@ -1720,10 +1720,19 @@ def test_ball_tracking_service_clips_orders_evicts_lru_and_handles_offline_video
         calibrations: Sequence[Calibration],
         camera_motion: CameraMotion | None,
         landmark_frame_to_ref: object = None,
+        *,
+        video_path: Path | None = None,
     ) -> SolvedBallSegment | None:
         loads.append(segment)
         assert landmark_frame_to_ref is None or isinstance(landmark_frame_to_ref, dict)
-        return real_load(video_sha256, segment, calibrations, camera_motion, landmark_frame_to_ref)
+        return real_load(
+            video_sha256,
+            segment,
+            calibrations,
+            camera_motion,
+            landmark_frame_to_ref,
+            video_path=video_path,
+        )
 
     monkeypatch.setattr(ball_cache, "load_or_solve_segment", spy_load)
 

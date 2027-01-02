@@ -113,6 +113,7 @@ beforeEach(() => {
     events: [],
     model: null,
     player_solve: "idle",
+    ball_solve: "idle",
     event_model: null,
     learned_segments: 0,
     rule_segments: 0,
@@ -584,6 +585,7 @@ describe("useBallEvents", () => {
       events: [...SAMPLE_EVENTS],
       model: MODEL_A,
       player_solve: "idle",
+      ball_solve: "idle",
       event_model: null,
       learned_segments: 0,
       rule_segments: 0,
@@ -658,6 +660,52 @@ describe("useBallEvents", () => {
     expect(result.current).toEqual({ events: [], model: null, from: FROM_RULES });
   });
 
+  it("asks again until the server has solved the ball's path", async () => {
+    vi.useFakeTimers();
+    try {
+      const answer = (ballSolve: Layer2SolveState, events: BallEventOut[]) => ({
+        events,
+        model: MODEL_A,
+        player_solve: "idle" as const,
+        ball_solve: ballSolve,
+        event_model: null,
+        learned_segments: 0,
+        rule_segments: 0,
+      });
+      const moved = SAMPLE_EVENTS.slice(0, 1);
+      vi.mocked(getBallTrackingEvents)
+        .mockResolvedValueOnce(answer("solving", [...SAMPLE_EVENTS]))
+        .mockResolvedValue(answer("idle", moved));
+      const spans = [ballSpan(MAIN_SEG, true)];
+
+      const { result } = renderHook(() =>
+        useBallEvents(
+          "match-1",
+          true,
+          SAVED,
+          SEGMENTS,
+          CALIBRATIONS,
+          NONE,
+          NONE,
+          1,
+          NONE,
+          "idle",
+          spans,
+          undefined,
+        ),
+      );
+
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(result.current.events).toEqual(SAMPLE_EVENTS);
+      await act(() => vi.advanceTimersByTimeAsync(BALL_RETRY_MS));
+      expect(result.current.events).toEqual(moved);
+      await act(() => vi.advanceTimersByTimeAsync(10 * BALL_RETRY_MS));
+      expect(getBallTrackingEvents).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refetches when Calibration, Camera Motion, anchors, teamEnds, player spans, player solve state, or ballModel change and ignores stale responses", async () => {
     const stale = deferred<BallTrackingEventsOut>();
     vi.mocked(getBallTrackingEvents)
@@ -666,6 +714,7 @@ describe("useBallEvents", () => {
         events: [...SAMPLE_EVENTS],
         model: MODEL_A,
         player_solve: "idle",
+        ball_solve: "idle",
         event_model: null,
         learned_segments: 0,
         rule_segments: 0,
@@ -738,6 +787,7 @@ describe("useBallEvents", () => {
       ],
       model: MODEL_A,
       player_solve: "idle",
+      ball_solve: "idle",
       event_model: null,
       learned_segments: 0,
       rule_segments: 0,
@@ -815,6 +865,7 @@ describe("useBallEvents", () => {
       events: [SAMPLE_EVENTS[0]!],
       model: MODEL_B,
       player_solve: "idle",
+      ball_solve: "idle",
       event_model: null,
       learned_segments: 0,
       rule_segments: 0,
@@ -846,6 +897,7 @@ describe("useBallEvents", () => {
       events: [...SAMPLE_EVENTS],
       model: MODEL_A,
       player_solve: "idle",
+      ball_solve: "idle",
       event_model: "ball-events/pickleball-v1",
       learned_segments: 2,
       rule_segments: 1,
@@ -898,6 +950,7 @@ describe("useBallEvents", () => {
           events: intermediateEvents,
           model: MODEL_A,
           player_solve: "solving",
+          ball_solve: "idle",
           event_model: null,
           learned_segments: 0,
           rule_segments: 0,
@@ -906,6 +959,7 @@ describe("useBallEvents", () => {
           events: [...SAMPLE_EVENTS],
           model: MODEL_A,
           player_solve: "idle",
+          ball_solve: "idle",
           event_model: null,
           learned_segments: 0,
           rule_segments: 0,
@@ -990,6 +1044,7 @@ describe("useBallEvents", () => {
         events: intermediateEvents,
         model: MODEL_A,
         player_solve: "solving",
+        ball_solve: "idle",
         event_model: null,
         learned_segments: 0,
         rule_segments: 0,

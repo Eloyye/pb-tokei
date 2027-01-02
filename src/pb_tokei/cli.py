@@ -1744,7 +1744,12 @@ def _ball_events_eval(args: argparse.Namespace, *, parser: argparse.ArgumentPars
                 assert item.sha256 is not None
                 for seg in segments:
                     solved = ball_cache.load_or_solve_segment(
-                        item.sha256, seg, item.calibrations, motion, reg_map
+                        item.sha256,
+                        seg,
+                        item.calibrations,
+                        motion,
+                        reg_map,
+                        video_path=item.video_path,
                     )
                     if solved is None:
                         raise ValueError(

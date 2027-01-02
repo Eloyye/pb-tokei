@@ -233,7 +233,8 @@ export function useBallTracking(
 /**
  * Fetches ball contacts, bounces, and net crossings across tracked Play Segments.
  * Refetches when tracking inputs or player Layer 2 solve state change, and polls while the
- * server reports `player_solve === "solving"` so hitter attribution appears once ready.
+ * server reports `player_solve === "solving"`, so hitter attribution appears once ready, or
+ * `ball_solve === "solving"`, so events move onto the better ball path once it is.
  */
 export function useBallEvents(
   matchId: string,
@@ -324,7 +325,7 @@ export function useBallEvents(
               from: { learned: data.learned_segments, rules: data.rule_segments },
             },
           });
-          if (data.player_solve === "solving") {
+          if (data.player_solve === "solving" || data.ball_solve === "solving") {
             retryTimer = setTimeout(load, BALL_RETRY_MS);
           }
         },

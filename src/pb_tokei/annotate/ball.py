@@ -144,6 +144,12 @@ class BallTrackingEventsOut(BaseModel):
 
     events: list[BallEventOut]
     player_solve: Layer2SolveState
+    ball_solve: Layer2SolveState = Field(
+        description=(
+            "`solving` while the ball's colour is still being read from the footage of some Play "
+            "Segments. Their events may move once it is known."
+        )
+    )
     model: str | None = Field(
         description=(
             "The ball model ID whose detections produced these events, or null when there are "
@@ -168,6 +174,7 @@ def no_ball_events(player_solve: Layer2SolveState = Layer2SolveState.IDLE) -> Ba
     return BallTrackingEventsOut(
         events=[],
         player_solve=player_solve,
+        ball_solve=Layer2SolveState.IDLE,
         model=None,
         event_model=None,
         learned_segments=0,
@@ -326,6 +333,7 @@ class _BallInputs:
     """What one video's Layer 2 ball tracks are solved from."""
 
     cache: BallTrackingCache
+    video_path: Path | None
     video_sha256: str
     calibrations: Sequence[Calibration]
     motion: CameraMotion | None
@@ -333,12 +341,22 @@ class _BallInputs:
 
     def key(self, segment: PlaySegment) -> str:
         return self.cache.layer2_key(
-            self.video_sha256, segment, self.calibrations, self.motion, self.registrations
+            self.video_sha256,
+            segment,
+            self.calibrations,
+            self.motion,
+            self.registrations,
+            video_path=self.video_path,
         )
 
     def solve(self, segment: PlaySegment) -> SolvedBallSegment | None:
         return self.cache.load_or_solve_segment(
-            self.video_sha256, segment, self.calibrations, self.motion, self.registrations
+            self.video_sha256,
+            segment,
+            self.calibrations,
+            self.motion,
+            self.registrations,
+            video_path=self.video_path,
         )
 
 
@@ -376,6 +394,77 @@ class _SegmentEvents:
     learned: bool
 
 
+COLOUR_WAIT_SECONDS = 2.0
+"""How long the first request for a Match's events waits for the ball's colours. Short Matches are
+done by then, and long ones take a minute or two."""
+
+
+class _ColourReader:
+    """Reads the ball's colours in the background, so that a long Match's events needn't wait."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reads: dict[tuple[str, str], threading.Thread] = {}
+        self._unreadable: set[tuple[str, str, PlaySegment]] = set()
+        self._closing = threading.Event()
+
+    def close(self) -> None:
+        self._closing.set()
+
+    def unread(
+        self,
+        cache: BallTrackingCache,
+        video_path: Path | None,
+        video_sha256: str,
+        segments: Sequence[PlaySegment],
+    ) -> frozenset[PlaySegment]:
+        """The `segments` whose colours are still being read. Starts reading them if need be."""
+
+        def left() -> frozenset[PlaySegment]:
+            return frozenset(
+                seg
+                for seg in segments
+                if (cache.model, video_sha256, seg) not in self._unreadable
+                and not cache.has_colours(video_sha256, seg)
+            )
+
+        if video_path is None or not video_path.is_file() or not (waiting := left()):
+            return frozenset()
+        todo = [seg for seg in segments if seg in waiting]
+        with self._lock:
+            running = self._reads.get((cache.model, video_sha256))
+            if self._closing.is_set() or (running is not None and running.is_alive()):
+                return waiting
+            thread = threading.Thread(
+                target=self._read,
+                args=(cache, video_path, video_sha256, todo),
+                name="ball-colours",
+                daemon=True,
+            )
+            self._reads[cache.model, video_sha256] = thread
+            thread.start()
+        thread.join(COLOUR_WAIT_SECONDS)
+        return left()
+
+    def _read(
+        self,
+        cache: BallTrackingCache,
+        video_path: Path,
+        video_sha256: str,
+        segments: Sequence[PlaySegment],
+    ) -> None:
+        for segment in segments:
+            if self._closing.is_set():
+                return
+            colours = None
+            try:
+                colours = cache.colours(video_path, video_sha256, segment)
+            finally:
+                if colours is None:
+                    # Not tried again, or the page would keep asking for it.
+                    self._unreadable.add((cache.model, video_sha256, segment))
+
+
 class BallTrackingService:
     """Serves windowed Layer 2 ball tracks, detected ball events and the ball's Flights, holding
     the results of the Play Segments used last."""
@@ -393,9 +482,13 @@ class BallTrackingService:
         self._ball_cache = ball_cache
         self._motion_cache = motion_cache
         self._repeated_frames = repeated_frames
+        self._colours = _ColourReader()
         self._max_graphs = max(0, max_cached_segments)
         self._graphs_lock = threading.Lock()
         self._graphs: OrderedDict[tuple[str, PlaySegment], _SegmentGraphs] = OrderedDict()
+
+    def close(self) -> None:
+        self._colours.close()
 
     def _segment_graphs(self, video_sha256: str, segment: PlaySegment) -> _SegmentGraphs:
         key = (video_sha256, segment)
@@ -449,7 +542,7 @@ class BallTrackingService:
         reg_map, motion = self._motion_cache.load_cached_with_registrations(
             video_path, segments, calibrations
         )
-        inputs = _BallInputs(cache, video_sha256, calibrations, motion, reg_map)
+        inputs = _BallInputs(cache, video_path, video_sha256, calibrations, motion, reg_map)
 
         frames_out: list[BallTrackingFrameOut] = []
         loaded_any = False
@@ -499,7 +592,8 @@ class BallTrackingService:
         """Ball events across all tracked Play Segments.
 
         Contacts and bounces come from the learned event scores where they are cached, in either
-        Camera View, and from the event rules on other Main View Play Segments.
+        Camera View, and from the event rules on other Main View Play Segments. Play Segments whose
+        ball colours are still being read in the background use the track solved without them.
 
         Saves the rules' results on disk only when `player_solve` is `IDLE`. While a Player Layer 2
         solve is running or failed, they are held in memory for that Player tracking alone, so stale
@@ -520,13 +614,14 @@ class BallTrackingService:
         reg_map, motion = self._motion_cache.load_cached_with_registrations(
             video_path, segments, calibrations
         )
-        inputs = _BallInputs(cache, video_sha256, calibrations, motion, reg_map)
         can_cache = _can_cache(player_solve, player_tracking, player_layer2_key)
         main = [seg for seg in tracked if seg.camera_view is CameraView.MAIN]
+        used = [seg for seg in tracked if seg in scored or seg in main]
         # The rules leave repeated frames out, and so do the paths behind learned contacts.
-        repeats = self._repeated_frames.in_segments(
-            video_path, video_sha256, [seg for seg in tracked if seg in scored or seg in main]
-        )
+        repeats = self._repeated_frames.in_segments(video_path, video_sha256, used)
+        unread = self._colours.unread(cache, video_path, video_sha256, used)
+        # Without the video, so that only colours already read are used.
+        inputs = _BallInputs(cache, None, video_sha256, calibrations, motion, reg_map)
 
         def rule_events(seg: PlaySegment, l2_key: str) -> SolvedBallEvents | None:
             graphs = self._segment_graphs(video_sha256, seg)
@@ -588,6 +683,7 @@ class BallTrackingService:
         return BallTrackingEventsOut(
             events=[event for result in found for event in result.events],
             player_solve=player_solve,
+            ball_solve=Layer2SolveState.SOLVING if unread else Layer2SolveState.IDLE,
             model=cache.model if found else None,
             event_model=(
                 scores_cache.model if scores_cache is not None and learned_segments else None
@@ -630,7 +726,7 @@ class BallTrackingService:
         reg_map, motion = self._motion_cache.load_cached_with_registrations(
             video_path, segments, calibrations
         )
-        inputs = _BallInputs(cache, video_sha256, calibrations, motion, reg_map)
+        inputs = _BallInputs(cache, video_path, video_sha256, calibrations, motion, reg_map)
         ball_key = inputs.key(segment)
         ball = self._solved_ball(inputs, segment, ball_key)
         if ball is None:

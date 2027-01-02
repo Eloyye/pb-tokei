@@ -288,6 +288,40 @@ Trained on 31 December 2026 on the same 332 clips and labels, after ball trackin
 - Contact F1 rises in 6 tournaments and falls in 3: Brisbane (96.8% to 94.5%, 3 more false), Worlds and MLP Austin. Brisbane is the one tournament the ball model never trained on.
 - The path choice was adjusted on these tournaments, so read this as a best case. Greater Zion hasn't been scored.
 
+### Telling the ball from a wristband by colour
+
+Near the camera the model often finds the ball but is surer of something white or pale beside it: the server's wristband, a hand, a shoe or the paddle's grip. It reads frames at 512 × 288, where they look much alike. In the footage itself the ball is yellow-green and they aren't. So for every model, ball tracking now reads the colour around each peak from the converted video and raises or lowers the peak's confidence by it before it links a path (`src/pb_tokei/ball_colour.py`). Tracks keep the model's own confidences.
+
+Tracked F1 on 2 January 2027 with `tracknetv3/pickleball-v3-overlap`, within four pixels at 512 × 288:
+
+| Frames that show the ball | Brisbane, before | Brisbane, after | Greater Zion, before | Greater Zion, after |
+| --- | ---: | ---: | ---: | ---: |
+| All | 94.7% | 96.4% | 89.2% | 91.6% |
+| Near a contact | 87.2% | 91.4% | 76.7% | 84.4% |
+| Near a bounce | 96.6% | 97.6% | 94.8% | 91.2% |
+| Main View, lower half of the frame | 82.4% | 93.0% | 80.3% | 84.9% |
+| Main View, closest to the camera | 81.6% | 97.6% | 71.4% | 75.2% |
+| Sideline View | 94.9% | 95.7% | 93.3% | 94.1% |
+
+- Greater Zion's gain over all frames has a 95% interval of 0.6 to 4.4 points. Closest to the camera it has only 56 frames, and the interval there is -4.7 to +14.8. Near bounces it is -9.6 to +0.6, so colour may hurt there.
+- No setting was chosen on Greater Zion, but it was scored twice. After the first time, the check for a ball of another colour (below) was made stricter because of a made-up test clip. That lowered its F1 from 92.0% to 91.6% and was kept.
+- False marks while the ball is hidden fall from 30 to 0 of 134 frames on Brisbane, and from 42 to 2 of 338 on Greater Zion.
+- The settings were chosen on Label Clips from eight other tournaments. Their mean F1 goes from 95.7% to 98.3%, but many of those labels are unreviewed drafts. Seven of the eight improve. Worlds goes from 97.6% to 97.3%, because a very fast ball smears into a pale streak.
+- The two [retrained models that aren't registered](cloud-gpu.md#train-the-ball-detector) gain about a point on Brisbane. On Greater Zion they stay level overall, at 92.5% and 93.5%, and gain near contacts.
+- A Play Segment where three in four sure peaks lack the ball's colour is solved without it, so a white or pink ball isn't thrown away. On the tuning clips this never happens. On Greater Zion it happens in 1 of 20, so the ball's colour may be less clear in that broadcast.
+- Training Round scores and Suspect Frames don't use colour.
+
+The app reads the colours once per Play Segment and caches them beside the tracks. In the longest Match so far (75,000 tracked frames) that takes about two and a half minutes, so the Timeline's events use the old tracks until it is done. Without the converted video, tracks are solved as before.
+
+Contacts and bounces, at ±5 frames on tournaments other than Greater Zion:
+
+| Found by | Contact F1, before | Contact F1, after | Bounce F1, before | Bounce F1, after |
+| --- | ---: | ---: | ---: | ---: |
+| Event rules, 207 Main View clips | 41.8% | 45.9% | 57.6% | 61.4% |
+| `ball-events/pickleball-v3`, 346 clips | 96.8% | 96.2% | 95.4% | 94.4% |
+
+The event rules gain from the better tracks. The event model doesn't, as it learned from the old tracks of nearly all these clips. So `pickleball-v3` and earlier event models still read tracks solved without colour, and their cached scores stay valid. An event model [trained from now on](cloud-gpu.md#train-the-event-network) learns from the new tracks and must say so with `reads_coloured_tracks`.
+
 ## BlurBall
 
 BlurBall is WASB-SBDT's HRNet with a Squeeze-and-Excitation gate in every basic block, trained on table tennis. Its code is vendored (`WasbHRNet(squeeze_excite=True)`) and `--architecture blurball` is ready, with a $1.17 dry-run estimate on the same split. Its weights come only from the authors' Nextcloud share (`cloud.cs.uni-tuebingen.de/index.php/s/6Z8TpM3sXRKHzGC`). On 16 and 17 December 2026, that host timed out from a workstation, from a browser and from Modal, so `ball-labels fetch-base blurball` could not copy them. With a copy downloaded by hand, run `ball-labels fetch-base blurball --file <path>`, pin the printed sha256 in `ball_architectures.py`, and then run the round.

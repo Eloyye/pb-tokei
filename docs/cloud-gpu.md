@@ -290,7 +290,7 @@ An event model joins the final networks of one path round and one `--images` rou
 uv run pb-tokei ball-events publish-model <path round folder> <image round folder> --dry-run
 ```
 
-This prints the weights' SHA-256 and size. Add an entry with that hash to `EVENT_MODELS` in `vision_tasks/ball_events.py`, with the thresholds the held-out scores give. Then run it again without `--dry-run` to upload the weights to R2, and run `pb-tokei cloud deploy`. Never change an entry once it has been used: cached scores are keyed by its ID.
+This prints the weights' SHA-256 and size. Add an entry with that hash to `EVENT_MODELS` in `vision_tasks/ball_events.py`, with the thresholds the held-out scores give and `reads_coloured_tracks=True`: rounds train on tracks that [use the ball's colour](ball-model-choice.md#telling-the-ball-from-a-wristband-by-colour), and older event models didn't. Then run it again without `--dry-run` to upload the weights to R2, and run `pb-tokei cloud deploy`. Never change an entry once it has been used: cached scores are keyed by its ID.
 
 ## Find contacts and bounces
 

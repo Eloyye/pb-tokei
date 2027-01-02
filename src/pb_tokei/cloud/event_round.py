@@ -187,7 +187,9 @@ def _collect_match(
         video, sha, ready
     )
     for seg in ready:
-        solved = balls.load_or_solve_segment(sha, seg, calibrations, motion, registrations)
+        solved = balls.load_or_solve_segment(
+            sha, seg, calibrations, motion, registrations, video_path=video
+        )
         if solved is None:
             raise ValueError(f"Cannot read {model} tracking at frame {seg.start_frame}")
         detections = players.get_layer1(sha, seg)
