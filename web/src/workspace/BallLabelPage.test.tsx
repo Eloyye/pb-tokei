@@ -1440,6 +1440,35 @@ it("looks for repeated frames before resizing a clip away from the playhead", as
   ]);
 });
 
+it("resizes an events-only clip away from the playhead without looking for repeated frames", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: [
+        { ...SEGMENT, ball_tracked: true, other_match: null },
+        { ...SIDELINE_SEGMENT, ball_tracked: true, other_match: null },
+      ],
+      clips: [clipOut(700, 720, { camera_view: "sideline", events_only: true })],
+    }),
+  );
+  api.resizeLabelClip.mockResolvedValue(
+    clipOut(700, 730, { camera_view: "sideline", events_only: true }),
+  );
+  renderPage();
+  await openVideo();
+  await screen.findByRole("button", { name: /^700–720/ });
+  await timelineLanes();
+
+  drag(handle(/^Label Clip 700–720/, "end"), x(721), x(730.5));
+
+  await waitFor(() =>
+    expect(api.resizeLabelClip).toHaveBeenCalledWith("match-ball", 700, {
+      start_frame: 700,
+      end_frame: 730,
+    }),
+  );
+  expect(api.getRepeatedFrames).not.toHaveBeenCalled();
+});
+
 it("deletes the playhead's Label Clip with Shift+Backspace after confirming its labels", async () => {
   api.getBallLabels.mockResolvedValue(overview({ clips: [LABELLED_CLIP] }));
   api.deleteLabelClip.mockResolvedValue();

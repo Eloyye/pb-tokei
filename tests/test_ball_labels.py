@@ -1389,12 +1389,13 @@ def test_the_test_video_hides_proposals_needs_no_tracking_and_holds_the_test_set
     assert "proposals" in with_proposals.json()["detail"]
 
 
-def test_labelling_needs_converted_video(tmp_path: Path) -> None:
+@pytest.mark.parametrize("path", ["", "/repeated-frames?start_frame=0&end_frame=3"])
+def test_labelling_needs_converted_video(tmp_path: Path, path: str) -> None:
     db, match_id, _roster, conv = _setup_api_match(tmp_path)
     conv.unlink()
 
     with _client(db, tmp_path) as client:
-        refused = client.get(f"/api/matches/{match_id}/ball-labels")
+        refused = client.get(f"/api/matches/{match_id}/ball-labels{path}")
 
     assert refused.status_code == 422
     assert "convert footage" in refused.json()["detail"]
