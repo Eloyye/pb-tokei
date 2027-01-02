@@ -70,6 +70,10 @@ class EventModel:
     sha256: str
     contact_threshold: float
     bounce_threshold: float
+    reads_coloured_tracks: bool = False
+    """Whether it learned from ball tracks chosen with the help of colour
+    (`pb_tokei.ball_colour`), as `ball-events train` now gives its networks. A model does worse on
+    the kind it didn't learn from."""
 
     @property
     def thresholds(self) -> tuple[float, float]:

@@ -985,6 +985,7 @@ class _OpenRallyLog:
         self.motion.close()
         self.footage.close()
         self.players.close()
+        self.ball.close()
         self._hasher.close()
         with self._io_cond:
             self._closed = True

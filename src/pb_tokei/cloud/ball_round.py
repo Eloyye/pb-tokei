@@ -117,6 +117,9 @@ class RoundOptions:
     half_rate: bool = False
     """Also train on every second frame, as 30 fps footage shows the ball: twice as far between
     frames. Doubles the training frames, so roughly the cost of fitting."""
+    hidden_penalty: bool = False
+    """Also teach on frames where the ball is hidden: nothing away from where it must be is a ball.
+    Off, those frames teach nothing."""
 
     def __post_init__(self) -> None:
         unique = tuple(sorted(dict.fromkeys(self.val_tournaments)))

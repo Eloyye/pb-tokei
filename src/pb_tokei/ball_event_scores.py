@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pb_tokei.ball_colour import METHOD_VERSION as COLOUR_VERSION
 from pb_tokei.ball_event_crops import crop_centres
 from pb_tokei.ball_event_model import MARKS, build_event_track, pick_events
 from pb_tokei.ball_events import FramePlayerLookup, player_in_reach_at
@@ -97,6 +98,10 @@ class BallEventScoresCache:
     def method_version(self) -> int:
         return METHOD_VERSION
 
+    @property
+    def _reads_coloured_tracks(self) -> bool:
+        return ball_events.EVENT_MODELS[self._model].reads_coloured_tracks
+
     def request(self, video_sha256: str, segment: PlaySegment) -> VisionTaskRequest:
         """The `ball_events` Vision Task for `segment`. Its inputs name the tracks and the methods
         that turn them into what the networks read, so nothing has to be solved to find a cached
@@ -113,7 +118,8 @@ class BallEventScoresCache:
                 "ball_solver": str(LAYER2_METHOD_VERSION),
                 "repeated_frames": str(REPEATED_FRAMES_VERSION),
                 "camera_view": segment.camera_view.value,
-            },
+            }
+            | ({"ball_colour": str(COLOUR_VERSION)} if self._reads_coloured_tracks else {}),
         )
 
     def _path(self, video_sha256: str, segment: PlaySegment) -> Path:
@@ -146,8 +152,8 @@ class BallEventScoresCache:
         atomic_write_bytes(self._path(video_sha256, segment), payload, prefix=".ball-event-scores-")
 
     def inputs(self, video_path: Path, video_sha256: str, segment: PlaySegment) -> bytes:
-        """What the networks read besides the footage. Reads the video for repeated frames unless
-        they are cached."""
+        """What the networks read besides the footage. Reads the video for repeated frames, and for
+        the ball's colour if the networks learned from it, unless they are cached."""
         layer1 = self._balls.get(video_sha256, segment)
         people = self._players.get_layer1(video_sha256, segment)
         if layer1 is None or people is None:
@@ -155,7 +161,12 @@ class BallEventScoresCache:
                 "Track the ball and the Players on this Play Segment before finding its events"
             )
         repeats = self._repeated_frames.in_segments(video_path, video_sha256, [segment])
-        solved = solve_layer1(layer1, camera_view=segment.camera_view)
+        colours = (
+            self._balls.colours(video_path, video_sha256, segment)
+            if self._reads_coloured_tracks
+            else None
+        )
+        solved = solve_layer1(layer1, camera_view=segment.camera_view, colours=colours)
         return ball_events.encode_inputs(build_event_track(solved, people, repeats[segment]))
 
 

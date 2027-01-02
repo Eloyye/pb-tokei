@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -80,6 +81,140 @@ def test_occluded_even_with_an_estimate_and_repeated_context_have_no_loss():
     assert heatmap_loss(logits, [w]).item() == initial
     logits[0, 0, 216, 128] = 10
     assert heatmap_loss(logits, [w]).item() < initial
+
+
+def _clip_of(states: str, *, estimate: ImagePoint | None = None) -> TrainingClip:
+    """A clip with one label per letter: `v` is visible, moving 16 input pixels right a frame,
+    `h` is hidden and `a` is absent."""
+    labels = []
+    for i, letter in enumerate(states):
+        state = {"v": LabelState.VISIBLE, "h": LabelState.OCCLUDED, "a": LabelState.ABSENT}[letter]
+        point = {"v": ImagePoint((64 + 16 * i) / INPUT_WIDTH, 0.5), "h": estimate, "a": None}[
+            letter
+        ]
+        labels.append(BallLabel(10 + i, state, point, LabelSource.CHANGED, None, None))
+    labelled = LabelledClip(LabelClip(10, 9 + len(labels)), tuple(labels))
+    return TrainingClip("clip", "footage/x/0.mp4", 0, labelled, Split.TRAIN)
+
+
+def _discs(states: str, **kwargs) -> dict[int, tuple[float, float]]:
+    """Each hidden frame's disc as its centre's input column and its radius."""
+    discs = wasb_training._hidden_discs([_clip_of(states, **kwargs)]).get("clip", {})
+    return {f: (round(p.x * INPUT_WIDTH, 3), radius) for f, (p, radius) in discs.items()}
+
+
+def test_a_hidden_ball_is_placed_from_the_visible_labels_around_it():
+    # Between two visible labels: on the line, in a disc that grows towards the middle of the gap.
+    assert _discs("vhhhv") == {11: (80, 18), 12: (96, 24), 13: (112, 18)}
+    # Seen on one side only, so it stays at that label in a disc that grows faster.
+    assert _discs("vhh") == {11: (64, 22), 12: (64, 32)}
+    assert _discs("hv") == {10: (80, 22)}
+    # An absent frame ends the search: the ball left the picture there.
+    assert _discs("vahv") == {12: (112, 22)}
+    assert _discs("ahha") == _discs("hh") == {}
+    # The label's own estimate wins over the line.
+    assert _discs("vhv", estimate=ImagePoint(0.5, 0.5)) == {11: (256, 18)}
+    # Nothing is guessed further from a visible label than the distances were measured.
+    assert sorted(_discs("v" + "h" * 25)) == list(range(11, 31))
+
+
+@pytest.mark.parametrize("loss_name", ["bce", "wbce"])
+def test_hidden_penalty_punishes_detections_only_away_from_the_hidden_ball(loss_name):
+    item = _clip_of("vhv")
+    w = Window("clip", np.empty(0), 1920, 1080, item.labelled.labels)
+    discs = wasb_training._hidden_discs([item])
+
+    def loss(peak: tuple[int, int] | None, hidden) -> float:
+        logits = torch.full((1, 3, INPUT_HEIGHT, INPUT_WIDTH), -10.0)
+        if peak is not None:
+            logits[0, 1, peak[1], peak[0]] = 10
+        params = wasb_training._target_params([w], "cpu", hidden)
+        return heatmap_loss(logits, [w], loss_name=loss_name, target_params=params).item()
+
+    x, y = (round(v) for v in w.input_xy(discs["clip"][11][0]))
+    shoe, paddle = (x + 30, y + 60), (x + 5, y - 5)
+    assert loss(shoe, discs) > loss(None, discs)
+    assert loss(paddle, discs) == loss(None, discs)
+    assert loss((x + 17, y), discs) == loss(None, discs) < loss((x + 20, y), discs)
+    # Off, a hidden frame teaches nothing anywhere.
+    assert loss(shoe, None) == loss(None, None)
+
+
+def test_augmentation_moves_the_hidden_disc_with_the_picture():
+    import random
+
+    h, w = 64, 96
+    cx, cy, radius = 30.0, 22.0, 8.0
+    images = torch.zeros((1, 9, h, w))
+    rows, columns = torch.arange(h)[:, None], torch.arange(w)
+    images[0, 3:6] = ((columns - cx).square() + (rows - cy).square() <= radius**2).float()
+    params = torch.tensor([[[50.0, 40.0, 1, 1, 0], [cx, cy, 0, 1, radius], [0, 0, 0, 0, 0]]])
+    sizes = set()
+    for seed in range(40):
+        out, moved = wasb_training.augment_batch(
+            images, params, unit_scale=True, rng=random.Random(seed)
+        )
+        x, y, visible, supervised, spared = moved[0, 1].tolist()
+        assert (visible, supervised) == (0, 1)
+        assert moved[0, 2].tolist() == [0, 0, 0, 0, 0]
+        bright = out[0, 3] - out[0, 0] > 0.5
+        distance = ((columns - x).square() + (rows - y).square()).sqrt()
+        assert bright.any()
+        assert float(distance[bright].max()) <= spared + 1
+        sizes.add(round(spared, 1))
+    assert min(sizes) == radius < max(sizes) <= radius * 1.2
+
+
+@pytest.mark.parametrize("hidden_penalty", [False, True])
+def test_a_round_teaches_on_hidden_training_frames_only_when_asked(monkeypatch, hidden_penalty):
+    train = _clip_of("vhv")
+    clips = [train, *(replace(train, id=s.value, split=s) for s in (Split.VAL, Split.TEST))]
+    seen = []
+
+    def fit(net, data, options, **kwargs):
+        seen.append(kwargs["hidden"])
+        yield from _epochs(net, data, options)
+
+    _fake_gpu(monkeypatch, None)
+    monkeypatch.setattr(wasb_training, "_epochs", fit)
+    monkeypatch.setattr(
+        wasb_training, "_load", lambda _, items, __, step=1, arch=None: [(c, step) for c in items]
+    )
+    monkeypatch.setattr(
+        wasb_training,
+        "_peaks",
+        lambda net, data: {
+            c.id: [(BallPoint(0.5, 0.5, 0.9),)] * len(c.labelled.labels[::step]) for c, step in data
+        },
+    )
+    _, report = run_round(clips, RoundOptions(epochs=1, hidden_penalty=hidden_penalty))
+    assert [None if h is None else {c: list(d) for c, d in h.items()} for h in seen] == [
+        {"clip": [11]} if hidden_penalty else None
+    ]
+    assert report["settings"]["hidden_penalty"] is hidden_penalty
+    assert report["settings"]["hidden_frames_taught"] == int(hidden_penalty)
+
+
+def test_training_reads_windows_whose_ball_is_hidden_throughout_only_with_their_discs(monkeypatch):
+    item = _clip_of("vhhhhv")
+    labels = item.labelled.labels
+    images = np.zeros((9, 16, 16), np.float32)
+    first = Window("clip", images, 16, 16, labels[:3])
+    hidden_only = Window("clip", images, 16, 16, (*labels[2:4], None))
+    batches = []
+    real = wasb_training._target_params
+
+    def spy(batch, device, hidden=None):
+        batches.append(len(batch))
+        return real(batch, device, hidden)
+
+    monkeypatch.setattr(wasb_training, "_target_params", spy)
+    for hidden in (None, wasb_training._hidden_discs([item])):
+        net = torch.nn.Conv2d(9, 3, kernel_size=1)
+        options = RoundOptions(epochs=1, augment=True)
+        (loss,) = wasb_training._epochs(net, [first, hidden_only], options, hidden=hidden)
+        assert math.isfinite(loss)
+    assert batches == [1, 2]
 
 
 def test_absent_ball_penalizes_detections():
@@ -737,7 +872,7 @@ def test_wbce_loss_is_finite_and_suppresses_easy_background_gradient() -> None:
 
     label = BallLabel(0, LabelState.VISIBLE, ImagePoint(0.5, 0.5), LabelSource.CHANGED, None, None)
     w = Window("c", np.zeros((9, 32, 32), np.float32), 32, 32, (label,))
-    params = torch.tensor([[[16.0, 16.0, 1.0, 1.0]]], dtype=torch.float32)
+    params = torch.tensor([[[16.0, 16.0, 1.0, 1.0, 0.0]]], dtype=torch.float32)
 
     # Extreme logits must never produce NaN/Inf.
     extreme = torch.full((1, 1, 32, 32), -30.0)
@@ -770,7 +905,9 @@ def test_augment_batch_keeps_targets_aligned_and_preserves_background_equality()
     images = torch.full((1, 27, h, w), 0.3, dtype=torch.float32)
     # Place an unmistakable bright ball pixel on frame 0 (channels 3:6) and keep bg+frame1 equal.
     images[0, 3:6, int(ty), int(tx)] = 1.0
-    params = torch.tensor([[[tx, ty, 1.0, 1.0]] + [[0.0, 0.0, 0.0, 1.0]] * 7], dtype=torch.float32)
+    params = torch.tensor(
+        [[[tx, ty, 1.0, 1.0, 0.0]] + [[0.0, 0.0, 0.0, 1.0, 0.0]] * 7], dtype=torch.float32
+    )
 
     saw_flip = False
     saw_crop = False
@@ -804,7 +941,7 @@ def test_augment_batch_keeps_targets_aligned_and_preserves_background_equality()
 
     # ImageNet (WASB) augmentation produces finite values without NaN/Inf.
     wasb_img = torch.zeros((1, 9, h, w), dtype=torch.float32)
-    wasb_params = torch.tensor([[[tx, ty, 1.0, 1.0], [0, 0, 0, 1], [0, 0, 0, 1]]])
+    wasb_params = torch.tensor([[[tx, ty, 1.0, 1.0, 0], [0, 0, 0, 1, 0], [0, 0, 0, 1, 0]]])
     out_wasb, _ = wasb_training.augment_batch(
         wasb_img, wasb_params, unit_scale=False, rng=random.Random(7)
     )
@@ -896,7 +1033,9 @@ def test_run_round_wires_v2_options_and_epochs_runs_cosine_wbce_augment_on_cpu(
     ]
     recorded: list[tuple[RoundOptions, object]] = []
 
-    def rec_epochs(net, data, options=wasb_training.DEFAULT_OPTIONS, *, event_zone_frames=None):
+    def rec_epochs(
+        net, data, options=wasb_training.DEFAULT_OPTIONS, *, event_zone_frames=None, hidden=None
+    ):
         recorded.append((options, event_zone_frames))
         yield from _epochs(net, data, options)
 

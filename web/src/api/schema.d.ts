@@ -1692,6 +1692,8 @@ export interface components {
      * @description Ball contacts, bounces and net crossings across tracked Play Segments.
      */
     BallTrackingEventsOut: {
+      /** @description `solving` while the ball's colour is still being read from the footage of some Play Segments. Their events may move once it is known. */
+      ball_solve: components["schemas"]["Layer2SolveState"];
       /**
        * Event Model
        * @description The learned event model behind the contacts and bounces of `learned_segments`, or null when it has run on none.

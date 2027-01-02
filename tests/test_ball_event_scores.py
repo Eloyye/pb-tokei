@@ -23,6 +23,7 @@ from pb_tokei import ball_event_scores
 from pb_tokei.annotate import ball as annotate_ball
 from pb_tokei.annotate.app import create_app
 from pb_tokei.annotate.cloud_tracking import CloudServices
+from pb_tokei.ball_colour import PeakColours
 from pb_tokei.ball_event_crops import CROP_PX
 from pb_tokei.ball_event_model import FEATURE_COUNT, MARKS, MAX_BOXES, EventTrack
 from pb_tokei.ball_event_scores import BallEventScoresCache, learned_events, likely_events
@@ -44,6 +45,7 @@ from pb_tokei.vision_tasks.ball_events import (
     EVENT_MODELS,
     SegmentEventScores,
 )
+from pb_tokei.vision_tasks.player_layer1 import SegmentDetections
 from pb_tokei.vision_tasks.request import InvalidPayloadError, VisionTaskRequest
 from pb_tokei.vision_tasks.stored import inputs_key, worker_version
 
@@ -578,6 +580,51 @@ def test_cached_scores_stop_matching_when_what_they_came_from_changes(
     assert cache().get(sha, PlaySegment(0, 16, CameraView.SIDELINE)) is None
     monkeypatch.setattr(ball_event_scores, "LAYER2_METHOD_VERSION", -1)
     assert cache().get(sha, segment) is None
+
+
+def test_an_event_model_reads_coloured_tracks_only_if_it_learned_from_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha, segment = "a" * 64, PlaySegment(0, 16, CameraView.MAIN)
+    balls = BallTrackingCache(tmp_path / "ball", model="ball-a")
+    players = PlayerTrackingCache(tmp_path / "players", detector_model="d", pose_model="p")
+    scores = BallEventScoresCache(balls, players, RepeatedFramesCache(tmp_path / "repeated"))
+    hand = BallPoint(0.6, 0.6, 0.9)
+    ball = tuple(BallPoint(0.2 + 0.01 * f, 0.5, 0.5) for f in range(17))
+    layer1 = SegmentBall(
+        0,
+        16,
+        "ball-a",
+        (hand,) * 17,
+        DeviceKind.CPU,
+        candidates=tuple((hand, point) for point in ball),
+    )
+    people = SegmentDetections(0, 16, 1, "d", "p", (), {}, DeviceKind.CPU)
+    monkeypatch.setattr(balls, "get", lambda *_: layer1)
+    monkeypatch.setattr(players, "get_layer1", lambda *_: people)
+    colours: list[Path] = []
+
+    def read_colours(video: Path, *_: object) -> PeakColours:
+        colours.append(video)
+        return ((0.0, 80.0),) * 17
+
+    monkeypatch.setattr(balls, "colours", read_colours)
+    video = tmp_path / "match.60fps.mp4"
+
+    before = scores.request(sha, segment)
+    scores.inputs(video, sha, segment)
+    assert colours == []
+
+    pinned = ball_events.EVENT_MODELS[scores.model]
+    monkeypatch.setattr(
+        ball_events,
+        "EVENT_MODELS",
+        {scores.model: replace(pinned, reads_coloured_tracks=True)},
+    )
+    after = scores.request(sha, segment)
+    scores.inputs(video, sha, segment)
+    assert colours == [video]
+    assert ball_events.cache_key(after) != ball_events.cache_key(before)
 
 
 def test_each_ball_models_tracks_are_scored_by_the_event_model_that_learned_from_them(

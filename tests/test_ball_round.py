@@ -555,6 +555,7 @@ def test_multi_tournament_validation_normalizes_and_splits_both_tournaments(
         "lr_schedule": "constant",
         "event_zone_weight": 1.0,
         "half_rate": False,
+        "hidden_penalty": False,
     }
     assert modal_training._canonical_options({"val_tournament": "Arizona", "seed": 294}) == {
         **expected_v1_base,
@@ -851,6 +852,7 @@ def test_training_recipe_options_validation_budget_and_cli(
         "lr_schedule": "constant",
         "event_zone_weight": 1.0,
         "half_rate": False,
+        "hidden_penalty": False,
     }
 
     # Calibrated TrackNetV3 cost_factor (0.5x) keeps a 12-epoch round on ~12.6k train frames
@@ -895,6 +897,14 @@ def test_training_recipe_options_validation_budget_and_cli(
     plain = capsys.readouterr().out
     assert "Estimated L4 GPU cost for tracknetv3" in plain
     assert "train at 60 and 30 fps" not in plain
+
+    runs = []
+    monkeypatch.setattr(modal_training, "run", lambda *run, **_: runs.append(run[2]))
+    assert main(args) == main([*args, "--hidden-penalty"]) == 0
+    assert [options.hidden_penalty for options in runs] == [False, True]
+    monkeypatch.undo()
+    monkeypatch.setattr(ball_round, "load_cloud_guardrails", CloudGuardrails)
+    capsys.readouterr()
 
     assert main([*args, "--half-rate"]) == 0
     halved = capsys.readouterr().out

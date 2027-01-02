@@ -14,12 +14,13 @@ import io
 import json
 import math
 import re
+import threading
 import zipfile
 import zlib
 from bisect import bisect_left
 from collections import deque
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
@@ -28,6 +29,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from pb_tokei.ball_candidate_path import HEIGHT_OVER_WIDTH, choose_path, surest_along
+from pb_tokei.ball_colour import METHOD_VERSION as COLOUR_VERSION
+from pb_tokei.ball_colour import (
+    PeakColours,
+    decode_peak_colours,
+    encode_peak_colours,
+    read_peak_colours,
+    weigh_by_colour,
+)
 from pb_tokei.ball_events import (
     BALL_EVENTS_METHOD_VERSION,
     FramePlayerLookup,
@@ -1556,16 +1565,52 @@ def solve_layer1(
     court_mapping: CourtMapping | None = None,
     *,
     camera_view: CameraView = CameraView.MAIN,
+    colours: PeakColours | None = None,
 ) -> SolvedBallSegment:
     """The Layer 2 solve the app, the CLI and Training Round scores all use: every heatmap peak
-    in `layer1`, with a strong one exceeding the detector's own threshold."""
-    return solve_segment_ball(
+    in `layer1`, with a strong one exceeding the detector's own threshold.
+
+    With `colours`, each peak's confidence is first weighed by whether it has the ball's colour.
+    The app and the CLI read them from the footage. Training Round scores, Suspect Frames and event
+    models that learned without them go without. The track keeps the detector's own confidences
+    either way.
+    """
+    solved = solve_segment_ball(
         layer1,
         court_mapping,
         camera_view=camera_view,
-        candidates=layer1.candidates,
+        candidates=layer1.candidates
+        if colours is None
+        else weigh_by_colour(layer1.candidates, colours),
         high_threshold=layer1.threshold,
     )
+    return solved if colours is None else _with_detected_confidences(solved, layer1)
+
+
+def _with_detected_confidences(solved: SolvedBallSegment, layer1: SegmentBall) -> SolvedBallSegment:
+    """`solved` with the confidences `layer1` gives its points, and interpolated ones between."""
+    points = list(solved.points)
+    last: int | None = None
+    for i, point in enumerate(points):
+        if point is None or point.interpolated:
+            continue
+        confidence = next(
+            peak.confidence
+            for peak in layer1.candidates[i]
+            if (peak.x, peak.y) == (point.x, point.y)
+        )
+        points[i] = replace(point, confidence=confidence)
+        if last is not None:
+            before = points[last]
+            assert before is not None
+            for j in range(last + 1, i):
+                between = points[j]
+                if between is not None:
+                    share = (j - last) / (i - last)
+                    mixed = before.confidence + share * (confidence - before.confidence)
+                    points[j] = replace(between, confidence=mixed)
+        last = i
+    return replace(solved, points=tuple(points))
 
 
 def ball_layer2_cache_key(
@@ -1576,8 +1621,10 @@ def ball_layer2_cache_key(
     landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
     *,
     method_version: int = LAYER2_METHOD_VERSION,
+    coloured: bool = False,
 ) -> str:
-    """Stable hash keying Ball Layer 2 to Layer 1, effective Calibrations, and Camera Motion."""
+    """Stable hash keying Ball Layer 2 to Layer 1, effective Calibrations, Camera Motion, and
+    whether the solve weighs the peaks by colour."""
     effective_cals: list[Calibration] = []
     seen_cal_keys: set[tuple[CameraView, int]] = set()
     initial = calibration_at(calibrations, segment.camera_view, segment.start_frame)
@@ -1672,6 +1719,8 @@ def ball_layer2_cache_key(
         "calibrations": cal_sig,
         "camera_motion": motion_sig,
     }
+    if coloured:
+        payload["colour_version"] = COLOUR_VERSION
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:32]
 
@@ -1891,6 +1940,7 @@ class BallTrackingCache:
         self._layer2_method_version = layer2_method_version
         self._ball_events_method_version = ball_events_method_version
         self._ball_flights_method_version = ball_flights_method_version
+        self._colour_lock = threading.Lock()
 
     @property
     def task_kind(self) -> TaskKind:
@@ -1988,6 +2038,47 @@ class BallTrackingCache:
     def put(self, video_sha256: str, segment: PlaySegment, payload: bytes) -> None:
         atomic_write_bytes(self._path(video_sha256, segment), payload, prefix=".ball-")
 
+    def _colours_path(self, video_sha256: str, segment: PlaySegment) -> Path:
+        key = f"{COLOUR_VERSION}:{self.layer1_key(video_sha256, segment)}"
+        return self._dir / f"ball_colours_{hashlib.sha256(key.encode()).hexdigest()[:32]}.npz"
+
+    def colours(
+        self, video_path: Path | None, video_sha256: str, segment: PlaySegment
+    ) -> PeakColours | None:
+        """The colour of each peak in `segment`'s Layer 1, read from the converted video unless
+        cached. None without Layer 1, or where the video can't be read."""
+        layer1 = self.get(video_sha256, segment)
+        return (
+            None if layer1 is None else self._colours_of(layer1, video_path, video_sha256, segment)
+        )
+
+    def _colours_of(
+        self,
+        layer1: SegmentBall,
+        video_path: Path | None,
+        video_sha256: str,
+        segment: PlaySegment,
+    ) -> PeakColours | None:
+        path = self._colours_path(video_sha256, segment)
+
+        def cached() -> PeakColours | None:
+            try:
+                return decode_peak_colours(path.read_bytes(), layer1)
+            except OSError:
+                return None
+
+        found = cached()
+        if found is not None or video_path is None or not video_path.is_file():
+            return found
+        # One read at a time, so that requests for the same segment don't repeat it.
+        with self._colour_lock:
+            found = cached()
+            if found is None:
+                found = read_peak_colours(video_path, layer1)
+                if found is not None:
+                    atomic_write_bytes(path, encode_peak_colours(found), prefix=".ball-colours-")
+            return found
+
     def layer2_key(
         self,
         video_sha256: str,
@@ -1995,6 +2086,39 @@ class BallTrackingCache:
         calibrations: Sequence[Calibration],
         camera_motion: CameraMotion | None,
         landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
+        *,
+        video_path: Path | None = None,
+    ) -> str:
+        """Names the Layer 2 tracks these inputs give. The first time, it reads the peaks' colours
+        from the video at `video_path`, because tracks solved without them differ."""
+        return self._layer2_key(
+            video_sha256,
+            segment,
+            calibrations,
+            camera_motion,
+            landmark_frame_to_ref,
+            coloured=self._coloured(video_path, video_sha256, segment),
+        )
+
+    def has_colours(self, video_sha256: str, segment: PlaySegment) -> bool:
+        """Whether `segment`'s peaks have their colours cached."""
+        return self._colours_path(video_sha256, segment).is_file()
+
+    def _coloured(self, video_path: Path | None, video_sha256: str, segment: PlaySegment) -> bool:
+        return (
+            self.has_colours(video_sha256, segment)
+            or self.colours(video_path, video_sha256, segment) is not None
+        )
+
+    def _layer2_key(
+        self,
+        video_sha256: str,
+        segment: PlaySegment,
+        calibrations: Sequence[Calibration],
+        camera_motion: CameraMotion | None,
+        landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None,
+        *,
+        coloured: bool,
     ) -> str:
         return ball_layer2_cache_key(
             segment,
@@ -2003,6 +2127,7 @@ class BallTrackingCache:
             camera_motion,
             landmark_frame_to_ref,
             method_version=self._layer2_method_version,
+            coloured=coloured,
         )
 
     def get_layer2(self, key: str, segment: PlaySegment) -> SolvedBallSegment | None:
@@ -2032,18 +2157,24 @@ class BallTrackingCache:
         calibrations: Sequence[Calibration],
         camera_motion: CameraMotion | None,
         landmark_frame_to_ref: Mapping[tuple[CameraView, int], Mapping[int, Matrix]] | None = None,
+        *,
+        video_path: Path | None = None,
     ) -> SolvedBallSegment | None:
-        """Returns cached Layer 2 tracks for `segment`, solving and caching them on miss."""
+        """Returns cached Layer 2 tracks for `segment`, solving and caching them on miss. Without
+        the converted video at `video_path`, or colours cached from it, they are solved without
+        the ball's colour and cached apart."""
         if segment.camera_view not in BALL_TRACKABLE_VIEWS:
             return None
         if not self.has(video_sha256, segment):
             return None
-        key = self.layer2_key(
+        coloured = self._coloured(video_path, video_sha256, segment)
+        key = self._layer2_key(
             video_sha256,
             segment,
             calibrations,
             camera_motion,
             landmark_frame_to_ref,
+            coloured=coloured,
         )
         cached = self.get_layer2(key, segment)
         if cached is not None:
@@ -2061,8 +2192,10 @@ class BallTrackingCache:
             if calibrations
             else None
         )
-        solved = solve_layer1(layer1, mapping, camera_view=segment.camera_view)
-        self.put_layer2(key, solved)
+        colours = self._colours_of(layer1, video_path, video_sha256, segment) if coloured else None
+        solved = solve_layer1(layer1, mapping, camera_view=segment.camera_view, colours=colours)
+        if coloured == (colours is not None):
+            self.put_layer2(key, solved)
         return solved
 
     def events_key(

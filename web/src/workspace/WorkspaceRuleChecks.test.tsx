@@ -239,6 +239,7 @@ beforeEach(() => {
     events: [],
     model: null,
     player_solve: "idle",
+    ball_solve: "idle",
     event_model: null,
     learned_segments: 0,
     rule_segments: 0,

@@ -121,6 +121,7 @@ LOCAL = "http://127.0.0.1"
 NO_EVENTS = {
     "events": [],
     "player_solve": "idle",
+    "ball_solve": "idle",
     "model": None,
     "event_model": None,
     "learned_segments": 0,
@@ -1472,9 +1473,11 @@ def test_events_use_the_ball_path_already_in_memory(
     loads: list[PlaySegment] = []
     real_load = ball_cache.load_or_solve_segment
 
-    def spy_load(video_sha256: str, segment: PlaySegment, *args: Any) -> SolvedBallSegment | None:
+    def spy_load(
+        video_sha256: str, segment: PlaySegment, *args: Any, **kwargs: Any
+    ) -> SolvedBallSegment | None:
         loads.append(segment)
-        return real_load(video_sha256, segment, *args)
+        return real_load(video_sha256, segment, *args, **kwargs)
 
     monkeypatch.setattr(ball_cache, "load_or_solve_segment", spy_load)
     service.frames(None, sha, (segment,), (calibration,), 0, 16)
