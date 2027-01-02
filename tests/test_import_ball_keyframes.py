@@ -138,11 +138,19 @@ def test_repeated_frames_take_the_label_of_their_picture(
 
 
 @pytest.mark.skipif(not shutil.which("bun"), reason="The checkout uses Bun to fill labels")
-def test_refuses_to_refill_clips_that_ignored_repeated_frames(tmp_path: Path) -> None:
+def test_one_refusal_lists_every_saved_clip_that_differs(tmp_path: Path) -> None:
     db = tmp_path / "training.duckdb"
-    _, clip = _moving_batch(db, frames_per_picture=2)
+    match_id, clip = _moving_batch(db, frames_per_picture=2)
     sha = clip["video_sha256"]
-    assert _run(db, [clip], "--apply").returncode == 0
+    edited = {**clip, "keyframes": [{"frame": 10, "x": 0.5, "y": 0.5}]}
+    assert _run(db, [clip, edited], "--apply").returncode == 0
+    with RallyLog.open(db) as log:
+        segments = log.get_play_segments(match_id)
+    assert segments == (
+        PlaySegment(2, 8, CameraView.SIDELINE),
+        PlaySegment(10, 10, CameraView.SIDELINE),
+    )
+    # The labels an import that ignored Repeated Frames gave.
     by_frame_number = {
         frame: BallLabel(
             frame,
@@ -158,15 +166,31 @@ def test_refuses_to_refill_clips_that_ignored_repeated_frames(tmp_path: Path) ->
         store.put_labels(sha, by_frame_number)
         before = store.clips(sha)
 
-    new = {**clip, "keyframes": [{"frame": 10, "x": 0.5, "y": 0.5}]}
-    refused = _run(db, [clip, new], "--apply")
+    edited["keyframes"] = [{"frame": 10, "x": 0.4, "y": 0.5}]
+    new = {**clip, "keyframes": [{"frame": 0, "x": 0.5, "y": 0.5}]}
+    refused = _run(db, [clip, edited, new], "--apply")
 
     assert refused.returncode == 2
     assert f"{sha} frames 2-8: only filled labels differ" in refused.stderr
+    assert f"{sha} frames 10-10: Keyframes or marks differ" in refused.stderr
     assert "imported before the importer took Repeated Frames into account" in refused.stderr
     assert "leave them out of the manifest" in refused.stderr
     with BallLabelStore.open(default_ball_labels_path(db)) as store:
         assert store.clips(sha) == before
+    with RallyLog.open(db) as log:
+        assert log.get_play_segments(match_id) == segments
+
+
+def test_preview_needs_the_converted_video_too(tmp_path: Path) -> None:
+    db = tmp_path / "training.duckdb"
+    _, clip = _batch(db)
+    (tmp_path / "footage/game.60fps.mp4").unlink()
+
+    preview = _run(db, [clip])
+
+    assert preview.returncode == 2
+    assert "Finding Repeated Frames needs the converted video" in preview.stderr
+    assert not default_ball_labels_path(db).exists()
 
 
 @pytest.mark.parametrize(

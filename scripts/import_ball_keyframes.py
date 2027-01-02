@@ -80,9 +80,15 @@ def converted_video(match: MatchSummary, db: Path) -> Path:
     return video
 
 
-def repeated_frames(
+def repeats_in_segment(
     cache: RepeatedFramesCache, video: Path, sha: str, segment: PlaySegment
 ) -> frozenset[int]:
+    """The Repeated Frames of one of the clip's own Match's Play Segments.
+
+    Label ball asks the same way with that Match open, so both fill a clip alike. Opened from
+    another Match on the video whose Play Segment around the clip is different, it can find slightly
+    different repeats.
+    """
     # The cache finds no repeats in a Play Segment it can't read to the end, so check that first.
     with FrameReader(video) as reader:
         reader.seek(segment.end_frame)
@@ -91,15 +97,15 @@ def repeated_frames(
                 f"Cannot find Repeated Frames in Play Segment "
                 f"{segment.start_frame}-{segment.end_frame}: {video} can't be read to its end"
             )
-    # One Play Segment at a time, as Label ball asks, so that both fill a clip alike.
     return cache.in_segments(video, sha, (segment,))[segment]
 
 
-def refill(batch: list[ReviewedClip], repeats: list[frozenset[int]]) -> list[LabelledClip]:
-    clips = [item.clip for item in batch]
+def refill(batch: list[tuple[ReviewedClip, frozenset[int]]]) -> list[LabelledClip]:
+    """Each clip filled from its Keyframes, given the Repeated Frames around it."""
+    clips = [item.clip for item, _ in batch]
     clip_inputs = [
-        {"keyframes": [k.model_dump() for k in item.keyframes], "repeats": sorted(frames)}
-        for item, frames in zip(batch, repeats, strict=True)
+        {"keyframes": [k.model_dump() for k in item.keyframes], "repeats": sorted(repeats)}
+        for item, repeats in batch
     ]
     result = subprocess.run(
         ["bun", Path(__file__).with_name("refill.ts")],
@@ -198,7 +204,7 @@ def import_batch(
     }
     segments: dict[MatchId, list[PlaySegment]] = {}
     requested: dict[str, list[LabelClip]] = defaultdict(list)
-    placed: list[tuple[MatchSummary, PlaySegment]] = []
+    placed: list[tuple[ReviewedClip, MatchSummary, PlaySegment]] = []
     for item in batch:
         sha, clip = item.video_sha256, item.clip
         match = matches.get(item.match_id)
@@ -228,21 +234,23 @@ def import_batch(
                 raise ValueError(f"Existing Label Clip {clip} lies outside this Match")
             segment = PlaySegment(clip.start_frame, clip.end_frame, clip.camera_view)
             segments.setdefault(item.match_id, list(match.play_segments)).append(segment)
-        placed.append((match, segment))
+        placed.append((item, match, segment))
     for updated in segments.values():
         check_play_segments(updated)
 
-    videos = {match.id: converted_video(match, db) for match, _ in placed}
+    videos = {match.id: converted_video(match, db) for _, match, _ in placed}
     cache = RepeatedFramesCache(default_repeated_frames_dir(db))
-    repeats = [
-        repeated_frames(cache, videos[match.id], item.video_sha256, segment)
-        for item, (match, segment) in zip(batch, placed, strict=True)
-    ]
+    repeats: dict[tuple[str, PlaySegment], frozenset[int]] = {}
+    for item, match, segment in placed:
+        key = (item.video_sha256, segment)
+        if key not in repeats:
+            repeats[key] = repeats_in_segment(cache, videos[match.id], *key)
+    filled = refill([(item, repeats[item.video_sha256, segment]) for item, _, segment in placed])
 
     additions = []
     conflicts: list[Conflict] = []
     counts: dict[str, Counter[CameraView]] = {sha: Counter() for sha in requested}
-    for item, labelled in zip(batch, refill(batch, repeats), strict=True):
+    for (item, _, _), labelled in zip(placed, filled, strict=True):
         sha, clip = item.video_sha256, item.clip
         if clip in existing[sha]:
             saved = existing[sha][clip].labels
