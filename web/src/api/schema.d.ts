@@ -472,6 +472,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/matches/{match_id}/ball-labels/repeated-frames": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Repeated Frames
+     * @description The Repeated Frames of the Play Segment holding these frames, which fill-in gives the
+     *     label of the picture they repeat. Reads the video the first time, which takes seconds.
+     */
+    get: operations["getRepeatedFrames"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/matches/{match_id}/ball-labels/test-video": {
     parameters: {
       query?: never;
@@ -3677,6 +3698,14 @@ export interface components {
       /** Relative To */
       relative_to?: string | null;
     };
+    /** RepeatedFramesOut */
+    RepeatedFramesOut: {
+      /**
+       * Frames
+       * @description The Play Segment's frames that show the same picture as the frame before them, in order. Empty where the footage isn't padded to 60 fps or can't be read.
+       */
+      frames: number[];
+    };
     /** ReplacePlayerIn */
     ReplacePlayerIn: {
       /**
@@ -5518,6 +5547,40 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BallProposalsOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  getRepeatedFrames: {
+    parameters: {
+      query: {
+        start_frame: number;
+        end_frame: number;
+      };
+      header?: never;
+      path: {
+        match_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RepeatedFramesOut"];
         };
       };
       /** @description Validation Error */

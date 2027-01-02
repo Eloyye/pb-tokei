@@ -998,6 +998,30 @@ export async function getBallProposals(
   return data;
 }
 
+/**
+ * The Repeated Frames of the Play Segment holding these frames, in order. The first call for a
+ * Play Segment reads its video, which can take seconds.
+ */
+export async function getRepeatedFrames(
+  matchId: string,
+  startFrame: number,
+  endFrame: number,
+  signal?: AbortSignal,
+): Promise<number[]> {
+  const { data, error, response } = await api.GET(
+    "/api/matches/{match_id}/ball-labels/repeated-frames",
+    {
+      params: {
+        path: { match_id: matchId },
+        query: { start_frame: startFrame, end_frame: endFrame },
+      },
+      signal,
+    },
+  );
+  if (data === undefined) throw apiError(response, error);
+  return data.frames;
+}
+
 export async function addLabelClip(
   matchId: string,
   { start_frame, end_frame, eventsOnly = false }: LabelClipIn & { eventsOnly?: boolean },

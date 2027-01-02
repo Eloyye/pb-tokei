@@ -28,6 +28,7 @@ import { BallLabelPage } from "./BallLabelPage";
 const api = vi.hoisted(() => ({
   getBallLabels: vi.fn<() => Promise<BallLabels>>(),
   getBallProposals: vi.fn<(id: string, start: number, end: number) => Promise<BallProposals>>(),
+  getRepeatedFrames: vi.fn<(id: string, start: number, end: number) => Promise<number[]>>(),
   putBallLabels: vi.fn<(id: string, frames: FrameLabelIn[]) => Promise<void>>(),
   addLabelClip: vi.fn<(id: string, clip: LabelClipIn) => Promise<LabelClipOut>>(),
   deleteLabelClip: vi.fn<(id: string, startFrame: number) => Promise<void>>(),
@@ -198,6 +199,14 @@ function renderPage(match: MatchDetail = MATCH) {
   return { ...view, queryClient };
 }
 
+/** Waits until the playhead clip's repeated frames are known, which label edits wait for. */
+async function repeatsKnown(queryClient: QueryClient) {
+  await waitFor(() => {
+    const known = queryClient.getQueriesData({ queryKey: ["repeated-frames", MATCH.id] });
+    expect(known.some(([, frames]) => frames)).toBe(true);
+  });
+}
+
 async function openVideo() {
   const video = await waitFor(() => {
     const found = document.querySelector<HTMLVideoElement>("video");
@@ -228,6 +237,7 @@ beforeEach(() => {
     proposals: Array.from({ length: end - start + 1 }, () => PROPOSAL),
     suspects: Array.from({ length: end - start + 1 }, () => []),
   }));
+  api.getRepeatedFrames.mockResolvedValue([]);
   api.putBallLabels.mockResolvedValue();
   api.getPlayerTracking.mockResolvedValue(ballTracking({}));
 });
@@ -267,6 +277,100 @@ it("accepts the proposal with A, saves it, and moves to the next frame", async (
   await waitFor(() => expect(timeToFrame(video.currentTime)).toBe(11));
   expect(screen.getByRole("button", { name: /^10–12/ }).textContent).toContain("1/3");
   await screen.findByText("Saved");
+});
+
+it("gives a repeated frame the label of the picture it repeats", async () => {
+  api.getRepeatedFrames.mockResolvedValue([9, 11, 13]);
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  expect(api.getRepeatedFrames).toHaveBeenCalledTimes(1);
+  expect(api.getRepeatedFrames.mock.calls[0]?.slice(0, 3)).toEqual(["match-ball", 0, 600]);
+
+  fireEvent.keyDown(window, { key: "a" });
+
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
+    {
+      frame: 10,
+      label: expect.objectContaining({ kind: "keyframe", point: PROPOSAL.point }),
+    },
+    {
+      frame: 11,
+      label: expect.objectContaining({
+        kind: "interpolated",
+        state: "visible",
+        point: PROPOSAL.point,
+        mark: null,
+      }),
+    },
+  ]);
+
+  // A contact mark stays on its own frame.
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  fireEvent.keyDown(window, { key: "c" });
+  fireEvent.keyUp(window, { key: "c" });
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(2));
+  expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [
+    { frame: 10, label: expect.objectContaining({ kind: "keyframe", mark: "contact" }) },
+  ]);
+});
+
+it("places no label until the repeated frames are known, and says why", async () => {
+  let finish: ((frames: number[]) => void) | undefined;
+  api.getRepeatedFrames.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const { queryClient } = renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+
+  fireEvent.keyDown(window, { key: "a" });
+  expect(screen.getByText("Looking for repeated frames in this Play Segment…")).toBeTruthy();
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+  expect(api.putBallLabels).not.toHaveBeenCalled();
+
+  finish?.([11]);
+  await repeatsKnown(queryClient);
+  fireEvent.keyDown(window, { key: "a" });
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  expect(api.putBallLabels.mock.calls[0]?.[1].map((f) => f.frame)).toEqual([10, 11]);
+});
+
+it("adds no undo step when marking a frame that already has that mark", async () => {
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
+
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(2));
+  expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [{ frame: 10, label: null }]);
+});
+
+it("says so when it can't look for repeated frames", async () => {
+  api.getRepeatedFrames.mockRejectedValue(new ApiError(500, "The video can't be read"));
+  const { queryClient } = renderPage();
+  queryClient.setDefaultOptions({ queries: { retry: false } });
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+
+  fireEvent.keyDown(window, { key: "x" });
+
+  expect(
+    await screen.findByText("Could not look for repeated frames: The video can't be read"),
+  ).toBeTruthy();
+  expect(api.putBallLabels).not.toHaveBeenCalled();
 });
 
 it("magnifies the bare picture under the pointer while paused", async () => {
@@ -1100,7 +1204,7 @@ it("flags the test video, hides proposals and takes clips on untracked Play Segm
     }),
   );
   api.addLabelClip.mockResolvedValue(clipOut(9, 9, { split: "test" }));
-  renderPage();
+  const { queryClient } = renderPage();
   await openVideo();
   expect((await screen.findByRole("button", { name: /^10–12/ })).textContent).toContain("train");
 
@@ -1116,6 +1220,7 @@ it("flags the test video, hides proposals and takes clips on untracked Play Segm
   expect(screen.queryByRole("button", { name: /Track ball/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^10–12/ }));
   expect(await screen.findByText("Hidden on the test video")).toBeTruthy();
+  await repeatsKnown(queryClient);
   fireEvent.keyDown(window, { key: "x" });
   await waitFor(() =>
     expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
@@ -1282,6 +1387,86 @@ it("seeks to a clip's first unlabelled frame, asks before a resize deletes label
   expect(await screen.findByText("Label Clip 11–12 now val (was train)")).toBeTruthy();
   expect(screen.getByRole("button", { name: /^11–12/ }).textContent).toContain("0/2");
   expect(api.putBallLabels).not.toHaveBeenCalled();
+});
+
+it("looks for repeated frames before resizing a clip away from the playhead", async () => {
+  const keyframe = { x: 0.4, y: 0.3 };
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: [
+        { ...SEGMENT, ball_tracked: true, other_match: null },
+        { ...SIDELINE_SEGMENT, ball_tracked: true, other_match: null },
+      ],
+      clips: [
+        clipOut(10, 12),
+        clipOut(700, 720, {
+          camera_view: "sideline",
+          labels: [
+            {
+              frame: 720,
+              state: "visible",
+              point: keyframe,
+              source: "changed",
+              proposal: null,
+              proposal_model: null,
+              mark: null,
+            },
+          ],
+        }),
+      ],
+    }),
+  );
+  api.getRepeatedFrames.mockImplementation(async (_id, start) => (start === 601 ? [721] : []));
+  api.resizeLabelClip.mockResolvedValue(clipOut(700, 730, { camera_view: "sideline" }));
+  const { queryClient } = renderPage();
+  await openVideo();
+  await screen.findByRole("button", { name: /^700–720/ });
+  await timelineLanes();
+
+  drag(handle(/^Label Clip 700–720/, "end"), x(721), x(730.5));
+  expect(screen.getByText(/Resize the Label Clip again in a moment/)).toBeTruthy();
+  expect(api.resizeLabelClip).not.toHaveBeenCalled();
+
+  await repeatsKnown(queryClient);
+  drag(handle(/^Label Clip 700–720/, "end"), x(721), x(730.5));
+
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  expect(api.resizeLabelClip).toHaveBeenCalledWith("match-ball", 700, {
+    start_frame: 700,
+    end_frame: 730,
+  });
+  expect(api.putBallLabels).toHaveBeenCalledWith("match-ball", [
+    { frame: 721, label: expect.objectContaining({ kind: "interpolated", point: keyframe }) },
+  ]);
+});
+
+it("resizes an events-only clip away from the playhead without looking for repeated frames", async () => {
+  api.getBallLabels.mockResolvedValue(
+    overview({
+      segments: [
+        { ...SEGMENT, ball_tracked: true, other_match: null },
+        { ...SIDELINE_SEGMENT, ball_tracked: true, other_match: null },
+      ],
+      clips: [clipOut(700, 720, { camera_view: "sideline", events_only: true })],
+    }),
+  );
+  api.resizeLabelClip.mockResolvedValue(
+    clipOut(700, 730, { camera_view: "sideline", events_only: true }),
+  );
+  renderPage();
+  await openVideo();
+  await screen.findByRole("button", { name: /^700–720/ });
+  await timelineLanes();
+
+  drag(handle(/^Label Clip 700–720/, "end"), x(721), x(730.5));
+
+  await waitFor(() =>
+    expect(api.resizeLabelClip).toHaveBeenCalledWith("match-ball", 700, {
+      start_frame: 700,
+      end_frame: 730,
+    }),
+  );
+  expect(api.getRepeatedFrames).not.toHaveBeenCalled();
 });
 
 it("deletes the playhead's Label Clip with Shift+Backspace after confirming its labels", async () => {
@@ -1653,10 +1838,11 @@ it("sends BallProposalsOut.model as proposal_model on consulted Keyframes and bu
   api.putBallLabels.mockClear();
   api.getBallLabels.mockResolvedValue(overview({ segments: UNTRACKED_SEGMENTS }));
   api.getPlayerTracking.mockResolvedValue(UNTRACKED);
-  renderPage();
+  const blind = renderPage();
   await openVideo();
   fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
   await screen.findByText("Ball not tracked");
+  await repeatsKnown(blind.queryClient);
   fireEvent.keyDown(window, { key: "x" });
   await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
   const blindSent = api.putBallLabels.mock.calls[0]?.[1]?.[0]?.label;
@@ -1674,10 +1860,11 @@ it("sends BallProposalsOut.model as proposal_model on consulted Keyframes and bu
   api.putBallLabels.mockClear();
   api.getBallLabels.mockResolvedValue(overview({ test_video: "this" }));
   api.getPlayerTracking.mockResolvedValue(ballTracking({}, { ball_model: proposalModel }));
-  renderPage();
+  const hidden = renderPage();
   await openVideo();
   fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
   await screen.findByText("Hidden on the test video");
+  await repeatsKnown(hidden.queryClient);
   fireEvent.keyDown(window, { key: "x" });
   await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
   const testSent = api.putBallLabels.mock.calls[0]?.[1]?.[0]?.label;
@@ -1709,6 +1896,7 @@ it("reviews unchecked clips in order, counts checked marks and resumes on the sa
   fireEvent.click(await screen.findByRole("button", { name: "Review events" }));
   expect(timeToFrame(video.currentTime)).toBe(10);
   expect(video.playbackRate).toBe(0.5);
+  await repeatsKnown(page.queryClient);
   fireEvent.keyDown(window, { key: "C", shiftKey: true });
   expect(screen.getByText("Contact · Inferred")).toBeTruthy();
   expect(screen.getByTitle("Contact at frame 10")).toBeTruthy();

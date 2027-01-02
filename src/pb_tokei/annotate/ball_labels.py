@@ -42,6 +42,7 @@ from pb_tokei.ball_labels import (
 from pb_tokei.ball_suspects import FrameSuspects, SuspectReason, tracker_suspects
 from pb_tokei.ball_tracking import BALL_TRACKABLE_VIEWS, BallTrackingCache
 from pb_tokei.rally_log import CameraView, MatchSummary, PlaySegment
+from pb_tokei.repeated_frames import RepeatedFramesCache
 from pb_tokei.vision_tasks.ball import BALL_WEIGHTS, BallPoint, SegmentBall
 
 MAX_LABEL_CLIP_FRAMES = 3_600
@@ -256,6 +257,13 @@ class BallProposalsOut(BaseModel):
     )
 
 
+class RepeatedFramesOut(BaseModel):
+    frames: list[int] = Field(
+        description="The Play Segment's frames that show the same picture as the frame before "
+        "them, in order. Empty where the footage isn't padded to 60 fps or can't be read."
+    )
+
+
 def match_name(summary: MatchSummary) -> str:
     teams = f"{' / '.join(summary.team_a)} vs {' / '.join(summary.team_b)}"
     return f"{teams} ({summary.tournament})"
@@ -277,6 +285,7 @@ class BallLabelTarget:
     video_sha256: str
     segments: tuple[LabelSegment, ...]
     other_matches: int = 0
+    video_path: Path | None = None
 
     def segment_of(self, start_frame: int, end_frame: int) -> PlaySegment | None:
         """The Play Segment holding all of `start_frame..end_frame`. It also looks in the ones
@@ -305,17 +314,18 @@ class BallLabelTarget:
 
 def ball_label_target(
     summary: MatchSummary,
-    video_ready: bool,
+    video_path: Path | None,
     video_sha256: str | None,
     gold_set_videos: frozenset[str],
     matches: Iterable[MatchSummary] = (),
 ) -> BallLabelTarget:
-    """Refuses a Gold Set Match or its video (409) and a Match without converted video (422).
+    """Refuses a Gold Set Match or its video (409) and a Match without converted video, whose
+    `video_path` is None (422).
     Labels are keyed by video, so a Match sharing its video with a Gold Set Match is refused too,
     and the Play Segments of all `matches` on the video can be labelled from any of them."""
     if summary.gold_set:
         raise HTTPException(status_code=409, detail=GOLD_SET_REFUSAL)
-    if not video_ready:
+    if video_path is None:
         raise HTTPException(status_code=422, detail="Download and convert footage first")
     if video_sha256 is None:
         raise HTTPException(
@@ -334,6 +344,7 @@ def ball_label_target(
             if s.camera_view in BALL_TRACKABLE_VIEWS
         ),
         other_matches=len(others),
+        video_path=video_path,
     )
 
 
@@ -344,11 +355,13 @@ class BallLabelService:
         self,
         labels_path: Path,
         ball_cache: Callable[[str | None], BallTrackingCache],
+        repeated_frames: RepeatedFramesCache,
         match_name_of: Callable[[str], str | None] = lambda _video_sha256: None,
     ) -> None:
         """`match_name_of` names a Match using a video, to say which Match the test video is."""
         self._path = labels_path
         self._ball_cache = ball_cache
+        self._repeated_frames = repeated_frames
         self._match_name_of = match_name_of
 
     def overview(self, target: BallLabelTarget) -> BallLabelsOut:
@@ -476,6 +489,19 @@ class BallLabelService:
             suspects=[sorted(reasons) for reasons in tracked.suspects[window]],
             model=tracked.ball.model,
         )
+
+    def repeated_frames(
+        self, target: BallLabelTarget, start_frame: int, end_frame: int
+    ) -> RepeatedFramesOut:
+        """The Repeated Frames of the whole Play Segment holding `start_frame..end_frame`, or none
+        where no Play Segment does. The first call for a Play Segment reads its video."""
+        segment = target.segment_of(start_frame, end_frame)
+        if segment is None:
+            return RepeatedFramesOut(frames=[])
+        found = self._repeated_frames.in_segments(
+            target.video_path, target.video_sha256, (segment,)
+        )
+        return RepeatedFramesOut(frames=sorted(found[segment]))
 
     def add_clip(self, target: BallLabelTarget, body: LabelClipCreateIn) -> LabelClipOut:
         def add(store: BallLabelStore, video_sha256: str, clip: LabelClip) -> None:

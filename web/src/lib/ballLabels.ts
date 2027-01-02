@@ -62,6 +62,12 @@ export interface Labelling {
   /** In frame order, never overlapping. */
   clips: readonly LabelClip[];
   labels: ReadonlyMap<number, FrameLabel>;
+  /**
+   * The footage's Repeated Frames around the clip being edited, which fill-in gives the label of
+   * the picture they repeat. A fact about the video, not an edit: it is never sent to the server,
+   * and the page sets it afresh on whichever Labelling undo brings back.
+   */
+  repeats?: ReadonlySet<number>;
 }
 
 export interface ProposalReview {
@@ -162,7 +168,7 @@ function withLabel(labelling: Labelling, frame: number, label: FrameLabel | null
   const clips = markChanged(current, label ?? undefined)
     ? uncheck(labelling.clips, frame)
     : labelling.clips;
-  return refill({ clips, labels }, clip);
+  return refill({ ...labelling, clips, labels }, clip);
 }
 
 /**
@@ -423,7 +429,7 @@ export function withResize(labelling: Labelling, startFrame: number, range: Clip
         : c,
     )
     .toSorted((a, b) => a.start_frame - b.start_frame);
-  return { clips, labels };
+  return { ...labelling, clips, labels };
 }
 
 /** Deletes a clip and its labels. */
@@ -510,18 +516,32 @@ export function nextUnlabelled(
 
 // --- Fill-in --------------------------------------------------------------------------------
 
+/** A label the path can pass through: in play, with a point. */
+type PathLabel = FrameLabel & { point: LabelPoint };
+
+/** A picture with a Keyframe on any of its frames. */
 interface Anchor {
-  frame: number;
-  label: FrameLabel;
+  /** When the picture was filmed, in frames (`refill`). */
+  time: number;
+  /** Its first and last Keyframes: the same one unless several of its frames have their own. */
+  first: FrameLabel;
+  last: FrameLabel;
+  /** Whether a fit may run on through the picture: no Keyframe in it is marked or off the path. */
+  open: boolean;
 }
 
-/** A Keyframe the path can pass through: in play, with a point. */
-interface PathAnchor extends Anchor {
-  label: FrameLabel & { point: LabelPoint };
+/** A point the path goes through, and when. */
+interface PathPoint {
+  time: number;
+  point: LabelPoint;
 }
 
-function onPath(anchor: Anchor | undefined): anchor is PathAnchor {
-  return anchor !== undefined && anchor.label.state !== "absent" && anchor.label.point !== null;
+function onPath(label: FrameLabel): label is PathLabel {
+  return label.state !== "absent" && label.point !== null;
+}
+
+function pathPoint(time: number, label: FrameLabel): PathPoint | null {
+  return onPath(label) ? { time, point: label.point } : null;
 }
 
 /** The quadratic through three (t, value) samples, at `t`. */
@@ -542,57 +562,96 @@ function clamp(value: number): number {
 }
 
 /**
- * The fill-in path between Keyframes `a` and `b` at frame `t`, x and y fitted separately with
- * the frame number as parameter. A neighbouring Keyframe bends the path into a quadratic: with
- * both, the quadratics through (p, a, b) and (a, b, n) blend from left to right; with neither,
- * the path is a line.
+ * The fill-in path between `a` and `b` at time `t`, x and y fitted separately with time as
+ * parameter. A neighbouring Keyframe's point bends the path into a quadratic: with both, the
+ * quadratics through (p, a, b) and (a, b, n) blend from left to right; with neither, the path is
+ * a line.
  */
 function pathAt(
-  p: PathAnchor | null,
-  a: PathAnchor,
-  b: PathAnchor,
-  n: PathAnchor | null,
+  p: PathPoint | null,
+  a: PathPoint,
+  b: PathPoint,
+  n: PathPoint | null,
   t: number,
 ): LabelPoint {
   const along = (axis: "x" | "y"): number => {
-    const at = (anchor: PathAnchor): [number, number] => [anchor.frame, anchor.label.point[axis]];
+    const at = ({ time, point }: PathPoint): [number, number] => [time, point[axis]];
     const left = p ? quadratic([at(p), at(a), at(b)], t) : null;
     const right = n ? quadratic([at(a), at(b), at(n)], t) : null;
-    const w = (t - a.frame) / (b.frame - a.frame);
+    const w = (t - a.time) / (b.time - a.time);
     if (left !== null && right !== null) return (1 - w) * left + w * right;
     if (left !== null) return left;
     if (right !== null) return right;
-    return (1 - w) * a.label.point[axis] + w * b.label.point[axis];
+    return (1 - w) * a.point[axis] + w * b.point[axis];
   };
   return { x: clamp(along("x")), y: clamp(along("y")) };
 }
 
+/** The clip's frames grouped by the picture they show: a frame and the Repeated Frames after it. */
+function picturesOf(clip: ClipRange, repeats: ReadonlySet<number> | undefined): number[][] {
+  const pictures: number[][] = [];
+  for (let frame = clip.start_frame; frame <= clip.end_frame; frame++) {
+    const current = pictures.at(-1);
+    if (current && repeats?.has(frame)) current.push(frame);
+    else pictures.push([frame]);
+  }
+  return pictures;
+}
+
 /**
- * Drops the clip's filled frames and fills them again from its Keyframes. Only unlabelled frames
- * between two Keyframes with points are filled, never next to an absent one, and no fit crosses
- * a contact or bounce mark. A filled frame is occluded when both Keyframes are, else visible.
+ * Drops the clip's filled frames and fills them again from its Keyframes, giving the frames that
+ * show one picture one label. Only unlabelled frames are filled:
+ *
+ * - Where the picture has a Keyframe, its other frames copy the Keyframe's state and point, never
+ *   its mark. An absent Keyframe, or one with no point, is not copied.
+ * - Between two Keyframes with points, each picture takes one position on the path. Nothing is
+ *   filled next to an absent Keyframe, and no fit crosses a contact or bounce mark. The label is
+ *   occluded when both Keyframes are, else visible.
+ *
+ * The path runs on the order of the pictures, not their frame numbers: a broadcast films its
+ * pictures evenly apart, but padding holds some of them for longer than others.
  */
 export function refill(labelling: Labelling, clip: NewClip): Labelling {
   if (clip.eventsOnly) return labelling;
   const labels = new Map(labelling.labels);
-  const keyframes: Anchor[] = [];
-  for (let frame = clip.start_frame; frame <= clip.end_frame; frame++) {
-    const label = labels.get(frame);
-    if (label?.source === "interpolated") labels.delete(frame);
-    else if (label && isKeyframe(label)) keyframes.push({ frame, label });
+  const fill = (frame: number, state: BallLabelState, point: LabelPoint) => {
+    if (!labels.has(frame)) labels.set(frame, { state, point, source: "interpolated", mark: null });
+  };
+  const pictures = picturesOf(clip, labelling.repeats);
+  const anchors: Anchor[] = [];
+  for (const [i, frames] of pictures.entries()) {
+    const keyframes: FrameLabel[] = [];
+    for (const frame of frames) {
+      const label = labels.get(frame);
+      if (label?.source === "interpolated") labels.delete(frame);
+      else if (label && isKeyframe(label)) keyframes.push(label);
+    }
+    const [first] = keyframes;
+    if (!first) continue;
+    // A frame copies the Keyframe before it in the picture, else the picture's first.
+    let last = first;
+    for (const frame of frames) {
+      const label = labels.get(frame);
+      if (label && isKeyframe(label)) last = label;
+      else if (onPath(last)) fill(frame, last.state, last.point);
+    }
+    const open = keyframes.every((label) => label.mark === null && onPath(label));
+    anchors.push({ time: clip.start_frame + i, first, last, open });
   }
-  for (const [i, a] of keyframes.entries()) {
-    const b = keyframes[i + 1];
-    if (!b || b.frame - a.frame <= 1 || !onPath(a) || !onPath(b)) continue;
-    const before = keyframes[i - 1];
-    const after = keyframes[i + 2];
-    const p = a.label.mark === null && onPath(before) ? before : null;
-    const n = b.label.mark === null && onPath(after) ? after : null;
+  for (const [i, from] of anchors.entries()) {
+    const to = anchors[i + 1];
+    const a = pathPoint(from.time, from.last);
+    const b = to ? pathPoint(to.time, to.first) : null;
+    if (!to || !a || !b) continue;
+    const before = from.open ? anchors[i - 1] : undefined;
+    const after = to.open ? anchors[i + 2] : undefined;
+    const p = before ? pathPoint(before.time, before.last) : null;
+    const n = after ? pathPoint(after.time, after.first) : null;
     const state =
-      a.label.state === "occluded" && b.label.state === "occluded" ? "occluded" : "visible";
-    for (let t = a.frame + 1; t < b.frame; t++) {
-      if (labels.has(t)) continue;
-      labels.set(t, { state, point: pathAt(p, a, b, n, t), source: "interpolated", mark: null });
+      from.last.state === "occluded" && to.first.state === "occluded" ? "occluded" : "visible";
+    for (let t = a.time + 1; t < b.time; t++) {
+      const point = pathAt(p, a, b, n, t);
+      for (const frame of pictures[t - clip.start_frame] ?? []) fill(frame, state, point);
     }
   }
   return { ...labelling, labels };
