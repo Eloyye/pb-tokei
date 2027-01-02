@@ -546,7 +546,27 @@ function BallLabeller({
     }
     loadedModel.current = ballModel;
   }, [ballModel, match.id, queryClient]);
-  const labelling = history.present;
+  const clip = clipAt(history.present, frame);
+  // A clip in a Play Segment that another Match's hides is asked for by its own frames.
+  const filledFootage = clip && !clip.eventsOnly ? (segmentHolding(segments, clip) ?? clip) : null;
+  const repeated = useQuery(
+    filledFootage
+      ? repeatedFramesQuery(match.id, filledFootage)
+      : { queryKey: ["repeated-frames"], queryFn: skipToken },
+  );
+  /** Why fill-in can't run on the playhead clip yet, or null when it can. */
+  const awaitingRepeats =
+    !filledFootage || repeated.data
+      ? null
+      : repeated.isError
+        ? `Could not look for repeated frames: ${repeated.error.message}`
+        : REPEATS_HINT;
+  const repeats = repeated.data;
+  /** Carries the playhead clip's Repeated Frames, so no edit to it can fill without them. */
+  const labelling = useMemo(
+    (): Labelling => ({ ...history.present, repeats }),
+    [history.present, repeats],
+  );
   const [view, setView] = useState<FrameRange>(() => fullView(totalFrames));
   const [previousPosition, setPreviousPosition] = useState({ frame, totalFrames });
   const [panning, setPanning] = useState(false);
@@ -597,7 +617,6 @@ function BallLabeller({
   const [reviewing, setReviewing] = useState(false);
   const [held, setHeld] = useState<BallMark | null>(null);
   const storageKey = `pb-tokei:event-review:${match.id}:${match.source_video_path ?? ""}`;
-  const clip = clipAt(labelling, frame);
   const playbackEnd = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!reviewing || !playing) {
@@ -634,20 +653,6 @@ function BallLabeller({
         : skipToken,
     staleTime: Infinity,
   });
-  // A clip in a Play Segment that another Match's hides is asked for by its own frames.
-  const filledFootage = clip && !clip.eventsOnly ? (segmentHolding(segments, clip) ?? clip) : null;
-  const repeated = useQuery(
-    filledFootage
-      ? repeatedFramesQuery(match.id, filledFootage)
-      : { queryKey: ["repeated-frames"], queryFn: skipToken },
-  );
-  /** Why fill-in can't run on the playhead clip yet, or null when it can. */
-  const awaitingRepeats =
-    !filledFootage || repeated.data
-      ? null
-      : repeated.isError
-        ? `Could not look for repeated frames: ${repeated.error.message}`
-        : REPEATS_HINT;
   const proposalModel = clip && consulted ? (proposals.data?.model ?? null) : null;
   const points = proposals.data?.proposals;
   const trackerSuspects = proposals.data?.suspects;
@@ -749,9 +754,8 @@ function BallLabeller({
     save(next.present, (f) => consultedAt(next.present, f), proposalModelAt);
   };
   const edit = (change: (current: Labelling) => Labelling): Labelling => {
-    const current: Labelling = { ...labelling, repeats: repeated.data };
-    const next = change(current);
-    if (next !== current) record(commit(history, next));
+    const next = change(labelling);
+    if (next !== labelling) record(commit(history, next));
     return next;
   };
   const goTo = (target: number) => {
@@ -795,15 +799,9 @@ function BallLabeller({
     if (!clip) return setMessage(START_HINT);
     if (proposal === undefined) return setMessage(awaitingProposals);
     if (awaitingRepeats !== null) return setMessage(awaitingRepeats);
-    const result = markEvent(
-      { ...labelling, repeats: repeated.data },
-      frame,
-      mark,
-      { consulted, proposal },
-      placement,
-    );
+    const result = markEvent(labelling, frame, mark, { consulted, proposal }, placement);
     if (typeof result === "string") return setMessage(result);
-    record(commit(history, result));
+    if (result !== labelling) record(commit(history, result));
     const on = result.labels.get(frame)?.mark === mark;
     setMessage(`Frame ${frame}: ${MARK_LABELS[mark].toLowerCase()} mark ${on ? "on" : "off"}`);
   };
@@ -932,14 +930,15 @@ function BallLabeller({
     if (!from) return;
     const inside = segmentFor(range);
     if (typeof inside === "string") return setMessage(inside);
-    // The clip may be away from the playhead, where nothing has asked for its repeated frames yet.
+    // The clip may be away from the playhead, so it needs its own Play Segment's repeated frames,
+    // which nothing may have asked for yet.
     const query = repeatedFramesQuery(match.id, inside);
-    const repeats = queryClient.getQueryData(query.queryKey);
-    if (!from.eventsOnly && !repeats) {
+    const clipRepeats = queryClient.getQueryData(query.queryKey);
+    if (!from.eventsOnly && !clipRepeats) {
       void queryClient.prefetchQuery(query);
       return setMessage(`${REPEATS_HINT} Resize the Label Clip again in a moment`);
     }
-    const resized = resizeClip({ ...labelling, repeats }, clipStart, range);
+    const resized = resizeClip({ ...labelling, repeats: clipRepeats }, clipStart, range);
     if (typeof resized === "string") return setMessage(resized);
     const lost = labelsOutside(labelling, from, range);
     const question = `Resize Label Clip ${rangeText(from)} to ${rangeText(range)}? Its ${labelsText(lost)} outside the new range will be deleted.`;

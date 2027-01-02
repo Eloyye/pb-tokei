@@ -64,7 +64,8 @@ export interface Labelling {
   labels: ReadonlyMap<number, FrameLabel>;
   /**
    * The footage's Repeated Frames around the clip being edited, which fill-in gives the label of
-   * the picture they repeat. Never saved.
+   * the picture they repeat. A fact about the video, not an edit: it is never sent to the server,
+   * and the page sets it afresh on whichever Labelling undo brings back.
    */
   repeats?: ReadonlySet<number>;
 }

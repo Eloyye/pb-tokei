@@ -342,6 +342,21 @@ it("places no label until the repeated frames are known, and says why", async ()
   expect(api.putBallLabels.mock.calls[0]?.[1].map((f) => f.frame)).toEqual([10, 11]);
 });
 
+it("adds no undo step when marking a frame that already has that mark", async () => {
+  renderPage();
+  await openVideo();
+  fireEvent.click(await screen.findByRole("button", { name: /^10–12/ }));
+  await screen.findByText("0.500, 0.250 · 90%");
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(1));
+  fireEvent.keyDown(window, { key: "C", shiftKey: true });
+
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
+
+  await waitFor(() => expect(api.putBallLabels).toHaveBeenCalledTimes(2));
+  expect(api.putBallLabels).toHaveBeenLastCalledWith("match-ball", [{ frame: 10, label: null }]);
+});
+
 it("says so when it can't look for repeated frames", async () => {
   api.getRepeatedFrames.mockRejectedValue(new ApiError(500, "The video can't be read"));
   const { queryClient } = renderPage();
