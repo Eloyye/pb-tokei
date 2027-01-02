@@ -181,7 +181,9 @@ In a checkout with Bun, put one object per Label Clip in a JSON array. Use the M
 ]
 ```
 
-Choose live play in one view, `main` or `sideline`. Split clips at cuts or when the ball disappears. Place visible keyframes one to six frames apart, closer at turns. Label ball's fill runs between the first and last points, inclusive. The import records no model proposals.
+Choose live play in one view, `main` or `sideline`. Split clips at cuts or when the ball disappears. Place visible keyframes one to six frames apart, closer at turns. Label ball's fill runs between the first and last points, inclusive, and gives a [Repeated Frame](GLOSSARY.md) the label of the picture it repeats. The import records no model proposals.
+
+Keep each Match's converted video in place, because the importer reads it to find the Repeated Frames. It refuses the whole import if a video is missing, isn't the one recorded in the Rally Log or can't be read to the end of the clip's Play Segment. The first run on a large manifest can take a minute or more. Later runs reuse what it found.
 
 Close the annotation app. Preview the added frames by video and view. Matches that share a video share one total.
 
@@ -189,7 +191,7 @@ Close the annotation app. Preview the added frames by video and view. Matches th
 uv run python scripts/import_ball_keyframes.py clips.json --db databases/ball_training.duckdb
 ```
 
-Repeat with `--apply` to save. The importer adds a matching Play Segment if needed, skips identical clips and refuses conflicts, Gold Set videos and the test video. An interrupted import can leave new Play Segments. Repeat the same command to reuse them. Imported clips can be edited in the app without tracking the ball; run **Track ball** for a segment only to see its proposals.
+Repeat with `--apply` to save. The importer adds a matching Play Segment if needed, skips identical clips and refuses conflicts, Gold Set videos and the test video. It never overwrites a saved clip: if any differ from the manifest, it lists them and saves nothing. Clips imported from footage with Repeated Frames before the importer took them into account differ in their filled labels. Leave saved clips out of the manifest to keep them. Deleting a clip in Label ball and importing it again replaces it, and loses its marks, tags and other edits. An interrupted import can leave new Play Segments. Repeat the same command to reuse them. Imported clips can be edited in the app without tracking the ball; run **Track ball** for a segment only to see its proposals.
 
 ### Annotation app
 
